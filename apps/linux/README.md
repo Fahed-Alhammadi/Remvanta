@@ -35,7 +35,7 @@ question is answered with the keyboard, the banner shows, the other side receive
 ## What it needs to run
 
 Qt 6.5 or newer with Quick, Quick Controls and the SVG plugin (Debian: `qml6-module-qtquick-controls`,
-`qml6-module-qtquick-layouts`, `qml6-module-qtquick-window`, `qt6-svg-plugins`), and an X11 session for full use.
+`qml6-module-qtquick-layouts`, `qml6-module-qtquick-window`, `qml6-module-qtquick-dialogs`, `qt6-svg-plugins`), and an X11 session for full use.
 
 ## What it does not have yet
 

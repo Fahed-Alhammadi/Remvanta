@@ -81,6 +81,8 @@ pub unsafe extern "C" fn remvanta_engine_start(
             computer_name: word("computer_name"),
             can_host: json["can_host"].as_bool().unwrap_or(false),
             input: if json["system_input"].as_bool().unwrap_or(false) { InputMode::System } else { InputMode::Off },
+            // Received files go to the folder the app names. Without one, no files pass.
+            files_dir: json["files_dir"].as_str().filter(|d| !d.is_empty()).map(Into::into),
             // An app passes the computer's own clipboard unless it says not to.
             clipboard: if json["clipboard"].as_bool().unwrap_or(true) { ClipboardMode::System } else { ClipboardMode::Off },
             test_pattern: false,

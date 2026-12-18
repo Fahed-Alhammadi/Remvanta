@@ -104,14 +104,18 @@ internal sealed class HostingWindows
             "reconnecting" => $"{who} is reconnecting",
             _ => $"{who} is connecting",
         };
-        string detail = session.ClipboardNote.Length > 0 ? session.ClipboardNote : string.Join(", ", new[] { session.Unattended ? "Unattended: nobody here was asked" : "", session.TrustText, session.RouteText, session.CanUseClipboard ? "Clipboard allowed" : "" }.Where(t => t.Length > 0));
-        if (banner is not null && bannerShows == title + detail) return;
-        bannerShows = title + detail;
-        banner ??= Topmost("Remvanta sharing banner", 520, 64, frame: false);
+        var lastFile = session.Transfers.LastOrDefault();
+        string detail = session.FileNote.Length > 0 ? session.FileNote
+            : lastFile is not null ? $"{lastFile.Name}: {lastFile.StatusText(who)}"
+            : session.ClipboardNote.Length > 0 ? session.ClipboardNote : string.Join(", ", new[] { session.Unattended ? "Unattended: nobody here was asked" : "", session.TrustText, session.RouteText, session.CanUseClipboard ? "Clipboard allowed" : "", session.CanPassFiles ? "Files allowed" : "" }.Where(t => t.Length > 0));
+        bool canSend = session.State == "connected" && session.CanPassFiles;
+        if (banner is not null && bannerShows == title + detail + canSend) return;
+        bannerShows = title + detail + canSend;
+        banner ??= Topmost("Remvanta sharing banner", 620, 64, frame: false);
         // The banner cannot be closed while the PC is shared: only Stop ends it.
         banner.Closed -= KeepBanner;
         banner.Closed += KeepBanner;
-        banner.Content = BannerContent(title, detail);
+        banner.Content = BannerContent(title, detail, canSend ? session.Id : "");
         banner.AppWindow.Show(activateWindow: false);
     }
 
@@ -120,7 +124,7 @@ internal sealed class HostingWindows
         if (!closing && banner is not null && core.HostSessions.Any()) args.Handled = true;
     }
 
-    private UIElement BannerContent(string title, string detail)
+    private UIElement BannerContent(string title, string detail, string sendFilesIn)
     {
         var texts = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         texts.Children.Add(Ui.Text(title, bold: true));
@@ -133,22 +137,38 @@ internal sealed class HostingWindows
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.Children.Add(dot);
         Grid.SetColumn(texts, 1);
         grid.Children.Add(texts);
-        Grid.SetColumn(stop, 2);
+        if (sendFilesIn.Length > 0)
+        {
+            // The person here chooses each file that leaves this PC. The other side chooses whether to take it.
+            var sendFile = new Button { Content = "Send file…", VerticalAlignment = VerticalAlignment.Center };
+            sendFile.Click += async (_, _) =>
+            {
+                if (banner is null) return;
+                string? path = await Ui.PickFile(banner);
+                if (path is not null) core.SendFile(sendFilesIn, path);
+            };
+            Grid.SetColumn(sendFile, 2);
+            grid.Children.Add(sendFile);
+        }
+        Grid.SetColumn(stop, 3);
         grid.Children.Add(stop);
         return grid;
     }
 
     private Window Question(SessionRequest request)
     {
-        var window = Topmost("Connection request", 500, 290 + (request.AsksControl ? 40 : 0) + (request.AsksClipboard ? 40 : 0), frame: true);
+        var window = Topmost("Connection request", 500, 290 + (request.AsksControl ? 40 : 0) + (request.AsksClipboard ? 40 : 0) + (request.AsksFiles ? 40 : 0), frame: true);
         string who = request.UserName.Length > 0 ? request.UserName : "Someone";
         var control = new CheckBox { Content = "Also let them use the mouse and keyboard", IsChecked = false };
         AutomationProperties.SetHelpText(control, "Leave this off to let them watch only.");
         var clipboard = new CheckBox { Content = "Also let them use the clipboard", IsChecked = false };
         AutomationProperties.SetHelpText(clipboard, "They can put text on this PC's clipboard and take the text that is on it, each time they choose to.");
+        var files = new CheckBox { Content = "Also let them send files to this PC", IsChecked = false };
+        AutomationProperties.SetHelpText(files, "Files go to the Remvanta folder in Downloads and never replace a file. They cannot take files from this PC; you can send them one from the banner.");
         var left = Ui.Text("", secondary: true);
         left.VerticalAlignment = VerticalAlignment.Center;
         var decline = new Button { Content = "Decline", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
@@ -158,7 +178,8 @@ internal sealed class HostingWindows
         {
             if (answered) return;
             answered = true;
-            core.Decide(request.SessionId, approve, approve && control.IsChecked == true, approve && request.AsksClipboard && clipboard.IsChecked == true);
+            core.Decide(request.SessionId, approve, approve && control.IsChecked == true, approve && request.AsksClipboard && clipboard.IsChecked == true,
+                approve && request.AsksFiles && files.IsChecked == true);
         }
         decline.Click += (_, _) => Answer(false);
         allow.Click += (_, _) => Answer(true);
@@ -190,6 +211,7 @@ internal sealed class HostingWindows
         body.Children.Add(Ui.Text("They will see everything on this PC's screen."));
         if (request.AsksControl) body.Children.Add(control);
         if (request.AsksClipboard) body.Children.Add(clipboard);
+        if (request.AsksFiles) body.Children.Add(files);
         body.Children.Add(Ui.Text("A banner stays on screen while they are connected, and you can stop at any time.", secondary: true));
         body.Children.Add(buttons);
         var escape = new Microsoft.UI.Xaml.Input.KeyboardAccelerator { Key = Windows.System.VirtualKey.Escape };

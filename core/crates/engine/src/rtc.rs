@@ -24,6 +24,8 @@ pub enum RtcEvent {
     Message(Vec<u8>),
     /// A message on the clipboard channel.
     Clipboard(Vec<u8>),
+    /// A message on the files channel, and whether it is binary.
+    Files(Vec<u8>, bool),
     /// The controller decoded its first frame.
     FirstFrame(u32, u32),
     /// The host's capture gave its first frame (true) or was refused (false).
@@ -38,6 +40,8 @@ pub struct Peer {
     pub pointer: Option<DataChannel>,
     /// Exists only in a session that was granted the clipboard.
     pub clipboard: Option<DataChannel>,
+    /// Exists only in a session that was granted files.
+    pub files: Option<DataChannel>,
     source: Option<NativeVideoSource>,
     capture_stop: Arc<AtomicBool>,
     capturing: bool,
@@ -72,6 +76,8 @@ fn listen(channel: &DataChannel, emit: &Emit) {
     let emit = emit.clone();
     if channel.label() == "clipboard" {
         channel.on_message(Some(Box::new(move |message| emit(RtcEvent::Clipboard(message.data.to_vec())))));
+    } else if channel.label() == "files" {
+        channel.on_message(Some(Box::new(move |message| emit(RtcEvent::Files(message.data.to_vec(), message.binary)))));
     } else {
         channel.on_message(Some(Box::new(move |message| emit(RtcEvent::Message(message.data.to_vec())))));
     }
@@ -80,7 +86,13 @@ fn listen(channel: &DataChannel, emit: &Emit) {
 impl Peer {
     /// The host's side: one video track for the screen, the two input channels, and the
     /// clipboard channel if the session was granted the clipboard.
-    pub fn host(factory: &PeerConnectionFactory, ice_servers: &[wire::IceServer], emit: &Emit, clipboard: bool) -> Result<Self> {
+    pub fn host(
+        factory: &PeerConnectionFactory,
+        ice_servers: &[wire::IceServer],
+        emit: &Emit,
+        clipboard: bool,
+        files: bool,
+    ) -> Result<Self> {
         let pc = connection(factory, ice_servers, emit)?;
         let source = NativeVideoSource::new(VideoResolution { width: 1920, height: 1080 }, true);
         let track = factory.create_video_track("screen", source.clone());
@@ -122,11 +134,19 @@ impl Peer {
         } else {
             None
         };
+        let files = if files {
+            let channel = pc.create_data_channel("files", DataChannelInit::default()).map_err(|e| anyhow!("data channel: {e:?}"))?;
+            listen(&channel, emit);
+            Some(channel)
+        } else {
+            None
+        };
         Ok(Peer {
             pc,
             control: Some(control),
             pointer: Some(pointer),
             clipboard,
+            files,
             source: Some(source),
             capture_stop: Arc::default(),
             capturing: false,
@@ -180,6 +200,7 @@ impl Peer {
             control: None,
             pointer: None,
             clipboard: None,
+            files: None,
             source: None,
             capture_stop: Arc::default(),
             capturing: false,
@@ -194,6 +215,7 @@ impl Peer {
                 "control" => self.control = Some(channel),
                 "pointer" => self.pointer = Some(channel),
                 "clipboard" => self.clipboard = Some(channel),
+                "files" => self.files = Some(channel),
                 _ => channel.close(),
             }
         }
@@ -279,6 +301,20 @@ impl Peer {
 
     pub fn send_clipboard(&self, text: &str) -> bool {
         self.clipboard.as_ref().is_some_and(|c| c.send(text.as_bytes(), false).is_ok())
+    }
+
+    /// The files channel as the file transfer code sees it.
+    pub fn files_wire(&self) -> Option<Arc<dyn crate::files::Wire>> {
+        struct Channel(DataChannel);
+        impl crate::files::Wire for Channel {
+            fn send(&self, data: &[u8], binary: bool) -> bool {
+                self.0.send(data, binary).is_ok()
+            }
+            fn buffered(&self) -> u64 {
+                self.0.buffered_amount()
+            }
+        }
+        self.files.clone().map(|channel| Arc::new(Channel(channel)) as Arc<dyn crate::files::Wire>)
     }
 
     pub fn close(&mut self) {

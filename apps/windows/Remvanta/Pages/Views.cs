@@ -129,6 +129,9 @@ internal static class Views
         var clipboard = new CheckBox { Content = "Also ask to use the clipboard", IsChecked = false };
         AutomationProperties.SetHelpText(clipboard, "Text moves only when you choose Send or Get in the session. Nothing is copied by itself.");
         if (device.OffersClipboard) body.Children.Add(clipboard);
+        var files = new CheckBox { Content = "Also ask to send files", IsChecked = false };
+        AutomationProperties.SetHelpText(files, "You choose each file. Up to 1 GB each.");
+        if (device.OffersFiles) body.Children.Add(files);
         // Offered only when someone at that computer turned it on there.
         var unattended = new CheckBox { Content = "Connect without asking (unattended)", IsChecked = false };
         if (device.UnattendedEnabled)
@@ -146,7 +149,7 @@ internal static class Views
             DefaultButton = ContentDialogButton.Primary,
         };
         if (await dialog.ShowAsync() == ContentDialogResult.Primary) core.Connect(device.Id, control.IsChecked == true, device.UnattendedEnabled && unattended.IsChecked == true,
-                device.OffersClipboard && clipboard.IsChecked == true);
+                device.OffersClipboard && clipboard.IsChecked == true, device.OffersFiles && files.IsChecked == true);
     }
 
     // ------------------------------------------------------------ this PC

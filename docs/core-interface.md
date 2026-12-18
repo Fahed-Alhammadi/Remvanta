@@ -30,7 +30,8 @@ size_t remvanta_key_from_windows(uint16_t scan, int32_t extended, char *out, siz
 ```
 
 - `config_json`: `state_dir`, `platform`, `os_version`, `app_version`, `computer_name`, `can_host`,
-  `system_input`, `clipboard` (false makes the core never touch the clipboard; default true).
+  `system_input`, `clipboard` (false makes the core never touch the clipboard; default true), `files_dir` (the folder
+  received files go to; without it the device passes no files).
 - `on_event` gets one JSON event at a time, on a core thread. Copy it and return; do not block.
 - `on_frame` gets the remote screen as BGRA rows with a stride and the session id. The memory is valid only
   during the call.
@@ -57,6 +58,9 @@ size_t remvanta_key_from_windows(uint16_t scan, int32_t extended, char *out, siz
 | `input` | `session_id`, `input` | Mouse and keyboard for the remote computer, see `contracts/control.md`. |
 | `verify_peer` | `device_id` | The person compared the codes and they match. |
 | `set_hosting` | `enabled` | Whether this computer accepts requests at all. |
+| `file_send` | `session_id`, `path` | Offers a file to the other computer. Answered with `file` events. |
+| `file_accept` | `session_id`, `transfer_id` | Controller: takes a file the host offered. A host needs no such step. |
+| `file_cancel` | `session_id`, `transfer_id` | Stops a transfer in either direction, or declines an offered file. What was received of it is removed. |
 | `clipboard_send` | `session_id` | Controller: puts this computer's clipboard text on the other computer's clipboard. Answered with a `clipboard` event. |
 | `clipboard_fetch` | `session_id` | Controller: puts the other computer's clipboard text on this computer's clipboard. Answered with a `clipboard` event. |
 | `set_unattended` | `enabled` | Whether this computer may be reached while nobody answers. Off by default, stored on this computer. Turning it off ends unattended sessions. |
@@ -73,6 +77,7 @@ size_t remvanta_key_from_windows(uint16_t scan, int32_t extended, char *out, siz
 | `devices` | `items` |
 | `session_requested` | `session_id`, `user_name`, `controller_name`, `capabilities`, `expires_at`: show the question |
 | `session` | `session_id`, `role`, `state`, `peer_device_id`, `peer_name`, `verification_code`, `trust`, `key_protection`, `capabilities`, `route`, `reason`, `width`, `height`, `unattended` |
+| `file` | `session_id`, `transfer_id`, `direction`, `name`, `size`, `done`, `state`, `error`, `path` | One file transfer changed. `transfer_id` is `out-N` (this device sends) or `in-N` (it receives), empty when a file could not even be offered. `state` is `offered`, `active`, `done`, `failed` or `cancelled`. `path` is where a received file was saved. Progress comes at most four times a second. |
 | `clipboard` | `session_id`, `direction`, `bytes`, `error` | One clipboard transfer finished or failed. `direction` is `sent` or `received` on the controller, `written` or `read` on the host. `error` is empty or one of `not_allowed`, `empty`, `not_text`, `too_large`, `busy`, `failed`. The text itself is never in an event. |
 | `error` | `code`, `message`, `session_id` |
 
@@ -93,6 +98,12 @@ read); the apps say so.
   serves the clipboard only in a connected session that was granted `clipboard`, and the channel for it does
   not exist otherwise. A controller takes text only as the answer to its own request, so a host cannot push
   text onto it. The host tells the server about each transfer (direction and size, not the text).
+- Files pass only in a connected session that was granted `files`, on a channel that does not exist
+  otherwise. The sender offers a name and a size; a host takes what it was granted to take, a controller
+  takes a file only after `file_accept`. Nobody can ask the other side for a file: each file leaves a
+  computer because the person there chose it. A received file is written under a temporary name in
+  `files_dir`, checked against its size and SHA-256, and only then named; a name can never leave that
+  folder or replace a file. A session that ends removes what is unfinished.
 - A host goes on with a session it did not approve itself only when its own unattended switch is on and it has
   pinned the controller's key before. Otherwise it ends the session (`UNATTENDED_REFUSED`). It does not trust
   the server's `unattended` field for this; that field only tells the controller what to show.

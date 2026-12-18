@@ -13,7 +13,7 @@ using Microsoft.UI.Dispatching;
 
 namespace Remvanta.Core;
 
-public sealed record Device(string Id, string Name, string Status, bool UnattendedEnabled = false, bool OffersClipboard = false)
+public sealed record Device(string Id, string Name, string Status, bool UnattendedEnabled = false, bool OffersClipboard = false, bool OffersFiles = false)
 {
     public bool IsOnline => Status == "ONLINE";
     public string StatusText => Status switch
@@ -26,7 +26,55 @@ public sealed record Device(string Id, string Name, string Status, bool Unattend
     };
 }
 
-public sealed record SessionRequest(string SessionId, string UserName, string ControllerName, bool AsksControl, DateTimeOffset ExpiresAt, bool AsksClipboard = false);
+public sealed record SessionRequest(string SessionId, string UserName, string ControllerName, bool AsksControl, DateTimeOffset ExpiresAt, bool AsksClipboard = false, bool AsksFiles = false);
+
+/// One file going to or coming from the other computer.
+public sealed class FileTransfer
+{
+    public string Id = "";
+    public bool Receiving;
+    public string Name = "";
+    public long Size;
+    public long Done;
+    /// offered, active, done, failed or cancelled.
+    public string State = "";
+    public string Error = "";
+    public string Path = "";
+
+    public bool IsOpen => State is "offered" or "active";
+
+    public static string SizeText(long bytes) => bytes switch
+    {
+        >= 1 << 30 => $"{bytes / (double)(1 << 30):0.##} GB",
+        >= 1 << 20 => $"{bytes / (double)(1 << 20):0.#} MB",
+        >= 1 << 10 => $"{bytes / (double)(1 << 10):0} KB",
+        _ => $"{bytes} bytes",
+    };
+
+    public string StatusText(string peer) => State switch
+    {
+        "offered" => Receiving ? $"{(peer.Length > 0 ? peer : "The other computer")} wants to send you this file ({SizeText(Size)})" : "Waiting for the other computer",
+        "active" => $"{SizeText(Done)} of {SizeText(Size)}",
+        "done" => Receiving ? "Saved in the Remvanta folder in Downloads" : "Sent",
+        "cancelled" => "Cancelled",
+        _ => ErrorText(Error),
+    };
+
+    public static string ErrorText(string code) => code switch
+    {
+        "not_allowed" => "This session may not pass files.",
+        "not_ready" => "The connection is not ready yet. Try again in a moment.",
+        "not_found" or "not_a_file" or "changed" => "The file could not be read.",
+        "bad_name" => "The file's name cannot be used on the other computer.",
+        "too_large" => "The file is too large. 1 GB is the most.",
+        "session_limit" => "This session has reached its limit of 5 GB.",
+        "busy" => "Two files are already on their way. Wait for one to finish.",
+        "disk" => "The file could not be saved on the receiving computer.",
+        "checksum" or "bad_data" => "The file arrived damaged and was removed.",
+        "refused" => "The other computer did not take the file.",
+        _ => "The file could not be sent.",
+    };
+}
 
 public sealed class SessionInfo
 {
@@ -45,11 +93,16 @@ public sealed class SessionInfo
     public bool Unattended;
     /// What the last clipboard transfer did, in words. Never the text itself.
     public string ClipboardNote = "";
+    /// Files on their way or finished in this session, oldest first.
+    public readonly List<FileTransfer> Transfers = new();
+    /// Why the last file could not be offered, in words.
+    public string FileNote = "";
 
     public bool IsHost => Role == "host";
     public bool IsLive => State is "connected" or "reconnecting";
     public bool CanControl => Capabilities.Contains("control");
     public bool CanUseClipboard => Capabilities.Contains("clipboard");
+    public bool CanPassFiles => Capabilities.Contains("files");
 
     public string TrustText => !IsLive ? "Not connected" : Trust == "verified" ? "Encrypted · Verified" : "Encrypted · Not yet verified";
 
@@ -143,6 +196,23 @@ public sealed unsafe class CoreModel
         }
     }
 
+    /// Where files received in a session are saved: a folder of its own inside Downloads.
+    public static string ReceivedFolder
+    {
+        get
+        {
+#if REMVANTA_DEV
+            // A test run keeps its files with its state, away from the real Downloads folder.
+            var other = Environment.GetEnvironmentVariable("REMVANTA_STATE_DIR");
+            if (!string.IsNullOrEmpty(other)) return Path.Combine(other, "Received");
+            const string name = "Remvanta Dev";
+#else
+            const string name = "Remvanta";
+#endif
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", name);
+        }
+    }
+
     /// A test option of a development build. Always empty in a release build.
     public static string DevOption(string name)
     {
@@ -181,6 +251,7 @@ public sealed unsafe class CoreModel
             ["computer_name"] = Environment.MachineName,
             ["can_host"] = true,
             ["system_input"] = true,
+            ["files_dir"] = ReceivedFolder,
         };
         self = GCHandle.Alloc(this);
         engine = Native.remvanta_engine_start(config.ToJsonString(), GCHandle.ToIntPtr(self), &OnEvent, &OnFrame);
@@ -280,11 +351,12 @@ public sealed unsafe class CoreModel
     public void RemoveThisPc() => Send(new JsonObject { ["cmd"] = "unenroll" });
     public void RefreshDevices() => Send(new JsonObject { ["cmd"] = "devices" });
 
-    public void Connect(string deviceId, bool control, bool unattended = false, bool clipboard = false)
+    public void Connect(string deviceId, bool control, bool unattended = false, bool clipboard = false, bool files = false)
     {
         var capabilities = new JsonArray("view");
         if (control) capabilities.Add("control");
         if (clipboard) capabilities.Add("clipboard");
+        if (files) capabilities.Add("files");
         Send(new JsonObject { ["cmd"] = "connect", ["device_id"] = deviceId, ["capabilities"] = capabilities, ["unattended"] = unattended });
     }
 
@@ -292,12 +364,29 @@ public sealed unsafe class CoreModel
     public void ClipboardSend(string sessionId) => Send(new JsonObject { ["cmd"] = "clipboard_send", ["session_id"] = sessionId });
     public void ClipboardFetch(string sessionId) => Send(new JsonObject { ["cmd"] = "clipboard_fetch", ["session_id"] = sessionId });
 
-    public void Decide(string sessionId, bool approve, bool control, bool clipboard = false)
+    /// Files: the person chooses each one that leaves this PC.
+    public void SendFile(string sessionId, string path) => Send(new JsonObject { ["cmd"] = "file_send", ["session_id"] = sessionId, ["path"] = path });
+    public void AcceptFile(string sessionId, string transferId) =>
+        Send(new JsonObject { ["cmd"] = "file_accept", ["session_id"] = sessionId, ["transfer_id"] = transferId });
+    /// Stops a transfer, or declines an offered file.
+    public void CancelFile(string sessionId, string transferId) =>
+        Send(new JsonObject { ["cmd"] = "file_cancel", ["session_id"] = sessionId, ["transfer_id"] = transferId });
+
+    public void ClearFinishedFiles(string sessionId)
+    {
+        if (!Sessions.TryGetValue(sessionId, out var info)) return;
+        info.Transfers.RemoveAll(t => !t.IsOpen);
+        info.FileNote = "";
+        SessionChanged?.Invoke(sessionId);
+    }
+
+    public void Decide(string sessionId, bool approve, bool control, bool clipboard = false, bool files = false)
     {
         var capabilities = new JsonArray();
         if (approve) capabilities.Add("view");
         if (approve && control) capabilities.Add("control");
         if (approve && clipboard) capabilities.Add("clipboard");
+        if (approve && files) capabilities.Add("files");
         Send(new JsonObject { ["cmd"] = "decide", ["session_id"] = sessionId, ["approve"] = approve, ["capabilities"] = capabilities });
         Requests.RemoveAll(r => r.SessionId == sessionId);
         Changed?.Invoke();
@@ -327,6 +416,7 @@ public sealed unsafe class CoreModel
     // ------------------------------------------------------------ events
 
     private static string Text(JsonObject from, string key) => from[key] is JsonValue value && value.TryGetValue(out string? text) ? text ?? "" : "";
+    private static long Whole(JsonObject from, string key) => from[key] is JsonValue value && value.TryGetValue(out long number) ? number : 0;
     private static bool Flag(JsonObject from, string key) => from[key] is JsonValue value && value.TryGetValue(out bool flag) && flag;
 
     private void Handle(JsonObject e)
@@ -365,7 +455,8 @@ public sealed unsafe class CoreModel
                 Devices = (e["items"] as JsonArray ?? new JsonArray())
                     .OfType<JsonObject>()
                     .Select(d => new Device(Text(d, "id"), Text(d, "name"), Text(d, "status"), Flag(d, "unattended_enabled"),
-                        (d["capabilities"] as JsonArray ?? new JsonArray()).Any(c => c?.ToString() == "clipboard")))
+                        (d["capabilities"] as JsonArray ?? new JsonArray()).Any(c => c?.ToString() == "clipboard"),
+                        (d["capabilities"] as JsonArray ?? new JsonArray()).Any(c => c?.ToString() == "files")))
                     .OrderBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase)
                     .ToList();
                 DevicesLoaded = true;
@@ -377,7 +468,8 @@ public sealed unsafe class CoreModel
                 bool control = (e["capabilities"] as JsonArray ?? new JsonArray()).Any(c => c?.ToString() == "control");
                 var expires = DateTimeOffset.TryParse(Text(e, "expires_at"), out var parsed) ? parsed : DateTimeOffset.UtcNow.AddSeconds(60);
                 bool clipboard = (e["capabilities"] as JsonArray ?? new JsonArray()).Any(c => c?.ToString() == "clipboard");
-                Requests.Add(new SessionRequest(id, Text(e, "user_name"), Text(e, "controller_name"), control, expires, clipboard));
+                bool files = (e["capabilities"] as JsonArray ?? new JsonArray()).Any(c => c?.ToString() == "files");
+                Requests.Add(new SessionRequest(id, Text(e, "user_name"), Text(e, "controller_name"), control, expires, clipboard, files));
                 break;
             }
             case "session":
@@ -409,6 +501,38 @@ public sealed unsafe class CoreModel
                     Sessions[id] = info;
                 }
                 if (!known && info.Role == "controller" && info.State != "ended") ControllerSessionOpened?.Invoke(id);
+                SessionChanged?.Invoke(id);
+                break;
+            }
+            case "file":
+            {
+                // One file transfer changed. The event never carries file contents.
+                string id = Text(e, "session_id");
+                if (!Sessions.TryGetValue(id, out var info)) return;
+                string transferId = Text(e, "transfer_id");
+                string name = Text(e, "name");
+                if (transferId.Length == 0)
+                {
+                    // It could not even be offered.
+                    info.FileNote = $"{(name.Length > 0 ? name : "The file")}: {FileTransfer.ErrorText(Text(e, "error"))}";
+                }
+                else
+                {
+                    var transfer = info.Transfers.FirstOrDefault(t => t.Id == transferId);
+                    if (transfer is null)
+                    {
+                        transfer = new FileTransfer { Id = transferId };
+                        info.Transfers.Add(transfer);
+                    }
+                    transfer.Receiving = Text(e, "direction") == "receiving";
+                    transfer.Name = name;
+                    transfer.Size = Whole(e, "size");
+                    transfer.Done = Whole(e, "done");
+                    transfer.State = Text(e, "state");
+                    transfer.Error = Text(e, "error");
+                    transfer.Path = Text(e, "path");
+                    info.FileNote = "";
+                }
                 SessionChanged?.Invoke(id);
                 break;
             }

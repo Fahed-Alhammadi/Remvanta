@@ -459,6 +459,8 @@ func (s *Server) startUnattended(q *request, tx pgx.Tx, out *outbox, created **s
 var activities = map[string]struct{ capability, event, direction string }{
 	"clipboard_to_host":   {"clipboard", "session.clipboard", "to_host"},
 	"clipboard_from_host": {"clipboard", "session.clipboard", "from_host"},
+	"file_to_host":        {"files", "session.file", "to_host"},
+	"file_from_host":      {"files", "session.file", "from_host"},
 }
 
 // reportActivity records one use of a granted capability. Only the host reports: it is the

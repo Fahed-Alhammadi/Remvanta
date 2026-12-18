@@ -4,6 +4,24 @@ Newest first. Remvanta has no release yet.
 
 ## Unreleased
 
+**Phase 4, third part: file transfer.**
+
+- A session can pass files when the policy offers `files`, the controller asks for it and the person at the
+  host ticks it. The controller sends files to the host; the person at the host can send a file from the
+  banner, and the controller chooses whether to save it. Nobody can pull a file from the other computer
+  (`contracts/control.md`).
+- Received files go to a "Remvanta" folder in Downloads. A file is written under a temporary name, checked
+  against its size and SHA-256, and only then named. It never replaces a file. Limits: 1 GB a file, 5 GB a
+  session, two at once. A session that ends removes unfinished files.
+- New audit event `session.file` with the direction and the size, never the name or the contents.
+- The Mac app asks for the Downloads folder the first time a file arrives (macOS shows that prompt itself).
+- Tested with unit tests of the transfer rules (bad names, wrong sizes, wrong order, wrong checksum, cancel,
+  the two-at-once limit) and the core end-to-end test: a 3 MB file to the host twice, a file from the host
+  that the controller accepts, the audit log, and a host that takes no files. Not tested: a file near 1 GB,
+  a slow or relayed connection, a transfer that breaks half way on a real network. The Mac app builds with
+  its buttons but was not driven. The Linux and Windows app code was written while Docker was unavailable
+  and has not been compiled; the Linux build image got three new Qt packages that were never installed.
+
 **Phase 4, second part: clipboard text.**
 
 - A session can pass clipboard text between the two computers when the policy offers `clipboard`, the

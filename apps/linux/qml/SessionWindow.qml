@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import Remvanta
 
@@ -11,6 +12,16 @@ ApplicationWindow {
     readonly property bool live: session.state === "connected" || session.state === "reconnecting"
     readonly property bool canControl: (session.capabilities || []).indexOf("control") >= 0
     readonly property bool canUseClipboard: (session.capabilities || []).indexOf("clipboard") >= 0
+    readonly property bool canPassFiles: (session.capabilities || []).indexOf("files") >= 0
+    readonly property var transfers: session.transfers || []
+
+    // The person chooses each file that leaves this computer.
+    FileDialog {
+        id: sendDialog
+        title: qsTr("Choose a file to send")
+        acceptLabel: qsTr("Send")
+        onAccepted: core.sendFile(window.sessionId, selectedFile)
+    }
     width: 1100; height: 740
     visible: true
     title: session.peer_name || qsTr("Session")
@@ -45,11 +56,62 @@ ApplicationWindow {
                 onClicked: core.clipboardFetch(window.sessionId)
             }
             Button {
+                visible: window.session.state === "connected" && window.canPassFiles
+                text: qsTr("Send file…")
+                Accessible.description: qsTr("Sends a file to the other computer. It is saved in its Remvanta folder in Downloads.")
+                onClicked: sendDialog.open()
+            }
+            Button {
                 visible: window.live && window.session.trust !== "verified"
                 text: qsTr("Compare codes…")
                 onClicked: compare.open()
             }
             Button { visible: window.session.state !== "ended"; text: qsTr("End session"); onClicked: core.end(window.sessionId) }
+        }
+    }
+
+    // The files of this session, under the remote screen.
+    footer: ToolBar {
+        visible: window.transfers.length > 0 || !!window.session.file_note
+        height: visible ? implicitHeight : 0
+        ColumnLayout {
+            anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 8
+            spacing: 4
+            Label { visible: !!window.session.file_note; text: window.session.file_note || ""; Layout.fillWidth: true; elide: Text.ElideRight }
+            Repeater {
+                model: window.transfers
+                RowLayout {
+                    id: fileRow
+                    required property var modelData
+                    readonly property bool open: modelData.state === "offered" || modelData.state === "active"
+                    spacing: 10
+                    Label { text: fileRow.modelData.name; font.bold: true; elide: Text.ElideMiddle; Layout.maximumWidth: 320 }
+                    Label { text: core.fileStatus(fileRow.modelData, window.session.peer_name || ""); opacity: 0.75; Layout.fillWidth: true; elide: Text.ElideRight }
+                    ProgressBar {
+                        visible: fileRow.modelData.state === "active" && fileRow.modelData.size > 0
+                        from: 0; to: Math.max(1, fileRow.modelData.size); value: fileRow.modelData.done
+                        Layout.preferredWidth: 120
+                        Accessible.name: qsTr("Progress of %1").arg(fileRow.modelData.name)
+                    }
+                    Button {
+                        visible: fileRow.modelData.state === "offered" && fileRow.modelData.receiving
+                        text: qsTr("Decline"); onClicked: core.cancelFile(window.sessionId, fileRow.modelData.id)
+                    }
+                    Button {
+                        visible: fileRow.modelData.state === "offered" && fileRow.modelData.receiving
+                        text: qsTr("Save"); onClicked: core.acceptFile(window.sessionId, fileRow.modelData.id)
+                    }
+                    Button {
+                        visible: fileRow.open && !(fileRow.modelData.state === "offered" && fileRow.modelData.receiving)
+                        text: qsTr("Cancel"); onClicked: core.cancelFile(window.sessionId, fileRow.modelData.id)
+                    }
+                    Button {
+                        visible: fileRow.modelData.state === "done" && fileRow.modelData.receiving && fileRow.modelData.path !== ""
+                        text: qsTr("Open folder"); onClicked: core.showFile(fileRow.modelData.path)
+                    }
+                }
+            }
+            Button { flat: true; text: qsTr("Clear finished"); onClicked: core.clearFinishedFiles(window.sessionId) }
         }
     }
 

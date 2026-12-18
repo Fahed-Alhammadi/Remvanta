@@ -1492,14 +1492,15 @@ components:
     SignalActivity:
       description: >
         From the host, when a granted capability other than view and control was used, so that
-        it is in the audit log (event session.clipboard). The data itself goes from device to
+        it is in the audit log (event session.clipboard or session.file, with the direction and
+        the size in bytes, never a text or a file name). The data itself goes from device to
         device and is never sent to the server. Refused with NOT_GRANTED when the session was
         not allowed to do that.
       type: object
       additionalProperties: false
       required: [kind, bytes]
       properties:
-        kind: { type: string, enum: [clipboard_to_host, clipboard_from_host] }
+        kind: { type: string, enum: [clipboard_to_host, clipboard_from_host, file_to_host, file_from_host] }
         bytes: { type: integer, minimum: 0, description: "How much was passed. Never the content." }
     SignalRtcState:
       description: From an endpoint, about its media connection.

@@ -67,8 +67,43 @@ direction and the size, which becomes the audit event `session.clipboard`. The t
 to the server. A controller accepts `text` only as the answer to its own `get`; anything else
 from the host is dropped.
 
+## The files channel
+
+A fourth data channel, `files`, reliable and ordered. The host creates it only when the
+session was granted the `files` capability and the host has a folder for received files.
+
+Either side may offer a file. There is no message that asks the other side for one, so a
+file only leaves a computer because the person there chose it. The host takes what it was
+granted to take. The controller answers each offer by hand.
+
+Text messages (JSON, at most 2,048 bytes):
+
+| From | Message | Meaning |
+| --- | --- | --- |
+| sender | `{"t":"offer","id":N,"name":"...","size":S}` | Offers a file. `id` is the sender's own number. |
+| receiver | `{"t":"accept","id":N}` | Send it. |
+| receiver | `{"t":"reject","id":N,"code":"..."}` | No, or stop: `bad_name`, `too_large`, `session_limit`, `busy`, `cancelled`. |
+| sender | `{"t":"done","id":N,"sha256":"hex"}` | Every byte was sent. |
+| receiver | `{"t":"saved","id":N}` | The size and the SHA-256 matched and the file has its name. |
+| receiver | `{"t":"failed","id":N,"code":"..."}` | `disk`, `checksum` or `bad_data`. What was received is removed. |
+| sender | `{"t":"cancel","id":N}` | The sender stops. What was received is removed. |
+
+Binary messages carry the file: 4 bytes transfer id, 4 bytes sequence number counted from 0
+(both big-endian), then at most 32,768 bytes of the file. The sender waits while more than
+1 MiB is queued in the channel.
+
+Limits, enforced by the receiver: 1 GiB a file, 5 GiB a session in each direction, two
+files at once in each direction. A name is one path part of at most 200 bytes with no
+`/ \ : * ? " < > |`, no control characters, no leading space, no trailing dot or space, not
+`.` or `..` and not a Windows device name. A file with a taken name is saved as `name (2)`.
+
+After each saved file the host sends the server `session.activity` with the direction and
+the size, which becomes the audit event `session.file`. Names and contents never go to
+the server.
+
 ## Not in this version
 
 Text input by character (for keyboard layouts that differ between the two computers),
-clipboard pictures and files, file transfer and multiple screens are later work. They will be added as new `t` values
+clipboard pictures and files, folders, resuming a broken transfer and multiple screens are
+later work. They will be added as new `t` values
 or new channels; a host that does not know a value ignores the message.

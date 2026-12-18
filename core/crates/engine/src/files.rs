@@ -1,0 +1,701 @@
+//! File transfer over the `files` data channel, see `contracts/control.md`.
+//!
+//! The sender offers a file by name and size; nothing is sent until the receiver accepts.
+//! A host accepts by itself, because the person there granted `files` for the session; a
+//! controller accepts each file by hand. The receiver writes into one folder of its own
+//! choosing, under a temporary name, and gives the file its real name only after the size
+//! and the SHA-256 match. A name can never leave that folder or replace a file.
+
+use std::{
+    collections::HashMap,
+    fs::{File, OpenOptions},
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+/// The most one file may be.
+pub const MAX_FILE: u64 = 1 << 30;
+/// The most one session may carry in each direction.
+pub const MAX_SESSION: u64 = 5 << 30;
+/// How many files may be on their way in one direction at once.
+pub const MAX_ACTIVE: usize = 2;
+/// File bytes in one message.
+pub const CHUNK: usize = 32 * 1024;
+/// The sender waits while this much is still queued in the channel.
+const HIGH_WATER: u64 = 1 << 20;
+const TEMP_PREFIX: &str = ".remvanta-part-";
+
+/// What carries the messages. The real one is a WebRTC data channel.
+pub trait Wire: Send + Sync {
+    fn send(&self, data: &[u8], binary: bool) -> bool;
+    /// Bytes handed over but not yet sent.
+    fn buffered(&self) -> u64;
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case")]
+enum Control {
+    // Sender to receiver.
+    Offer { id: u32, name: String, size: u64 },
+    Done { id: u32, sha256: String },
+    Cancel { id: u32 },
+    // Receiver to sender.
+    Accept { id: u32 },
+    Reject { id: u32, code: String },
+    Saved { id: u32 },
+    Failed { id: u32, code: String },
+}
+
+/// One change of one transfer, for the app. Never carries file contents.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Update {
+    /// `out-N` for a file this device sends, `in-N` for one it receives.
+    pub id: String,
+    pub direction: &'static str,
+    pub name: String,
+    pub size: u64,
+    pub done: u64,
+    /// `offered`, `active`, `done`, `failed` or `cancelled`.
+    pub state: &'static str,
+    pub error: String,
+    /// Where a received file was saved.
+    pub path: String,
+}
+
+/// News from the thread that reads a file and sends it.
+#[derive(Debug)]
+pub enum Progress {
+    Sent { id: u32, bytes: u64 },
+    Finished { id: u32, error: Option<&'static str> },
+}
+
+pub type Notify = Arc<dyn Fn(Progress) + Send + Sync>;
+
+struct Writing {
+    file: File,
+    temp: PathBuf,
+    hasher: Sha256,
+    got: u64,
+    seq: u32,
+}
+
+struct Incoming {
+    name: String,
+    size: u64,
+    writing: Option<Writing>,
+    shown: Instant,
+}
+
+struct Outgoing {
+    path: PathBuf,
+    name: String,
+    size: u64,
+    sent: u64,
+    started: bool,
+    cancel: Arc<AtomicBool>,
+}
+
+pub struct Transfers {
+    dir: PathBuf,
+    auto_accept: bool,
+    wire: Arc<dyn Wire>,
+    notify: Notify,
+    incoming: HashMap<u32, Incoming>,
+    outgoing: HashMap<u32, Outgoing>,
+    next: u32,
+    received: u64,
+    sent: u64,
+}
+
+/// A file name that is safe to create in the receiving folder on any system, or nothing.
+pub fn safe_name(name: &str) -> Option<&str> {
+    let bad = |c: char| c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|');
+    let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.ends_with(|c: char| c.is_ascii_digit()));
+    let ok = !name.is_empty()
+        && name.len() <= 200
+        && name != "."
+        && name != ".."
+        && !name.contains(bad)
+        && !name.ends_with(['.', ' '])
+        && !name.starts_with(' ')
+        && !name.starts_with(TEMP_PREFIX)
+        && !device;
+    ok.then_some(name)
+}
+
+/// `name`, or `name (2)`, `name (3)`… with the ending kept: the first that does not exist.
+fn free_path(dir: &Path, name: &str, attempt: u32) -> PathBuf {
+    if attempt <= 1 {
+        return dir.join(name);
+    }
+    match name.rsplit_once('.') {
+        Some((stem, ending)) if !stem.is_empty() => dir.join(format!("{stem} ({attempt}).{ending}")),
+        _ => dir.join(format!("{name} ({attempt})")),
+    }
+}
+
+impl Transfers {
+    /// `dir` is where received files go. `auto_accept` is true on a host.
+    pub fn new(dir: PathBuf, auto_accept: bool, wire: Arc<dyn Wire>, notify: Notify) -> Self {
+        Transfers { dir, auto_accept, wire, notify, incoming: HashMap::new(), outgoing: HashMap::new(), next: 1, received: 0, sent: 0 }
+    }
+
+    fn say(&self, message: &Control) -> bool {
+        serde_json::to_string(message).is_ok_and(|json| self.wire.send(json.as_bytes(), false))
+    }
+
+    fn out_update(id: u32, o: &Outgoing, state: &'static str, error: &str) -> Update {
+        let (name, error) = (o.name.clone(), error.to_owned());
+        Update { id: format!("out-{id}"), direction: "sending", name, size: o.size, done: o.sent, state, error, path: String::new() }
+    }
+
+    fn in_update(id: u32, i: &Incoming, state: &'static str, error: &str, path: &str) -> Update {
+        let done = i.writing.as_ref().map_or(0, |w| w.got);
+        let (name, error, path) = (i.name.clone(), error.to_owned(), path.to_owned());
+        Update { id: format!("in-{id}"), direction: "receiving", name, size: i.size, done, state, error, path }
+    }
+
+    // ------------------------------------------------------------ sending
+
+    /// Offers a file to the other side. Nothing is read until it accepts.
+    pub fn send_file(&mut self, path: &Path) -> Update {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_owned();
+        let refuse = |error: &str, size: u64| Update {
+            id: String::new(),
+            direction: "sending",
+            name: name.clone(),
+            size,
+            done: 0,
+            state: "failed",
+            error: error.to_owned(),
+            path: String::new(),
+        };
+        let Ok(meta) = std::fs::metadata(path) else {
+            return refuse("not_found", 0);
+        };
+        let size = meta.len();
+        if !meta.is_file() {
+            return refuse("not_a_file", size);
+        }
+        if safe_name(&name).is_none() {
+            return refuse("bad_name", size);
+        }
+        if size > MAX_FILE {
+            return refuse("too_large", size);
+        }
+        if self.sent + size > MAX_SESSION {
+            return refuse("session_limit", size);
+        }
+        if self.outgoing.len() >= MAX_ACTIVE {
+            return refuse("busy", size);
+        }
+        let id = self.next;
+        // The channel opens a moment after the session connects.
+        if !self.say(&Control::Offer { id, name: name.clone(), size }) {
+            return refuse("not_ready", size);
+        }
+        self.next += 1;
+        self.sent += size;
+        let outgoing =
+            Outgoing { path: path.to_owned(), name: name.clone(), size, sent: 0, started: false, cancel: Arc::new(AtomicBool::new(false)) };
+        let update = Self::out_update(id, &outgoing, "offered", "");
+        self.outgoing.insert(id, outgoing);
+        update
+    }
+
+    fn start_sending(&mut self, id: u32) {
+        let Some(o) = self.outgoing.get_mut(&id).filter(|o| !o.started) else {
+            return;
+        };
+        o.started = true;
+        let (path, size, cancel) = (o.path.clone(), o.size, o.cancel.clone());
+        let (wire, notify) = (self.wire.clone(), self.notify.clone());
+        std::thread::spawn(move || {
+            let error = pump(id, &path, size, &*wire, &cancel, &notify).err();
+            notify(Progress::Finished { id, error });
+        });
+    }
+
+    /// News from a sending thread.
+    pub fn progress(&mut self, progress: Progress) -> Option<Update> {
+        match progress {
+            Progress::Sent { id, bytes } => {
+                let o = self.outgoing.get_mut(&id)?;
+                o.sent = bytes;
+                Some(Self::out_update(id, o, "active", ""))
+            }
+            // All of it went out: now the receiver checks it and answers `saved` or `failed`.
+            Progress::Finished { id, error: None } => {
+                let o = self.outgoing.get_mut(&id)?;
+                o.sent = o.size;
+                Some(Self::out_update(id, o, "active", ""))
+            }
+            Progress::Finished { id, error: Some(error) } => {
+                let o = self.outgoing.remove(&id)?;
+                if error == "cancelled" {
+                    return None; // Already reported when it was cancelled.
+                }
+                self.say(&Control::Cancel { id });
+                Some(Self::out_update(id, &o, "failed", error))
+            }
+        }
+    }
+
+    // ---------------------------------------------------------- receiving
+
+    fn open(&mut self, id: u32) -> Result<(), &'static str> {
+        let i = self.incoming.get_mut(&id).ok_or("unknown")?;
+        // The folder is this device's own choice. A link in its place could send files elsewhere.
+        std::fs::create_dir_all(&self.dir).map_err(|_| "disk")?;
+        if std::fs::symlink_metadata(&self.dir).map_err(|_| "disk")?.file_type().is_symlink() {
+            return Err("disk");
+        }
+        let mut random = [0u8; 8];
+        getrandom::fill(&mut random).map_err(|_| "disk")?;
+        let temp = self.dir.join(format!("{TEMP_PREFIX}{}", hex::encode(random)));
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(&temp).map_err(|_| "disk")?;
+        i.writing = Some(Writing { file, temp, hasher: Sha256::new(), got: 0, seq: 0 });
+        Ok(())
+    }
+
+    fn drop_incoming(&mut self, id: u32) -> Option<Incoming> {
+        let mut i = self.incoming.remove(&id)?;
+        if let Some(w) = i.writing.take() {
+            drop(w.file);
+            let _ = std::fs::remove_file(&w.temp);
+        }
+        Some(i)
+    }
+
+    fn fail_incoming(&mut self, id: u32, code: &'static str) -> Option<Update> {
+        let i = self.drop_incoming(id)?;
+        self.say(&Control::Failed { id, code: code.to_owned() });
+        Some(Self::in_update(id, &i, "failed", code, ""))
+    }
+
+    /// The app's answer to an offered file.
+    pub fn accept(&mut self, id: &str) -> Option<Update> {
+        let id: u32 = id.strip_prefix("in-")?.parse().ok()?;
+        if self.incoming.get(&id)?.writing.is_some() {
+            return None;
+        }
+        if self.open(id).is_err() {
+            return self.fail_incoming(id, "disk");
+        }
+        self.say(&Control::Accept { id });
+        Some(Self::in_update(id, self.incoming.get(&id)?, "active", "", ""))
+    }
+
+    /// Stops a transfer in either direction and removes what was received of it.
+    pub fn cancel(&mut self, id: &str) -> Option<Update> {
+        if let Some(id) = id.strip_prefix("in-").and_then(|n| n.parse::<u32>().ok()) {
+            let i = self.drop_incoming(id)?;
+            self.received = self.received.saturating_sub(i.size);
+            self.say(&Control::Reject { id, code: "cancelled".into() });
+            return Some(Self::in_update(id, &i, "cancelled", "", ""));
+        }
+        let id: u32 = id.strip_prefix("out-")?.parse().ok()?;
+        let started = self.outgoing.get(&id)?.started;
+        self.outgoing.get(&id)?.cancel.store(true, Ordering::SeqCst);
+        self.say(&Control::Cancel { id });
+        // A started one is taken off the list when its thread has stopped.
+        let update = Self::out_update(id, self.outgoing.get(&id)?, "cancelled", "");
+        if !started {
+            self.outgoing.remove(&id);
+        }
+        Some(update)
+    }
+
+    /// A text message from the other side.
+    pub fn text(&mut self, data: &[u8]) -> Option<Update> {
+        if data.len() > 2048 {
+            return None;
+        }
+        match serde_json::from_slice::<Control>(data).ok()? {
+            Control::Offer { id, name, size } => {
+                if self.incoming.contains_key(&id) {
+                    return None;
+                }
+                let code = if safe_name(&name).is_none() {
+                    "bad_name"
+                } else if size > MAX_FILE {
+                    "too_large"
+                } else if self.received + size > MAX_SESSION {
+                    "session_limit"
+                } else if self.incoming.len() >= MAX_ACTIVE {
+                    "busy"
+                } else {
+                    ""
+                };
+                if !code.is_empty() {
+                    self.say(&Control::Reject { id, code: code.to_owned() });
+                    return None;
+                }
+                self.received += size;
+                self.incoming.insert(id, Incoming { name, size, writing: None, shown: Instant::now() });
+                if self.auto_accept {
+                    self.accept(&format!("in-{id}"))
+                } else {
+                    Some(Self::in_update(id, self.incoming.get(&id)?, "offered", "", ""))
+                }
+            }
+            Control::Done { id, sha256 } => {
+                let i = self.incoming.get_mut(&id)?;
+                let Some(mut w) = i.writing.take() else {
+                    return self.fail_incoming(id, "bad_data");
+                };
+                let whole = w.got == i.size && w.file.flush().is_ok() && w.file.sync_all().is_ok();
+                let matches = hex::encode(w.hasher.clone().finalize()) == sha256.to_ascii_lowercase();
+                let temp = w.temp.clone();
+                let name = i.name.clone();
+                drop(w.file);
+                if !whole || !matches {
+                    let _ = std::fs::remove_file(&temp);
+                    return self.fail_incoming(id, if whole { "checksum" } else { "bad_data" });
+                }
+                // A hard link fails if the name is taken, so nothing is ever replaced.
+                let mut saved = None;
+                for attempt in 1..=999 {
+                    let path = free_path(&self.dir, &name, attempt);
+                    match std::fs::hard_link(&temp, &path) {
+                        Ok(()) => {
+                            saved = Some(path);
+                            break;
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                        Err(_) => break,
+                    }
+                }
+                let _ = std::fs::remove_file(&temp);
+                let Some(path) = saved else {
+                    return self.fail_incoming(id, "disk");
+                };
+                let mut i = self.incoming.remove(&id)?;
+                self.say(&Control::Saved { id });
+                i.writing = None;
+                let mut update = Self::in_update(id, &i, "done", "", &path.to_string_lossy());
+                update.done = i.size;
+                Some(update)
+            }
+            Control::Cancel { id } => {
+                let i = self.drop_incoming(id)?;
+                self.received = self.received.saturating_sub(i.size);
+                Some(Self::in_update(id, &i, "cancelled", "", ""))
+            }
+            Control::Accept { id } => {
+                self.start_sending(id);
+                Some(Self::out_update(id, self.outgoing.get(&id)?, "active", ""))
+            }
+            Control::Reject { id, code } | Control::Failed { id, code } => {
+                let o = self.outgoing.get(&id)?;
+                o.cancel.store(true, Ordering::SeqCst);
+                let known = ["bad_name", "too_large", "session_limit", "busy", "disk", "checksum", "bad_data", "cancelled"];
+                let code = known.into_iter().find(|k| *k == code).unwrap_or("refused");
+                let update = Self::out_update(
+                    id,
+                    o,
+                    if code == "cancelled" { "cancelled" } else { "failed" },
+                    if code == "cancelled" { "" } else { code },
+                );
+                if !o.started {
+                    self.outgoing.remove(&id);
+                }
+                // A started one leaves the list when its thread stops; forget it for the app now.
+                Some(update)
+            }
+            Control::Saved { id } => {
+                let o = self.outgoing.remove(&id)?;
+                (o.sent == o.size).then(|| Self::out_update(id, &o, "done", ""))
+            }
+        }
+    }
+
+    /// A binary message: transfer id, sequence number, then file bytes.
+    pub fn binary(&mut self, data: &[u8]) -> Option<Update> {
+        if data.len() < 8 || data.len() > 8 + CHUNK {
+            return None;
+        }
+        let id = u32::from_be_bytes(data[0..4].try_into().ok()?);
+        let seq = u32::from_be_bytes(data[4..8].try_into().ok()?);
+        let bytes = &data[8..];
+        let i = self.incoming.get_mut(&id)?;
+        let Some(w) = i.writing.as_mut() else {
+            return self.fail_incoming(id, "bad_data");
+        };
+        if seq != w.seq || w.got + bytes.len() as u64 > i.size {
+            return self.fail_incoming(id, "bad_data");
+        }
+        if w.file.write_all(bytes).is_err() {
+            return self.fail_incoming(id, "disk");
+        }
+        w.hasher.update(bytes);
+        w.got += bytes.len() as u64;
+        w.seq += 1;
+        if i.shown.elapsed() < Duration::from_millis(250) {
+            return None;
+        }
+        i.shown = Instant::now();
+        Some(Self::in_update(id, i, "active", "", ""))
+    }
+}
+
+impl Drop for Transfers {
+    /// The session is over: stop sending, and remove every file that is not complete.
+    fn drop(&mut self) {
+        for o in self.outgoing.values() {
+            o.cancel.store(true, Ordering::SeqCst);
+        }
+        let ids: Vec<u32> = self.incoming.keys().copied().collect();
+        for id in ids {
+            self.drop_incoming(id);
+        }
+    }
+}
+
+/// Reads the file and sends it in order, no faster than the channel takes it.
+fn pump(id: u32, path: &Path, size: u64, wire: &dyn Wire, cancel: &AtomicBool, notify: &Notify) -> Result<(), &'static str> {
+    let mut file = File::open(path).map_err(|_| "not_found")?;
+    let mut hasher = Sha256::new();
+    let mut message = vec![0u8; 8 + CHUNK];
+    message[0..4].copy_from_slice(&id.to_be_bytes());
+    let (mut sent, mut seq, mut told) = (0u64, 0u32, Instant::now());
+    while sent < size {
+        let mut waited = Instant::now();
+        let mut queued = wire.buffered();
+        while queued > HIGH_WATER {
+            if cancel.load(Ordering::SeqCst) {
+                return Err("cancelled");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            let now = wire.buffered();
+            if now < queued {
+                waited = Instant::now();
+            } else if waited.elapsed() > Duration::from_secs(30) {
+                return Err("stalled");
+            }
+            queued = now;
+        }
+        if cancel.load(Ordering::SeqCst) {
+            return Err("cancelled");
+        }
+        let want = CHUNK.min((size - sent) as usize);
+        // The file must still be what was offered: a shorter one is an error, a longer one is cut.
+        file.read_exact(&mut message[8..8 + want]).map_err(|_| "changed")?;
+        message[4..8].copy_from_slice(&seq.to_be_bytes());
+        hasher.update(&message[8..8 + want]);
+        if !wire.send(&message[..8 + want], true) {
+            return Err("connection");
+        }
+        sent += want as u64;
+        seq += 1;
+        if told.elapsed() >= Duration::from_millis(250) {
+            told = Instant::now();
+            notify(Progress::Sent { id, bytes: sent });
+        }
+    }
+    if cancel.load(Ordering::SeqCst) {
+        return Err("cancelled");
+    }
+    let done = serde_json::to_string(&Control::Done { id, sha256: hex::encode(hasher.finalize()) }).map_err(|_| "connection")?;
+    if !wire.send(done.as_bytes(), false) {
+        return Err("connection");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Mutex, mpsc};
+
+    use super::*;
+
+    /// Keeps what was sent, to hand to the other side by hand.
+    #[derive(Default)]
+    struct Queue(Mutex<Vec<(Vec<u8>, bool)>>);
+    impl Wire for Queue {
+        fn send(&self, data: &[u8], binary: bool) -> bool {
+            self.0.lock().unwrap().push((data.to_vec(), binary));
+            true
+        }
+        fn buffered(&self) -> u64 {
+            0
+        }
+    }
+
+    struct Side {
+        transfers: Transfers,
+        out: Arc<Queue>,
+        news: mpsc::Receiver<Progress>,
+        updates: Vec<Update>,
+    }
+
+    fn side(dir: &Path, auto_accept: bool) -> Side {
+        let out = Arc::new(Queue::default());
+        let (tx, news) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let notify: Notify = Arc::new(move |p| {
+            let _ = tx.lock().unwrap().send(p);
+        });
+        Side { transfers: Transfers::new(dir.to_owned(), auto_accept, out.clone(), notify), out, news, updates: Vec::new() }
+    }
+
+    /// Passes messages both ways until nothing moves any more.
+    fn settle(a: &mut Side, b: &mut Side) {
+        let mut quiet = 0;
+        while quiet < 20 {
+            let mut moved = false;
+            for turn in 0..2 {
+                let (from, to) = if turn == 0 { (&mut *a, &mut *b) } else { (&mut *b, &mut *a) };
+                while let Ok(p) = from.news.try_recv() {
+                    moved = true;
+                    from.updates.extend(from.transfers.progress(p));
+                }
+                let messages: Vec<_> = from.out.0.lock().unwrap().drain(..).collect();
+                for (data, binary) in messages {
+                    moved = true;
+                    to.updates.extend(if binary { to.transfers.binary(&data) } else { to.transfers.text(&data) });
+                }
+            }
+            quiet = if moved { 0 } else { quiet + 1 };
+            if !moved {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("remvanta-files-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("from")).unwrap();
+        dir
+    }
+
+    fn leftovers(dir: &Path) -> Vec<String> {
+        let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+        let mut names: Vec<String> = entries.map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn names() {
+        for good in ["report.pdf", "a", ".env", "two words.tar.gz", "naïve.txt", "console.log"] {
+            assert_eq!(safe_name(good), Some(good), "{good}");
+        }
+        let long = "a".repeat(201);
+        for bad in
+            ["", ".", "..", "../x", "a/b", "a\\b", "C:x", "x\n", "nul", "COM1.txt", "x.", "x ", " x", ".remvanta-part-1", "a?b", &long]
+        {
+            assert_eq!(safe_name(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_file_arrives_whole_and_never_replaces_one() {
+        let dir = scratch("whole");
+        let source = dir.join("from/data.bin");
+        let bytes: Vec<u8> = (0..200_000u32).map(|n| (n * 7 % 251) as u8).collect();
+        std::fs::write(&source, &bytes).unwrap();
+        let (mut sender, mut host) = (side(&dir.join("unused"), false), side(&dir.join("to"), true));
+        for expected in ["data.bin", "data (2).bin"] {
+            let offered = sender.transfers.send_file(&source);
+            assert_eq!((offered.state, offered.id.starts_with("out-")), ("offered", true));
+            settle(&mut sender, &mut host);
+            let saved = host.updates.iter().find(|u| u.state == "done").expect("saved");
+            assert_eq!(Path::new(&saved.path), dir.join("to").join(expected));
+            assert_eq!(std::fs::read(&saved.path).unwrap(), bytes);
+            assert!(sender.updates.iter().any(|u| u.state == "done" && u.done == 200_000));
+            sender.updates.clear();
+            host.updates.clear();
+        }
+        assert_eq!(leftovers(&dir.join("to")), ["data (2).bin", "data.bin"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_controller_is_asked_first_and_may_say_no() {
+        let dir = scratch("ask");
+        let source = dir.join("from/notes.txt");
+        std::fs::write(&source, b"hello").unwrap();
+        let (mut host, mut controller) = (side(&dir.join("unused"), true), side(&dir.join("to"), false));
+        host.transfers.send_file(&source);
+        settle(&mut host, &mut controller);
+        let offer = controller.updates.pop().expect("offer");
+        assert_eq!((offer.state, offer.name.as_str(), offer.size), ("offered", "notes.txt", 5));
+        assert!(leftovers(&dir.join("to")).is_empty(), "nothing is written before the answer");
+        controller.transfers.cancel(&offer.id).unwrap();
+        settle(&mut host, &mut controller);
+        assert!(host.updates.iter().any(|u| u.state == "cancelled"));
+        assert!(leftovers(&dir.join("to")).is_empty());
+
+        host.transfers.send_file(&source);
+        settle(&mut host, &mut controller);
+        let offer = controller.updates.pop().expect("offer");
+        controller.transfers.accept(&offer.id).unwrap();
+        settle(&mut host, &mut controller);
+        assert_eq!(std::fs::read(dir.join("to/notes.txt")).unwrap(), b"hello");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn bad_offers_and_bad_data_leave_nothing_behind() {
+        let dir = scratch("bad");
+        let to = dir.join("to");
+        let mut host = side(&to, true);
+        let say = |host: &mut Side, json: &str| host.transfers.text(json.as_bytes());
+        let answers =
+            |host: &Side| -> Vec<String> { host.out.0.lock().unwrap().drain(..).map(|(d, _)| String::from_utf8(d).unwrap()).collect() };
+
+        assert!(say(&mut host, r#"{"t":"offer","id":1,"name":"../escape","size":1}"#).is_none());
+        assert!(say(&mut host, r#"{"t":"offer","id":2,"name":"big","size":1073741825}"#).is_none());
+        let refused = answers(&host);
+        assert!(refused[0].contains("bad_name") && refused[1].contains("too_large"), "{refused:?}");
+        assert!(leftovers(&to).is_empty());
+
+        // More bytes than offered.
+        say(&mut host, r#"{"t":"offer","id":3,"name":"x","size":2}"#).unwrap();
+        let mut chunk = vec![0, 0, 0, 3, 0, 0, 0, 0];
+        chunk.extend(b"abc");
+        assert_eq!(host.transfers.binary(&chunk).unwrap().error, "bad_data");
+        // A sequence number out of order.
+        say(&mut host, r#"{"t":"offer","id":4,"name":"x","size":2}"#).unwrap();
+        assert_eq!(host.transfers.binary(&[0, 0, 0, 4, 0, 0, 0, 1, b'a']).unwrap().error, "bad_data");
+        // The right bytes with the wrong checksum.
+        say(&mut host, r#"{"t":"offer","id":5,"name":"x","size":1}"#).unwrap();
+        assert!(host.transfers.binary(&[0, 0, 0, 5, 0, 0, 0, 0, b'a']).is_none());
+        assert_eq!(say(&mut host, r#"{"t":"done","id":5,"sha256":"00"}"#).unwrap().error, "checksum");
+        // Cancelled half way.
+        say(&mut host, r#"{"t":"offer","id":6,"name":"x","size":2}"#).unwrap();
+        host.transfers.binary(&[0, 0, 0, 6, 0, 0, 0, 0, b'a']);
+        assert_eq!(say(&mut host, r#"{"t":"cancel","id":6}"#).unwrap().state, "cancelled");
+        assert!(leftovers(&to).is_empty(), "{:?}", leftovers(&to));
+
+        // Two at once is the most, and a session that ends removes what is unfinished.
+        say(&mut host, r#"{"t":"offer","id":7,"name":"x","size":2}"#).unwrap();
+        say(&mut host, r#"{"t":"offer","id":8,"name":"y","size":2}"#).unwrap();
+        answers(&host);
+        assert!(say(&mut host, r#"{"t":"offer","id":9,"name":"z","size":2}"#).is_none());
+        assert!(answers(&host)[0].contains("busy"));
+        assert_eq!(leftovers(&to).len(), 2);
+        drop(host);
+        assert!(leftovers(&to).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

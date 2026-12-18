@@ -30,6 +30,9 @@ struct SessionView: View {
             }
         }
         .frame(minWidth: 640, minHeight: 400)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let session, !session.transfers.isEmpty || !session.fileNote.isEmpty { FileStrip(model: model, session: session) }
+        }
         .toolbar {
             ToolbarItem(placement: .navigation) {
                 if let session, session.state == "connected" || session.state == "reconnecting" {
@@ -55,6 +58,10 @@ struct SessionView: View {
                         Button("Get the Clipboard Text of \(session.peerName.isEmpty ? "the Other Computer" : session.peerName)") { model.clipboardFetch(sessionID) }
                     }
                     .help("Text moves only when you choose it here. At most 64 KB, text only.")
+                }
+                if let session, session.state == "connected", session.canPassFiles {
+                    Button("Send File…") { FilePicker.send(in: sessionID, model: model) }
+                        .help("Send a file to the other computer. It is saved in its Remvanta folder in Downloads.")
                 }
                 if let session, session.state != "ended" {
                     Button("End Session") { model.end(sessionID) }.help("Stop this session")
@@ -90,6 +97,50 @@ struct SessionView: View {
             Button("Close", action: close).keyboardShortcut(.defaultAction).controlSize(.large)
         }
         .padding(30)
+    }
+}
+
+/// The files of this session, under the remote screen.
+private struct FileStrip: View {
+    let model: AppModel
+    let session: SessionInfo
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !session.fileNote.isEmpty {
+                Label(session.fileNote, systemImage: "exclamationmark.triangle").font(.callout)
+            }
+            ForEach(session.transfers) { file in
+                HStack(spacing: 10) {
+                    Image(systemName: file.receiving ? "arrow.down.doc" : "arrow.up.doc").foregroundStyle(.secondary).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(file.name).lineLimit(1).truncationMode(.middle)
+                        Text(file.state == "offered" && file.receiving ? "\(session.peerName) wants to send you this file (\(file.sizeText))" : file.statusText)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if file.state == "active" && file.size > 0 {
+                        ProgressView(value: Double(file.done), total: Double(file.size)).frame(width: 120)
+                            .accessibilityLabel("Progress of \(file.name)")
+                    }
+                    Spacer()
+                    if file.state == "offered" && file.receiving {
+                        Button("Decline") { model.cancelFile(file.id, in: session.id) }
+                        Button("Save") { model.acceptFile(file.id, in: session.id) }
+                    } else if file.isOpen {
+                        Button("Cancel") { model.cancelFile(file.id, in: session.id) }
+                    } else if file.state == "done" && file.receiving && !file.path.isEmpty {
+                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: file.path)]) }
+                    }
+                }
+                .accessibilityElement(children: .contain)
+            }
+            if session.transfers.contains(where: { !$0.isOpen }) || !session.fileNote.isEmpty {
+                Button("Clear Finished") { model.forgetFinishedFiles(in: session.id) }.buttonStyle(.link).font(.callout)
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.bar)
     }
 }
 

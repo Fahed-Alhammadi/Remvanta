@@ -8,13 +8,17 @@ struct ConsentView: View {
     let request: SessionRequest
     @State private var allowControl = false
     @State private var allowClipboard = false
+    @State private var allowFiles = false
     @State private var now = Date()
     @AccessibilityFocusState private var focusOnTitle: Bool
     private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     private var asksControl: Bool { request.capabilities.contains("control") }
     private var asksClipboard: Bool { request.capabilities.contains("clipboard") }
-    private var allowed: [String] { ["view"] + (allowControl ? ["control"] : []) + (allowClipboard ? ["clipboard"] : []) }
+    private var asksFiles: Bool { request.capabilities.contains("files") }
+    private var allowed: [String] {
+        ["view"] + (allowControl ? ["control"] : []) + (allowClipboard ? ["clipboard"] : []) + (allowFiles ? ["files"] : [])
+    }
     private var secondsLeft: Int { max(0, Int(request.expiresAt.timeIntervalSince(now).rounded(.up))) }
 
     var body: some View {
@@ -44,6 +48,14 @@ struct ConsentView: View {
                     }
                     .toggleStyle(.checkbox)
                 }
+                if asksFiles {
+                    Toggle(isOn: $allowFiles) {
+                        Text("Also let them send files to this Mac")
+                        Text("Files go to the Remvanta folder in Downloads and never replace a file. They cannot take files from this Mac; you can send them one from the banner.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    .toggleStyle(.checkbox)
+                }
             }
             Text("A banner stays on screen while they are connected, and you can stop at any time.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -65,6 +77,22 @@ struct ConsentView: View {
     }
 }
 
+/// The system's file chooser. The person picks each file that leaves this Mac.
+@MainActor
+enum FilePicker {
+    static func send(in session: UUID, model: AppModel) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Send"
+        panel.message = "Choose a file to send. 1 GB is the most."
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        model.sendFile(url, in: session)
+    }
+}
+
 /// Shown the whole time someone is connected to this Mac. It cannot be hidden.
 struct HostBanner: View {
     let model: AppModel
@@ -76,6 +104,10 @@ struct HostBanner: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(title(sessions)).font(.callout.weight(.semibold))
                 Text(detail(sessions)).font(.caption).foregroundStyle(.secondary)
+            }
+            if let first = sessions.first, first.state == "connected", first.canPassFiles {
+                Button("Send File…") { FilePicker.send(in: first.id, model: model) }
+                    .help("Offer a file to the person who is connected. They choose whether to take it.")
             }
             Button("Stop") { model.endAllHostSessions() }
                 .buttonStyle(.borderedProminent).tint(.red)
@@ -100,8 +132,11 @@ struct HostBanner: View {
 
     private func detail(_ sessions: [SessionInfo]) -> String {
         guard let first = sessions.first else { return "" }
+        if !first.fileNote.isEmpty { return first.fileNote }
+        if let file = first.transfers.last { return "\(file.name): \(file.receiving && file.state == "done" ? "saved in the Remvanta folder in Downloads" : file.statusText)" }
         if !first.clipboardNote.isEmpty { return first.clipboardNote }
-        return [first.unattended ? "Unattended: nobody here was asked" : "", first.trustText, first.routeText, first.canUseClipboard ? "Clipboard allowed" : ""]
+        return [first.unattended ? "Unattended: nobody here was asked" : "", first.trustText, first.routeText, first.canUseClipboard ? "Clipboard allowed" : "",
+                first.canPassFiles ? "Files allowed" : ""]
             .filter { !$0.isEmpty }.joined(separator: ", ")
     }
 }

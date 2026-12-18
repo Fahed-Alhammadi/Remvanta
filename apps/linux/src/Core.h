@@ -64,8 +64,15 @@ public:
     Q_INVOKABLE void enroll(const QString &code, const QString &name);
     Q_INVOKABLE void removeThisComputer();
     Q_INVOKABLE void refreshDevices();
-    Q_INVOKABLE void connectTo(const QString &deviceId, bool control, bool unattended = false, bool clipboard = false);
-    Q_INVOKABLE void decide(const QString &sessionId, bool approve, bool control, bool clipboard = false);
+    Q_INVOKABLE void connectTo(const QString &deviceId, bool control, bool unattended = false, bool clipboard = false, bool files = false);
+    Q_INVOKABLE void decide(const QString &sessionId, bool approve, bool control, bool clipboard = false, bool files = false);
+    // Files: the person chooses each one that leaves this computer.
+    Q_INVOKABLE void sendFile(const QString &sessionId, const QUrl &file);
+    Q_INVOKABLE void acceptFile(const QString &sessionId, const QString &transferId);
+    Q_INVOKABLE void cancelFile(const QString &sessionId, const QString &transferId);
+    Q_INVOKABLE void clearFinishedFiles(const QString &sessionId);
+    Q_INVOKABLE void showFile(const QString &path);
+    Q_INVOKABLE QString fileStatus(const QVariantMap &transfer, const QString &peerName) const;
     // Clipboard text moves only when the person chooses one of these.
     Q_INVOKABLE void clipboardSend(const QString &sessionId);
     Q_INVOKABLE void clipboardFetch(const QString &sessionId);

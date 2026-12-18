@@ -200,6 +200,7 @@ private struct ConnectSheet: View {
     @State private var control = false
     @State private var unattended = false
     @State private var clipboard = false
+    @State private var files = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -223,6 +224,12 @@ private struct ConnectSheet: View {
                     Text("Text moves only when you choose Send or Get in the session. Nothing is copied by itself.").font(.callout).foregroundStyle(.secondary)
                 }
             }
+            if device.capabilities.contains("files") {
+                Toggle(isOn: $files) {
+                    Text("Also ask to send files")
+                    Text("You choose each file. Up to 1 GB each.").font(.callout).foregroundStyle(.secondary)
+                }
+            }
             // Offered only when someone at that computer turned it on there.
             if device.unattendedEnabled == true {
                 Toggle("Connect without asking (unattended)", isOn: $unattended)
@@ -231,7 +238,7 @@ private struct ConnectSheet: View {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(unattended ? "Connect" : "Ask to connect") {
-                    model.connect(to: device, control: control, clipboard: clipboard, unattended: unattended)
+                    model.connect(to: device, control: control, clipboard: clipboard, files: files, unattended: unattended)
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)

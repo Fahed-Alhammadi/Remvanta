@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import Remvanta
 
@@ -9,6 +10,15 @@ Window {
     readonly property var session: core.hostSessions.length > 0 ? core.hostSessions[0] : ({})
     readonly property string who: session.peer_name || qsTr("Someone")
     readonly property bool controls: (session.capabilities || []).indexOf("control") >= 0
+    readonly property var lastFile: (session.transfers || []).length > 0 ? session.transfers[session.transfers.length - 1] : ({})
+
+    // The person here chooses each file that leaves this computer.
+    FileDialog {
+        id: bannerSendDialog
+        title: qsTr("Choose a file to send")
+        acceptLabel: qsTr("Send")
+        onAccepted: core.sendFile(window.session.session_id || "", selectedFile)
+    }
     visible: core.hostSessions.length > 0
     flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
     color: "transparent"
@@ -36,7 +46,13 @@ Window {
                     text: window.session.state === "connected" ? (window.controls ? qsTr("%1 is controlling this computer").arg(window.who) : qsTr("%1 is viewing this computer").arg(window.who))
                         : window.session.state === "reconnecting" ? qsTr("%1 is reconnecting").arg(window.who) : qsTr("%1 is connecting").arg(window.who)
                 }
-                Label { font.pixelSize: 11; opacity: 0.75; text: window.session.clipboard_note ? window.session.clipboard_note : [window.session.unattended ? qsTr("Unattended: nobody here was asked") : "", core.trustText(window.session), core.routeText(window.session), (window.session.capabilities || []).indexOf("clipboard") >= 0 ? qsTr("Clipboard allowed") : ""].filter(t => t !== "").join(", ") }
+                Label { font.pixelSize: 11; opacity: 0.75; text: window.session.file_note ? window.session.file_note : (window.session.transfers || []).length > 0 ? window.lastFile.name + ": " + core.fileStatus(window.lastFile, window.who) : window.session.clipboard_note ? window.session.clipboard_note : [window.session.unattended ? qsTr("Unattended: nobody here was asked") : "", core.trustText(window.session), core.routeText(window.session), (window.session.capabilities || []).indexOf("clipboard") >= 0 ? qsTr("Clipboard allowed") : ""].filter(t => t !== "").join(", ") }
+            }
+            Button {
+                visible: window.session.state === "connected" && (window.session.capabilities || []).indexOf("files") >= 0
+                text: qsTr("Send file…")
+                Accessible.description: qsTr("Offers a file to the person who is connected. They choose whether to take it.")
+                onClicked: bannerSendDialog.open()
             }
             Button { text: qsTr("Stop"); Accessible.name: qsTr("Stop sharing this computer"); onClicked: core.endAllHostSessions() }
         }

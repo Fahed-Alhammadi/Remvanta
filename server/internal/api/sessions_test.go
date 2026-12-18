@@ -661,7 +661,7 @@ func TestUnattendedSession(t *testing.T) {
 // for a session that was allowed to use it.
 func TestActivityIsAudited(t *testing.T) {
 	w := newWorld(t)
-	w.beat(w.host, []string{"view", "control", "clipboard"})
+	w.beat(w.host, []string{"view", "control", "clipboard", "files"})
 	connect := func(caps ...string) string {
 		id, _, _ := w.authorized(caps...)
 		w.ctrl.send("rtc.hello", id, map[string]any{"nonce": secure.Encode(secure.RandomBytes(32))})
@@ -688,9 +688,27 @@ func TestActivityIsAudited(t *testing.T) {
 	if meta["direction"] != "to_host" || meta["bytes"] != "12" || first["actor_name"] != "tech" || first["session_id"] != id {
 		t.Fatalf("audit line: %v", first)
 	}
+	// The clipboard was granted, files were not.
+	w.host.refused("NOT_GRANTED", "session.activity", id, map[string]any{"kind": "file_to_host", "bytes": 1})
 	w.host.send("session.end", id, map[string]any{})
 	w.ended(id, "ENDED", "ended_by_host")
 	w.host.refused("INVALID_STATE", "session.activity", id, map[string]any{"kind": "clipboard_to_host", "bytes": 1})
+
+	// The owner adds files to the policy.
+	w.owner.header = map[string]string{"If-Match": "1"}
+	body := policyBody("Support")
+	body["allowed_capabilities"] = []string{"view", "control", "clipboard", "files"}
+	w.owner.do("PATCH", "/policies/"+w.policy, body, 200)
+	w.owner.header = nil
+	id = connect("view", "files")
+	w.host.send("session.activity", id, map[string]any{"kind": "file_to_host", "bytes": 4096})
+	w.host.send("session.activity", id, map[string]any{"kind": "file_from_host", "bytes": 7})
+	w.host.send("session.end", id, map[string]any{})
+	w.ended(id, "ENDED", "ended_by_host")
+	items = w.owner.do("GET", "/audit?event=session.file", nil, 200).body["items"].([]any)
+	if len(items) != 2 || items[1].(map[string]any)["metadata"].(map[string]any)["bytes"] != "4096" {
+		t.Fatalf("file transfers in the audit log: %v", items)
+	}
 
 	// A session that was not allowed the clipboard cannot be reported as using it.
 	id = connect("view")

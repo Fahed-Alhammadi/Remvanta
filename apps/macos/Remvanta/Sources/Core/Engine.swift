@@ -20,6 +20,19 @@ final class Engine: @unchecked Sendable {
         return base.appendingPathComponent(name, isDirectory: true)
     }
 
+    /// Where files received in a session are saved: a folder of its own inside Downloads.
+    static var receivedFilesFolder: URL {
+        #if DEBUG
+        // A test run keeps its files with its state, away from the real Downloads folder.
+        if let override = ProcessInfo.processInfo.environment["REMVANTA_STATE_DIR"], !override.isEmpty {
+            return URL(fileURLWithPath: override, isDirectory: true).appendingPathComponent("Received", isDirectory: true)
+        }
+        #endif
+        let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Downloads")
+        return downloads.appendingPathComponent(stateFolder.lastPathComponent, isDirectory: true)
+    }
+
     static var appVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
     }
@@ -36,6 +49,7 @@ final class Engine: @unchecked Sendable {
             "computer_name": Host.current().localizedName ?? "Mac",
             "can_host": true,
             "system_input": true,
+            "files_dir": Self.receivedFilesFolder.path,
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: config), let json = String(data: data, encoding: .utf8) else { return nil }
         let context = Unmanaged.passUnretained(self).toOpaque()

@@ -47,6 +47,7 @@ targets:
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
         NSHumanReadableCopyright: © 2026 Fahed Alhammadi
         NSLocalNetworkUsageDescription: Remvanta connects to your Remvanta server and to your other devices when they are on your local network.
+        NSDownloadsFolderUsageDescription: Remvanta saves files that are sent to this Mac during a session in the Remvanta folder inside Downloads.
         NSPrincipalClass: NSApplication
         NSSupportsAutomaticTermination: false
         NSSupportsSuddenTermination: false

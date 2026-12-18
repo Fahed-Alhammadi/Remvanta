@@ -115,6 +115,12 @@ Item {
                 text: qsTr("Also ask to use the clipboard")
                 Accessible.description: qsTr("Text moves only when you choose Send or Get in the session. Nothing is copied by itself.")
             }
+            CheckBox {
+                id: askFiles
+                visible: (connectDialog.device.capabilities || []).indexOf("files") >= 0
+                text: qsTr("Also ask to send files")
+                Accessible.description: qsTr("You choose each file. Up to 1 GB each.")
+            }
             // Offered only when someone at that computer turned it on there.
             CheckBox {
                 id: unattended
@@ -126,7 +132,7 @@ Item {
             Button { text: qsTr("Cancel"); DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }
             Button { text: unattended.checked ? qsTr("Connect") : qsTr("Ask to connect"); highlighted: true; DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole }
         }
-        onAboutToShow: { unattended.checked = false; askClipboard.checked = false }
-        onAccepted: core.connectTo(device.id, askControl.checked, unattended.visible && unattended.checked, askClipboard.visible && askClipboard.checked)
+        onAboutToShow: { unattended.checked = false; askClipboard.checked = false; askFiles.checked = false }
+        onAccepted: core.connectTo(device.id, askControl.checked, unattended.visible && unattended.checked, askClipboard.visible && askClipboard.checked, askFiles.visible && askFiles.checked)
     }
 }

@@ -102,10 +102,15 @@ struct SessionInfo: Identifiable, Equatable, Sendable {
     var unattended = false
     /// What the last clipboard transfer did, in words. Never the text itself.
     var clipboardNote = ""
+    /// Files on their way or finished in this session, oldest first.
+    var transfers: [FileTransfer] = []
+    /// Why the last file could not be offered, in words.
+    var fileNote = ""
 
     var isHost: Bool { role == "host" }
     var canControl: Bool { capabilities.contains("control") }
     var canUseClipboard: Bool { capabilities.contains("clipboard") }
+    var canPassFiles: Bool { capabilities.contains("files") }
 
     /// The three states the product shows, in words.
     var trustText: String {
@@ -148,6 +153,48 @@ struct CoreError: Identifiable, Equatable, Sendable {
     var code: String
     var message: String
     var sessionID: UUID?
+}
+
+/// One file going to or coming from the other computer.
+struct FileTransfer: Identifiable, Equatable, Sendable {
+    var id: String
+    var receiving = false
+    var name = ""
+    var size: Int64 = 0
+    var done: Int64 = 0
+    /// `offered`, `active`, `done`, `failed` or `cancelled`.
+    var state = ""
+    var error = ""
+    var path = ""
+
+    var isOpen: Bool { state == "offered" || state == "active" }
+    var sizeText: String { ByteCountFormatter.string(fromByteCount: size, countStyle: .file) }
+
+    var statusText: String {
+        switch state {
+        case "offered": receiving ? "Wants to send you this file" : "Waiting for the other computer"
+        case "active": "\(ByteCountFormatter.string(fromByteCount: done, countStyle: .file)) of \(sizeText)"
+        case "done": receiving ? "Saved in the Remvanta folder in Downloads" : "Sent"
+        case "cancelled": "Cancelled"
+        default: FileTransfer.errorText(error)
+        }
+    }
+
+    static func errorText(_ code: String) -> String {
+        switch code {
+        case "not_allowed": "This session may not pass files."
+        case "not_ready": "The connection is not ready yet. Try again in a moment."
+        case "not_found", "not_a_file", "changed": "The file could not be read."
+        case "bad_name": "The file's name cannot be used on the other computer."
+        case "too_large": "The file is too large. 1 GB is the most."
+        case "session_limit": "This session has reached its limit of 5 GB."
+        case "busy": "Two files are already on their way. Wait for one to finish."
+        case "disk": "The file could not be saved on the receiving computer."
+        case "checksum", "bad_data": "The file arrived damaged and was removed."
+        case "refused": "The other computer did not take the file."
+        default: "The file could not be sent."
+        }
+    }
 }
 
 enum ClipboardNote {

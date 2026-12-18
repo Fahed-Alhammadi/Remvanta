@@ -5,9 +5,11 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QLocale>
 #include <QMutexLocker>
 #include <QStandardPaths>
 #include <QSysInfo>
@@ -28,6 +30,35 @@ QString stateFolder() {
 }
 }  // namespace
 
+// Where files received in a session are saved: a folder of its own inside Downloads.
+static QString receivedFolder() {
+#ifdef REMVANTA_DEV
+    // A test run keeps its files with its state, away from the real Downloads folder.
+    const QString override = qEnvironmentVariable("REMVANTA_STATE_DIR");
+    if (!override.isEmpty()) return QDir(override).filePath("Received");
+    const QString name = QStringLiteral("Remvanta Dev");
+#else
+    const QString name = QStringLiteral("Remvanta");
+#endif
+    QString downloads = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    if (downloads.isEmpty()) downloads = QDir::home().filePath("Downloads");
+    return QDir(downloads).filePath(name);
+}
+
+static QString fileError(const QString &code) {
+    if (code == "not_allowed") return Core::tr("This session may not pass files.");
+    if (code == "not_ready") return Core::tr("The connection is not ready yet. Try again in a moment.");
+    if (code == "not_found" || code == "not_a_file" || code == "changed") return Core::tr("The file could not be read.");
+    if (code == "bad_name") return Core::tr("The file's name cannot be used on the other computer.");
+    if (code == "too_large") return Core::tr("The file is too large. 1 GB is the most.");
+    if (code == "session_limit") return Core::tr("This session has reached its limit of 5 GB.");
+    if (code == "busy") return Core::tr("Two files are already on their way. Wait for one to finish.");
+    if (code == "disk") return Core::tr("The file could not be saved on the receiving computer.");
+    if (code == "checksum" || code == "bad_data") return Core::tr("The file arrived damaged and was removed.");
+    if (code == "refused") return Core::tr("The other computer did not take the file.");
+    return Core::tr("The file could not be sent.");
+}
+
 Core::Core(QObject *parent) : QObject(parent) {
     if (remvanta_abi_version() != REMVANTA_ABI_VERSION) return;
     const QString folder = stateFolder();
@@ -40,6 +71,7 @@ Core::Core(QObject *parent) : QObject(parent) {
         {"computer_name", computerName()},
         {"can_host", true},
         {"system_input", true},
+        {"files_dir", receivedFolder()},
     };
     m_engine = remvanta_engine_start(QJsonDocument(config).toJson(QJsonDocument::Compact).constData(), this, &Core::onEvent, &Core::onFrame);
 }
@@ -133,21 +165,59 @@ void Core::enroll(const QString &code, const QString &name) {
 void Core::removeThisComputer() { send({{"cmd", "unenroll"}}); }
 void Core::refreshDevices() { send({{"cmd", "devices"}}); }
 
-void Core::connectTo(const QString &deviceId, bool control, bool unattended, bool clipboard) {
+void Core::connectTo(const QString &deviceId, bool control, bool unattended, bool clipboard, bool files) {
     QJsonArray capabilities{"view"};
     if (control) capabilities.append("control");
     if (clipboard) capabilities.append("clipboard");
+    if (files) capabilities.append("files");
     send({{"cmd", "connect"}, {"device_id", deviceId}, {"capabilities", capabilities}, {"unattended", unattended}});
 }
 
 void Core::clipboardSend(const QString &sessionId) { send({{"cmd", "clipboard_send"}, {"session_id", sessionId}}); }
 void Core::clipboardFetch(const QString &sessionId) { send({{"cmd", "clipboard_fetch"}, {"session_id", sessionId}}); }
 
-void Core::decide(const QString &sessionId, bool approve, bool control, bool clipboard) {
+void Core::sendFile(const QString &sessionId, const QUrl &file) {
+    if (file.isLocalFile()) send({{"cmd", "file_send"}, {"session_id", sessionId}, {"path", file.toLocalFile()}});
+}
+void Core::acceptFile(const QString &sessionId, const QString &transferId) {
+    send({{"cmd", "file_accept"}, {"session_id", sessionId}, {"transfer_id", transferId}});
+}
+void Core::cancelFile(const QString &sessionId, const QString &transferId) {
+    send({{"cmd", "file_cancel"}, {"session_id", sessionId}, {"transfer_id", transferId}});
+}
+void Core::clearFinishedFiles(const QString &sessionId) {
+    if (!m_sessions.contains(sessionId)) return;
+    QVariantMap info = m_sessions.value(sessionId);
+    QVariantList open;
+    for (const QVariant &t : info.value("transfers").toList()) {
+        const QString state = t.toMap().value("state").toString();
+        if (state == "offered" || state == "active") open.append(t);
+    }
+    info.insert("transfers", open);
+    info.remove("file_note");
+    m_sessions.insert(sessionId, info);
+    emit sessionChanged(sessionId);
+}
+void Core::showFile(const QString &path) { QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(path).absolutePath())); }
+
+QString Core::fileStatus(const QVariantMap &transfer, const QString &peerName) const {
+    const QString state = transfer.value("state").toString();
+    const bool receiving = transfer.value("receiving").toBool();
+    const QLocale locale;
+    const QString size = locale.formattedDataSize(transfer.value("size").toLongLong());
+    if (state == "offered") return receiving ? tr("%1 wants to send you this file (%2)").arg(peerName.isEmpty() ? tr("The other computer") : peerName, size) : tr("Waiting for the other computer");
+    if (state == "active") return tr("%1 of %2").arg(locale.formattedDataSize(transfer.value("done").toLongLong()), size);
+    if (state == "done") return receiving ? tr("Saved in the Remvanta folder in Downloads") : tr("Sent");
+    if (state == "cancelled") return tr("Cancelled");
+    return fileError(transfer.value("error").toString());
+}
+
+void Core::decide(const QString &sessionId, bool approve, bool control, bool clipboard, bool files) {
     QJsonArray capabilities;
     if (approve) capabilities.append("view");
     if (approve && control) capabilities.append("control");
     if (approve && clipboard) capabilities.append("clipboard");
+    if (approve && files) capabilities.append("files");
     send({{"cmd", "decide"}, {"session_id", sessionId}, {"approve", approve}, {"capabilities", capabilities}});
     m_requests.removeIf([&](const QVariant &r) { return r.toMap().value("session_id").toString() == sessionId; });
     emit requestsChanged();
@@ -264,6 +334,42 @@ void Core::handle(const QJsonObject &event) {
         if (!known && info.value("role") == "controller" && info.value("state") != "ended") emit controllerSessionOpened(id);
         emit sessionChanged(id);
         if (host || wasHost) emit sessionsChanged();
+    } else if (kind == "file") {
+        // One file transfer changed. The event never carries file contents.
+        const QString id = event.value("session_id").toString();
+        if (!m_sessions.contains(id)) return;
+        QVariantMap info = m_sessions.value(id);
+        const QString transferId = event.value("transfer_id").toString();
+        const QString name = event.value("name").toString();
+        if (transferId.isEmpty()) {
+            // It could not even be offered.
+            info.insert("file_note", tr("%1: %2").arg(name.isEmpty() ? tr("The file") : name, fileError(event.value("error").toString())));
+        } else {
+            QVariantMap transfer{
+                {"id", transferId},
+                {"receiving", event.value("direction").toString() == "receiving"},
+                {"name", name},
+                {"size", event.value("size").toVariant().toLongLong()},
+                {"done", event.value("done").toVariant().toLongLong()},
+                {"state", event.value("state").toString()},
+                {"error", event.value("error").toString()},
+                {"path", event.value("path").toString()},
+            };
+            QVariantList transfers = info.value("transfers").toList();
+            bool known = false;
+            for (QVariant &t : transfers) {
+                if (t.toMap().value("id").toString() == transferId) {
+                    t = transfer;
+                    known = true;
+                }
+            }
+            if (!known) transfers.append(transfer);
+            info.insert("transfers", transfers);
+            info.remove("file_note");
+        }
+        m_sessions.insert(id, info);
+        emit sessionChanged(id);
+        if (info.value("role") == "host") emit sessionsChanged();
     } else if (kind == "clipboard") {
         // What the last clipboard transfer did, in words. The event never carries the text.
         const QString id = event.value("session_id").toString();

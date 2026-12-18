@@ -9,6 +9,7 @@
 //!   remvanta-agent --state DIR capture-check      what screen capture gives here, in 8 seconds
 //!   remvanta-agent --state DIR connect DEVICE_ID [--control] [--unattended] [--frames N] [--snapshot FILE.png]
 //!                                               [--clipboard-send | --clipboard-fetch]
+//!                                               [--send-file FILE | --receive-file]
 //!
 //! `--system-input` applies accepted input to this computer for real (its mouse and keyboard
 //! move). Use it only on a test machine.
@@ -19,6 +20,12 @@
 //! `--clipboard-file FILE` makes FILE stand in for this device's clipboard (the real one is
 //! never touched by the agent). A host with it offers the clipboard; `connect` with it asks
 //! for the clipboard too, and `--clipboard-send` or `--clipboard-fetch` then passes text.
+//!
+//! `--files-dir DIR` is where received files go. A host with it offers file transfer and
+//! takes what a controller sends; `connect` with it asks for files too. `--send-file FILE`
+//! sends one and waits until the host saved it. `--receive-file` waits for a file the host
+//! offers and accepts it. `host --offer-file FILE` offers FILE to each controller once it
+//! is connected.
 //!
 //! `--test-pattern` sends a drawn picture instead of the real screen, so no permission is
 //! needed and nothing private is shown.
@@ -57,10 +64,11 @@ fn main() -> Result<()> {
     let frames_wanted: u64 = take("--frames").map(|v| v.parse()).transpose()?.unwrap_or(30);
     let snapshot = take("--snapshot");
     let clipboard_file = take("--clipboard-file");
+    let (files_dir, send_file, offer_file) = (take("--files-dir"), take("--send-file"), take("--offer-file"));
     let mut flag = |name: &str| args.iter().position(|a| a == name).map(|at| args.remove(at)).is_some();
     let (approve, control, test_pattern, system_input, unattended) =
         (flag("--approve"), flag("--control"), flag("--test-pattern"), flag("--system-input"), flag("--unattended"));
-    let (clipboard_send, clipboard_fetch) = (flag("--clipboard-send"), flag("--clipboard-fetch"));
+    let (clipboard_send, clipboard_fetch, receive_file) = (flag("--clipboard-send"), flag("--clipboard-fetch"), flag("--receive-file"));
     let action =
         args.first().cloned().context("an action is required: server, enroll, sign-in, devices, host, connect or capture-check")?;
     if action == "capture-check" {
@@ -85,6 +93,7 @@ fn main() -> Result<()> {
         can_host: action == "host",
         input: if system_input { InputMode::System } else { input_log.map(|p| InputMode::Log(p.into())).unwrap_or_default() },
         clipboard: clipboard_file.as_ref().map(|p| remvanta_engine::ClipboardMode::File(p.into())).unwrap_or_default(),
+        files_dir: files_dir.as_ref().map(Into::into),
         test_pattern,
     };
 
@@ -188,6 +197,18 @@ fn main() -> Result<()> {
                     Ok(Event::SessionRequested { session_id, capabilities, .. }) if approve => {
                         engine.send(Command::Decide { session_id, approve: true, capabilities })
                     }
+                    Ok(Event::Session { session_id, role, state, .. }) if role == "host" && state == "connected" => {
+                        if let Some(file) = &offer_file {
+                            engine.send(Command::FileSend { session_id, path: file.into() });
+                        }
+                    }
+                    // The channel for files opens a moment after the session connects.
+                    Ok(Event::File { session_id, error, .. }) if error == "not_ready" => {
+                        if let Some(file) = &offer_file {
+                            std::thread::sleep(Duration::from_millis(200));
+                            engine.send(Command::FileSend { session_id, path: file.into() });
+                        }
+                    }
                     Ok(_) => {}
                     Err(_) => break Ok(()),
                 }
@@ -202,6 +223,9 @@ fn main() -> Result<()> {
             }
             if clipboard_file.is_some() {
                 capabilities.push("clipboard".into());
+            }
+            if files_dir.is_some() {
+                capabilities.push("files".into());
             }
             engine.send(Command::Connect { device_id, capabilities, unattended });
             let session: Arc<Mutex<Option<Uuid>>> = Arc::default();
@@ -232,6 +256,41 @@ fn main() -> Result<()> {
                     InputEvent::Move { x: 7.0, y: 0.5 }, // out of range: must never arrive
                 ] {
                     engine.send(Command::Input { session_id, input });
+                }
+            }
+            if send_file.is_some() || receive_file {
+                if let Some(file) = &send_file {
+                    engine.send(Command::FileSend { session_id, path: file.into() });
+                }
+                // Waits for one file to finish, in either direction. An offered one is accepted.
+                let deadline = Instant::now() + Duration::from_secs(60);
+                let outcome = loop {
+                    let Some(Ok(event)) = deadline.checked_duration_since(Instant::now()).map(|left| events.recv_timeout(left)) else {
+                        break Err(anyhow!("timed out waiting for the file"));
+                    };
+                    match event {
+                        Event::File { state, transfer_id, .. } if state == "offered" && transfer_id.starts_with("in-") => {
+                            engine.send(Command::FileAccept { session_id, transfer_id });
+                        }
+                        Event::File { state, .. } if state == "done" => break Ok(()),
+                        Event::File { error, .. } if error == "not_ready" => {
+                            if let Some(file) = &send_file {
+                                std::thread::sleep(Duration::from_millis(200));
+                                engine.send(Command::FileSend { session_id, path: file.into() });
+                            }
+                        }
+                        Event::File { state, error, .. } if state == "failed" || state == "cancelled" => {
+                            break Err(anyhow!("FILE_{}", if error.is_empty() { "CANCELLED".to_owned() } else { error.to_uppercase() }));
+                        }
+                        Event::Session { state, reason, .. } if state == "ended" => break Err(anyhow!("the session ended: {reason}")),
+                        _ => {}
+                    }
+                };
+                if let Err(error) = outcome {
+                    engine.send(Command::End { session_id });
+                    std::thread::sleep(Duration::from_millis(300));
+                    engine.shutdown();
+                    return Err(error);
                 }
             }
             if clipboard_send || clipboard_fetch {

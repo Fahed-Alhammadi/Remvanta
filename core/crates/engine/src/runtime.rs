@@ -25,6 +25,7 @@ use uuid::Uuid;
 use crate::{
     api::{Api, ApiError, Auth},
     clipboard::{self, ClipboardMode},
+    files::{self, Transfers},
     input::{self, InputEvent, InputMode, InputSink},
     rtc::{Emit, Peer, RtcEvent},
     store::{Identity, Pin, Store},
@@ -64,6 +65,8 @@ pub struct Config {
     pub input: InputMode,
     /// Which clipboard this device passes when a person asks, if any.
     pub clipboard: ClipboardMode,
+    /// The folder received files go to. Without one this device passes no files.
+    pub files_dir: Option<PathBuf>,
     /// Send a drawn picture instead of the real screen. For tests and screenshots.
     pub test_pattern: bool,
 }
@@ -125,6 +128,21 @@ pub enum Command {
     /// Answered with a `clipboard` event.
     ClipboardFetch {
         session_id: Uuid,
+    },
+    /// Offers a file to the other computer. Answered with `file` events.
+    FileSend {
+        session_id: Uuid,
+        path: PathBuf,
+    },
+    /// Controller: take a file the host offered (`file` event with state `offered`).
+    FileAccept {
+        session_id: Uuid,
+        transfer_id: String,
+    },
+    /// Stops a transfer, or says no to an offered file. What was received of it is removed.
+    FileCancel {
+        session_id: Uuid,
+        transfer_id: String,
     },
     /// The person compared the verification code with the other device's.
     VerifyPeer {
@@ -199,6 +217,21 @@ pub enum Event {
         #[serde(default)]
         unattended: bool,
     },
+    /// One file transfer changed. `transfer_id` is `out-N` for a file this device sends and
+    /// `in-N` for one it receives; `direction` is `sending` or `receiving`; `state` is
+    /// `offered`, `active`, `done`, `failed` or `cancelled`. `path` is where a received
+    /// file was saved. Never carries file contents.
+    File {
+        session_id: Uuid,
+        transfer_id: String,
+        direction: String,
+        name: String,
+        size: u64,
+        done: u64,
+        state: String,
+        error: String,
+        path: String,
+    },
     /// One clipboard transfer finished or failed. Never carries the text.
     /// `direction`: `sent` or `received` on the controller; `written` (text arrived on this
     /// computer's clipboard) or `read` (this computer's text was taken) on the host.
@@ -272,6 +305,8 @@ enum Internal {
     Online(Option<String>),
     Signal(wire::Envelope),
     Rtc(Uuid, RtcEvent),
+    /// News from a thread that sends a file.
+    File(Uuid, files::Progress),
     SignedIn(Result<Value, ApiError>),
     Tick,
 }
@@ -304,6 +339,11 @@ struct Live {
     clip_wait: Option<(&'static str, usize)>,
     /// Host: when the last clipboard request was served.
     clip_served: Option<Instant>,
+    /// File transfers, once the first one starts.
+    files: Option<Transfers>,
+    /// Controller: file offers that came after the host was verified but before the first
+    /// picture. They are looked at once the session is connected.
+    early_files: Vec<Vec<u8>>,
 }
 
 struct Tokens {
@@ -361,6 +401,9 @@ fn status_report(config: &Config, unattended: bool) -> Value {
         }
         if !matches!(config.clipboard, ClipboardMode::Off) {
             capabilities.push("clipboard");
+        }
+        if config.files_dir.is_some() {
+            capabilities.push("files");
         }
     }
     json!({
@@ -734,6 +777,32 @@ impl Core {
                     rtc.send(input.droppable(), &text);
                 }
             }
+            Command::FileSend { session_id, path } => {
+                let update = match self.transfers(session_id) {
+                    Some(transfers) => transfers.send_file(&path),
+                    None => files::Update {
+                        id: String::new(),
+                        direction: "sending",
+                        name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                        size: 0,
+                        done: 0,
+                        state: "failed",
+                        error: "not_allowed".into(),
+                        path: String::new(),
+                    },
+                };
+                self.file_update(session_id, update);
+            }
+            Command::FileAccept { session_id, transfer_id } => {
+                if let Some(update) = self.transfers(session_id).and_then(|t| t.accept(&transfer_id)) {
+                    self.file_update(session_id, update);
+                }
+            }
+            Command::FileCancel { session_id, transfer_id } => {
+                if let Some(update) = self.transfers(session_id).and_then(|t| t.cancel(&transfer_id)) {
+                    self.file_update(session_id, update);
+                }
+            }
             Command::ClipboardSend { session_id } => self.clipboard_ask(session_id, "sent"),
             Command::ClipboardFetch { session_id } => self.clipboard_ask(session_id, "received"),
             Command::VerifyPeer { device_id } => {
@@ -913,6 +982,11 @@ impl Core {
             Internal::SignedIn(Err(error)) => self.api_error(&error, None),
             Internal::Signal(envelope) => self.signal(envelope).await,
             Internal::Rtc(id, event) => self.rtc(id, event).await,
+            Internal::File(id, progress) => {
+                if let Some(update) = self.sessions.get_mut(&id).and_then(|s| s.files.as_mut()).and_then(|t| t.progress(progress)) {
+                    self.file_update(id, update);
+                }
+            }
             Internal::Tick => self.tick(),
         }
     }
@@ -1172,6 +1246,8 @@ impl Core {
                 unattended,
                 clip_wait: None,
                 clip_served: None,
+                files: None,
+                early_files: Vec::new(),
                 peer: authorized.peer,
             },
         );
@@ -1209,7 +1285,8 @@ impl Core {
         // The channel exists only if this session was granted the clipboard and this
         // computer passes one at all.
         let clipboard = s.grant.capabilities.iter().any(|c| c == "clipboard") && !matches!(self.config.clipboard, ClipboardMode::Off);
-        let peer = Peer::host(&self.factory, &s.ice_servers, &emit, clipboard)?;
+        let files = s.grant.capabilities.iter().any(|c| c == "files") && self.config.files_dir.is_some();
+        let peer = Peer::host(&self.factory, &s.ice_servers, &emit, clipboard, files)?;
         let sdp = peer.offer().await?;
         let binding = self.binding(s, Role::Offer, &sdp)?;
         self.send("rtc.offer", id, json!({"sdp": sdp, "binding": binding}));
@@ -1338,8 +1415,12 @@ impl Core {
                 }
                 s.state = "connected";
                 let route = s.route;
+                let early = std::mem::take(&mut s.early_files);
                 self.send("rtc.state", id, json!({"state": "connected", "route": route}));
                 self.emit_session(id, "");
+                for data in early {
+                    self.files_message(id, &data, false);
+                }
             }
             RtcEvent::Capture(true) => {}
             RtcEvent::Capture(false) => {
@@ -1348,6 +1429,15 @@ impl Core {
                 self.close(id, "ended", "permission_missing");
             }
             RtcEvent::Clipboard(data) => self.clipboard_message(id, &data),
+            RtcEvent::Files(data, binary) => {
+                if s.role == "controller" && s.verified && s.state == "connecting" {
+                    if !binary && data.len() <= 2048 && s.early_files.len() < 8 {
+                        s.early_files.push(data);
+                    }
+                    return;
+                }
+                self.files_message(id, &data, binary);
+            }
             RtcEvent::Message(data) => {
                 // Input is accepted only by a host, only when connected, and only when the
                 // person approved control for this session.
@@ -1368,6 +1458,52 @@ impl Core {
                 }
             }
         }
+    }
+
+    /// The session's file transfers, if it may pass files right now: connected, granted
+    /// `files`, with a channel for them, on a device that has a folder for received files.
+    fn transfers(&mut self, id: Uuid) -> Option<&mut Transfers> {
+        let dir = self.config.files_dir.clone()?;
+        let internal = self.internal.clone();
+        let s = self.sessions.get_mut(&id)?;
+        if s.state != "connected" || !s.grant.capabilities.iter().any(|c| c == "files") {
+            return None;
+        }
+        if s.files.is_none() {
+            let wire = s.rtc.as_ref()?.files_wire()?;
+            let notify: files::Notify = Arc::new(move |progress| {
+                let _ = internal.send(Internal::File(id, progress));
+            });
+            // A host takes what it was granted to take. A controller is asked for each file.
+            s.files = Some(Transfers::new(dir, s.role == "host", wire, notify));
+        }
+        s.files.as_mut()
+    }
+
+    fn files_message(&mut self, id: Uuid, data: &[u8], binary: bool) {
+        let update = self.transfers(id).and_then(|t| if binary { t.binary(data) } else { t.text(data) });
+        if let Some(update) = update {
+            self.file_update(id, update);
+        }
+    }
+
+    fn file_update(&mut self, id: Uuid, update: files::Update) {
+        // The host tells the server about each file that arrived or left: the size, not the name.
+        if update.state == "done" && self.sessions.get(&id).is_some_and(|s| s.role == "host") {
+            let kind = if update.direction == "receiving" { "file_to_host" } else { "file_from_host" };
+            self.send("session.activity", id, json!({"kind": kind, "bytes": update.size}));
+        }
+        self.emit(Event::File {
+            session_id: id,
+            transfer_id: update.id,
+            direction: update.direction.to_owned(),
+            name: update.name,
+            size: update.size,
+            done: update.done,
+            state: update.state.to_owned(),
+            error: update.error,
+            path: update.path,
+        });
     }
 
     fn clipboard_event(&self, id: Uuid, direction: &str, bytes: usize, error: &str) {

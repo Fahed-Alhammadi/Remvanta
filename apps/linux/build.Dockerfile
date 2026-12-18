@@ -27,4 +27,7 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --pr
 RUN cargo install cargo-about --locked --features cli && chmod -R a+rwX /opt/cargo
 # Needed when the app runs, not to build it: Qt's SVG plugin draws the logo.
 RUN apt-get update && apt-get install -y --no-install-recommends qt6-svg-plugins && rm -rf /var/lib/apt/lists/*
+# The file chooser for "Send file". Added while Docker was unavailable: this line has not been built yet.
+RUN apt-get update && apt-get install -y --no-install-recommends qml6-module-qtquick-dialogs qml6-module-qtcore \
+      qml6-module-qt-labs-folderlistmodel && rm -rf /var/lib/apt/lists/*
 WORKDIR /src

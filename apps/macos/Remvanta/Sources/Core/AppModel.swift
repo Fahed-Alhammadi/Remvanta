@@ -86,9 +86,27 @@ final class AppModel {
         engine?.send(["cmd": "devices"])
     }
 
-    func connect(to device: Device, control: Bool, clipboard: Bool = false, unattended: Bool = false) {
-        let capabilities = ["view"] + (control ? ["control"] : []) + (clipboard ? ["clipboard"] : [])
+    func connect(to device: Device, control: Bool, clipboard: Bool = false, files: Bool = false, unattended: Bool = false) {
+        let capabilities = ["view"] + (control ? ["control"] : []) + (clipboard ? ["clipboard"] : []) + (files ? ["files"] : [])
         engine?.send(["cmd": "connect", "device_id": device.id.uuidString.lowercased(), "capabilities": capabilities, "unattended": unattended])
+    }
+
+    func sendFile(_ url: URL, in session: UUID) {
+        engine?.send(["cmd": "file_send", "session_id": session.uuidString.lowercased(), "path": url.path])
+    }
+
+    func acceptFile(_ transfer: String, in session: UUID) {
+        engine?.send(["cmd": "file_accept", "session_id": session.uuidString.lowercased(), "transfer_id": transfer])
+    }
+
+    /// Stops a transfer, or declines an offered file.
+    func cancelFile(_ transfer: String, in session: UUID) {
+        engine?.send(["cmd": "file_cancel", "session_id": session.uuidString.lowercased(), "transfer_id": transfer])
+    }
+
+    func forgetFinishedFiles(in session: UUID) {
+        sessions[session]?.transfers.removeAll { !$0.isOpen }
+        sessions[session]?.fileNote = ""
     }
 
     /// Clipboard text moves only when the person chooses one of these.
@@ -174,6 +192,33 @@ final class AppModel {
             }
             if known == nil && info.role == "controller" && info.state != "ended" { onControllerSession?(id) }
             if info.isHost || wasHost { onHostSessionsChanged?() }
+        case "file":
+            guard let id = (event["session_id"] as? String).flatMap(UUID.init(uuidString:)), var info = sessions[id] else { return }
+            let transferID = event["transfer_id"] as? String ?? ""
+            let state = event["state"] as? String ?? ""
+            let name = event["name"] as? String ?? ""
+            if transferID.isEmpty {
+                // It could not even be offered.
+                info.fileNote = "\(name.isEmpty ? "The file" : name): \(FileTransfer.errorText(event["error"] as? String ?? ""))"
+            } else {
+                var transfer = info.transfers.first { $0.id == transferID } ?? FileTransfer(id: transferID)
+                let before = transfer.state
+                transfer.receiving = event["direction"] as? String == "receiving"
+                transfer.name = name
+                transfer.size = (event["size"] as? NSNumber)?.int64Value ?? 0
+                transfer.done = (event["done"] as? NSNumber)?.int64Value ?? 0
+                transfer.state = state
+                transfer.error = event["error"] as? String ?? ""
+                transfer.path = event["path"] as? String ?? ""
+                if let index = info.transfers.firstIndex(where: { $0.id == transferID }) { info.transfers[index] = transfer } else { info.transfers.append(transfer) }
+                info.fileNote = ""
+                if before != state && state != "active" {
+                    NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                                         userInfo: [.announcement: "\(name): \(transfer.statusText)", .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+                }
+            }
+            sessions[id] = info
+            if info.isHost { onHostSessionsChanged?() }
         case "clipboard":
             guard let id = (event["session_id"] as? String).flatMap(UUID.init(uuidString:)), var info = sessions[id] else { return }
             info.clipboardNote = ClipboardNote.text(direction: event["direction"] as? String ?? "", error: event["error"] as? String ?? "", peer: info.peerName)

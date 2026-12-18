@@ -8,6 +8,7 @@
 mod api;
 pub mod capture;
 pub mod clipboard;
+pub mod files;
 pub mod input;
 pub mod keys;
 #[cfg(target_os = "linux")]

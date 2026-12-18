@@ -1,5 +1,6 @@
 // One session this PC controls: the remote screen, what protects it, and the way out.
 using System;
+using System.Linq;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text.Json.Nodes;
 using Microsoft.UI.Input;
@@ -156,6 +157,9 @@ public sealed class SessionWindow : Window
     private readonly TextBlock mode = Ui.Text("", secondary: true);
     private readonly TextBlock note = Ui.Text("", secondary: true);
     private readonly DropDownButton clipboard = new() { Content = "Clipboard" };
+    private readonly Button sendFile = new() { Content = "Send file…" };
+    private readonly StackPanel files = new() { Spacing = 6, Padding = new Thickness(14, 8, 10, 8) };
+    private string filesShown = "";
     private readonly Button compare = new() { Content = "Compare codes…" };
     private readonly Button end = new() { Content = "End session" };
     private readonly TextBlock message = Ui.Text("");
@@ -172,7 +176,12 @@ public sealed class SessionWindow : Window
         var bar = new Grid { Padding = new Thickness(14, 8, 10, 8), ColumnSpacing = 14, Background = Ui.ThemeBrush("LayerFillColorDefaultBrush") };
         for (int i = 0; i < 3; i++) bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        for (int i = 0; i < 3; i++) bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        for (int i = 0; i < 4; i++) bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        sendFile.Click += async (_, _) =>
+        {
+            string? path = await Ui.PickFile(this);
+            if (path is not null) core.SendFile(sessionId, path);
+        };
         // Text moves only when one of these two is chosen. At most 64 KB, text only.
         var send = new MenuFlyoutItem { Text = "Send this PC's clipboard text" };
         var fetch = new MenuFlyoutItem { Text = "Get the other computer's clipboard text" };
@@ -183,7 +192,7 @@ public sealed class SessionWindow : Window
         menu.Items.Add(fetch);
         clipboard.Flyout = menu;
         note.TextTrimming = TextTrimming.CharacterEllipsis;
-        UIElement[] items = { trust, route, mode, note, clipboard, compare, end };
+        UIElement[] items = { trust, route, mode, note, clipboard, sendFile, compare, end };
         for (int i = 0; i < items.Length; i++)
         {
             ((FrameworkElement)items[i]).VerticalAlignment = VerticalAlignment.Center;
@@ -208,6 +217,11 @@ public sealed class SessionWindow : Window
         var layout = new Grid();
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        files.Background = Ui.ThemeBrush("LayerFillColorDefaultBrush");
+        files.Visibility = Visibility.Collapsed;
+        Grid.SetRow(files, 2);
+        layout.Children.Add(files);
         layout.Children.Add(bar);
         Grid.SetRow(view, 1);
         layout.Children.Add(view);
@@ -241,6 +255,8 @@ public sealed class SessionWindow : Window
         route.Text = session.RouteText;
         mode.Text = !session.IsLive ? "" : session.CanControl ? "View and control" : "View only";
         note.Text = session.ClipboardNote;
+        sendFile.Visibility = session.State == "connected" && session.CanPassFiles ? Visibility.Visible : Visibility.Collapsed;
+        RenderFiles(session, peer);
         clipboard.Visibility = session.State == "connected" && session.CanUseClipboard ? Visibility.Visible : Visibility.Collapsed;
         compare.Visibility = session.IsLive && session.Trust != "verified" ? Visibility.Visible : Visibility.Collapsed;
         end.Visibility = session.State != "ended" ? Visibility.Visible : Visibility.Collapsed;
@@ -258,6 +274,68 @@ public sealed class SessionWindow : Window
             "ended" => session.EndText,
             _ => "Waiting for the first picture…",
         };
+    }
+
+    /// The files of this session, under the remote screen. Rebuilt only when something changed.
+    private void RenderFiles(SessionInfo session, string peer)
+    {
+        string shows = session.FileNote + string.Concat(session.Transfers.Select(t => $"|{t.Id}:{t.State}:{t.Done}:{t.Error}"));
+        if (shows == filesShown) return;
+        filesShown = shows;
+        files.Children.Clear();
+        files.Visibility = session.Transfers.Count > 0 || session.FileNote.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (session.FileNote.Length > 0) files.Children.Add(Ui.Text(session.FileNote));
+        foreach (var file in session.Transfers)
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
+            var name = Ui.Text(file.Name, bold: true);
+            name.MaxWidth = 320;
+            name.TextTrimming = TextTrimming.CharacterEllipsis;
+            name.VerticalAlignment = VerticalAlignment.Center;
+            var status = Ui.Text(file.StatusText(session.PeerName), secondary: true);
+            status.VerticalAlignment = VerticalAlignment.Center;
+            row.Children.Add(name);
+            row.Children.Add(status);
+            if (file.State == "active" && file.Size > 0)
+            {
+                var progress = new ProgressBar { Minimum = 0, Maximum = file.Size, Value = file.Done, Width = 120, VerticalAlignment = VerticalAlignment.Center };
+                AutomationProperties.SetName(progress, $"Progress of {file.Name}");
+                row.Children.Add(progress);
+            }
+            string id = file.Id;
+            if (file.State == "offered" && file.Receiving)
+            {
+                var decline = new Button { Content = "Decline" };
+                decline.Click += (_, _) => core.CancelFile(sessionId, id);
+                var save = new Button { Content = "Save" };
+                save.Click += (_, _) => core.AcceptFile(sessionId, id);
+                row.Children.Add(decline);
+                row.Children.Add(save);
+            }
+            else if (file.IsOpen)
+            {
+                var cancel = new Button { Content = "Cancel" };
+                cancel.Click += (_, _) => core.CancelFile(sessionId, id);
+                row.Children.Add(cancel);
+            }
+            else if (file.State == "done" && file.Receiving && file.Path.Length > 0)
+            {
+                string folder = System.IO.Path.GetDirectoryName(file.Path) ?? "";
+                var open = new Button { Content = "Open folder" };
+                open.Click += (_, _) =>
+                {
+                    if (folder.Length > 0) System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"\"{folder}\"") { UseShellExecute = false });
+                };
+                row.Children.Add(open);
+            }
+            files.Children.Add(row);
+        }
+        if (session.Transfers.Any(t => !t.IsOpen) || session.FileNote.Length > 0)
+        {
+            var clear = new HyperlinkButton { Content = "Clear finished" };
+            clear.Click += (_, _) => core.ClearFinishedFiles(sessionId);
+            files.Children.Add(clear);
+        }
     }
 
     private async void CompareCodes()

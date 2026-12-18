@@ -105,7 +105,7 @@ done
 owner() { "$WORK/testowner" -state "$WORK/owner.json" "$@"; }
 owner -server "$URL" -password "$PASSWORD" setup
 # A new server's policy allows viewing only. The owner allows control, as in the console.
-owner allow view control clipboard
+owner allow view control clipboard files
 
 for device in host controller; do
     "$AGENT" --state "$WORK/$device" server "$URL" >>"$WORK/$device.log" 2>&1 || fail "$device: the server was not accepted"
@@ -245,6 +245,53 @@ done
 grep -q 'CLIPBOARD_NOT_ALLOWED' "$WORK/clip.log" || fail "expected CLIPBOARD_NOT_ALLOWED: $(tail -2 "$WORK/clip.log")"
 [ "$(cat "$WORK/host.clip")" = "kept" ] || fail "the host's clipboard changed"
 pass "a session without the clipboard capability cannot pass the clipboard"
+
+# Files: offered by name and size, written under a temporary name, checked, then named.
+mkdir -p "$WORK/outbox"
+head -c 3000000 /dev/urandom >"$WORK/outbox/three megabytes.bin"
+printf 'a note from the host\n' >"$WORK/outbox/note.txt"
+start_host --approve --files-dir "$WORK/host-files"
+xfer() { "$AGENT" --state "$WORK/controller" connect "$HOST_ID" --frames 5 --files-dir "$WORK/ctl-files" "$@" >"$WORK/file.log" 2>&1; }
+i=0
+until xfer --send-file "$WORK/outbox/three megabytes.bin"; do
+    i=$((i + 1))
+    [ "$i" -le 10 ] || fail "the file was not sent: $(tail -2 "$WORK/file.log")"
+    grep -q 'OFFLINE\|FILE_NOT_ALLOWED' "$WORK/file.log" || fail "sending the file failed: $(tail -2 "$WORK/file.log")"
+    sleep 1
+done
+cmp -s "$WORK/outbox/three megabytes.bin" "$WORK/host-files/three megabytes.bin" || fail "the file on the host is not the file that was sent"
+xfer --send-file "$WORK/outbox/three megabytes.bin" || fail "the file was not sent a second time: $(tail -2 "$WORK/file.log")"
+cmp -s "$WORK/outbox/three megabytes.bin" "$WORK/host-files/three megabytes (2).bin" || fail "the second copy did not get a name of its own"
+[ "$(find "$WORK/host-files" -type f | wc -l | tr -d ' ')" = 2 ] || fail "the host's folder has something else in it: $(ls -a "$WORK/host-files")"
+pass "a 3 MB file arrives whole on the host, and a second one with the same name replaces nothing"
+
+start_host --approve --files-dir "$WORK/host-files" --offer-file "$WORK/outbox/note.txt"
+i=0
+until xfer --receive-file; do
+    i=$((i + 1))
+    [ "$i" -le 10 ] || fail "the host's file was not received: $(tail -2 "$WORK/file.log")"
+    grep -q 'OFFLINE' "$WORK/file.log" || fail "receiving the file failed: $(tail -2 "$WORK/file.log")"
+    sleep 1
+done
+grep -q '"state":"offered"' "$WORK/file.log" || fail "the controller was not asked before the file came"
+cmp -s "$WORK/outbox/note.txt" "$WORK/ctl-files/note.txt" || fail "the controller did not get the host's file"
+pass "a file the host offers reaches the controller after the controller accepts it"
+
+[ "$(owner audit session.file | sort | tr '\n' ' ')" = "from_host 21 to_host 3000000 to_host 3000000 " ] || fail "the audit log does not have the three files: $(owner audit session.file | tr '\n' ' ')"
+pass "each file is in the audit log with its direction and size"
+
+# A host with no folder for files: nothing can be sent to it.
+start_host --approve
+i=0
+while :; do
+    if xfer --send-file "$WORK/outbox/note.txt"; then fail "a file went to a host that takes none"; fi
+    grep -q 'OFFLINE' "$WORK/file.log" || break
+    i=$((i + 1))
+    [ "$i" -le 10 ] || fail "the host did not come back"
+    sleep 1
+done
+grep -q 'FILE_NOT_ALLOWED' "$WORK/file.log" || fail "expected FILE_NOT_ALLOWED: $(tail -2 "$WORK/file.log")"
+pass "a session without the files capability cannot pass a file"
 
 # Unattended access: nobody answers at the host. Three things must all say yes: the policy
 # (the owner), the host's own switch (someone at that computer), and the host must have

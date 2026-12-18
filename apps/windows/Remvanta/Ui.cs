@@ -16,6 +16,16 @@ namespace Remvanta;
 
 internal static class Ui
 {
+    /// The system's file chooser, owned by `window`. Returns the chosen path or nothing.
+    public static async System.Threading.Tasks.Task<string?> PickFile(Microsoft.UI.Xaml.Window window)
+    {
+        var picker = new Windows.Storage.Pickers.FileOpenPicker { CommitButtonText = "Send" };
+        picker.FileTypeFilter.Add("*");
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(window));
+        var file = await picker.PickSingleFileAsync();
+        return file?.Path;
+    }
+
     public static readonly Color Graphite = Color.FromArgb(255, 0x17, 0x1B, 0x22);
     public static readonly Color GraphiteRaised = Color.FromArgb(255, 0x2A, 0x31, 0x3C);
     public static readonly Color Silver = Color.FromArgb(255, 0x9C, 0xA3, 0xAF);
