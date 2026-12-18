@@ -66,6 +66,21 @@ for proc in postgres turnserver remvanta; do
 done
 pass "PostgreSQL, coturn and the server are running"
 
+# The relay: coturn's own test client allocates a relay and sends packets through it, with
+# credentials made by the server from the shared secret. A wrong password must get nothing.
+relay() { # relay <password or empty for the real one>: prints the test client's output
+    docker exec --user 1234:1234 "$NAME" sh -c '
+        set -- $(remvanta relay-credentials) "$1"
+        turnutils_uclient -u "$1" -w "${3:-$2}" -y -n 5 -m 1 "$(hostname -i | cut -d" " -f1)" 2>&1' sh "${1:-}"
+}
+out=$(relay "") || true
+echo "$out" | grep -q 'tot_recv_msgs=[1-9]' || fail "nothing came back through the relay: $out"
+echo "$out" | grep -q 'Total lost packets 0 ' || fail "packets were lost in the relay: $out"
+pass "the relay carries traffic for credentials the server issues"
+out=$(relay wrong-password) || true
+echo "$out" | grep -q 'Cannot complete Allocation' || fail "the relay accepted a wrong password: $out"
+pass "the relay refuses a wrong password"
+
 status=$(login admin "$PASSWORD")
 [ "$status" = "200" ] || fail "sign-in over HTTP returned $status: $(cat "$TMP/body")"
 grep -q '"status":"mfa_setup_required"' "$TMP/body" || fail "the owner was not asked to set up two-step sign-in: $(cat "$TMP/body")"

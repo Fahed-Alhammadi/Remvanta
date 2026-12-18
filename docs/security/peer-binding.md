@@ -1,6 +1,8 @@
 # Peer verification
 
-Status: design, version 1. Not yet implemented and not independently reviewed. An outside review is a release gate.
+Status: design, version 1. The server side is implemented (enrollment proof, device sign-in, the signed grant,
+passing `rtc.hello` and the binding between the two ends). The apps, which make and check the binding, are not
+built yet. Not independently reviewed. An outside review is a release gate.
 
 ## The problem
 
@@ -90,6 +92,30 @@ followed by its bytes. Nothing is signed as JSON, so there is no question of key
 Only SHA-256 certificate fingerprints are accepted. An offer or answer with more than one fingerprint, or with a
 different algorithm, is rejected.
 
+## The server's grant
+
+When the host approves, the server sends both ends the same `authorization` object: session id, host device id,
+controller device id, approved capabilities, policy revision and grant expiry. It signs them with its Ed25519
+signing key, whose public half is in `GET /api/v1/server/info` (`signing_key`). The signed bytes use the same
+length-prefixed layout:
+
+| No. | Field | Bytes |
+|---|---|---|
+| 1 | Label | ASCII `remvanta/session-authorization/v1` |
+| 2 | Session id | 16 bytes |
+| 3 | Host device id | 16 bytes |
+| 4 | Controller device id | 16 bytes |
+| 5 | Capability hash | 32 bytes, as in the binding |
+| 6 | Policy revision | 8 bytes, big-endian |
+| 7 | Grant expiry | Unix seconds, 8 bytes, big-endian |
+
+This signature does not protect against a server that has been taken over: that server holds the key. It lets
+each end keep proof of what it was granted, and it makes both ends sign the same values in their bindings. What
+protects against a hostile server is the binding and the pinned device keys.
+
+The server passes `rtc.hello`, the offer, the answer and ICE candidates between the two ends without reading
+them. It checks only that the sender is one of the session's two devices and that the session has a grant.
+
 ## Checks before any media
 
 Each side, on receiving the other's offer or answer:
@@ -130,7 +156,9 @@ never a credential.
 ## Before this is called done
 
 - Test vectors: fixed keys, fixed inputs, expected bytes-to-sign and signatures, checked by two independent
-  implementations (Rust in the core, Go in the server's tests).
-- Replay tests: old offer, old nonce, wrong session, swapped role, wrong peer.
+  implementations. The file is `contracts/vectors/signed-messages.json`. The Go side checks it today
+  (`server/internal/secure/vectors_test.go`); the Rust side comes with the core in Phase 2.
+- Replay tests: old offer, old nonce, wrong session, swapped role, wrong peer. Done for the Go code against the
+  vectors; to be repeated in the apps, where the checks actually run.
 - Acceptance scenario CON-07 (substituted key or fingerprint fails closed).
 - An outside review of this document. None has been done.

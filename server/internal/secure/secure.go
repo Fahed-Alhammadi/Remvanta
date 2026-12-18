@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -213,9 +214,10 @@ func TOTPURL(issuer, account, secret string) string {
 
 // Labels separate the purposes a device key signs for. See docs/security/peer-binding.md.
 const (
-	LabelEnroll      = "remvanta/enroll/v1"
-	LabelDeviceAuth  = "remvanta/device-auth/v1"
-	LabelPeerBinding = "remvanta/peer-binding/v1"
+	LabelEnroll        = "remvanta/enroll/v1"
+	LabelDeviceAuth    = "remvanta/device-auth/v1"
+	LabelPeerBinding   = "remvanta/peer-binding/v1"
+	LabelAuthorization = "remvanta/session-authorization/v1"
 )
 
 // PublicKeySize is the length of an uncompressed P-256 point: 0x04, X, Y.
@@ -268,6 +270,42 @@ func EnrollMessage(enrollmentCode string, nonce, rawPublicKey []byte) []byte {
 // DeviceAuthMessage is what a device signs to get a short-lived token.
 func DeviceAuthMessage(deviceID [16]byte, nonce []byte) []byte {
 	return SignedFields([]byte(LabelDeviceAuth), deviceID[:], nonce)
+}
+
+// CapabilityHash is SHA-256 of the capability names, sorted, joined with a newline.
+func CapabilityHash(capabilities []string) []byte {
+	sorted := append([]string(nil), capabilities...)
+	sort.Strings(sorted)
+	sum := sha256.Sum256([]byte(strings.Join(sorted, "\n")))
+	return sum[:]
+}
+
+func u64(v uint64) []byte { return binary.BigEndian.AppendUint64(nil, v) }
+
+// AuthorizationMessage is what the server signs when it grants a session.
+func AuthorizationMessage(sessionID, hostID, controllerID [16]byte, capabilities []string, policyRevision, grantExpiry uint64) []byte {
+	return SignedFields([]byte(LabelAuthorization), sessionID[:], hostID[:], controllerID[:], CapabilityHash(capabilities), u64(policyRevision), u64(grantExpiry))
+}
+
+// PeerBinding holds the fields one endpoint signs to tie its WebRTC certificate to the
+// session. Role is "offer" or "answer".
+type PeerBinding struct {
+	Role            string
+	SessionID       [16]byte
+	SignerDeviceID  [16]byte
+	PeerDeviceID    [16]byte
+	Capabilities    []string
+	PolicyRevision  uint64
+	GrantExpiry     uint64
+	DTLSFingerprint []byte // 32 bytes
+	SignerNonce     []byte // 32 bytes
+	PeerNonce       []byte // 32 bytes
+}
+
+// Message is the exact byte string that is signed. See docs/security/peer-binding.md.
+func (b PeerBinding) Message() []byte {
+	return SignedFields([]byte(LabelPeerBinding), []byte(b.Role), b.SessionID[:], b.SignerDeviceID[:], b.PeerDeviceID[:],
+		CapabilityHash(b.Capabilities), u64(b.PolicyRevision), u64(b.GrantExpiry), b.DTLSFingerprint, b.SignerNonce, b.PeerNonce)
 }
 
 // VerifySignature checks an r||s signature (64 bytes, base64url) over SHA-256 of message.

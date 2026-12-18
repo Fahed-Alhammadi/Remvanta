@@ -16,6 +16,7 @@ Looked up at the source on 2026-12-18. Check again before pinning anything new; 
 | tini | 0.19.0 | Server image |
 | golang.org/x/crypto | 0.62.0 | Server |
 | google/uuid | 1.6.0 | Server |
+| coder/websocket | 1.8.17 | Server signaling |
 | kin-openapi | 0.154.0 | Server tests |
 | govulncheck | 1.11.0 | CI |
 | Node.js | 26.15.1 LTS | Console build |

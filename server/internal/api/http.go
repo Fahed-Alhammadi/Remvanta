@@ -192,11 +192,17 @@ func (s *Server) Handler() http.Handler {
 	route("POST /agent/auth", public, s.agentAuth)
 	route("POST /agent/heartbeat", deviceToken, s.agentHeartbeat)
 
+	route("POST /sessions", signedIn, s.requestSession, "owner", "admin", "technician", "viewer")
+	route("GET /sessions", signedIn, s.listSessions)
+	route("GET /sessions/{id}", signedIn, s.getSession)
+	route("POST /sessions/{id}/end", signedIn, s.endSession)
+
 	route("GET /audit", signedIn, s.listAudit, "owner", "admin", "auditor")
 	route("GET /audit/export", signedIn, s.exportAudit, "owner", "admin", "auditor")
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok\n")) }) //nolint:errcheck
 	mux.HandleFunc("GET /readyz", s.ready)
+	mux.Handle("GET /ws/v1", s.signalingRoute())
 	mux.Handle("/api/", s.wrap(public, nil, func(*request) error { return errNotFound }))
 	mux.HandleFunc("/", s.placeholder)
 	return mux
@@ -214,6 +220,7 @@ func Routes() []string {
 		"GET /groups/{id}/members", "PUT /groups/{id}/members",
 		"GET /devices", "GET /devices/{id}", "PATCH /devices/{id}", "DELETE /devices/{id}", "POST /enrollments",
 		"POST /agent/challenge", "POST /agent/enroll", "POST /agent/auth", "POST /agent/heartbeat",
+		"POST /sessions", "GET /sessions", "GET /sessions/{id}", "POST /sessions/{id}/end",
 		"GET /audit", "GET /audit/export",
 	}
 }

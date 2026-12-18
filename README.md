@@ -22,8 +22,8 @@ Remvanta is a remote desktop system you host yourself. A small server signs peop
 computers to each other; the screen and input then travel between the two computers, encrypted, directly when
 the networks allow it and through your own relay when they do not.
 
-> **Status:** in development, before the first release. The server's API runs, but there is no web console and
-> no desktop app yet, so it cannot start a remote session. No image is published. There are no screenshots
+> **Status:** in development, before the first release. The server runs, including sessions and the relay, but
+> there is no web console and no desktop app yet, so nobody can use it to see a screen. No image is published. There are no screenshots
 > because no interface exists yet. See [Status](#status) for exactly what exists and what has been tested.
 
 ## Why Remvanta
@@ -61,7 +61,7 @@ the networks allow it and through your own relay when they do not.
 | Phase | Content | State |
 |---|---|---|
 | 0 | Foundations, decisions, WebRTC proof | Done |
-| 1 | Server and web console | In progress: part A of four is done |
+| 1 | Server and web console | In progress: parts A and B of four are done |
 | 2 | Shared core and the macOS app | Not started |
 | 3 | Windows app, then Linux app | Not started |
 | 4 | Monitors, clipboard, files, audio, unattended access, browser viewer | Not started |
@@ -81,10 +81,22 @@ Phase 1, part A, the server's foundation:
   [`contracts/openapi.yaml`](contracts/openapi.yaml), and a smoke test of the image with the hardened flags
   ([`scripts/smoke.sh`](scripts/smoke.sh)). Both ran on one Mac. CI has not run, because the repository is not
   on GitHub yet.
-- Not built yet: sessions, signaling and relay credentials (part B), the web console (part C), passkeys,
-  settings, retention and restore (part D).
-- Not tested: the relay inside the image (coturn starts, but nothing can ask it for credentials until part B),
-  a reverse proxy in front, upgrades between versions, and load.
+- Not built yet: the web console (part C), passkeys, settings, retention and restore (part D).
+
+Phase 1, part B, sessions:
+
+- Done and tested: asking for a session from an enrolled app, approval by the host with a subset of what was
+  asked, the signed grant, signaling over a WebSocket, leases, short-lived relay credentials, every timeout,
+  and ending live sessions at once when a device is revoked, a user is disabled, a policy or a group's members
+  change, or an admin ends them.
+- How it was tested: the test suite grew to 34 tests. The session tests use real WebSocket connections and two
+  simulated apps, and check every message the server sends against the contract. The image's smoke test now
+  sends traffic through the relay with credentials the server issues, and checks a wrong password is refused.
+- What the simulated apps do not prove: no real WebRTC connection has gone through this server yet. That needs
+  the apps (Phase 2). The server only passes the setup messages on.
+- Not built yet: unattended sessions and the browser viewer (Phase 4), relay over TLS on port 5349.
+- Not tested: a reverse proxy in front (WebSocket through a proxy included), the relay from another network,
+  upgrades between versions, and load.
 
 No independent security review has been done.
 
@@ -154,6 +166,7 @@ rest. Everything else has a default.
 | `REMVANTA_PUBLIC_URL` | Optional. The https address people use, when behind a reverse proxy. |
 | `REMVANTA_TRUSTED_PROXIES` | Optional. Your proxy's address ranges, so the real client address is used. |
 | `REMVANTA_EXTERNAL_IP` | Optional. The server's public address for the relay, when it is behind NAT. |
+| `REMVANTA_RELAY_HOST` | Optional. The name apps use for the relay, when it differs from the server's. |
 
 The container creates its own keys on first start, in the data volume. You never supply them.
 
@@ -209,7 +222,7 @@ On a LAN or over a VPN only the first one is needed.
 
 ```
 apps/        console, macos, windows, linux (empty until their phase)
-contracts/   openapi.yaml, the API contract the server is tested against
+contracts/   openapi.yaml (API and signaling messages) and vectors/ (signed-message test vectors)
 core/        Rust core; core/proof is the Phase 0 test program
 server/      Go server: cmd/remvanta, internal/api, internal/secure
 docker/      entrypoint and start script of the image
@@ -243,6 +256,10 @@ your own computer only.
 - The image is about 455 MB.
 - The relay in the image is coturn 4.6.1 from Debian, with Debian's security fixes, not the newest upstream.
 - Sign-in attempts are limited in memory, so a restart clears the counters.
+- Signaling connections are held in memory by one server process. Running two servers on one database is not
+  supported.
+- A session can only be started from an enrolled app, and only with the host's approval. Unattended access is
+  not built yet.
 - The Windows installer will not be code signed, so Windows will show a warning when it is installed.
 - Hardware video encoding, Retina-resolution capture, Safari and Firefox, and real networks between two machines
   are untested.
@@ -269,7 +286,7 @@ change, so effort is not wasted. Decisions are recorded in [`docs/adr/`](docs/ad
 Remvanta is released under the [MIT License](LICENSE).
 
 The server image contains PostgreSQL (PostgreSQL License), coturn (BSD 3-Clause) and tini (MIT). The server
-uses pgx (MIT), google/uuid (BSD 3-Clause) and golang.org/x/crypto (BSD 3-Clause).
+uses pgx (MIT), google/uuid (BSD 3-Clause), golang.org/x/crypto (BSD 3-Clause) and coder/websocket (ISC).
 
 It builds on libwebrtc (BSD 3-Clause) through the LiveKit `libwebrtc` crate (Apache 2.0). The Linux app will use
 Qt 6 under the LGPL. The interface uses the Inter typeface (SIL Open Font License) on the web and on Linux.

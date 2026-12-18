@@ -5,8 +5,16 @@ info:
   description: >
     The Remvanta server API. This file is the source of truth: the server's tests validate every
     request and response against it, and the console's types are generated from it.
-    Part A covers sign-in, users, groups, policies, devices, enrollment, audit and health.
-    Sessions, signaling and relay credentials are added in part B.
+    It covers sign-in, users, groups, policies, devices, enrollment, sessions and audit.
+
+    Signaling is a WebSocket at /ws/v1 (not under /api/v1), opened by an enrolled app with its
+    device token in the Authorization header. Every message is a SignalEnvelope. The payload of
+    each message type is one of the Signal schemas below; the server's tests check every
+    message the server sends against them. Messages from the server: hello, session.requested,
+    session.authorized, session.state, session.ended, session.revoked, lease.renewed,
+    relay.credentials, error, and the peer's rtc.hello, rtc.offer, rtc.answer and rtc.ice.
+    Messages from an app: session.decision, rtc.hello, rtc.offer, rtc.answer, rtc.ice,
+    rtc.state, lease.renew, relay.refresh, session.end. A message is at most 65536 bytes.
 servers:
   - url: /api/v1
 security:
@@ -20,6 +28,7 @@ tags:
   - name: policies
   - name: devices
   - name: agent
+  - name: sessions
   - name: audit
 
 paths:
@@ -325,6 +334,56 @@ paths:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/HeartbeatResult" } } } }
         default: { $ref: "#/components/responses/Error" }
 
+  /sessions:
+    post:
+      tags: [sessions]
+      operationId: requestSession
+      summary: Ask to connect to a device. The person at that device must approve.
+      description: >
+        Sent by an enrolled controller app: the cookie says who is asking, the device token
+        says from which installation. The answer comes over signaling.
+      security: [{ browserSession: [], deviceToken: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/SessionRequest" } } }
+      responses:
+        "201": { description: "Created, waiting for approval", content: { application/json: { schema: { $ref: "#/components/schemas/Session" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    get:
+      tags: [sessions]
+      operationId: listSessions
+      summary: Sessions, newest first. Owners, admins and auditors see all; others see their own.
+      parameters:
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+        - { name: state, in: query, schema: { $ref: "#/components/schemas/SessionState" } }
+        - { name: active, in: query, schema: { type: boolean } }
+        - { name: route, in: query, schema: { $ref: "#/components/schemas/Route" } }
+        - { name: device_id, in: query, schema: { $ref: "#/components/schemas/Uuid" } }
+        - { name: user_id, in: query, schema: { $ref: "#/components/schemas/Uuid" } }
+        - { name: from, in: query, schema: { type: string, format: date-time } }
+        - { name: to, in: query, schema: { type: string, format: date-time } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/SessionList" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /sessions/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      tags: [sessions]
+      operationId: getSession
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Session" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /sessions/{id}/end:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [sessions]
+      operationId: endSession
+      summary: End a session. Your own ends normally; an owner or admin ending another's revokes it.
+      responses:
+        "200": { description: "The session as it is now. Ending an ended session changes nothing.", content: { application/json: { schema: { $ref: "#/components/schemas/Session" } } } }
+        default: { $ref: "#/components/responses/Error" }
+
   /audit:
     get:
       tags: [audit]
@@ -415,7 +474,7 @@ components:
     ServerInfo:
       type: object
       additionalProperties: false
-      required: [name, version, organization, protocol, min_supported_protocol, setup_complete]
+      required: [name, version, organization, protocol, min_supported_protocol, setup_complete, signing_key]
       properties:
         name: { type: string, enum: [Remvanta] }
         version: { type: string }
@@ -423,6 +482,7 @@ components:
         protocol: { type: integer, minimum: 1 }
         min_supported_protocol: { type: integer, minimum: 1 }
         setup_complete: { type: boolean, description: "False until an owner account exists." }
+        signing_key: { type: string, description: "Ed25519 public key that signs session grants, base64url." }
 
     LoginRequest:
       type: object
@@ -750,3 +810,226 @@ components:
       properties:
         items: { type: array, items: { $ref: "#/components/schemas/AuditEvent" } }
         next_cursor: { type: string }
+
+    SessionState:
+      type: string
+      enum: [REQUESTED, AWAITING_APPROVAL, AUTHORIZED, NEGOTIATING, CONNECTED, RECONNECTING, ENDED, DECLINED, EXPIRED, FAILED, REVOKED]
+    Route: { type: string, enum: [direct, relay] }
+    SessionRequest:
+      type: object
+      additionalProperties: false
+      required: [device_id, capabilities]
+      properties:
+        device_id: { $ref: "#/components/schemas/Uuid" }
+        capabilities:
+          allOf: [{ $ref: "#/components/schemas/Capabilities" }]
+          description: Must include view. Everything else is off unless asked for.
+    Session:
+      type: object
+      additionalProperties: false
+      required: [id, state, device_id, device_name, controller_device_id, controller_device_name, user_id, user_name, requested_capabilities, granted_capabilities, created_at]
+      properties:
+        id: { $ref: "#/components/schemas/Uuid" }
+        state: { $ref: "#/components/schemas/SessionState" }
+        device_id: { $ref: "#/components/schemas/Uuid" }
+        device_name: { type: string }
+        controller_device_id: { $ref: "#/components/schemas/Uuid" }
+        controller_device_name: { type: string }
+        user_id: { $ref: "#/components/schemas/Uuid" }
+        user_name: { type: string }
+        requested_capabilities: { $ref: "#/components/schemas/Capabilities" }
+        granted_capabilities: { $ref: "#/components/schemas/Capabilities" }
+        route: { $ref: "#/components/schemas/Route" }
+        end_reason: { type: string }
+        created_at: { $ref: "#/components/schemas/Timestamp" }
+        authorized_at: { $ref: "#/components/schemas/Timestamp" }
+        connected_at: { $ref: "#/components/schemas/Timestamp" }
+        ended_at: { $ref: "#/components/schemas/Timestamp" }
+    SessionList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Session" } }
+        next_cursor: { type: string }
+
+    # ------------------------------------------------------------ signaling (/ws/v1)
+    SignalEnvelope:
+      type: object
+      additionalProperties: false
+      required: [v, type, message_id, payload]
+      properties:
+        v: { type: integer, enum: [1] }
+        type: { type: string }
+        session_id: { $ref: "#/components/schemas/Uuid" }
+        event_version: { type: integer, minimum: 0, description: "Rises with every change of the session. Ignore a state older than one already seen." }
+        message_id: { $ref: "#/components/schemas/Uuid" }
+        sent_at: { $ref: "#/components/schemas/Timestamp" }
+        in_reply_to: { $ref: "#/components/schemas/Uuid" }
+        payload: { type: object }
+    SignalPerson:
+      type: object
+      additionalProperties: false
+      required: [id, name]
+      properties:
+        id: { $ref: "#/components/schemas/Uuid" }
+        name: { type: string }
+    SignalHello:
+      type: object
+      additionalProperties: false
+      required: [device_id, lease_seconds, lease_renew_seconds, max_message_bytes]
+      properties:
+        device_id: { $ref: "#/components/schemas/Uuid" }
+        lease_seconds: { type: integer }
+        lease_renew_seconds: { type: integer }
+        max_message_bytes: { type: integer }
+    SignalSessionRequested:
+      description: To the host. Show who is asking and for what, and let the person answer.
+      type: object
+      additionalProperties: false
+      required: [user, controller, requested_capabilities, expires_at]
+      properties:
+        user: { $ref: "#/components/schemas/SignalPerson" }
+        controller:
+          type: object
+          additionalProperties: false
+          required: [device_id, name]
+          properties:
+            device_id: { $ref: "#/components/schemas/Uuid" }
+            name: { type: string }
+        requested_capabilities:
+          allOf: [{ $ref: "#/components/schemas/Capabilities" }]
+          description: What was asked for and is allowed by policy, membership and the host. The host may approve any part of it.
+        expires_at: { $ref: "#/components/schemas/Timestamp" }
+    SignalDecision:
+      description: From the host.
+      type: object
+      additionalProperties: false
+      required: [approve]
+      properties:
+        approve: { type: boolean }
+        capabilities: { $ref: "#/components/schemas/Capabilities" }
+    Authorization:
+      description: >
+        The grant. The signature is Ed25519 by the server's signing_key over the length-prefixed
+        fields described in docs/security/peer-binding.md.
+      type: object
+      additionalProperties: false
+      required: [v, session_id, host_device_id, controller_device_id, capabilities, policy_revision, grant_expires_at, signature]
+      properties:
+        v: { type: integer, enum: [1] }
+        session_id: { $ref: "#/components/schemas/Uuid" }
+        host_device_id: { $ref: "#/components/schemas/Uuid" }
+        controller_device_id: { $ref: "#/components/schemas/Uuid" }
+        capabilities: { $ref: "#/components/schemas/Capabilities" }
+        policy_revision: { type: integer, minimum: 1 }
+        grant_expires_at: { $ref: "#/components/schemas/Timestamp" }
+        signature: { type: string }
+    IceServer:
+      type: object
+      additionalProperties: false
+      required: [urls]
+      properties:
+        urls: { type: array, items: { type: string } }
+        username: { type: string }
+        credential: { type: string }
+        expires_at: { $ref: "#/components/schemas/Timestamp" }
+    SignalSessionAuthorized:
+      description: To both ends, each with its own role, peer, lease and relay credentials.
+      type: object
+      additionalProperties: false
+      required: [role, authorization, peer, user, lease_expires_at, lease_renew_seconds, ice_servers]
+      properties:
+        role: { type: string, enum: [host, controller] }
+        authorization: { $ref: "#/components/schemas/Authorization" }
+        peer:
+          type: object
+          additionalProperties: false
+          required: [device_id, name, public_key, key_fingerprint, verification_code, key_protection]
+          properties:
+            device_id: { $ref: "#/components/schemas/Uuid" }
+            name: { type: string }
+            public_key: { type: string, description: "The key the peer's binding must verify with. The app compares it with the key it pinned." }
+            key_fingerprint: { type: string }
+            verification_code: { type: string }
+            key_protection: { type: string, enum: [hardware, software] }
+        user: { $ref: "#/components/schemas/SignalPerson" }
+        lease_expires_at: { $ref: "#/components/schemas/Timestamp" }
+        lease_renew_seconds: { type: integer }
+        ice_servers: { type: array, items: { $ref: "#/components/schemas/IceServer" } }
+    SignalSessionState:
+      type: object
+      additionalProperties: false
+      required: [state]
+      properties:
+        state: { $ref: "#/components/schemas/SessionState" }
+        route: { $ref: "#/components/schemas/Route" }
+    SignalSessionEnded:
+      description: session.ended and session.revoked. On either, stop capture and input at once.
+      type: object
+      additionalProperties: false
+      required: [state, reason]
+      properties:
+        state: { $ref: "#/components/schemas/SessionState" }
+        reason: { type: string }
+    SignalLeaseRenewed:
+      description: An endpoint whose lease runs out without a renewal must stop on its own.
+      type: object
+      additionalProperties: false
+      required: [lease_expires_at, lease_renew_seconds]
+      properties:
+        lease_expires_at: { $ref: "#/components/schemas/Timestamp" }
+        lease_renew_seconds: { type: integer }
+    SignalRelayCredentials:
+      type: object
+      additionalProperties: false
+      required: [ice_servers]
+      properties:
+        ice_servers: { type: array, items: { $ref: "#/components/schemas/IceServer" } }
+    SignalError:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string }
+    Binding:
+      description: See docs/security/peer-binding.md.
+      type: object
+      additionalProperties: false
+      required: [v, device_id, nonce, signature]
+      properties:
+        v: { type: integer, enum: [1] }
+        device_id: { $ref: "#/components/schemas/Uuid" }
+        nonce: { type: string }
+        signature: { type: string }
+    SignalRtcHello:
+      type: object
+      additionalProperties: false
+      required: [nonce]
+      properties:
+        nonce: { type: string, description: "32 random bytes, base64url." }
+    SignalRtcDescription:
+      description: rtc.offer and rtc.answer. The server passes it on without reading it.
+      type: object
+      additionalProperties: false
+      required: [sdp, binding]
+      properties:
+        sdp: { type: string }
+        binding: { $ref: "#/components/schemas/Binding" }
+    SignalRtcIce:
+      type: object
+      additionalProperties: false
+      required: [candidate]
+      properties:
+        candidate: { type: string }
+        sdp_mid: { type: string }
+        sdp_mline_index: { type: integer }
+    SignalRtcState:
+      description: From an endpoint, about its media connection.
+      type: object
+      additionalProperties: false
+      required: [state]
+      properties:
+        state: { type: string, enum: [connected, reconnecting] }
+        route: { $ref: "#/components/schemas/Route" }

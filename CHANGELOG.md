@@ -4,6 +4,18 @@ Newest first. Remvanta has no release yet.
 
 ## Unreleased
 
+**Phase 1, part B: sessions, signaling and relay credentials.**
+
+- Added sessions: a request from an enrolled app, approval by the person at the host (who can approve less
+  than was asked), a signed grant for both ends, and the full state machine with its timeouts.
+- Added signaling over a WebSocket at `/ws/v1`, with leases: an end that cannot renew its lease must stop.
+- Added short-lived relay credentials. The smoke test sends traffic through coturn with them.
+- Live sessions end at once when a device is revoked, a user is disabled or changes role, a policy changes, a
+  group's members change, or an admin ends them.
+- A device that is hosting a session shows as busy.
+- Added test vectors for every signed message (`contracts/vectors/signed-messages.json`).
+- Not yet: unattended sessions, the browser viewer, relay over TLS.
+
 **Phase 1, part A: the server's foundation and the single container.**
 
 - Added the API contract (`contracts/openapi.yaml`). The server's tests check every response against it.

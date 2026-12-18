@@ -155,7 +155,7 @@ func (s *Server) updatePolicy(q *request) error {
 		return err
 	}
 	var updated policy
-	err = s.tx(q.ctx(), func(tx pgx.Tx) error {
+	err = s.inTx(q.ctx(), func(tx pgx.Tx, out *outbox) error {
 		var current int
 		if err := tx.QueryRow(q.ctx(), `SELECT revision FROM policies WHERE id=$1 AND tenant_id=$2 FOR UPDATE`, id, s.tenantID).Scan(&current); isNoRows(err) {
 			return errNotFound
@@ -171,6 +171,10 @@ func (s *Server) updatePolicy(q *request) error {
 		if isUnique(err) {
 			return errConflict("ALREADY_EXISTS", "A policy with that name already exists.")
 		} else if err != nil {
+			return err
+		}
+		// A grant names the revision it was given under. That revision is gone.
+		if err := s.revokeSessions(q.ctx(), tx, out, "policy_changed", `s.policy_id=$2`, id); err != nil {
 			return err
 		}
 		return s.audit(q.ctx(), tx, q.auditAs(auditEntry{Event: "policy.updated",
@@ -425,7 +429,7 @@ func (s *Server) replaceGroupMembers(q *request) error {
 		body.Items[i].Capabilities = caps
 	}
 	var members []groupMember
-	err = s.tx(q.ctx(), func(tx pgx.Tx) error {
+	err = s.inTx(q.ctx(), func(tx pgx.Tx, out *outbox) error {
 		name, err := s.groupExists(q, tx, id)
 		if err != nil {
 			return err
@@ -442,6 +446,14 @@ func (s *Server) replaceGroupMembers(q *request) error {
 			if tag.RowsAffected() != 1 {
 				return errField("items", "Contains a user that does not exist.")
 			}
+		}
+		// Sessions of people who are no longer members, or whose capabilities here were
+		// narrowed below what they were offered, end now. Owners and admins do not depend
+		// on membership.
+		if err := s.revokeSessions(q.ctx(), tx, out, "membership_changed", `s.host_device_id IN (SELECT d.id FROM devices d WHERE d.group_id=$2)
+			AND s.user_id IN (SELECT u.id FROM users u WHERE u.role NOT IN ('owner','admin'))
+			AND NOT EXISTS (SELECT 1 FROM group_members m WHERE m.group_id=$2 AND m.user_id=s.user_id AND m.capabilities @> s.offered_capabilities)`, id); err != nil {
+			return err
 		}
 		if members, err = s.groupMembers(q, tx, id); err != nil {
 			return err

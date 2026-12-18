@@ -1,0 +1,758 @@
+package api
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/hmac"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/google/uuid"
+
+	"github.com/Fahed-Alhammadi/Remvanta/server/internal/secure"
+)
+
+// signalSchemas names the contract schema for the payload of each message the server sends.
+var signalSchemas = map[string]string{
+	"hello": "SignalHello", "session.requested": "SignalSessionRequested", "session.authorized": "SignalSessionAuthorized",
+	"session.state": "SignalSessionState", "session.ended": "SignalSessionEnded", "session.revoked": "SignalSessionEnded",
+	"lease.renewed": "SignalLeaseRenewed", "relay.credentials": "SignalRelayCredentials", "error": "SignalError",
+	"rtc.hello": "SignalRtcHello", "rtc.offer": "SignalRtcDescription", "rtc.answer": "SignalRtcDescription", "rtc.ice": "SignalRtcIce",
+}
+
+type signalMessage struct {
+	Type         string         `json:"type"`
+	SessionID    string         `json:"session_id"`
+	EventVersion int64          `json:"event_version"`
+	InReplyTo    string         `json:"in_reply_to"`
+	Payload      map[string]any `json:"payload"`
+}
+
+// endpoint is one enrolled app with its signaling connection.
+type endpoint struct {
+	hn     *harness
+	dev    *testDevice
+	token  string
+	ws     *websocket.Conn
+	inbox  chan signalMessage
+	closed chan struct{}
+}
+
+func (hn *harness) wsServer() *httptest.Server {
+	hn.t.Helper()
+	srv := httptest.NewServer(hn.h)
+	hn.t.Cleanup(srv.Close)
+	return srv
+}
+
+// connect opens the device's signaling connection and checks every message that arrives
+// against the contract.
+func (hn *harness) connect(srv *httptest.Server, d *testDevice) *endpoint {
+	hn.t.Helper()
+	e := &endpoint{hn: hn, dev: d, token: hn.deviceToken(d), inbox: make(chan signalMessage, 256), closed: make(chan struct{})}
+	e.dial(srv)
+	if hello := e.expect("hello"); hello.Payload["device_id"] != d.id {
+		hn.t.Fatalf("hello names %v", hello.Payload["device_id"])
+	}
+	return e
+}
+
+func (e *endpoint) dial(srv *httptest.Server) {
+	t := e.hn.t
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/ws/v1",
+		&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + e.token}}})
+	if err != nil {
+		t.Fatalf("signaling connection: %v", err)
+	}
+	e.ws = ws
+	closed := make(chan struct{})
+	e.closed = closed
+	t.Cleanup(func() { ws.CloseNow() }) //nolint:errcheck
+	go func() {
+		defer close(closed)
+		for {
+			_, data, err := ws.Read(context.Background())
+			if err != nil {
+				return
+			}
+			var raw any
+			var m signalMessage
+			if json.Unmarshal(data, &raw) != nil || json.Unmarshal(data, &m) != nil {
+				t.Errorf("signaling: not JSON: %s", data)
+				return
+			}
+			if err := contract.Components.Schemas["SignalEnvelope"].Value.VisitJSON(raw); err != nil {
+				t.Errorf("signaling: envelope of %s does not match the contract: %v\n%s", m.Type, err, data)
+			}
+			name, known := signalSchemas[m.Type]
+			if !known {
+				t.Errorf("signaling: message type %q is not in the contract", m.Type)
+			} else if err := contract.Components.Schemas[name].Value.VisitJSON(raw.(map[string]any)["payload"]); err != nil {
+				t.Errorf("signaling: %s does not match %s: %v\n%s", m.Type, name, err, data)
+			}
+			e.inbox <- m
+		}
+	}()
+}
+
+// expect returns the next message of the given type, skipping session.state updates.
+func (e *endpoint) expect(typ string) signalMessage {
+	e.hn.t.Helper()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case m := <-e.inbox:
+			if m.Type == typ {
+				return m
+			}
+			if m.Type != "session.state" {
+				e.hn.t.Fatalf("signaling: expected %s, got %s %v", typ, m.Type, m.Payload)
+			}
+		case <-deadline:
+			e.hn.t.Fatalf("signaling: no %s arrived", typ)
+		}
+	}
+}
+
+// expectState waits for a session.state with the given state.
+func (e *endpoint) expectState(state string) signalMessage {
+	e.hn.t.Helper()
+	for {
+		if m := e.expect("session.state"); m.Payload["state"] == state {
+			return m
+		}
+	}
+}
+
+// quiet fails if anything but a state update is waiting.
+func (e *endpoint) quiet() {
+	e.hn.t.Helper()
+	time.Sleep(100 * time.Millisecond)
+	for {
+		select {
+		case m := <-e.inbox:
+			if m.Type != "session.state" {
+				e.hn.t.Fatalf("signaling: unexpected %s %v", m.Type, m.Payload)
+			}
+		default:
+			return
+		}
+	}
+}
+
+func (e *endpoint) send(typ, session string, payload any) string {
+	e.hn.t.Helper()
+	id := uuid.NewString()
+	raw, _ := json.Marshal(map[string]any{"v": 1, "type": typ, "session_id": session, "message_id": id, "payload": payload})
+	if err := e.ws.Write(context.Background(), websocket.MessageText, raw); err != nil {
+		e.hn.t.Fatalf("signaling: send %s: %v", typ, err)
+	}
+	return id
+}
+
+// refused sends a message and expects the server to answer it with the given error code.
+func (e *endpoint) refused(code, typ, session string, payload any) {
+	e.hn.t.Helper()
+	id := e.send(typ, session, payload)
+	m := e.expect("error")
+	if m.Payload["code"] != code || m.InReplyTo != id {
+		e.hn.t.Fatalf("signaling: %s was answered with %v (in reply to %s), expected %s", typ, m.Payload, m.InReplyTo, code)
+	}
+}
+
+// world is a server with a host, a controller app and a technician who may use the host.
+type world struct {
+	hn         *harness
+	srv        *httptest.Server
+	owner      *client
+	tech       *client
+	techID     string
+	group      string
+	policy     string
+	host, ctrl *endpoint
+}
+
+var allCaps = []string{"view", "control", "clipboard", "files", "audio", "restart"}
+
+func newWorld(t *testing.T) *world {
+	hn := newHarness(t)
+	w := &world{hn: hn, srv: hn.wsServer()}
+	w.owner, _, _ = hn.owner()
+	body := policyBody("Support")
+	body["allowed_capabilities"] = []string{"view", "control", "clipboard"}
+	w.policy = w.owner.do("POST", "/policies", body, 201).body["id"].(string)
+	w.group = w.owner.do("POST", "/groups", map[string]any{"name": "Office", "policy_id": w.policy}, 201).body["id"].(string)
+	w.tech, w.techID = hn.member(w.owner, "tech", "technician")
+	w.owner.do("PUT", "/groups/"+w.group+"/members", map[string]any{"items": []any{
+		map[string]any{"user_id": w.techID, "capabilities": []string{"view", "control", "clipboard", "files"}}}}, 200)
+	w.host = hn.connect(w.srv, hn.enroll(w.owner, w.group))
+	w.ctrl = hn.connect(w.srv, hn.enroll(w.owner, hn.defaultGroup(w.owner)))
+	w.beat(w.host, []string{"view", "control", "files"})
+	w.tech.bearer = w.ctrl.token
+	return w
+}
+
+func (w *world) beat(e *endpoint, caps []string) {
+	hb := map[string]any{}
+	for k, v := range heartbeat {
+		hb[k] = v
+	}
+	hb["capabilities"] = caps
+	c := w.hn.client()
+	c.bearer = e.token
+	c.do("POST", "/agent/heartbeat", hb, 200)
+}
+
+// request asks for a session as the technician and returns its id once the host has it.
+func (w *world) request(caps ...string) string {
+	w.hn.t.Helper()
+	res := w.tech.do("POST", "/sessions", map[string]any{"device_id": w.host.dev.id, "capabilities": caps}, 201)
+	if res.body["state"] != "AWAITING_APPROVAL" {
+		w.hn.t.Fatalf("new session is %v", res.body["state"])
+	}
+	id := res.body["id"].(string)
+	if m := w.host.expect("session.requested"); m.SessionID != id {
+		w.hn.t.Fatalf("host was asked about %s", m.SessionID)
+	}
+	return id
+}
+
+// authorized takes a session to AUTHORIZED and returns both grants.
+func (w *world) authorized(caps ...string) (id string, hostGrant, ctrlGrant signalMessage) {
+	w.hn.t.Helper()
+	id = w.request(caps...)
+	w.host.send("session.decision", id, map[string]any{"approve": true, "capabilities": caps})
+	return id, w.host.expect("session.authorized"), w.ctrl.expect("session.authorized")
+}
+
+// connected takes a session all the way to CONNECTED.
+func (w *world) connected() string {
+	w.hn.t.Helper()
+	id, _, _ := w.authorized("view")
+	w.ctrl.send("rtc.hello", id, map[string]any{"nonce": secure.Encode(secure.RandomBytes(32))})
+	w.host.expect("rtc.hello")
+	w.host.send("rtc.state", id, map[string]any{"state": "connected", "route": "direct"})
+	w.ctrl.send("rtc.state", id, map[string]any{"state": "connected", "route": "direct"})
+	w.host.expectState("CONNECTED")
+	w.ctrl.expectState("CONNECTED")
+	return id
+}
+
+func (w *world) state(id string) map[string]any {
+	return w.owner.do("GET", "/sessions/"+id, nil, 200).body
+}
+
+func (w *world) sweep() {
+	w.hn.t.Helper()
+	if err := w.hn.s.sweep(context.Background()); err != nil {
+		w.hn.t.Fatal(err)
+	}
+}
+
+func (w *world) ended(id, state, reason string) {
+	w.hn.t.Helper()
+	typ := "session.ended"
+	if state == "REVOKED" {
+		typ = "session.revoked"
+	}
+	for _, e := range []*endpoint{w.host, w.ctrl} {
+		select {
+		case <-e.closed: // a revoked device is disconnected and may not get the message
+			continue
+		default:
+		}
+		if m := e.expect(typ); m.Payload["state"] != state || m.Payload["reason"] != reason || m.SessionID != id {
+			w.hn.t.Fatalf("%s: got %v", typ, m.Payload)
+		}
+	}
+	got := w.state(id)
+	if got["state"] != state || got["end_reason"] != reason || got["ended_at"] == nil {
+		w.hn.t.Fatalf("session is %v / %v / ended %v, expected %s / %s", got["state"], got["end_reason"], got["ended_at"], state, reason)
+	}
+}
+
+// ---------------------------------------------------------------- tests
+
+func TestStateMachine(t *testing.T) {
+	for from, tos := range transitions {
+		for _, to := range tos {
+			if _, ok := transitions[to]; !ok {
+				t.Errorf("%s leads to unknown state %s", from, to)
+			}
+			if to == "REQUESTED" || to == from {
+				t.Errorf("%s must not lead to %s", from, to)
+			}
+		}
+	}
+	for _, state := range []string{"ENDED", "DECLINED", "EXPIRED", "FAILED", "REVOKED"} {
+		if !terminal(state) {
+			t.Errorf("%s must be final", state)
+		}
+	}
+	// Nothing may jump from waiting for approval to connected.
+	for _, state := range []string{"REQUESTED", "AWAITING_APPROVAL"} {
+		for _, to := range transitions[state] {
+			if to == "NEGOTIATING" || to == "CONNECTED" || to == "RECONNECTING" || to == "ENDED" {
+				t.Errorf("%s can reach %s without a grant", state, to)
+			}
+		}
+	}
+	if schema := contract.Components.Schemas["SessionState"].Value.Enum; len(schema) != len(transitions) {
+		t.Errorf("the contract lists %d states, the server %d", len(schema), len(transitions))
+	}
+}
+
+func TestSessionFromRequestToEnd(t *testing.T) {
+	w := newWorld(t)
+	// Asked for view, control, clipboard and files. Files: the policy does not allow it.
+	// Clipboard: the host does not support it. So the host is offered view and control.
+	res := w.tech.do("POST", "/sessions", map[string]any{"device_id": w.host.dev.id, "capabilities": []string{"view", "control", "clipboard", "files"}}, 201)
+	id := res.body["id"].(string)
+	asked := w.host.expect("session.requested")
+	if fmt.Sprint(asked.Payload["requested_capabilities"]) != "[view control]" || asked.Payload["user"].(map[string]any)["name"] != "tech" {
+		t.Fatalf("the host was shown %v", asked.Payload)
+	}
+	w.ctrl.quiet()
+
+	// The device is reserved from the request on.
+	other, _ := w.hn.member(w.owner, "second", "technician")
+	other.bearer = w.ctrl.token
+	if got := w.owner.do("PUT", "/groups/"+w.group+"/members", map[string]any{"items": []any{
+		map[string]any{"user_id": w.techID, "capabilities": []string{"view", "control", "clipboard", "files"}},
+		map[string]any{"user_id": w.hn.userID(w.owner, "second"), "capabilities": []string{"view"}}}}, 200); got.status != 200 {
+		t.Fatal("members")
+	}
+	if got := other.do("POST", "/sessions", map[string]any{"device_id": w.host.dev.id, "capabilities": []string{"view"}}, 409).code(); got != "BUSY" {
+		t.Fatalf("a second request got %s", got)
+	}
+
+	// The host cannot approve more than it was offered, and only the host can answer.
+	w.host.refused("INVALID", "session.decision", id, map[string]any{"approve": true, "capabilities": []string{"view", "clipboard"}})
+	w.host.refused("INVALID", "session.decision", id, map[string]any{"approve": true, "capabilities": []string{"control"}})
+	w.ctrl.refused("NOT_FOUND", "session.decision", id, map[string]any{"approve": true, "capabilities": []string{"view"}})
+	w.ctrl.refused("INVALID_STATE", "rtc.hello", id, map[string]any{"nonce": "x"})
+
+	// The person at the host approves view only.
+	w.host.send("session.decision", id, map[string]any{"approve": true, "capabilities": []string{"view"}})
+	hostGrant, ctrlGrant := w.host.expect("session.authorized"), w.ctrl.expect("session.authorized")
+	if hostGrant.Payload["role"] != "host" || ctrlGrant.Payload["role"] != "controller" {
+		t.Fatal("roles are wrong")
+	}
+	if hostGrant.Payload["peer"].(map[string]any)["public_key"] != secure.Encode(w.ctrl.dev.pub) ||
+		ctrlGrant.Payload["peer"].(map[string]any)["public_key"] != secure.Encode(w.host.dev.pub) {
+		t.Fatal("each side must be given the other's enrolled key")
+	}
+
+	// Both grants are the same and carry the server's signature over the signed fields.
+	auth := ctrlGrant.Payload["authorization"].(map[string]any)
+	if fmt.Sprint(auth) != fmt.Sprint(hostGrant.Payload["authorization"]) || fmt.Sprint(auth["capabilities"]) != "[view]" {
+		t.Fatalf("grants differ or are too wide: %v", auth)
+	}
+	key, _ := secure.Decode(w.hn.client().do("GET", "/server/info", nil, 200).body["signing_key"].(string))
+	expiry, _ := time.Parse(time.RFC3339, auth["grant_expires_at"].(string))
+	message := secure.AuthorizationMessage(uuid.MustParse(id), uuid.MustParse(w.host.dev.id), uuid.MustParse(w.ctrl.dev.id), []string{"view"},
+		uint64(auth["policy_revision"].(float64)), uint64(expiry.Unix()))
+	sig, _ := secure.Decode(auth["signature"].(string))
+	if !ed25519.Verify(key, message, sig) {
+		t.Fatal("the grant's signature does not verify")
+	}
+	if ed25519.Verify(key, secure.AuthorizationMessage(uuid.MustParse(id), uuid.MustParse(w.host.dev.id), uuid.MustParse(w.ctrl.dev.id), []string{"view", "control"},
+		uint64(auth["policy_revision"].(float64)), uint64(expiry.Unix())), sig) {
+		t.Fatal("the signature also covers a wider grant")
+	}
+	if want := w.hn.clock().Add(3600 * time.Second); !expiry.Equal(want) {
+		t.Fatalf("grant expires %v, expected %v", expiry, want)
+	}
+
+	// Relay credentials are in the form coturn checks, and each end gets its own.
+	turn := ctrlGrant.Payload["ice_servers"].([]any)[1].(map[string]any)
+	username := turn["username"].(string)
+	mac := hmac.New(sha1.New, w.hn.s.turnSecret)
+	mac.Write([]byte(username))
+	if turn["credential"] != base64.StdEncoding.EncodeToString(mac.Sum(nil)) {
+		t.Fatal("the relay password is not the HMAC of the user name")
+	}
+	until, _ := strconv.ParseInt(strings.SplitN(username, ":", 2)[0], 10, 64)
+	if until != w.hn.clock().Add(relayCredentialTTL).Unix() || !strings.Contains(fmt.Sprint(turn["urls"]), "turn:127.0.0.1:3478?transport=udp") {
+		t.Fatalf("relay credentials: %v", turn)
+	}
+	if hostGrant.Payload["ice_servers"].([]any)[1].(map[string]any)["username"] == username {
+		t.Fatal("both ends were given the same relay user")
+	}
+
+	if st := w.owner.do("GET", "/devices/"+w.host.dev.id, nil, 200).body["status"]; st != "BUSY" {
+		t.Fatalf("a device in a session shows %v", st)
+	}
+
+	// WebRTC setup passes through unchanged, and only between the two ends.
+	nonce := secure.Encode(secure.RandomBytes(32))
+	w.ctrl.send("rtc.hello", id, map[string]any{"nonce": nonce})
+	if m := w.host.expect("rtc.hello"); m.Payload["nonce"] != nonce {
+		t.Fatal("rtc.hello was changed on the way")
+	}
+	w.ctrl.expectState("NEGOTIATING")
+	binding := map[string]any{"v": 1, "device_id": w.host.dev.id, "nonce": nonce, "signature": "c2ln"}
+	w.host.send("rtc.offer", id, map[string]any{"sdp": "v=0 offer", "binding": binding})
+	if m := w.ctrl.expect("rtc.offer"); m.Payload["sdp"] != "v=0 offer" || m.Payload["binding"].(map[string]any)["signature"] != "c2ln" {
+		t.Fatalf("offer arrived as %v", m.Payload)
+	}
+	w.ctrl.send("rtc.answer", id, map[string]any{"sdp": "v=0 answer", "binding": binding})
+	w.host.expect("rtc.answer")
+	w.host.send("rtc.ice", id, map[string]any{"candidate": "candidate:1 1 udp 1 192.0.2.1 5000 typ host", "sdp_mid": "0", "sdp_mline_index": 0})
+	w.ctrl.expect("rtc.ice")
+	w.host.quiet()
+
+	stranger := w.hn.connect(w.srv, w.hn.enroll(w.owner, w.group))
+	stranger.refused("NOT_FOUND", "rtc.ice", id, map[string]any{"candidate": "x"})
+	stranger.refused("NOT_FOUND", "lease.renew", id, map[string]any{})
+	stranger.refused("NOT_FOUND", "session.end", id, map[string]any{})
+	stranger.refused("NOT_FOUND", "relay.refresh", id, map[string]any{})
+	w.ctrl.quiet()
+
+	// Connected when both ends say so; relayed if either end is.
+	w.host.send("rtc.state", id, map[string]any{"state": "connected", "route": "direct"})
+	w.host.quiet()
+	if w.state(id)["state"] != "NEGOTIATING" {
+		t.Fatal("one end alone made the session connected")
+	}
+	w.ctrl.send("rtc.state", id, map[string]any{"state": "connected", "route": "relay"})
+	if m := w.ctrl.expectState("CONNECTED"); m.Payload["route"] != "relay" {
+		t.Fatalf("route: %v", m.Payload)
+	}
+	w.host.expectState("CONNECTED")
+
+	w.ctrl.send("lease.renew", id, map[string]any{})
+	w.ctrl.expect("lease.renewed")
+	w.ctrl.send("relay.refresh", id, map[string]any{})
+	w.ctrl.expect("relay.credentials")
+	w.ctrl.refused("INVALID", "rtc.state", id, map[string]any{"state": "connected"})
+	w.ctrl.refused("INVALID", "no.such.type", id, map[string]any{})
+
+	// A drop and a recovery.
+	w.host.send("rtc.state", id, map[string]any{"state": "reconnecting"})
+	w.ctrl.expectState("RECONNECTING")
+	w.host.send("rtc.state", id, map[string]any{"state": "connected", "route": "relay"})
+	w.ctrl.expectState("CONNECTED")
+	w.host.expectState("CONNECTED")
+
+	// Who may see the session.
+	if n := len(w.tech.do("GET", "/sessions?active=true", nil, 200).body["items"].([]any)); n != 1 {
+		t.Fatalf("the requester sees %d live sessions", n)
+	}
+	if n := len(other.do("GET", "/sessions", nil, 200).body["items"].([]any)); n != 0 {
+		t.Fatalf("another technician sees %d sessions", n)
+	}
+	other.do("GET", "/sessions/"+id, nil, 404)
+	other.do("POST", "/sessions/"+id+"/end", nil, 404)
+	if n := len(w.owner.do("GET", "/sessions?state=CONNECTED&route=relay&device_id="+w.host.dev.id+"&user_id="+w.techID, nil, 200).body["items"].([]any)); n != 1 {
+		t.Fatalf("filters found %d", n)
+	}
+	w.owner.do("GET", "/sessions?state=NOPE", nil, 400)
+
+	// Stop on the controller ends it for both, and frees the device.
+	w.hn.advance(90 * time.Second)
+	w.beat(w.host, []string{"view", "control", "files"})
+	w.ctrl.send("session.end", id, map[string]any{})
+	w.ended(id, "ENDED", "ended_by_controller")
+	w.ctrl.refused("INVALID_STATE", "rtc.ice", id, map[string]any{"candidate": "x"})
+	w.ctrl.refused("INVALID_STATE", "lease.renew", id, map[string]any{})
+	w.tech.do("POST", "/sessions/"+id+"/end", nil, 200) // ending twice changes nothing
+	if st := w.owner.do("GET", "/devices/"+w.host.dev.id, nil, 200).body["status"]; st != "ONLINE" {
+		t.Fatalf("after the session the device shows %v", st)
+	}
+	w.request("view")
+
+	// The audit log tells the story, and holds no session content.
+	events := w.owner.do("GET", "/audit?limit=100", nil, 200)
+	var story []string
+	for _, item := range events.body["items"].([]any) {
+		e := item.(map[string]any)
+		if e["session_id"] == id {
+			story = append([]string{e["event"].(string)}, story...)
+			if e["event"] == "session.ended" && (e["metadata"].(map[string]any)["connected_seconds"] != "90" || e["metadata"].(map[string]any)["route"] != "relay") {
+				t.Errorf("end event: %v", e["metadata"])
+			}
+		}
+	}
+	if fmt.Sprint(story) != "[session.requested session.approved session.connected session.ended]" {
+		t.Fatalf("audit story: %v", story)
+	}
+	for _, secret := range []string{"v=0 offer", "192.0.2.1", nonce, username} {
+		if strings.Contains(string(events.raw), secret) {
+			t.Fatalf("the audit log contains session setup data: %s", secret)
+		}
+	}
+}
+
+func (hn *harness) userID(admin *client, name string) string {
+	for _, item := range admin.do("GET", "/users?limit=100", nil, 200).body["items"].([]any) {
+		if u := item.(map[string]any); u["username"] == name {
+			return u["id"].(string)
+		}
+	}
+	hn.t.Fatalf("no user %s", name)
+	return ""
+}
+
+func TestWhoMayAskForASession(t *testing.T) {
+	w := newWorld(t)
+	ask := func(c *client, caps []string, want int) response {
+		t.Helper()
+		return c.do("POST", "/sessions", map[string]any{"device_id": w.host.dev.id, "capabilities": caps}, want)
+	}
+	// From a browser alone: no enrolled app, no session.
+	w.tech.bearer = ""
+	if got := ask(w.tech, []string{"view"}, 401).code(); got != "DEVICE_REQUIRED" {
+		t.Fatalf("got %s", got)
+	}
+	w.tech.bearer = w.ctrl.token
+	ask(w.tech, []string{"control"}, 400) // view is always part of a request
+	ask(w.tech, []string{"view", "fly"}, 400)
+
+	// Not a member of the device's group: the device does not exist for them.
+	outsider, _ := w.hn.member(w.owner, "outsider", "technician")
+	outsider.bearer = w.ctrl.token
+	if got := ask(outsider, []string{"view"}, 404).code(); got != "NOT_FOUND" {
+		t.Fatalf("got %s", got)
+	}
+	// An auditor never connects, even as a member.
+	auditor, auditorID := w.hn.member(w.owner, "aud", "auditor")
+	auditor.bearer = w.ctrl.token
+	viewer, viewerID := w.hn.member(w.owner, "eye", "viewer")
+	viewer.bearer = w.ctrl.token
+	w.owner.do("PUT", "/groups/"+w.group+"/members", map[string]any{"items": []any{
+		map[string]any{"user_id": w.techID, "capabilities": []string{"control"}},
+		map[string]any{"user_id": auditorID, "capabilities": allCaps},
+		map[string]any{"user_id": viewerID, "capabilities": allCaps}}}, 200)
+	ask(auditor, []string{"view"}, 403)
+	// A member without view here is denied, and the denial is in the audit log.
+	if got := ask(w.tech, []string{"view", "control"}, 403).code(); got != "ACCESS_DENIED" {
+		t.Fatalf("got %s", got)
+	}
+	if n := len(w.owner.do("GET", "/audit?event=session.requested&outcome=denied", nil, 200).body["items"].([]any)); n != 1 {
+		t.Fatalf("%d denials were logged", n)
+	}
+	// A viewer is offered view only, whatever they ask for.
+	ask(viewer, []string{"view", "control"}, 201)
+	if m := w.host.expect("session.requested"); fmt.Sprint(m.Payload["requested_capabilities"]) != "[view]" {
+		t.Fatalf("a viewer was offered %v", m.Payload["requested_capabilities"])
+	}
+	// A device cannot connect to itself, and a host that is not connected is offline.
+	w.owner.bearer = w.host.token
+	ask(w.owner, []string{"view"}, 400)
+	w.owner.bearer = w.ctrl.token
+	offline := w.hn.enroll(w.owner, w.group)
+	if got := w.owner.do("POST", "/sessions", map[string]any{"device_id": offline.id, "capabilities": []string{"view"}}, 409).code(); got != "OFFLINE" {
+		t.Fatalf("got %s", got)
+	}
+	w.owner.do("POST", "/sessions", map[string]any{"device_id": uuid.NewString(), "capabilities": []string{"view"}}, 404)
+}
+
+func TestDeclineAndCancel(t *testing.T) {
+	w := newWorld(t)
+	id := w.request("view")
+	w.host.send("session.decision", id, map[string]any{"approve": false})
+	w.ended(id, "DECLINED", "declined_by_host")
+	w.host.refused("INVALID_STATE", "session.decision", id, map[string]any{"approve": true, "capabilities": []string{"view"}})
+
+	// The requester changes their mind before the host answers.
+	id = w.request("view")
+	w.tech.do("POST", "/sessions/"+id+"/end", nil, 200)
+	w.ended(id, "FAILED", "cancelled")
+	w.ctrl.quiet()
+}
+
+func TestSessionTimers(t *testing.T) {
+	w := newWorld(t)
+	renew := func(id string) {
+		t.Helper()
+		for _, e := range []*endpoint{w.host, w.ctrl} {
+			e.send("lease.renew", id, map[string]any{})
+			e.expect("lease.renewed")
+		}
+	}
+
+	// Nobody answers within the policy's approval time.
+	id := w.request("view")
+	w.hn.advance(59 * time.Second)
+	w.sweep()
+	if w.state(id)["state"] != "AWAITING_APPROVAL" {
+		t.Fatal("expired early")
+	}
+	w.hn.advance(time.Second)
+	w.sweep()
+	w.ended(id, "EXPIRED", "approval_timeout")
+
+	// Approved, but the two ends never start talking.
+	id, _, _ = w.authorized("view")
+	w.hn.advance(negotiationTimeout)
+	w.sweep()
+	w.ended(id, "EXPIRED", "negotiation_timeout")
+
+	// They start, but never connect.
+	id, _, _ = w.authorized("view")
+	w.hn.advance(negotiationTimeout - time.Second)
+	w.ctrl.send("rtc.hello", id, map[string]any{"nonce": "bm9uY2U"})
+	w.host.expect("rtc.hello")
+	renew(id)
+	w.hn.advance(negotiationTimeout - time.Second)
+	w.sweep()
+	if w.state(id)["state"] != "NEGOTIATING" {
+		t.Fatal("negotiation ended early")
+	}
+	w.hn.advance(time.Second)
+	w.sweep()
+	w.ended(id, "FAILED", "negotiation_timeout")
+
+	// One end stops renewing its lease: the session fails closed for both.
+	id = w.connected()
+	w.hn.advance(leaseDuration - time.Second)
+	w.host.send("lease.renew", id, map[string]any{})
+	w.host.expect("lease.renewed")
+	w.hn.advance(time.Second)
+	w.sweep()
+	w.ended(id, "FAILED", "lease_expired")
+
+	// The connection drops and does not come back.
+	id = w.connected()
+	w.ctrl.send("rtc.state", id, map[string]any{"state": "reconnecting"})
+	w.host.expectState("RECONNECTING")
+	w.hn.advance(reconnectTimeout - 5*time.Second)
+	renew(id)
+	w.hn.advance(5 * time.Second)
+	w.sweep()
+	w.ended(id, "FAILED", "reconnect_timeout")
+
+	// The longest a session may last (one hour in this policy), with both leases kept alive.
+	id = w.connected()
+	for range 3600/20 - 1 {
+		w.hn.advance(20 * time.Second)
+		renew(id)
+		w.sweep()
+	}
+	if w.state(id)["state"] != "CONNECTED" {
+		t.Fatalf("ended before its time: %v", w.state(id))
+	}
+	w.hn.advance(20 * time.Second)
+	w.sweep()
+	w.ended(id, "ENDED", "max_duration")
+}
+
+func TestRevocationEndsSessionsAtOnce(t *testing.T) {
+	w := newWorld(t)
+
+	// An admin ends it.
+	id := w.connected()
+	w.owner.do("POST", "/sessions/"+id+"/end", nil, 200)
+	w.ended(id, "REVOKED", "ended_by_admin")
+
+	// The policy it was granted under changes.
+	id = w.connected()
+	w.owner.header = map[string]string{"If-Match": "1"}
+	body := policyBody("Support")
+	body["allowed_capabilities"] = []string{"view", "control", "clipboard"}
+	w.owner.do("PATCH", "/policies/"+w.policy, body, 200)
+	w.owner.header = nil
+	w.ended(id, "REVOKED", "policy_changed")
+
+	// The requester is narrowed in the group, then removed from it.
+	id = w.connected()
+	w.owner.do("PUT", "/groups/"+w.group+"/members", map[string]any{"items": []any{map[string]any{"user_id": w.techID, "capabilities": []string{"view", "control"}}}}, 200)
+	w.host.quiet() // still covers what the session was offered
+	w.owner.do("PUT", "/groups/"+w.group+"/members", map[string]any{"items": []any{}}, 200)
+	w.ended(id, "REVOKED", "membership_changed")
+	w.owner.do("PUT", "/groups/"+w.group+"/members", map[string]any{"items": []any{map[string]any{"user_id": w.techID, "capabilities": []string{"view"}}}}, 200)
+
+	// The requester's account is disabled.
+	id = w.connected()
+	w.owner.do("PATCH", "/users/"+w.techID, map[string]any{"status": "disabled"}, 200)
+	w.ended(id, "REVOKED", "user_changed")
+	w.owner.do("PATCH", "/users/"+w.techID, map[string]any{"status": "active"}, 200)
+	w.tech.do("POST", "/auth/login", map[string]any{"identifier": "tech", "password": "tech-password-123"}, 200)
+
+	// The host is revoked: the session ends and the host is disconnected.
+	id = w.connected()
+	w.owner.do("DELETE", "/devices/"+w.host.dev.id, nil, 204)
+	select {
+	case <-w.host.closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a revoked device stayed connected")
+	}
+	if m := w.ctrl.expect("session.revoked"); m.Payload["reason"] != "device_revoked" {
+		t.Fatalf("got %v", m.Payload)
+	}
+	if got := w.state(id); got["state"] != "REVOKED" {
+		t.Fatalf("session is %v", got["state"])
+	}
+}
+
+func TestReconnectingToSignalingCatchesUp(t *testing.T) {
+	w := newWorld(t)
+	id := w.request("view")
+	w.host.ws.CloseNow() //nolint:errcheck
+	<-w.host.closed
+	w.host.dial(w.srv)
+	w.host.expect("hello")
+	if m := w.host.expect("session.requested"); m.SessionID != id {
+		t.Fatal("the waiting request was not sent again")
+	}
+	w.host.send("session.decision", id, map[string]any{"approve": true, "capabilities": []string{"view"}})
+	w.host.expect("session.authorized")
+	w.ctrl.expect("session.authorized")
+
+	w.ctrl.ws.CloseNow() //nolint:errcheck
+	<-w.ctrl.closed
+	w.ctrl.dial(w.srv)
+	w.ctrl.expect("hello")
+	if m := w.ctrl.expect("session.authorized"); m.SessionID != id || m.Payload["role"] != "controller" {
+		t.Fatal("the grant was not sent again")
+	}
+
+	// A second connection for the same device replaces the first.
+	first := w.ctrl.closed
+	w.ctrl.dial(w.srv)
+	select {
+	case <-first:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the old connection stayed open")
+	}
+}
+
+func TestSignalingNeedsADeviceToken(t *testing.T) {
+	hn := newHarness(t)
+	srv := hn.wsServer()
+	for _, header := range []http.Header{{}, {"Authorization": {"Bearer nope"}}} {
+		_, res, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(srv.URL, "http")+"/ws/v1", &websocket.DialOptions{HTTPHeader: header})
+		if err == nil || res == nil || res.StatusCode != 401 {
+			t.Fatalf("signaling without a valid token: %v %v", res, err)
+		}
+	}
+	// A web page on another site cannot open the socket even with a token.
+	owner, _, _ := hn.owner()
+	d := hn.enroll(owner, hn.defaultGroup(owner))
+	_, res, err := websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(srv.URL, "http")+"/ws/v1",
+		&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + hn.deviceToken(d)}, "Origin": {"https://evil.example"}}})
+	if err == nil || res.StatusCode != 403 {
+		t.Fatalf("a cross-site page opened signaling: %v", err)
+	}
+	// An oversized message ends the connection.
+	e := hn.connect(srv, d)
+	e.ws.Write(context.Background(), websocket.MessageText, []byte(`{"v":1,"type":"rtc.ice","payload":{"candidate":"`+strings.Repeat("a", signalMaxBytes)+`"}}`)) //nolint:errcheck
+	select {
+	case <-e.closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("an oversized message was accepted")
+	}
+}

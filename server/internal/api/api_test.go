@@ -18,6 +18,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -41,7 +42,21 @@ type harness struct {
 	s      *Server
 	h      http.Handler
 	router routers.Router
+	mu     sync.Mutex
 	now    time.Time
+}
+
+// The clock is a fake one, so tests can move time. Signaling goroutines read it too.
+func (hn *harness) clock() time.Time {
+	hn.mu.Lock()
+	defer hn.mu.Unlock()
+	return hn.now
+}
+
+func (hn *harness) advance(d time.Duration) {
+	hn.mu.Lock()
+	hn.now = hn.now.Add(d)
+	hn.mu.Unlock()
 }
 
 var contract = func() *openapi3.T {
@@ -77,13 +92,17 @@ func newHarness(t *testing.T) *harness {
 
 	cfg := Config{DatabaseURL: url, DataDir: t.TempDir(), Organization: "Test Org", AdminUsername: "owner", AdminPassword: ownerPassword,
 		PasswordParams: secure.PasswordParams{MemoryKiB: 64, Time: 1, Threads: 1}}
-	s, err := New(ctx, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	var logs io.Writer = io.Discard
+	if os.Getenv("REMVANTA_TEST_LOG") != "" {
+		logs = os.Stderr
+	}
+	s, err := New(ctx, cfg, slog.New(slog.NewTextHandler(logs, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.Close)
 	hn := &harness{t: t, s: s, h: s.Handler(), now: time.Now().UTC().Truncate(time.Second)}
-	s.now = func() time.Time { return hn.now }
+	s.now = hn.clock
 	if hn.router, err = gorillamux.NewRouter(contract); err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +205,7 @@ func (c *client) do(method, path string, body any, want int) response {
 }
 
 func (hn *harness) totp(secret string) string {
-	code, err := secure.TOTPCode(secret, hn.now)
+	code, err := secure.TOTPCode(secret, hn.clock())
 	if err != nil {
 		hn.t.Fatal(err)
 	}
@@ -207,7 +226,7 @@ func (hn *harness) owner() (*client, string, []string) {
 	for _, v := range res.body["recovery_codes"].([]any) {
 		codes = append(codes, v.(string))
 	}
-	hn.now = hn.now.Add(31 * time.Second) // the next sign-in needs a fresh code
+	hn.advance(31 * time.Second) // the next sign-in needs a fresh code
 	return c, secret, codes
 }
 
@@ -339,7 +358,7 @@ func TestOwnerSignInAndTwoStep(t *testing.T) {
 		t.Fatalf("a half signed-in session could replace the TOTP secret: %s", got)
 	}
 	c2.do("POST", "/auth/mfa", map[string]any{"code": hn.totp(secret)}, 401) // replay of the setup code
-	hn.now = hn.now.Add(31 * time.Second)
+	hn.advance(31 * time.Second)
 	c2.do("POST", "/auth/mfa", map[string]any{"code": hn.totp(secret)}, 200)
 	c2.do("GET", "/users", nil, 200)
 
@@ -394,7 +413,7 @@ func TestLoginFailuresLookAlikeAndAreLimited(t *testing.T) {
 	other := hn.client()
 	other.ip = "198.51.100.99"
 	other.do("POST", "/auth/login", map[string]any{"identifier": "owner", "password": ownerPassword}, 429)
-	hn.now = hn.now.Add(limitWindow + time.Second)
+	hn.advance(limitWindow + time.Second)
 	other.do("POST", "/auth/login", map[string]any{"identifier": "owner", "password": ownerPassword}, 200)
 }
 
@@ -440,11 +459,11 @@ func TestSecureCookieFollowsTheConnection(t *testing.T) {
 func TestSessionExpires(t *testing.T) {
 	hn := newHarness(t)
 	c, _, _ := hn.owner()
-	hn.now = hn.now.Add(sessionIdle - time.Hour)
+	hn.advance(sessionIdle - time.Hour)
 	c.do("GET", "/me", nil, 200) // activity slides the idle timeout
-	hn.now = hn.now.Add(sessionIdle - time.Hour)
+	hn.advance(sessionIdle - time.Hour)
 	c.do("GET", "/me", nil, 200)
-	hn.now = hn.now.Add(sessionIdle + time.Minute)
+	hn.advance(sessionIdle + time.Minute)
 	c.do("GET", "/me", nil, 401)
 }
 
@@ -474,12 +493,12 @@ func TestUsersAndRoles(t *testing.T) {
 	res := owner.do("POST", "/users", map[string]any{"username": "late", "role": "viewer", "email": "late@example.com"}, 201)
 	token := res.body["invitation_token"].(string)
 	hn.client().do("POST", "/invitations/accept", map[string]any{"token": token, "password": "short"}, 400)
-	hn.now = hn.now.Add(invitationTTL + time.Minute)
+	hn.advance(invitationTTL + time.Minute)
 	hn.client().do("POST", "/invitations/accept", map[string]any{"token": token, "password": "long-enough-password"}, 400)
 	hn.client().do("POST", "/auth/login", map[string]any{"identifier": "late@example.com", "password": "long-enough-password"}, 401)
 
 	// An admin must set up two-step sign-in, and cannot touch owners.
-	hn.now = hn.now.Add(-invitationTTL)
+	hn.advance(-invitationTTL)
 	res = owner.do("POST", "/users", map[string]any{"username": "adm", "role": "admin"}, 201)
 	hn.client().do("POST", "/invitations/accept", map[string]any{"token": res.body["invitation_token"], "password": "adm-password-12345"}, 204)
 	hn.client().do("POST", "/invitations/accept", map[string]any{"token": res.body["invitation_token"], "password": "adm-password-99999"}, 400)
@@ -640,7 +659,7 @@ func TestEnrollmentProof(t *testing.T) {
 
 	// A code expires after ten minutes.
 	code3 := owner.do("POST", "/enrollments", map[string]any{"group_id": group}, 201).body["code"].(string)
-	hn.now = hn.now.Add(enrollmentTTL + time.Second)
+	hn.advance(enrollmentTTL + time.Second)
 	hn.client().do("POST", "/agent/enroll", hn.enrollBody(d2, code3, code3), 400)
 
 	// The code is never stored or logged in the clear.
@@ -686,13 +705,13 @@ func TestDeviceAuthHeartbeatAndRevoke(t *testing.T) {
 	if st := agent.do("POST", "/agent/heartbeat", denied, 200).body["status"]; st != "NEEDS_PERMISSION" {
 		t.Fatalf("status %v", st)
 	}
-	hn.now = hn.now.Add(offlineAfter + time.Second)
+	hn.advance(offlineAfter + time.Second)
 	if st := owner.do("GET", "/devices/"+d.id, nil, 200).body["status"]; st != "OFFLINE" {
 		t.Fatalf("a silent device shows %v", st)
 	}
 
 	// The token is short-lived.
-	hn.now = hn.now.Add(deviceTokenTTL)
+	hn.advance(deviceTokenTTL)
 	agent.do("POST", "/agent/heartbeat", heartbeat, 401)
 	agent.bearer = hn.deviceToken(d)
 	agent.do("POST", "/agent/heartbeat", heartbeat, 200)

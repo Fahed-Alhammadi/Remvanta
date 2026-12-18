@@ -46,12 +46,17 @@ type device struct {
 }
 
 const deviceColumns = `d.id, d.name, d.group_id, d.platform, d.os_version, d.agent_version, d.public_key, d.key_protection,
-	d.unattended_enabled, d.capabilities, d.readiness, d.last_seen_at, d.created_at`
+	d.unattended_enabled, d.capabilities, d.readiness, d.last_seen_at, d.created_at,
+	EXISTS (SELECT 1 FROM sessions x WHERE x.host_device_id = d.id AND x.state IN ('AUTHORIZED','NEGOTIATING','CONNECTED','RECONNECTING'))`
 
-// deviceStatus is worked out from the last heartbeat. BUSY is added with sessions in part B.
-func deviceStatus(lastSeen *time.Time, r *readiness, now time.Time) string {
+// deviceStatus is worked out from the last heartbeat and from whether the device is
+// hosting a session right now.
+func deviceStatus(lastSeen *time.Time, r *readiness, busy bool, now time.Time) string {
 	if lastSeen == nil || now.Sub(*lastSeen) > offlineAfter {
 		return "OFFLINE"
+	}
+	if busy {
+		return "BUSY"
 	}
 	if r != nil && r.Screen == "denied" {
 		return "NEEDS_PERMISSION"
@@ -62,8 +67,9 @@ func deviceStatus(lastSeen *time.Time, r *readiness, now time.Time) string {
 func (s *Server) scanDevice(row pgx.Row) (device, error) {
 	var d device
 	var key, ready []byte
+	var busy bool
 	if err := row.Scan(&d.ID, &d.Name, &d.GroupID, &d.Platform, &d.OSVersion, &d.AgentVersion, &key, &d.KeyProtection,
-		&d.UnattendedEnabled, &d.Capabilities, &ready, &d.LastSeenAt, &d.CreatedAt); err != nil {
+		&d.UnattendedEnabled, &d.Capabilities, &ready, &d.LastSeenAt, &d.CreatedAt, &busy); err != nil {
 		return d, err
 	}
 	if ready != nil {
@@ -76,7 +82,7 @@ func (s *Server) scanDevice(row pgx.Row) (device, error) {
 		d.Capabilities = []string{}
 	}
 	d.PublicKey, d.KeyFingerprint, d.VerificationCode = secure.Encode(key), secure.Fingerprint(key), secure.VerificationCode(key)
-	d.Status = deviceStatus(d.LastSeenAt, d.Readiness, s.now())
+	d.Status = deviceStatus(d.LastSeenAt, d.Readiness, busy, s.now())
 	return d, nil
 }
 
@@ -201,7 +207,7 @@ func (s *Server) revokeDevice(q *request) error {
 	if err != nil {
 		return err
 	}
-	if err := s.tx(q.ctx(), func(tx pgx.Tx) error {
+	if err := s.inTx(q.ctx(), func(tx pgx.Tx, out *outbox) error {
 		var name string
 		err := tx.QueryRow(q.ctx(), `UPDATE devices SET revoked_at=$3 WHERE id=$1 AND tenant_id=$2 AND revoked_at IS NULL RETURNING name`,
 			id, s.tenantID, s.now()).Scan(&name)
@@ -213,10 +219,14 @@ func (s *Server) revokeDevice(q *request) error {
 		if _, err := tx.Exec(q.ctx(), `DELETE FROM device_tokens WHERE device_id=$1`, id); err != nil {
 			return err
 		}
+		if err := s.revokeSessions(q.ctx(), tx, out, "device_revoked", `(s.host_device_id=$2 OR s.controller_device_id=$2)`, id); err != nil {
+			return err
+		}
 		return s.audit(q.ctx(), tx, q.auditAs(auditEntry{Event: "device.revoked", DeviceID: &id, DeviceName: name}))
 	}); err != nil {
 		return err
 	}
+	s.hub.drop(id)
 	return q.noContent()
 }
 
@@ -462,9 +472,11 @@ func (s *Server) agentHeartbeat(q *request) error {
 		return err
 	}
 	now := s.now()
-	if _, err := s.db.Exec(q.ctx(), `UPDATE devices SET agent_version=$2, os_version=$3, capabilities=$4, unattended_enabled=$5, readiness=$6, last_seen_at=$7 WHERE id=$1`,
-		q.dev.ID, body.AgentVersion, body.OSVersion, caps, *body.UnattendedEnabled, ready, now); err != nil {
+	var busy bool
+	if err := s.db.QueryRow(q.ctx(), `UPDATE devices d SET agent_version=$2, os_version=$3, capabilities=$4, unattended_enabled=$5, readiness=$6, last_seen_at=$7 WHERE id=$1
+		RETURNING EXISTS (SELECT 1 FROM sessions x WHERE x.host_device_id = d.id AND x.state IN ('AUTHORIZED','NEGOTIATING','CONNECTED','RECONNECTING'))`,
+		q.dev.ID, body.AgentVersion, body.OSVersion, caps, *body.UnattendedEnabled, ready, now).Scan(&busy); err != nil {
 		return err
 	}
-	return q.json(http.StatusOK, map[string]any{"status": deviceStatus(&now, body.Readiness, now), "next_heartbeat_seconds": int(heartbeatInterval.Seconds())})
+	return q.json(http.StatusOK, map[string]any{"status": deviceStatus(&now, body.Readiness, busy, now), "next_heartbeat_seconds": int(heartbeatInterval.Seconds())})
 }

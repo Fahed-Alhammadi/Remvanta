@@ -2,6 +2,7 @@
 //
 //	remvanta serve        run the server
 //	remvanta healthcheck  exit 0 if a running server answers on its own port
+//	remvanta relay-credentials  print a one-minute relay user name and password
 //	remvanta version
 package main
 
@@ -14,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -33,10 +35,25 @@ func main() {
 		}
 	case "healthcheck":
 		os.Exit(healthcheck())
+	case "relay-credentials":
+		// Prints a relay user name and password that are valid for one minute. Used by the
+		// image's smoke test and for checking a relay by hand.
+		dir := os.Getenv("REMVANTA_DATA_DIR")
+		if dir == "" {
+			dir = "/data"
+		}
+		secret, err := os.ReadFile(dir + "/secrets/turn.secret")
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "remvanta:", err)
+			os.Exit(1)
+		}
+		user, password := api.RelayCredentials([]byte(strings.TrimSpace(string(secret))), time.Minute)
+		fmt.Println(user)
+		fmt.Println(password)
 	case "version":
 		fmt.Println(api.Version)
 	default:
-		fmt.Fprintln(os.Stderr, "usage: remvanta serve | healthcheck | version")
+		fmt.Fprintln(os.Stderr, "usage: remvanta serve | healthcheck | relay-credentials | version")
 		os.Exit(64)
 	}
 }
@@ -67,6 +84,7 @@ func serve() error {
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    32 * 1024,
 	}
+	go server.Run(ctx)
 	failed := make(chan error, 1)
 	go func() { failed <- httpServer.ListenAndServe() }()
 	log.Info("remvanta is listening", "address", cfg.Listen, "version", api.Version)

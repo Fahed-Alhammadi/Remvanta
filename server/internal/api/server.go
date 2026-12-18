@@ -3,7 +3,9 @@ package api
 
 import (
 	"context"
+	"crypto/ed25519"
 	"embed"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -54,6 +56,7 @@ type Config struct {
 	AdminUsername  string
 	AdminPassword  string
 	TrustedProxies []netip.Prefix
+	RelayHost      string // optional: the name or address endpoints use to reach the relay
 	PasswordParams secure.PasswordParams
 }
 
@@ -65,6 +68,7 @@ func ConfigFromEnv() (Config, error) {
 		DataDir:        envOr("REMVANTA_DATA_DIR", "/data"),
 		PublicURL:      strings.TrimRight(os.Getenv("REMVANTA_PUBLIC_URL"), "/"),
 		Organization:   envOr("REMVANTA_ORGANIZATION", "Remvanta"),
+		RelayHost:      os.Getenv("REMVANTA_RELAY_HOST"),
 		AdminUsername:  strings.ToLower(strings.TrimSpace(os.Getenv("REMVANTA_ADMIN_USERNAME"))),
 		AdminPassword:  os.Getenv("REMVANTA_ADMIN_PASSWORD"),
 		PasswordParams: secure.DefaultPasswordParams,
@@ -101,7 +105,11 @@ type Server struct {
 	sealer   *secure.Sealer
 	tenantID uuid.UUID
 	limiter  *limiter
-	now      func() time.Time
+	hub      *hub
+	// signingKey signs session grants. turnSecret is shared with coturn to make relay credentials.
+	signingKey ed25519.PrivateKey
+	turnSecret []byte
+	now        func() time.Time
 	// dummyHash is verified when a sign-in names an unknown user, so that case takes as
 	// long as a wrong password and the two cannot be told apart by timing.
 	dummyHash string
@@ -113,7 +121,7 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("database: %w", err)
 	}
-	s := &Server{cfg: cfg, db: pool, log: log, limiter: newLimiter(), now: time.Now}
+	s := &Server{cfg: cfg, db: pool, log: log, limiter: newLimiter(), hub: newHub(), now: time.Now}
 	if err := s.migrate(ctx); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("migrations: %w", err)
@@ -124,6 +132,18 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*Server, error) {
 		return nil, err
 	}
 	if s.sealer, err = secure.NewSealer(key); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	seed, err := loadOrCreateKey(filepath.Join(cfg.DataDir, "secrets", "signing.key"))
+	if err != nil {
+		pool.Close()
+		return nil, err
+	}
+	s.signingKey = ed25519.NewKeyFromSeed(seed)
+	// In the image the start script creates this file before coturn starts, as 64 hex
+	// characters. Outside the image (tests, development) it is created here.
+	if s.turnSecret, err = loadOrCreateText(filepath.Join(cfg.DataDir, "secrets", "turn.secret")); err != nil {
 		pool.Close()
 		return nil, err
 	}
@@ -156,6 +176,26 @@ func loadOrCreateKey(path string) ([]byte, error) {
 		return nil, fmt.Errorf("write %s: %w", path, err)
 	}
 	return key, nil
+}
+
+// loadOrCreateText is loadOrCreateKey for a secret kept as a line of text.
+func loadOrCreateText(path string) ([]byte, error) {
+	if raw, err := os.ReadFile(path); err == nil {
+		if secret := strings.TrimSpace(string(raw)); len(secret) >= 32 {
+			return []byte(secret), nil
+		}
+		return nil, fmt.Errorf("%s is too short to be a secret", path)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("create %s: %w", filepath.Dir(path), err)
+	}
+	secret := []byte(hex.EncodeToString(secure.RandomBytes(32)))
+	if err := os.WriteFile(path, secret, 0o600); err != nil {
+		return nil, fmt.Errorf("write %s: %w", path, err)
+	}
+	return secret, nil
 }
 
 // ---------------------------------------------------------------- migrations

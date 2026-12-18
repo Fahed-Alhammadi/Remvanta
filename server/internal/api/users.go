@@ -164,7 +164,7 @@ func (s *Server) updateUser(q *request) error {
 		return errField("display_name", "At most 128 characters.")
 	}
 	var updated user
-	err = s.tx(q.ctx(), func(tx pgx.Tx) error {
+	err = s.inTx(q.ctx(), func(tx pgx.Tx, out *outbox) error {
 		current, err := scanUser(tx.QueryRow(q.ctx(), `SELECT `+userColumns+` FROM users u WHERE u.id=$1 AND u.tenant_id=$2 FOR UPDATE`, id, s.tenantID))
 		if isNoRows(err) {
 			return errNotFound
@@ -208,6 +208,9 @@ func (s *Server) updateUser(q *request) error {
 		// A changed role or a disabled account ends that user's sessions at once.
 		if newRole != current.Role || newStatus != current.Status {
 			if _, err := tx.Exec(q.ctx(), `UPDATE web_sessions SET revoked_at=$2 WHERE user_id=$1 AND revoked_at IS NULL AND id<>$3`, id, s.now(), q.sess.ID); err != nil {
+				return err
+			}
+			if err := s.revokeSessions(q.ctx(), tx, out, "user_changed", `s.user_id=$2`, id); err != nil {
 				return err
 			}
 		}

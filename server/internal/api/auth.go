@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/ed25519"
 	"net/http"
 	"strings"
 	"time"
@@ -105,6 +106,7 @@ func (s *Server) serverInfo(q *request) error {
 	return q.json(http.StatusOK, map[string]any{
 		"name": "Remvanta", "version": Version, "organization": org,
 		"protocol": protocolVersion, "min_supported_protocol": minProtocolVersion, "setup_complete": users > 0,
+		"signing_key": secure.Encode(s.signingKey.Public().(ed25519.PublicKey)),
 	})
 }
 

@@ -1,0 +1,867 @@
+package api
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/hmac"
+	"crypto/sha1"
+	"encoding/base64"
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/Fahed-Alhammadi/Remvanta/server/internal/secure"
+)
+
+const (
+	negotiationTimeout = 20 * time.Second
+	reconnectTimeout   = 30 * time.Second
+	leaseDuration      = 30 * time.Second
+	leaseRenewEvery    = 10 * time.Second
+	relayCredentialTTL = 10 * time.Minute
+)
+
+// transitions is the whole state machine. A change that is not listed here cannot happen.
+var transitions = map[string][]string{
+	"REQUESTED":         {"AWAITING_APPROVAL", "AUTHORIZED", "DECLINED", "EXPIRED", "FAILED", "REVOKED"},
+	"AWAITING_APPROVAL": {"AUTHORIZED", "DECLINED", "EXPIRED", "FAILED", "REVOKED"},
+	"AUTHORIZED":        {"NEGOTIATING", "ENDED", "EXPIRED", "FAILED", "REVOKED"},
+	"NEGOTIATING":       {"CONNECTED", "ENDED", "EXPIRED", "FAILED", "REVOKED"},
+	"CONNECTED":         {"RECONNECTING", "ENDED", "FAILED", "REVOKED"},
+	"RECONNECTING":      {"CONNECTED", "ENDED", "FAILED", "REVOKED"},
+	"ENDED":             {}, "DECLINED": {}, "EXPIRED": {}, "FAILED": {}, "REVOKED": {},
+}
+
+func terminal(state string) bool { return len(transitions[state]) == 0 }
+
+// granted reports whether the session has a grant: the endpoints may talk to each other.
+func granted(state string) bool {
+	return slices.Contains([]string{"AUTHORIZED", "NEGOTIATING", "CONNECTED", "RECONNECTING"}, state)
+}
+
+// session is a row of the sessions table plus the names the API shows.
+type session struct {
+	ID                    uuid.UUID  `json:"id"`
+	State                 string     `json:"state"`
+	DeviceID              uuid.UUID  `json:"device_id"`
+	DeviceName            string     `json:"device_name"`
+	ControllerDeviceID    uuid.UUID  `json:"controller_device_id"`
+	ControllerDeviceName  string     `json:"controller_device_name"`
+	UserID                uuid.UUID  `json:"user_id"`
+	UserName              string     `json:"user_name"`
+	RequestedCapabilities []string   `json:"requested_capabilities"`
+	GrantedCapabilities   []string   `json:"granted_capabilities"`
+	Route                 *string    `json:"route,omitempty"`
+	EndReason             string     `json:"end_reason,omitempty"`
+	CreatedAt             time.Time  `json:"created_at"`
+	AuthorizedAt          *time.Time `json:"authorized_at,omitempty"`
+	ConnectedAt           *time.Time `json:"connected_at,omitempty"`
+	EndedAt               *time.Time `json:"ended_at,omitempty"`
+
+	offered         []string
+	policyRevision  int
+	maxSeconds      int
+	version         int64
+	grantExpires    *time.Time
+	hostLease       *time.Time
+	controllerLease *time.Time
+	hostConnected   bool
+	ctrlConnected   bool
+	userDisplay     string
+}
+
+const sessionColumns = `s.id, s.state, s.host_device_id, h.name, s.controller_device_id, c.name, s.user_id, u.username, u.display_name,
+	s.requested_capabilities, s.granted_capabilities, s.route, s.end_reason, s.created_at, s.authorized_at, s.connected_at, s.ended_at,
+	s.offered_capabilities, s.policy_revision, s.max_session_seconds, s.event_version, s.grant_expires_at,
+	s.host_lease_expires_at, s.controller_lease_expires_at, s.host_connected, s.controller_connected`
+
+const sessionFrom = ` FROM sessions s JOIN devices h ON h.id = s.host_device_id JOIN devices c ON c.id = s.controller_device_id
+	JOIN users u ON u.id = s.user_id `
+
+func scanSession(row pgx.Row) (*session, error) {
+	var s session
+	err := row.Scan(&s.ID, &s.State, &s.DeviceID, &s.DeviceName, &s.ControllerDeviceID, &s.ControllerDeviceName, &s.UserID, &s.UserName, &s.userDisplay,
+		&s.RequestedCapabilities, &s.GrantedCapabilities, &s.Route, &s.EndReason, &s.CreatedAt, &s.AuthorizedAt, &s.ConnectedAt, &s.EndedAt,
+		&s.offered, &s.policyRevision, &s.maxSeconds, &s.version, &s.grantExpires, &s.hostLease, &s.controllerLease, &s.hostConnected, &s.ctrlConnected)
+	return &s, err
+}
+
+// lockSession reads a session and locks its row for the rest of the transaction.
+func (s *Server) lockSession(ctx context.Context, tx pgx.Tx, id uuid.UUID) (*session, error) {
+	sess, err := scanSession(tx.QueryRow(ctx, `SELECT `+sessionColumns+sessionFrom+`WHERE s.id=$1 AND s.tenant_id=$2 FOR UPDATE OF s`, id, s.tenantID))
+	if isNoRows(err) {
+		return nil, errNotFound
+	}
+	return sess, err
+}
+
+// change is what a transition writes besides the state itself.
+type change struct {
+	reason   string
+	deadline *time.Time // nil clears the state's timeout
+	set      string     // extra "column = $n" assignments, numbered from $7
+	args     []any
+}
+
+// move is the only place a session's state changes. It refuses a change the state machine
+// does not list, raises event_version, and stamps the end time on a terminal state.
+func (s *Server) move(ctx context.Context, tx pgx.Tx, sess *session, to string, c change) error {
+	if !slices.Contains(transitions[sess.State], to) {
+		return errConflict("INVALID_STATE", "The session is not in a state that allows this.")
+	}
+	now := s.now()
+	// $5 is the time of the change and $6 whether the new state is final; extra assignments
+	// from the caller start at $7.
+	sql := `UPDATE sessions SET state=$2, event_version=event_version+1, deadline_at=$3, end_reason=$4,
+		ended_at = CASE WHEN $6::boolean THEN $5::timestamptz ELSE ended_at END`
+	if terminal(to) {
+		sql += `, host_lease_expires_at=NULL, controller_lease_expires_at=NULL`
+	}
+	if c.set != "" {
+		sql += `, ` + c.set
+	}
+	args := append([]any{sess.ID, to, c.deadline, c.reason, now, terminal(to)}, c.args...)
+	if _, err := tx.Exec(ctx, sql+` WHERE id=$1`, args...); err != nil {
+		return err
+	}
+	sess.State, sess.EndReason = to, c.reason
+	sess.version++
+	if terminal(to) {
+		sess.EndedAt = &now
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------- messages to endpoints
+
+// outbox collects the messages a transaction wants to send. They go out only after the
+// commit, so an endpoint never hears about a change that was rolled back.
+type outbox []outMessage
+
+type outMessage struct {
+	to        uuid.UUID
+	typ       string
+	sessionID uuid.UUID
+	version   int64
+	payload   any
+}
+
+func (o *outbox) add(to uuid.UUID, typ string, sess *session, payload any) {
+	*o = append(*o, outMessage{to: to, typ: typ, sessionID: sess.ID, version: sess.version, payload: payload})
+}
+
+func (o *outbox) both(typ string, sess *session, payload any) {
+	o.add(sess.DeviceID, typ, sess, payload)
+	o.add(sess.ControllerDeviceID, typ, sess, payload)
+}
+
+// stateChanged tells both endpoints about the session's new state. A terminal state is sent
+// as session.ended, or session.revoked when access was taken away: stop at once.
+func (o *outbox) stateChanged(sess *session) {
+	switch {
+	case sess.State == "REVOKED":
+		o.both("session.revoked", sess, map[string]any{"state": sess.State, "reason": sess.EndReason})
+	case terminal(sess.State):
+		o.both("session.ended", sess, map[string]any{"state": sess.State, "reason": sess.EndReason})
+	default:
+		payload := map[string]any{"state": sess.State}
+		if sess.Route != nil {
+			payload["route"] = *sess.Route
+		}
+		o.both("session.state", sess, payload)
+	}
+}
+
+// inTx runs fn in a transaction and delivers its messages after the commit.
+func (s *Server) inTx(ctx context.Context, fn func(pgx.Tx, *outbox) error) error {
+	var out outbox
+	if err := s.tx(ctx, func(tx pgx.Tx) error {
+		out = out[:0]
+		return fn(tx, &out)
+	}); err != nil {
+		return err
+	}
+	for _, m := range out {
+		s.hub.send(m.to, s.envelope(m.typ, m.sessionID, m.version, m.payload))
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------- the grant
+
+// authorization is the grant both endpoints receive. The server signs the fields that the
+// endpoints also sign in their peer binding, so each side can check that the other was
+// given the same grant. See docs/security/peer-binding.md.
+func (s *Server) authorization(sess *session) map[string]any {
+	message := secure.AuthorizationMessage(sess.ID, sess.DeviceID, sess.ControllerDeviceID, sess.GrantedCapabilities,
+		uint64(sess.policyRevision), uint64(sess.grantExpires.Unix()))
+	return map[string]any{
+		"v":                    1,
+		"session_id":           sess.ID,
+		"host_device_id":       sess.DeviceID,
+		"controller_device_id": sess.ControllerDeviceID,
+		"capabilities":         sess.GrantedCapabilities,
+		"policy_revision":      sess.policyRevision,
+		"grant_expires_at":     sess.grantExpires.UTC().Format(time.RFC3339),
+		"signature":            secure.Encode(ed25519.Sign(s.signingKey, message)),
+	}
+}
+
+// authorizedPayload is session.authorized for one endpoint: the grant, who the peer is and
+// which key it must sign with, the endpoint's lease, and how to reach the relay.
+func (s *Server) authorizedPayload(ctx context.Context, db querier, sess *session, to uuid.UUID) (map[string]any, error) {
+	peerID, role, lease := sess.ControllerDeviceID, "host", sess.hostLease
+	if to == sess.ControllerDeviceID {
+		peerID, role, lease = sess.DeviceID, "controller", sess.controllerLease
+	}
+	var name, protection string
+	var key []byte
+	if err := db.QueryRow(ctx, `SELECT name, public_key, key_protection FROM devices WHERE id=$1`, peerID).Scan(&name, &key, &protection); err != nil {
+		return nil, err
+	}
+	user := sess.userDisplay
+	if user == "" {
+		user = sess.UserName
+	}
+	return map[string]any{
+		"role":          role,
+		"authorization": s.authorization(sess),
+		"peer": map[string]any{"device_id": peerID, "name": name, "public_key": secure.Encode(key),
+			"key_fingerprint": secure.Fingerprint(key), "verification_code": secure.VerificationCode(key), "key_protection": protection},
+		"user":                map[string]any{"id": sess.UserID, "name": user},
+		"lease_expires_at":    lease.UTC().Format(time.RFC3339),
+		"lease_renew_seconds": int(leaseRenewEvery.Seconds()),
+		"ice_servers":         s.iceServers(sess.ID, to),
+	}, nil
+}
+
+// iceServers gives one endpoint short-lived relay credentials in the form coturn's
+// use-auth-secret mode checks: the user name starts with the expiry time, and the password
+// is the HMAC-SHA1 of the user name with the shared secret.
+func (s *Server) iceServers(sessionID, deviceID uuid.UUID) []map[string]any {
+	host := s.hub.relayHost(deviceID)
+	if host == "" {
+		return []map[string]any{}
+	}
+	username, credential := relayCredentials(s.turnSecret, s.now().Add(relayCredentialTTL), sessionID.String()+"."+deviceID.String())
+	return []map[string]any{
+		{"urls": []string{"stun:" + host + ":3478"}},
+		{"urls": []string{"turn:" + host + ":3478?transport=udp", "turn:" + host + ":3478?transport=tcp"},
+			"username": username, "credential": credential, "expires_at": s.now().Add(relayCredentialTTL).UTC().Format(time.RFC3339)},
+	}
+}
+
+func relayCredentials(secret []byte, expires time.Time, label string) (username, credential string) {
+	username = strconv.FormatInt(expires.Unix(), 10) + ":" + label
+	mac := hmac.New(sha1.New, secret)
+	mac.Write([]byte(username))
+	return username, base64.StdEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// RelayCredentials makes credentials for the "remvanta relay-credentials" command, which the
+// image's smoke test uses to prove that coturn accepts what the server issues.
+func RelayCredentials(secret []byte, ttl time.Duration) (string, string) {
+	return relayCredentials(secret, time.Now().Add(ttl), "check")
+}
+
+// ---------------------------------------------------------------- requesting a session
+
+func (s *Server) requestSession(q *request) error {
+	var body struct {
+		DeviceID     uuid.UUID `json:"device_id"`
+		Capabilities []string  `json:"capabilities"`
+	}
+	if err := q.decode(&body); err != nil {
+		return err
+	}
+	requested, ok := cleanCapabilities(body.Capabilities)
+	if !ok || !slices.Contains(requested, "view") {
+		return errField("capabilities", "Ask for view, plus any of control, clipboard, files, audio, restart.")
+	}
+	// The request must come from an enrolled controller app: the user's session says who
+	// is asking, the device token says from which installation.
+	controller, err := s.loadDevice(q)
+	if err != nil {
+		return &apiError{Status: http.StatusUnauthorized, Code: "DEVICE_REQUIRED", Message: "Sessions are started from an enrolled Remvanta app."}
+	}
+	if controller.ID == body.DeviceID {
+		return errField("device_id", "A device cannot connect to itself.")
+	}
+	me := q.sess.User
+
+	var created *session
+	err = s.inTx(q.ctx(), func(tx pgx.Tx, out *outbox) error {
+		// The host, as this user may see it. A device in a group the user does not belong
+		// to gives the same answer as one that does not exist.
+		var hostName, groupName string
+		var policyID uuid.UUID
+		var revision, maxSeconds, approvalSeconds int
+		var allowed, hostCaps, memberCaps []string
+		err := tx.QueryRow(q.ctx(), `SELECT d.name, g.name, p.id, p.revision, p.max_session_seconds, p.approval_timeout_seconds,
+				p.allowed_capabilities, d.capabilities,
+				(SELECT m.capabilities FROM group_members m WHERE m.group_id = d.group_id AND m.user_id = $3)
+			FROM devices d JOIN groups g ON g.id = d.group_id JOIN policies p ON p.id = g.policy_id
+			WHERE d.id=$1 AND d.tenant_id=$2 AND d.revoked_at IS NULL FOR SHARE OF d, p`, body.DeviceID, s.tenantID, me.ID).
+			Scan(&hostName, &groupName, &policyID, &revision, &maxSeconds, &approvalSeconds, &allowed, &hostCaps, &memberCaps)
+		if isNoRows(err) {
+			return errNotFound
+		} else if err != nil {
+			return err
+		}
+		admin := seesAllDevices(me.Role)
+		if !admin && memberCaps == nil {
+			return errNotFound
+		}
+		// The host must be reachable right now: it is the one that asks its person.
+		if !s.hub.connected(body.DeviceID) {
+			return errConflict("OFFLINE", "Device is offline. Try again when it reconnects.")
+		}
+		deny := func(code, message string) error {
+			if err := s.audit(q.ctx(), s.db, q.auditAs(auditEntry{Event: "session.requested", Outcome: "denied", DeviceID: &body.DeviceID, DeviceName: hostName,
+				Metadata: map[string]string{"reason": code}})); err != nil {
+				return err
+			}
+			return &apiError{Status: http.StatusForbidden, Code: code, Message: message}
+		}
+		// Deny by default: what may be offered is what every rule allows at once.
+		offered := []string{}
+		for _, name := range requested {
+			if !slices.Contains(allowed, name) || !slices.Contains(hostCaps, name) {
+				continue
+			}
+			if !admin && !slices.Contains(memberCaps, name) {
+				continue
+			}
+			if me.Role == "viewer" && name != "view" {
+				continue
+			}
+			offered = append(offered, name)
+		}
+		if me.Role == "auditor" || !slices.Contains(offered, "view") {
+			return deny("ACCESS_DENIED", "You do not have access to this device.")
+		}
+
+		id, now := uuid.Must(uuid.NewV7()), s.now()
+		deadline := now.Add(time.Duration(approvalSeconds) * time.Second)
+		_, err = tx.Exec(q.ctx(), `INSERT INTO sessions (id, tenant_id, host_device_id, controller_device_id, user_id, state, requested_capabilities,
+				offered_capabilities, policy_id, policy_revision, max_session_seconds, deadline_at, created_at)
+			VALUES ($1,$2,$3,$4,$5,'AWAITING_APPROVAL',$6,$7,$8,$9,$10,$11,$12)`,
+			id, s.tenantID, body.DeviceID, controller.ID, me.ID, requested, offered, policyID, revision, maxSeconds, deadline, now)
+		if isUnique(err) {
+			return errConflict("BUSY", "This device already has a session.")
+		} else if err != nil {
+			return err
+		}
+		if created, err = s.lockSession(q.ctx(), tx, id); err != nil {
+			return err
+		}
+		out.add(created.DeviceID, "session.requested", created, s.requestedPayload(created, deadline))
+		return s.audit(q.ctx(), tx, q.auditAs(auditEntry{Event: "session.requested", DeviceID: &created.DeviceID, DeviceName: hostName, SessionID: &id,
+			Metadata: map[string]string{"group": groupName, "controller": controller.Name}}))
+	})
+	if err != nil {
+		return err
+	}
+	return q.json(http.StatusCreated, created)
+}
+
+// requestedPayload is what the host shows the person at the computer: who is asking, from
+// which device, and for what.
+func (s *Server) requestedPayload(sess *session, deadline time.Time) map[string]any {
+	user := sess.userDisplay
+	if user == "" {
+		user = sess.UserName
+	}
+	return map[string]any{
+		"user":                   map[string]any{"id": sess.UserID, "name": user},
+		"controller":             map[string]any{"device_id": sess.ControllerDeviceID, "name": sess.ControllerDeviceName},
+		"requested_capabilities": sess.offered,
+		"expires_at":             deadline.UTC().Format(time.RFC3339),
+	}
+}
+
+// ---------------------------------------------------------------- reading sessions
+
+// sessionVisible: owners, admins and auditors see every session; others see their own.
+func sessionVisible(role string) bool { return role == "owner" || role == "admin" || role == "auditor" }
+
+func (s *Server) listSessions(q *request) error {
+	cursor, limit, err := q.page()
+	if err != nil {
+		return err
+	}
+	query := q.r.URL.Query()
+	args := []any{s.tenantID}
+	where := "s.tenant_id=$1"
+	add := func(clause string, value any) {
+		args = append(args, value)
+		where += fmt.Sprintf(" AND "+clause, len(args))
+	}
+	if !sessionVisible(q.sess.User.Role) {
+		add("s.user_id = $%d", q.sess.User.ID)
+	}
+	for name, clause := range map[string]string{"device_id": "s.host_device_id = $%d", "user_id": "s.user_id = $%d"} {
+		if raw := query.Get(name); raw != "" {
+			id, err := uuid.Parse(raw)
+			if err != nil {
+				return errField(name, "Not a valid id.")
+			}
+			add(clause, id)
+		}
+	}
+	for name, clause := range map[string]string{"from": "s.created_at >= $%d", "to": "s.created_at < $%d"} {
+		if raw := query.Get(name); raw != "" {
+			t, err := time.Parse(time.RFC3339, raw)
+			if err != nil {
+				return errField(name, "Not a valid time.")
+			}
+			add(clause, t)
+		}
+	}
+	if raw := query.Get("state"); raw != "" {
+		if _, known := transitions[raw]; !known {
+			return errField("state", "Not a session state.")
+		}
+		add("s.state = $%d", raw)
+	}
+	if raw := query.Get("route"); raw != "" {
+		if raw != "direct" && raw != "relay" {
+			return errField("route", "Must be direct or relay.")
+		}
+		add("s.route = $%d", raw)
+	}
+	if raw := query.Get("active"); raw != "" {
+		if raw != "true" && raw != "false" {
+			return errField("active", "Must be true or false.")
+		}
+		add("s.active = $%d", raw == "true")
+	}
+	if cursor != uuid.Nil {
+		add("s.id < $%d", cursor)
+	}
+	args = append(args, limit+1)
+	rows, err := s.db.Query(q.ctx(), `SELECT `+sessionColumns+sessionFrom+`WHERE `+where+fmt.Sprintf(" ORDER BY s.id DESC LIMIT $%d", len(args)), args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	items := []*session{}
+	for rows.Next() {
+		sess, err := scanSession(rows)
+		if err != nil {
+			return err
+		}
+		items = append(items, sess)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return q.json(http.StatusOK, pageOf(items, limit, func(x *session) uuid.UUID { return x.ID }))
+}
+
+func (s *Server) getSession(q *request) error {
+	id, err := q.pathID()
+	if err != nil {
+		return err
+	}
+	sess, err := scanSession(s.db.QueryRow(q.ctx(), `SELECT `+sessionColumns+sessionFrom+`WHERE s.id=$1 AND s.tenant_id=$2`, id, s.tenantID))
+	if isNoRows(err) || (err == nil && !sessionVisible(q.sess.User.Role) && sess.UserID != q.sess.User.ID) {
+		return errNotFound
+	} else if err != nil {
+		return err
+	}
+	return q.json(http.StatusOK, sess)
+}
+
+// endSession: the person who asked for a session can end it; an owner or admin can end any
+// session, which is recorded as a revocation. Ending an ended session changes nothing.
+func (s *Server) endSession(q *request) error {
+	id, err := q.pathID()
+	if err != nil {
+		return err
+	}
+	var sess *session
+	err = s.inTx(q.ctx(), func(tx pgx.Tx, out *outbox) error {
+		var err error
+		if sess, err = s.lockSession(q.ctx(), tx, id); err != nil {
+			return err
+		}
+		me := q.sess.User
+		own := sess.UserID == me.ID
+		if !own && me.Role != "owner" && me.Role != "admin" {
+			return errNotFound
+		}
+		if terminal(sess.State) {
+			return nil
+		}
+		to, reason := "REVOKED", "ended_by_admin"
+		if own {
+			to, reason = "ENDED", "ended_by_controller"
+			if !granted(sess.State) {
+				to, reason = "FAILED", "cancelled"
+			}
+		}
+		return s.finish(q.ctx(), tx, out, sess, to, reason, q.auditAs(auditEntry{}))
+	})
+	if err != nil {
+		return err
+	}
+	return q.json(http.StatusOK, sess)
+}
+
+// finish moves a session to a terminal state, tells both endpoints and writes the audit
+// line. Every way a session can end goes through here.
+func (s *Server) finish(ctx context.Context, tx pgx.Tx, out *outbox, sess *session, to, reason string, entry auditEntry) error {
+	if terminal(sess.State) {
+		return nil
+	}
+	started := sess.ConnectedAt
+	if err := s.move(ctx, tx, sess, to, change{reason: reason}); err != nil {
+		return err
+	}
+	out.stateChanged(sess)
+	entry.Event, entry.DeviceID, entry.DeviceName, entry.SessionID = "session."+map[string]string{
+		"ENDED": "ended", "DECLINED": "declined", "EXPIRED": "expired", "FAILED": "failed", "REVOKED": "revoked"}[to], &sess.DeviceID, sess.DeviceName, &sess.ID
+	if entry.Outcome == "" {
+		entry.Outcome = "success"
+	}
+	if entry.Metadata == nil {
+		entry.Metadata = map[string]string{}
+	}
+	entry.Metadata["reason"] = reason
+	if started != nil {
+		entry.Metadata["connected_seconds"] = strconv.Itoa(int(s.now().Sub(*started).Seconds()))
+	}
+	if sess.Route != nil {
+		entry.Metadata["route"] = *sess.Route
+	}
+	return s.audit(ctx, tx, entry)
+}
+
+// revokeSessions ends every live session matching the condition, in the caller's
+// transaction. It is how a revoked device, a disabled user or a changed policy takes effect
+// on sessions that are already running.
+func (s *Server) revokeSessions(ctx context.Context, tx pgx.Tx, out *outbox, reason, condition string, arg any) error {
+	rows, err := tx.Query(ctx, `SELECT id FROM sessions s WHERE s.tenant_id=$1 AND s.active AND `+condition+` ORDER BY id FOR UPDATE`, s.tenantID, arg)
+	if err != nil {
+		return err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		sess, err := s.lockSession(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if err := s.finish(ctx, tx, out, sess, "REVOKED", reason, auditEntry{ActorName: "server"}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ---------------------------------------------------------------- what endpoints do
+
+func (sess *session) roleOf(device uuid.UUID) string {
+	switch device {
+	case sess.DeviceID:
+		return "host"
+	case sess.ControllerDeviceID:
+		return "controller"
+	}
+	return ""
+}
+
+var errNotYourSession = &apiError{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "No such session."}
+
+// decide is the answer of the person at the host. Approval can only narrow what was
+// offered; the host is the last word on its own screen.
+func (s *Server) decide(ctx context.Context, device deviceAuth, id uuid.UUID, approve bool, caps []string) error {
+	return s.inTx(ctx, func(tx pgx.Tx, out *outbox) error {
+		sess, err := s.lockSession(ctx, tx, id)
+		if err != nil || sess.roleOf(device.ID) != "host" {
+			return errNotYourSession
+		}
+		if sess.State != "AWAITING_APPROVAL" {
+			return errConflict("INVALID_STATE", "This request is no longer waiting for an answer.")
+		}
+		entry := auditEntry{DeviceID: &sess.DeviceID, DeviceName: sess.DeviceName, ActorName: "host"}
+		if !approve {
+			return s.finish(ctx, tx, out, sess, "DECLINED", "declined_by_host", entry)
+		}
+		grantedCaps, ok := cleanCapabilities(caps)
+		if !ok || !slices.Contains(grantedCaps, "view") {
+			return errInvalid("Approve view, plus any of the requested capabilities.", nil)
+		}
+		for _, name := range grantedCaps {
+			if !slices.Contains(sess.offered, name) {
+				return errInvalid("A capability that was not requested cannot be approved.", nil)
+			}
+		}
+		now := s.now()
+		deadline, lease := now.Add(negotiationTimeout), now.Add(leaseDuration)
+		expires := now.Add(time.Duration(sess.maxSeconds) * time.Second).Truncate(time.Second)
+		if err := s.move(ctx, tx, sess, "AUTHORIZED", change{deadline: &deadline,
+			set:  `granted_capabilities=$7, authorized_at=$8, grant_expires_at=$9, host_lease_expires_at=$10, controller_lease_expires_at=$10`,
+			args: []any{grantedCaps, now, expires, lease}}); err != nil {
+			return err
+		}
+		sess.GrantedCapabilities, sess.AuthorizedAt, sess.grantExpires, sess.hostLease, sess.controllerLease = grantedCaps, &now, &expires, &lease, &lease
+		for _, to := range []uuid.UUID{sess.DeviceID, sess.ControllerDeviceID} {
+			payload, err := s.authorizedPayload(ctx, tx, sess, to)
+			if err != nil {
+				return err
+			}
+			out.add(to, "session.authorized", sess, payload)
+		}
+		entry.Event, entry.Outcome, entry.SessionID = "session.approved", "success", &sess.ID
+		entry.Metadata = map[string]string{"capabilities": fmt.Sprint(grantedCaps)}
+		return s.audit(ctx, tx, entry)
+	})
+}
+
+// relay passes a WebRTC setup message from one endpoint to the other. The server checks
+// who is talking and that the session has a grant; it does not read or store the content.
+func (s *Server) relay(ctx context.Context, device deviceAuth, id uuid.UUID, typ string, payload any) error {
+	return s.inTx(ctx, func(tx pgx.Tx, out *outbox) error {
+		sess, err := s.lockSession(ctx, tx, id)
+		if err != nil || sess.roleOf(device.ID) == "" {
+			return errNotYourSession
+		}
+		if !granted(sess.State) {
+			return errConflict("INVALID_STATE", "This session is not authorized.")
+		}
+		if sess.State == "AUTHORIZED" {
+			deadline := s.now().Add(negotiationTimeout)
+			if err := s.move(ctx, tx, sess, "NEGOTIATING", change{deadline: &deadline}); err != nil {
+				return err
+			}
+			out.stateChanged(sess)
+		}
+		peer := sess.DeviceID
+		if device.ID == sess.DeviceID {
+			peer = sess.ControllerDeviceID
+		}
+		out.add(peer, typ, sess, payload)
+		return nil
+	})
+}
+
+// reportTransport records what an endpoint says about the media connection. The session is
+// CONNECTED when both ends say so; it is "relay" if either end is relayed.
+func (s *Server) reportTransport(ctx context.Context, device deviceAuth, id uuid.UUID, state, route string) error {
+	return s.inTx(ctx, func(tx pgx.Tx, out *outbox) error {
+		sess, err := s.lockSession(ctx, tx, id)
+		role := ""
+		if err == nil {
+			role = sess.roleOf(device.ID)
+		}
+		if role == "" {
+			return errNotYourSession
+		}
+		if !slices.Contains([]string{"NEGOTIATING", "CONNECTED", "RECONNECTING"}, sess.State) {
+			return errConflict("INVALID_STATE", "This session is not connecting.")
+		}
+		connected := state == "connected"
+		if role == "host" {
+			sess.hostConnected = connected
+		} else {
+			sess.ctrlConnected = connected
+		}
+		if connected && (route == "relay" || sess.Route == nil) {
+			sess.Route = &route
+		}
+		if _, err := tx.Exec(ctx, `UPDATE sessions SET host_connected=$2, controller_connected=$3, route=$4 WHERE id=$1`,
+			sess.ID, sess.hostConnected, sess.ctrlConnected, sess.Route); err != nil {
+			return err
+		}
+		both := sess.hostConnected && sess.ctrlConnected
+		switch {
+		case both && sess.State != "CONNECTED":
+			first := sess.ConnectedAt == nil
+			now := s.now()
+			// While connected, the only deadline is the end of the grant.
+			if err := s.move(ctx, tx, sess, "CONNECTED", change{deadline: sess.grantExpires, set: `connected_at=COALESCE(connected_at, $7)`, args: []any{now}}); err != nil {
+				return err
+			}
+			out.stateChanged(sess)
+			if first {
+				return s.audit(ctx, tx, auditEntry{Event: "session.connected", Outcome: "success", DeviceID: &sess.DeviceID, DeviceName: sess.DeviceName,
+					SessionID: &sess.ID, ActorID: &sess.UserID, ActorName: sess.UserName, Metadata: map[string]string{"route": *sess.Route}})
+			}
+		case !connected && sess.State == "CONNECTED":
+			deadline := s.now().Add(reconnectTimeout)
+			if err := s.move(ctx, tx, sess, "RECONNECTING", change{deadline: &deadline}); err != nil {
+				return err
+			}
+			out.stateChanged(sess)
+		}
+		return nil
+	})
+}
+
+// renewLease extends one endpoint's lease. An endpoint that cannot renew must stop on its
+// own when the lease runs out; that is what makes a revocation hold even if the message
+// about it never arrives.
+func (s *Server) renewLease(ctx context.Context, device deviceAuth, id uuid.UUID) error {
+	return s.inTx(ctx, func(tx pgx.Tx, out *outbox) error {
+		sess, err := s.lockSession(ctx, tx, id)
+		role := ""
+		if err == nil {
+			role = sess.roleOf(device.ID)
+		}
+		if role == "" {
+			return errNotYourSession
+		}
+		if !granted(sess.State) {
+			return errConflict("INVALID_STATE", "This session has ended.")
+		}
+		lease := s.now().Add(leaseDuration)
+		if lease.After(*sess.grantExpires) {
+			lease = *sess.grantExpires
+		}
+		column := "host_lease_expires_at"
+		if role == "controller" {
+			column = "controller_lease_expires_at"
+		}
+		if _, err := tx.Exec(ctx, `UPDATE sessions SET `+column+`=$2 WHERE id=$1`, sess.ID, lease); err != nil {
+			return err
+		}
+		out.add(device.ID, "lease.renewed", sess, map[string]any{"lease_expires_at": lease.UTC().Format(time.RFC3339), "lease_renew_seconds": int(leaseRenewEvery.Seconds())})
+		return nil
+	})
+}
+
+// endByEndpoint is the Stop button on either side.
+func (s *Server) endByEndpoint(ctx context.Context, device deviceAuth, id uuid.UUID) error {
+	return s.inTx(ctx, func(tx pgx.Tx, out *outbox) error {
+		sess, err := s.lockSession(ctx, tx, id)
+		role := ""
+		if err == nil {
+			role = sess.roleOf(device.ID)
+		}
+		if role == "" {
+			return errNotYourSession
+		}
+		to, reason := "ENDED", "ended_by_"+role
+		if !granted(sess.State) {
+			to, reason = "FAILED", "cancelled"
+			if role == "host" {
+				to, reason = "DECLINED", "declined_by_host"
+			}
+		}
+		return s.finish(ctx, tx, out, sess, to, reason, auditEntry{ActorName: role})
+	})
+}
+
+// resync sends a device what it needs to know after it connects or reconnects: requests
+// still waiting for its answer, and the grants of sessions it is part of.
+func (s *Server) resync(ctx context.Context, device uuid.UUID) error {
+	return s.inTx(ctx, func(tx pgx.Tx, out *outbox) error {
+		rows, err := tx.Query(ctx, `SELECT id FROM sessions s WHERE s.tenant_id=$1 AND s.active AND (s.host_device_id=$2 OR s.controller_device_id=$2) ORDER BY id`, s.tenantID, device)
+		if err != nil {
+			return err
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			sess, err := s.lockSession(ctx, tx, id)
+			if err != nil {
+				return err
+			}
+			switch {
+			case sess.State == "AWAITING_APPROVAL" && device == sess.DeviceID:
+				var deadline time.Time
+				if err := tx.QueryRow(ctx, `SELECT deadline_at FROM sessions WHERE id=$1`, id).Scan(&deadline); err != nil {
+					return err
+				}
+				out.add(device, "session.requested", sess, s.requestedPayload(sess, deadline))
+			case granted(sess.State):
+				payload, err := s.authorizedPayload(ctx, tx, sess, device)
+				if err != nil {
+					return err
+				}
+				out.add(device, "session.authorized", sess, payload)
+				out.add(device, "session.state", sess, map[string]any{"state": sess.State})
+			}
+		}
+		return nil
+	})
+}
+
+// ---------------------------------------------------------------- timers
+
+// sweep applies every timeout that has passed. It runs once a second; each session is
+// handled in its own transaction, so one failure does not hold up the rest.
+func (s *Server) sweep(ctx context.Context) error {
+	now := s.now()
+	rows, err := s.db.Query(ctx, `SELECT id FROM sessions WHERE tenant_id=$1 AND active AND (deadline_at <= $2 OR grant_expires_at <= $2
+		OR host_lease_expires_at <= $2 OR controller_lease_expires_at <= $2) ORDER BY id LIMIT 500`, s.tenantID, now)
+	if err != nil {
+		return err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		err := s.inTx(ctx, func(tx pgx.Tx, out *outbox) error {
+			sess, err := s.lockSession(ctx, tx, id)
+			if err != nil || terminal(sess.State) {
+				return err
+			}
+			var deadline *time.Time
+			if err := tx.QueryRow(ctx, `SELECT deadline_at FROM sessions WHERE id=$1`, id).Scan(&deadline); err != nil {
+				return err
+			}
+			passed := func(t *time.Time) bool { return t != nil && !t.After(now) }
+			entry := auditEntry{ActorName: "server"}
+			switch {
+			case passed(sess.grantExpires):
+				return s.finish(ctx, tx, out, sess, "ENDED", "max_duration", entry)
+			case passed(sess.hostLease) || passed(sess.controllerLease):
+				return s.finish(ctx, tx, out, sess, "FAILED", "lease_expired", entry)
+			case !passed(deadline):
+				return nil
+			case sess.State == "AWAITING_APPROVAL" || sess.State == "REQUESTED":
+				return s.finish(ctx, tx, out, sess, "EXPIRED", "approval_timeout", entry)
+			case sess.State == "AUTHORIZED":
+				return s.finish(ctx, tx, out, sess, "EXPIRED", "negotiation_timeout", entry)
+			case sess.State == "NEGOTIATING":
+				return s.finish(ctx, tx, out, sess, "FAILED", "negotiation_timeout", entry)
+			case sess.State == "RECONNECTING":
+				return s.finish(ctx, tx, out, sess, "FAILED", "reconnect_timeout", entry)
+			}
+			return nil
+		})
+		if err != nil {
+			s.log.Error("session timer failed", "session_id", id, "error", err.Error())
+		}
+	}
+	return nil
+}
+
+// Run does the server's background work until ctx ends.
+func (s *Server) Run(ctx context.Context) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := s.sweep(ctx); err != nil && ctx.Err() == nil {
+				s.log.Error("session timers failed", "error", err.Error())
+			}
+		}
+	}
+}
