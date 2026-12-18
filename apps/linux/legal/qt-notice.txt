@@ -1,0 +1,9 @@
+--------------------------------------------------------------------------------
+Qt 6 (the user interface toolkit), https://www.qt.io
+
+Remvanta for Linux uses Qt 6 under the GNU Lesser General Public License, version 3.
+Qt is not built into the program: Remvanta loads your system's own Qt libraries, and you
+can replace them with another version of Qt 6. Qt's source code is at
+https://download.qt.io/official_releases/qt/ and in your distribution's source packages.
+The full text of the license is at https://www.gnu.org/licenses/lgpl-3.0.html and, on most
+systems, in /usr/share/common-licenses/LGPL-3.

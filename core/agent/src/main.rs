@@ -9,6 +9,9 @@
 //!   remvanta-agent --state DIR capture-check      what screen capture gives here, in 8 seconds
 //!   remvanta-agent --state DIR connect DEVICE_ID [--control] [--frames N] [--snapshot FILE.png]
 //!
+//! `--system-input` applies accepted input to this computer for real (its mouse and keyboard
+//! move). Use it only on a test machine.
+//!
 //! `--test-pattern` sends a drawn picture instead of the real screen, so no permission is
 //! needed and nothing private is shown.
 //!
@@ -46,7 +49,8 @@ fn main() -> Result<()> {
     let frames_wanted: u64 = take("--frames").map(|v| v.parse()).transpose()?.unwrap_or(30);
     let snapshot = take("--snapshot");
     let mut flag = |name: &str| args.iter().position(|a| a == name).map(|at| args.remove(at)).is_some();
-    let (approve, control, test_pattern) = (flag("--approve"), flag("--control"), flag("--test-pattern"));
+    let (approve, control, test_pattern, system_input) =
+        (flag("--approve"), flag("--control"), flag("--test-pattern"), flag("--system-input"));
     let action =
         args.first().cloned().context("an action is required: server, enroll, sign-in, devices, host, connect or capture-check")?;
     if action == "capture-check" {
@@ -69,7 +73,7 @@ fn main() -> Result<()> {
         app_version: concat!(env!("CARGO_PKG_VERSION"), "-agent").to_owned(),
         computer_name: std::env::var("REMVANTA_AGENT_NAME").unwrap_or_else(|_| "Remvanta agent".into()),
         can_host: action == "host",
-        input: input_log.map(|p| InputMode::Log(p.into())).unwrap_or_default(),
+        input: if system_input { InputMode::System } else { input_log.map(|p| InputMode::Log(p.into())).unwrap_or_default() },
         test_pattern,
     };
 

@@ -25,6 +25,26 @@ updates:
   # Swift packages of the macOS app are listed in apps/macos/project.yml (XcodeGen), which Dependabot cannot
   # read. Check Sparkle by hand before a release.
 
+  # NuGet: the Windows app
+  - package-ecosystem: nuget
+    directory: /apps/windows/Remvanta
+    schedule: { interval: weekly, day: monday }
+    open-pull-requests-limit: 5
+    commit-message: { prefix: "Windows deps" }
+    groups:
+      nuget-minor:
+        update-types: [minor, patch]
+
+  # The Linux app uses the Qt of the distribution it is built on (apps/linux/build.Dockerfile), and that
+  # file's base image is covered by the docker entry for it below.
+  - package-ecosystem: docker
+    directory: /apps/linux
+    schedule: { interval: weekly, day: monday }
+    commit-message: { prefix: "Linux build image" }
+    groups:
+      images:
+        update-types: [minor, patch]
+
   # Go: the server
   - package-ecosystem: gomod
     directory: /server
@@ -47,7 +67,7 @@ updates:
     ignore:
       # Kept at the major of the Node.js that builds the console.
       - dependency-name: "@types/node"
-        update-types: [version-update:semver-major]
+        update-types: ["version-update:semver-major"]
 
   # Docker: the base images of the server image
   - package-ecosystem: docker
@@ -61,7 +81,7 @@ updates:
       # Debian's PostgreSQL major decides the database format. A new Debian release is a
       # planned migration, never an automatic update.
       - dependency-name: debian
-        update-types: [version-update:semver-major]
+        update-types: ["version-update:semver-major"]
 
   # GitHub Actions (keeps the commit pins and their version comments current)
   - package-ecosystem: github-actions

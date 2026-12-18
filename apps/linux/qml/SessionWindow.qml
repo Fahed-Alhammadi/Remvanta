@@ -1,0 +1,117 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import Remvanta
+
+// One session this computer controls: the remote screen, what protects it, and the way out.
+ApplicationWindow {
+    id: window
+    required property string sessionId
+    property var session: core.session(sessionId)
+    readonly property bool live: session.state === "connected" || session.state === "reconnecting"
+    readonly property bool canControl: (session.capabilities || []).indexOf("control") >= 0
+    width: 1100; height: 740
+    visible: true
+    title: session.peer_name || qsTr("Session")
+
+    Connections {
+        target: core
+        function onSessionChanged(id) { if (id === window.sessionId) window.session = core.session(id) }
+    }
+    // Closing the window ends the session.
+    onClosing: if (window.session.state !== "ended") core.end(window.sessionId)
+
+    header: ToolBar {
+        RowLayout {
+            anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 8
+            spacing: 14
+            Label { text: core.trustText(window.session); font.bold: true }
+            Label { text: core.routeText(window.session); visible: text !== ""; opacity: 0.75 }
+            Label { visible: window.live; opacity: 0.75; text: window.canControl ? qsTr("View and control") : qsTr("View only") }
+            Item { Layout.fillWidth: true }
+            Button {
+                visible: window.live && window.session.trust !== "verified"
+                text: qsTr("Compare codes…")
+                onClicked: compare.open()
+            }
+            Button { visible: window.session.state !== "ended"; text: qsTr("End session"); onClicked: core.end(window.sessionId) }
+        }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        color: "black"
+        RemoteScreen {
+            id: screen
+            anchors.fill: parent
+            bridge: core
+            sessionId: window.sessionId
+            control: window.canControl && window.session.state === "connected"
+            focus: true
+            Accessible.role: Accessible.Graphic
+            Accessible.name: qsTr("Screen of %1").arg(window.session.peer_name || qsTr("the remote computer"))
+        }
+        // What is happening, when there is no live picture to look at.
+        Rectangle {
+            visible: window.session.state !== "connected" || !screen.hasPicture
+            anchors.centerIn: parent
+            width: Math.min(parent.width - 40, 460); height: message.implicitHeight + 40
+            radius: Theme.radius
+            color: Qt.rgba(0, 0, 0, 0.72)
+            ColumnLayout {
+                id: message
+                anchors.centerIn: parent
+                width: parent.width - 40
+                spacing: Theme.gap
+                BusyIndicator { Layout.alignment: Qt.AlignHCenter; running: visible; visible: window.session.state !== "ended" }
+                Label {
+                    Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; color: "white"
+                    Accessible.role: Accessible.AlertMessage
+                    text: window.session.state === "requested" ? qsTr("Waiting for someone at %1 to allow it…").arg(window.session.peer_name || qsTr("that computer"))
+                        : window.session.state === "connecting" ? qsTr("Connecting securely…")
+                        : window.session.state === "reconnecting" ? qsTr("The connection dropped. Trying again…")
+                        : window.session.state === "ended" ? core.endText(window.session)
+                        : qsTr("Waiting for the first picture…")
+                }
+                Button { visible: window.session.state === "ended"; text: qsTr("Close"); Layout.alignment: Qt.AlignHCenter; onClicked: window.close() }
+            }
+        }
+    }
+
+    Dialog {
+        id: compare
+        anchors.centerIn: parent
+        width: 460
+        modal: true
+        title: qsTr("Compare codes with %1").arg(window.session.peer_name || "")
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: Theme.gap
+            Label {
+                Layout.fillWidth: true; wrapMode: Text.WordWrap
+                text: qsTr("Ask the person at %1 to open This computer in Remvanta and read you the verification code, by phone or face to face. It should be this:").arg(window.session.peer_name || qsTr("that computer"))
+            }
+            Label {
+                Layout.alignment: Qt.AlignHCenter
+                text: window.session.verification_code || ""
+                font.family: "monospace"; font.pixelSize: 22; font.bold: true
+                Accessible.name: qsTr("Verification code %1").arg((window.session.verification_code || "").split("").join(" "))
+            }
+            Label {
+                Layout.fillWidth: true; wrapMode: Text.WordWrap; opacity: 0.75
+                text: qsTr("The connection is already encrypted. Comparing the code proves that the encryption ends at that computer and nowhere else. You only need to do it once for each device.")
+            }
+            Label {
+                visible: window.session.key_protection === "software"
+                Layout.fillWidth: true; wrapMode: Text.WordWrap; opacity: 0.75
+                text: qsTr("That computer keeps its device key in a file that only its user account can read, not in secure hardware.")
+            }
+        }
+        footer: DialogButtonBox {
+            Button { text: qsTr("They do not match"); DialogButtonBox.buttonRole: DialogButtonBox.DestructiveRole; onClicked: { core.end(window.sessionId); compare.close() } }
+            Button { text: qsTr("Not now"); DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }
+            Button { text: qsTr("They match"); DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole }
+        }
+        onAccepted: core.verifyPeer(window.session.peer_device_id)
+    }
+}

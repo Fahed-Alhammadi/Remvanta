@@ -120,6 +120,7 @@ fn worker() {
     let mut options = DesktopCapturerOptions::new(DesktopCaptureSourceType::Screen);
     options.set_include_cursor(true);
     // Capture the main screen without the system's picker window.
+    #[cfg(target_os = "macos")]
     options.set_sck_system_picker(false);
     let Some(mut capturer) = DesktopCapturer::new(options) else {
         // No capturer on this system: every session is told so.
@@ -224,6 +225,7 @@ pub struct CaptureCheck {
 pub fn check(seconds: u64) -> Option<CaptureCheck> {
     let mut options = DesktopCapturerOptions::new(DesktopCaptureSourceType::Screen);
     options.set_include_cursor(true);
+    #[cfg(target_os = "macos")]
     options.set_sck_system_picker(false);
     let mut capturer = DesktopCapturer::new(options)?;
     let sources = capturer.get_source_list();

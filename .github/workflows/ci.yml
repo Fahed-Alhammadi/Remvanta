@@ -170,10 +170,42 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal && rustup default stable
           brew install xcodegen
-          cargo install cargo-about --locked
+          cargo install cargo-about --locked --features cli
       - run: shellcheck apps/macos/build.sh apps/macos/legal/notices.sh
       - name: Build the app (Debug, signed ad hoc)
         run: apps/macos/build.sh
+
+  linux-app:
+    name: Linux app (build and end-to-end test)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - run: shellcheck apps/linux/build.sh apps/linux/build-inner.sh scripts/e2e-linux.sh scripts/e2e-linux-app.sh
+      - name: Build the core and the Qt app in the build image
+        run: REMVANTA_BUILD_JOBS=4 apps/linux/build.sh app
+      - name: Build the server image
+        run: docker build -t remvanta:ci .
+      - name: The app on a virtual screen, as controller and as host
+        run: sh scripts/e2e-linux-app.sh remvanta:ci
+
+  windows-app:
+    name: Windows app (C# compile check only)
+    # The app has never been built whole or run. This only keeps its C# code compiling.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: shellcheck apps/windows/scripts/check-on-linux.sh
+      - run: sh apps/windows/scripts/check-on-linux.sh
 
   audit:
     name: Dependency audit

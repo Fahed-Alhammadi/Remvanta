@@ -1,0 +1,8 @@
+
+--------------------------------------------------------------------------------
+Windows App SDK (WinUI 3) and .NET, by Microsoft
+
+Remvanta for Windows carries the Windows App SDK runtime and the .NET runtime with it.
+The Windows App SDK is under the MIT License: https://github.com/microsoft/WindowsAppSDK/blob/main/LICENSE
+.NET is under the MIT License: https://github.com/dotnet/runtime/blob/main/LICENSE.TXT
+Their own third-party notices are in those repositories (NOTICE.txt and THIRD-PARTY-NOTICES.TXT).

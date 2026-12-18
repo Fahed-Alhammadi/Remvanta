@@ -1,0 +1,49 @@
+# Remvanta for Windows
+
+The Windows app: WinUI 3 (Windows App SDK 2.7, .NET 10, C#) on top of the shared Rust core
+(`remvanta_core.dll`). It has the same screens as the Mac and Linux apps: connect to your server, add this PC,
+sign in, the device list, the session window with mouse and keyboard, comparing codes, the question before
+anyone can see this PC, the banner with Stop, Settings, Account and About.
+
+> **Status: written, never built, never run.** This code was written on a Mac. Two checks were possible there:
+> the C# code compiles against the real Windows App SDK (`sh apps/windows/scripts/check-on-linux.sh`, in a .NET
+> container), and the core's Windows input code type-checks for the Windows target. Nothing else is known. The
+> whole build (`App.xaml`, linking libwebrtc for Windows, packaging) and every screen still have to be tried on
+> a Windows PC.
+
+## Build (on Windows 10 or 11)
+
+You need the .NET 10 SDK, Rust with the MSVC toolchain, the Visual Studio Build Tools with the C++ workload,
+and `cargo-about` (`cargo install cargo-about --locked --features cli`).
+
+```powershell
+pwsh apps/windows/build.ps1
+```
+
+This makes a development copy named "Remvanta Dev" in `apps/windows/build/Debug-x64`. It keeps its data in
+`%LOCALAPPDATA%\Remvanta Dev`, so it never touches an installed Remvanta. Add `-Configuration Release` for the
+real name, and `-Platform ARM64` for Windows on Arm.
+
+## First things to try on a Windows PC
+
+1. Does `build.ps1` finish? The most likely trouble is linking libwebrtc and the notices step.
+2. Does the window open and show "Connect to your server"?
+3. Enroll, sign in, and connect to a Mac or Linux host. Is the picture shown? Do mouse, wheel and keys arrive?
+4. Connect from another device to this PC. Does the question appear on top, is Decline focused, does the banner
+   stay on top, does Stop end the session?
+5. Screen capture and input injection by the core on Windows (`capture.rs`, `windows.rs`) have never run.
+
+## What it does not have yet
+
+- No installer and no updates. The build is a folder. Nothing is code signed (a project decision), so Windows
+  shows a SmartScreen warning.
+- No tray icon and no start with Windows.
+- It cannot control windows that run as administrator, the sign-in screen or the secure desktop (UAC prompts).
+- Keys that Windows keeps for itself (the Windows key, Alt+Tab, Ctrl+Alt+Del) are not sent to the remote computer.
+
+## Layout
+
+- `Remvanta/Core/Native.cs`: the C interface of the core. `Remvanta/Core/CoreModel.cs`: state and commands.
+- `Remvanta/MainWindow.cs`, `Remvanta/Pages/Views.cs`: the main window and its pages, built in C#.
+- `Remvanta/SessionWindow.cs`: the remote screen and input. `Remvanta/HostingWindows.cs`: the question and the banner.
+- `Remvanta/Assets/remvanta.ico` is made from the logo by `scripts/make-icon.mjs`. The logo itself is not changed.

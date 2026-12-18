@@ -161,3 +161,37 @@ pub extern "C" fn remvanta_request_screen() -> i32 {
 pub extern "C" fn remvanta_request_control() -> i32 {
     guarded(0, || i32::from(permissions::request_control()))
 }
+
+/// Copies a key's name into `out` (NUL-terminated). Returns its length, or 0 for no key.
+fn key_name(key: Option<&'static remvanta_engine::keys::Key>, out: *mut c_char, capacity: usize) -> i32 {
+    let Some(key) = key else { return 0 };
+    let name = key.code.as_bytes();
+    if out.is_null() || capacity <= name.len() {
+        return 0;
+    }
+    // SAFETY: the caller gave `capacity` writable bytes, and name.len() + 1 fits in them.
+    unsafe {
+        std::ptr::copy_nonoverlapping(name.as_ptr(), out.cast::<u8>(), name.len());
+        *out.add(name.len()) = 0;
+    }
+    name.len() as i32
+}
+
+/// The control channel's name for the key with this Linux evdev number (an X11 or xkb key
+/// code minus 8). Writes it into `out`; returns its length, or 0 when there is none.
+///
+/// # Safety
+/// `out` must point to `capacity` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn remvanta_key_from_evdev(number: u16, out: *mut c_char, capacity: usize) -> i32 {
+    key_name(remvanta_engine::keys::from_evdev(number), out, capacity)
+}
+
+/// The same for a Windows scan code and its "extended" flag.
+///
+/// # Safety
+/// `out` must point to `capacity` writable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn remvanta_key_from_windows(scan: u16, extended: i32, out: *mut c_char, capacity: usize) -> i32 {
+    key_name(remvanta_engine::keys::from_windows(scan, extended != 0), out, capacity)
+}

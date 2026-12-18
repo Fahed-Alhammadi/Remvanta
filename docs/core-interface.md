@@ -24,6 +24,9 @@ int  remvanta_permission_screen(void);   /* 1 allowed, 0 not, -1 not known */
 int  remvanta_permission_control(void);
 void remvanta_request_screen(void);      /* shows the system's own prompt */
 void remvanta_request_control(void);
+/* The control channel's name of a physical key ("KeyA"). Returns its length, or 0. 33 bytes are enough. */
+size_t remvanta_key_from_evdev(uint16_t number, char *out, size_t capacity);                  /* Linux */
+size_t remvanta_key_from_windows(uint16_t scan, int32_t extended, char *out, size_t capacity); /* Windows */
 ```
 
 - `config_json`: `state_dir`, `platform`, `os_version`, `app_version`, `computer_name`, `can_host`,
@@ -99,6 +102,16 @@ The folder is mode 0700 and the files 0600.
   capturer at the first session and keeps it idle between sessions. Not checked: whether macOS keeps showing
   its screen-recording indicator while the capturer is idle. A person has to look at that.
 - Hardware H.264 encoding and Retina-resolution capture are still unproven (the questions from Phase 0).
+- **Linux needs clang 21 or newer and lld.** The prebuilt libwebrtc is made with a newer clang than Debian 13
+  ships, and GNU ld needed more than 2 GB to link it. The build image takes clang and lld from apt.llvm.org.
+  libwebrtc's screen-sharing code for Wayland also needs GLib and GIO at link time (`engine/build.rs`).
+- **Linux input is X11 only.** XTEST moves the pointer and presses keys by key number (the kernel's number
+  plus 8). A Wayland session has no such call for a normal program, so there the core says "control not
+  available" and a host is watch only. The remote-desktop portal would be the way; it is not built.
+- **Windows is unproven.** `engine/src/windows.rs` (SendInput with scan codes) type-checks for the Windows
+  target and has never run. Capture on Windows has never run either.
+- **Quitting a Qt app with a signal.** `QCoreApplication::quit()` first asks every window, and the main window
+  asks the person. The signal handler uses `exit()` so that logout and shutdown are not held up.
 
 ## Tests
 
@@ -108,3 +121,7 @@ The folder is mode 0700 and the files 0600.
   forces everything through the relay. `REMVANTA_E2E_PATTERN=1` sends a drawn picture instead of the screen,
   for machines with no screen permission.
 - `remvanta-agent --state DIR capture-check` says what screen capture gives on this computer.
+- `scripts/e2e-linux.sh <image> <LAN address>`: this computer controls a Linux container with a virtual X11
+  screen. The pointer position, a click and a key are read back from the Linux X server.
+- `scripts/e2e-linux-app.sh <image>`: the Qt app on a virtual screen, as controller and as host.
+- `apps/windows/scripts/check-on-linux.sh`: compiles the Windows app's C# code. It runs nothing.

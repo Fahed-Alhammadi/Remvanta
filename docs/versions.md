@@ -39,5 +39,14 @@ Looked up at the source on 2026-12-18 (core crates on 2026-12-19). Check again b
 | qrcode-generator | 2.0.4 | Console, the two-step setup code |
 | Sparkle | 2.11.0 | macOS updates |
 | Xcode | 27.3 on the development Mac, `^27.0` in CI | macOS app |
+| x11rb | 0.14.0 | Core on Linux: mouse and keyboard through XTEST |
+| windows-sys | 0.101.0 | Core on Windows: mouse and keyboard through SendInput |
+| Qt | 6.8.2 (Debian 13 packages; 6.5 is the oldest the app accepts) | Linux app. Used under the LGPL, loaded from the system. |
+| clang and lld | 21.1 (apt.llvm.org) | Linux build: the prebuilt libwebrtc needs clang 21 or newer |
+| CMake | 3.31 (Debian 13) | Linux app build |
+| cargo-about | 0.9.3 | Third-party license texts in the apps |
+| .NET | 10.0 (LTS) | Windows app |
+| Windows App SDK | 2.7.2 | Windows app (WinUI 3) |
+| Microsoft.Windows.SDK.BuildTools | 10.0.28000.3231 | Windows app build |
 
 GitHub Actions are pinned by commit in the workflow files, with the version in a comment.

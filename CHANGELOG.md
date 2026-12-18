@@ -4,6 +4,22 @@ Newest first. Remvanta has no release yet.
 
 ## Unreleased
 
+**Phase 3: the Linux app, and a first Windows app that is not built yet.**
+
+- The core now builds on Linux: X11 screen capture, and mouse and keyboard through XTEST. A host in a Wayland
+  session is watch only for now.
+- Added the Linux app (Qt 6 and QML) with the same screens as the Mac app. It is built in a container
+  (`apps/linux/build.sh`).
+- Added two tests: a session between macOS and Linux (`scripts/e2e-linux.sh`), and the Linux app itself on a
+  virtual screen, as controller and as host (`scripts/e2e-linux-app.sh`).
+- Added the Windows app (WinUI 3) and the core's Windows input code. They were written on a Mac and have never
+  been built or run on Windows. Only the C# code was compiled, in a container
+  (`apps/windows/scripts/check-on-linux.sh`).
+- The core's C interface can now name a physical key from a Linux or Windows key number, so all apps send the
+  same key names.
+- Fixed while testing: the Linux app now ends its session when it is told to quit (logout, shutdown, `kill`),
+  instead of waiting at its "end the session?" question.
+
 **Phase 2: the shared core and the macOS app.**
 
 - Added the Rust core that every desktop app will share: device key, enrollment, sign-in through the browser,

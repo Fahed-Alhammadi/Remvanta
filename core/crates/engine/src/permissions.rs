@@ -14,7 +14,16 @@ pub fn current() -> Permissions {
         let word = |ok: bool| if ok { "granted" } else { "denied" };
         Permissions { screen: word(crate::macos::screen_allowed()), control: word(crate::macos::accessibility_allowed()) }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        Permissions { screen: crate::linux::screen(), control: if crate::linux::control_allowed() { "granted" } else { "denied" } }
+    }
+    // Windows asks for neither.
+    #[cfg(windows)]
+    {
+        Permissions { screen: "granted", control: "granted" }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     Permissions { screen: "unknown", control: "unknown" }
 }
 

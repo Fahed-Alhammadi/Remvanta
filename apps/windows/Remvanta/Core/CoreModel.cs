@@ -1,0 +1,412 @@
+// The app's one object between the Rust core and the windows.
+//
+// The core runs on its own threads and speaks JSON (docs/core-interface.md). Everything in
+// this class is used on the UI thread: events are handed over through the dispatcher queue.
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Text.Json.Nodes;
+using Microsoft.UI.Dispatching;
+
+namespace Remvanta.Core;
+
+public sealed record Device(string Id, string Name, string Status)
+{
+    public bool IsOnline => Status == "ONLINE";
+    public string StatusText => Status switch
+    {
+        "ONLINE" => "Online",
+        "BUSY" => "In a session",
+        "NEEDS_PERMISSION" => "Needs permission on that device",
+        "UPDATE_REQUIRED" => "Needs an update",
+        _ => "Offline",
+    };
+}
+
+public sealed record SessionRequest(string SessionId, string UserName, string ControllerName, bool AsksControl, DateTimeOffset ExpiresAt);
+
+public sealed class SessionInfo
+{
+    public string Id = "";
+    public string Role = "";
+    public string State = "";
+    public string PeerDeviceId = "";
+    public string PeerName = "";
+    public string VerificationCode = "";
+    public string Trust = "";
+    public string KeyProtection = "";
+    public List<string> Capabilities = new();
+    public string Route = "";
+    public string Reason = "";
+
+    public bool IsHost => Role == "host";
+    public bool IsLive => State is "connected" or "reconnecting";
+    public bool CanControl => Capabilities.Contains("control");
+
+    public string TrustText => !IsLive ? "Not connected" : Trust == "verified" ? "Encrypted · Verified" : "Encrypted · Not yet verified";
+
+    public string RouteText => Route switch
+    {
+        "direct" => "Direct connection",
+        "relay" => "Through your server's relay",
+        _ => "",
+    };
+
+    public string EndText => Reason switch
+    {
+        "declined" or "denied" => "The request was declined.",
+        "approval_timeout" or "expired" => "Nobody answered the request in time.",
+        "peer_unverified" => "Identity could not be verified. Connection stopped.",
+        "permission_missing" => "The remote computer needs permission to share its screen.",
+        "connection_failed" => "Could not establish a secure connection.",
+        "connection_lost" => "The connection was lost.",
+        "lease_expired" => "The connection to your server was lost, so the session was stopped.",
+        "revoked" or "device_revoked" or "policy_changed" or "access_removed" => "Access was removed, so the session was stopped.",
+        "max_duration" => "The session reached its time limit.",
+        _ => "The session ended.",
+    };
+}
+
+public sealed unsafe class CoreModel
+{
+    public static CoreModel Shared { get; } = new();
+
+    // ------------------------------------------------------------ what the windows show
+    public bool Loaded { get; private set; }
+    public bool Failed => engine == IntPtr.Zero;
+    public string Server { get; private set; } = "";
+    public string Organization { get; private set; } = "";
+    public bool Enrolled { get; private set; }
+    public string DeviceId { get; private set; } = "";
+    public string DeviceName { get; private set; } = "";
+    public string VerificationCode { get; private set; } = "";
+    public bool SignedIn { get; private set; }
+    public bool Online { get; private set; }
+    public bool Hosting { get; private set; }
+    public string UserName { get; private set; } = "";
+    public string UserLogin { get; private set; } = "";
+    public string UserEmail { get; private set; } = "";
+    public string UserRole { get; private set; } = "";
+    public List<Device> Devices { get; private set; } = new();
+    public bool DevicesLoaded { get; private set; }
+    public List<SessionRequest> Requests { get; } = new();
+    public Dictionary<string, SessionInfo> Sessions { get; } = new();
+    public string Error { get; private set; } = "";
+    public bool SigningIn { get; private set; }
+    public bool Enrolling { get; private set; }
+    public bool NeedsEnrollmentCode { get; private set; }
+
+    public IEnumerable<SessionInfo> HostSessions => Sessions.Values.Where(s => s.IsHost && s.State != "ended").OrderBy(s => s.Id);
+    public IEnumerable<Device> OtherDevices => Devices.Where(d => d.Id != DeviceId);
+
+    /// Something above changed. Windows redraw what they show.
+    public event Action? Changed;
+    /// A session this computer controls has started: open its window.
+    public event Action<string>? ControllerSessionOpened;
+    public event Action<string>? SessionChanged;
+    /// A new picture of a session: BGRA rows, as (session, width, height, stride, bytes).
+    public event Action<string, int, int, int, byte[]>? Frame;
+
+    public static string AppVersion
+    {
+        get
+        {
+            var version = typeof(CoreModel).Assembly.GetName().Version;
+            return version is null ? "0.0.0" : $"{version.Major}.{version.Minor}.{version.Build}";
+        }
+    }
+
+    public static string StateFolder
+    {
+        get
+        {
+#if REMVANTA_DEV
+            // Only a development build can be pointed at another folder.
+            var other = Environment.GetEnvironmentVariable("REMVANTA_STATE_DIR");
+            if (!string.IsNullOrEmpty(other)) return other;
+            const string name = "Remvanta Dev";
+#else
+            const string name = "Remvanta";
+#endif
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), name);
+        }
+    }
+
+    /// A test option of a development build. Always empty in a release build.
+    public static string DevOption(string name)
+    {
+#if REMVANTA_DEV
+        return Environment.GetEnvironmentVariable("REMVANTA_" + name) ?? "";
+#else
+        return "";
+#endif
+    }
+
+    private IntPtr engine;
+    private GCHandle self;
+    private DispatcherQueue? queue;
+    private readonly object frameLock = new();
+    private readonly HashSet<string> framePending = new();
+
+    public void Start()
+    {
+        if (engine != IntPtr.Zero) return;
+        queue = DispatcherQueue.GetForCurrentThread();
+        try
+        {
+            if (Native.remvanta_abi_version() != Native.AbiVersion) return;
+        }
+        catch (DllNotFoundException)
+        {
+            return;
+        }
+        Directory.CreateDirectory(StateFolder);
+        var config = new JsonObject
+        {
+            ["state_dir"] = StateFolder,
+            ["platform"] = "windows",
+            ["os_version"] = Environment.OSVersion.Version.ToString(),
+            ["app_version"] = AppVersion,
+            ["computer_name"] = Environment.MachineName,
+            ["can_host"] = true,
+            ["system_input"] = true,
+        };
+        self = GCHandle.Alloc(this);
+        engine = Native.remvanta_engine_start(config.ToJsonString(), GCHandle.ToIntPtr(self), &OnEvent, &OnFrame);
+    }
+
+    public void Stop()
+    {
+        if (engine == IntPtr.Zero) return;
+        Native.remvanta_engine_stop(engine);
+        engine = IntPtr.Zero;
+        if (self.IsAllocated) self.Free();
+    }
+
+    // ------------------------------------------------------------ the core's threads
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void OnEvent(IntPtr context, byte* json)
+    {
+        if (GCHandle.FromIntPtr(context).Target is not CoreModel model) return;
+        string text = Marshal.PtrToStringUTF8((IntPtr)json) ?? "";
+        model.queue?.TryEnqueue(() =>
+        {
+            if (JsonNode.Parse(text) is JsonObject parsed) model.Handle(parsed);
+        });
+    }
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static void OnFrame(IntPtr context, byte* sessionId, uint width, uint height, byte* bgra, uint stride)
+    {
+        if (GCHandle.FromIntPtr(context).Target is not CoreModel model) return;
+        string id = new Guid(new ReadOnlySpan<byte>(sessionId, 16), bigEndian: true).ToString();
+        lock (model.frameLock)
+        {
+            // One picture in the queue at a time: a slow screen skips pictures instead of falling behind.
+            if (!model.framePending.Add(id)) return;
+        }
+        // Copied: the memory is only valid during this call.
+        var copy = new byte[checked((int)(stride * height))];
+        Marshal.Copy((IntPtr)bgra, copy, 0, copy.Length);
+        bool queued = model.queue?.TryEnqueue(() =>
+        {
+            lock (model.frameLock) model.framePending.Remove(id);
+            model.Frame?.Invoke(id, (int)width, (int)height, (int)stride, copy);
+        }) ?? false;
+        if (!queued)
+        {
+            lock (model.frameLock) model.framePending.Remove(id);
+        }
+    }
+
+    // ------------------------------------------------------------ commands
+
+    private void Send(JsonObject command)
+    {
+        if (engine != IntPtr.Zero) Native.remvanta_engine_send(engine, command.ToJsonString());
+    }
+
+    public void SetServer(string url) => Send(new JsonObject { ["cmd"] = "set_server", ["url"] = url.Trim() });
+
+    public void ForgetServer()
+    {
+        Devices = new();
+        DevicesLoaded = false;
+        Send(new JsonObject { ["cmd"] = "forget_server" });
+        Changed?.Invoke();
+    }
+
+    public void SignIn()
+    {
+        SigningIn = true;
+        Send(new JsonObject { ["cmd"] = "sign_in" });
+        Changed?.Invoke();
+    }
+
+    public void SignOut()
+    {
+        Devices = new();
+        DevicesLoaded = false;
+        Send(new JsonObject { ["cmd"] = "sign_out" });
+        Changed?.Invoke();
+    }
+
+    public void AddThisPc(string name)
+    {
+        Enrolling = true;
+        Send(new JsonObject { ["cmd"] = "add_this_device", ["name"] = name.Trim() });
+        Changed?.Invoke();
+    }
+
+    public void Enroll(string code, string name)
+    {
+        Enrolling = true;
+        Send(new JsonObject { ["cmd"] = "enroll", ["code"] = code.Trim(), ["name"] = name.Trim() });
+        Changed?.Invoke();
+    }
+
+    public void RemoveThisPc() => Send(new JsonObject { ["cmd"] = "unenroll" });
+    public void RefreshDevices() => Send(new JsonObject { ["cmd"] = "devices" });
+
+    public void Connect(string deviceId, bool control)
+    {
+        var capabilities = new JsonArray("view");
+        if (control) capabilities.Add("control");
+        Send(new JsonObject { ["cmd"] = "connect", ["device_id"] = deviceId, ["capabilities"] = capabilities });
+    }
+
+    public void Decide(string sessionId, bool approve, bool control)
+    {
+        var capabilities = new JsonArray();
+        if (approve) capabilities.Add("view");
+        if (approve && control) capabilities.Add("control");
+        Send(new JsonObject { ["cmd"] = "decide", ["session_id"] = sessionId, ["approve"] = approve, ["capabilities"] = capabilities });
+        Requests.RemoveAll(r => r.SessionId == sessionId);
+        Changed?.Invoke();
+    }
+
+    public void End(string sessionId) => Send(new JsonObject { ["cmd"] = "end", ["session_id"] = sessionId });
+
+    public void EndAllHostSessions()
+    {
+        foreach (var session in HostSessions.ToList()) End(session.Id);
+    }
+
+    public void VerifyPeer(string deviceId) => Send(new JsonObject { ["cmd"] = "verify_peer", ["device_id"] = deviceId });
+    public void SetHosting(bool enabled) => Send(new JsonObject { ["cmd"] = "set_hosting", ["enabled"] = enabled });
+
+    /// Mouse and keyboard for the remote computer (contracts/control.md).
+    public void Input(string sessionId, JsonObject input) =>
+        Send(new JsonObject { ["cmd"] = "input", ["session_id"] = sessionId, ["input"] = input });
+
+    public void ClearError()
+    {
+        Error = "";
+        Changed?.Invoke();
+    }
+
+    // ------------------------------------------------------------ events
+
+    private static string Text(JsonObject from, string key) => from[key] is JsonValue value && value.TryGetValue(out string? text) ? text ?? "" : "";
+    private static bool Flag(JsonObject from, string key) => from[key] is JsonValue value && value.TryGetValue(out bool flag) && flag;
+
+    private void Handle(JsonObject e)
+    {
+        switch (Text(e, "event"))
+        {
+            case "state":
+            {
+                bool wasReady = SignedIn && Enrolled && Online;
+                Server = Text(e, "server");
+                Organization = Text(e, "organization");
+                Enrolled = Flag(e, "enrolled");
+                DeviceId = Text(e, "device_id");
+                DeviceName = Text(e, "device_name");
+                VerificationCode = Text(e, "verification_code");
+                SignedIn = Flag(e, "signed_in");
+                Online = Flag(e, "online");
+                Hosting = Flag(e, "hosting");
+                var user = e["user"] as JsonObject;
+                UserLogin = user is null ? "" : Text(user, "username");
+                UserName = user is null ? "" : Text(user, "display_name") is { Length: > 0 } shown ? shown : UserLogin;
+                UserEmail = user is null ? "" : Text(user, "email");
+                UserRole = user is null ? "" : Text(user, "role");
+                Loaded = true;
+                if (Enrolled) Enrolling = NeedsEnrollmentCode = false;
+                if (SignedIn && user is not null) SigningIn = false;
+                if (!wasReady && SignedIn && Enrolled && Online) RefreshDevices();
+                break;
+            }
+            case "sign_in_url":
+                // Sign-in happens in the person's own browser.
+                _ = Windows.System.Launcher.LaunchUriAsync(new Uri(Text(e, "url")));
+                return;
+            case "devices":
+                Devices = (e["items"] as JsonArray ?? new JsonArray())
+                    .OfType<JsonObject>()
+                    .Select(d => new Device(Text(d, "id"), Text(d, "name"), Text(d, "status")))
+                    .OrderBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase)
+                    .ToList();
+                DevicesLoaded = true;
+                break;
+            case "session_requested":
+            {
+                string id = Text(e, "session_id");
+                Requests.RemoveAll(r => r.SessionId == id);
+                bool control = (e["capabilities"] as JsonArray ?? new JsonArray()).Any(c => c?.ToString() == "control");
+                var expires = DateTimeOffset.TryParse(Text(e, "expires_at"), out var parsed) ? parsed : DateTimeOffset.UtcNow.AddSeconds(60);
+                Requests.Add(new SessionRequest(id, Text(e, "user_name"), Text(e, "controller_name"), control, expires));
+                break;
+            }
+            case "session":
+            {
+                string id = Text(e, "session_id");
+                bool known = Sessions.TryGetValue(id, out var info);
+                info ??= new SessionInfo { Id = id };
+                // An "ended" event for a session that never got as far as roles has empty fields: keep what is known.
+                if (Text(e, "role") is { Length: > 0 } role) info.Role = role;
+                if (Text(e, "peer_device_id") is { Length: > 0 } peer) info.PeerDeviceId = peer;
+                if (Text(e, "peer_name") is { Length: > 0 } name) info.PeerName = name;
+                if (Text(e, "verification_code") is { Length: > 0 } code) info.VerificationCode = code;
+                if (Text(e, "trust") is { Length: > 0 } trust) info.Trust = trust;
+                if (Text(e, "key_protection") is { Length: > 0 } protection) info.KeyProtection = protection;
+                if (e["capabilities"] is JsonArray { Count: > 0 } capabilities) info.Capabilities = capabilities.Select(c => c?.ToString() ?? "").ToList();
+                info.State = Text(e, "state");
+                info.Route = Text(e, "route");
+                info.Reason = Text(e, "reason");
+                if (info.State == "ended")
+                {
+                    Requests.RemoveAll(r => r.SessionId == id);
+                    // A host has no window for the session: nothing is left to show.
+                    if (info.IsHost || (!known && info.Role.Length == 0)) Sessions.Remove(id);
+                    else Sessions[id] = info;
+                }
+                else
+                {
+                    Sessions[id] = info;
+                }
+                if (!known && info.Role == "controller" && info.State != "ended") ControllerSessionOpened?.Invoke(id);
+                SessionChanged?.Invoke(id);
+                break;
+            }
+            case "error":
+            {
+                string code = Text(e, "code");
+                SigningIn = false;
+                bool wasEnrolling = Enrolling;
+                Enrolling = false;
+                // Only an owner or admin may add a device without a code.
+                if (wasEnrolling && code is "FORBIDDEN" or "ACCESS_DENIED") NeedsEnrollmentCode = true;
+                else if (code != "SIGNED_OUT") Error = Text(e, "message") is { Length: > 0 } message ? message : "Something went wrong.";
+                break;
+            }
+            default:
+                return;
+        }
+        Changed?.Invoke();
+    }
+}

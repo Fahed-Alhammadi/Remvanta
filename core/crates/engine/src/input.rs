@@ -113,14 +113,22 @@ impl InputSink for LogSink {
 pub fn system_input_allowed() -> bool {
     #[cfg(target_os = "macos")]
     return crate::macos::accessibility_allowed();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return crate::linux::control_allowed();
+    #[cfg(windows)]
+    return true;
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     false
 }
 
 fn system_sink() -> Option<Box<dyn InputSink>> {
     #[cfg(target_os = "macos")]
     return system_input_allowed().then(|| Box::new(crate::macos::SystemInput::default()) as Box<dyn InputSink>);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    return crate::linux::SystemInput::new().map(|sink| Box::new(sink) as Box<dyn InputSink>);
+    #[cfg(windows)]
+    return Some(Box::new(crate::windows::SystemInput::default()));
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     None
 }
 

@@ -8,12 +8,17 @@
 mod api;
 pub mod capture;
 pub mod input;
+pub mod keys;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 pub mod permissions;
 mod rtc;
 mod runtime;
 mod store;
+#[cfg(windows)]
+mod windows;
 
 pub use api::ApiError;
 pub use input::{InputEvent, InputMode};

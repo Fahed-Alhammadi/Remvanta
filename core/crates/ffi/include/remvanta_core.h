@@ -62,6 +62,18 @@ int32_t remvanta_permission_control(void);
 int32_t remvanta_request_screen(void);
 int32_t remvanta_request_control(void);
 
+/*
+ * Keyboard helpers for a controller. They give the control channel's name ("KeyA",
+ * "ArrowLeft") for a physical key, written into `out` with a terminating NUL. The result is
+ * the name's length, or 0 when the key has no name or `out` is too small (33 bytes is
+ * always enough).
+ *   evdev:   the Linux key number, which is an X11 or xkb key code minus 8.
+ *   windows: the scan code of a key message and whether its "extended" bit is set.
+ */
+#include <stddef.h>
+int32_t remvanta_key_from_evdev(uint16_t number, char *out, size_t capacity);
+int32_t remvanta_key_from_windows(uint16_t scan, int32_t extended, char *out, size_t capacity);
+
 #ifdef __cplusplus
 }
 #endif

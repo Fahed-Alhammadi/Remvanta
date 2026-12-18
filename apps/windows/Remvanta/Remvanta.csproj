@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Remvanta for Windows: WinUI 3 (Windows App SDK) over the Rust core (remvanta_core.dll).
+    Unpackaged and self-contained: no MSIX, no code signing (decision record 0003).
+    Build with apps/windows/build.ps1, which builds the core first and passes the version.
+  -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+    <RootNamespace>Remvanta</RootNamespace>
+    <AssemblyName>Remvanta</AssemblyName>
+    <Platforms>x64;ARM64</Platforms>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <SelfContained>true</SelfContained>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\remvanta.ico</ApplicationIcon>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Version Condition="'$(Version)' == ''">0.0.0</Version>
+    <Company>Fahed Alhammadi</Company>
+    <Product>Remvanta</Product>
+    <Copyright>© Fahed Alhammadi</Copyright>
+  </PropertyGroup>
+  <!-- A Debug build is a development copy: its own name and data folder, and test options. -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Debug'">
+    <DefineConstants>$(DefineConstants);REMVANTA_DEV</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Versions looked up at nuget.org on 2026-12-19. -->
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.2" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.3231" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Written by build.ps1: the core, and the texts About shows offline. -->
+    <Content Include="native\remvanta_core.dll" CopyToOutputDirectory="PreserveNewest" Link="remvanta_core.dll" />
+    <Content Include="legal\*.*" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\remvanta.svg" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

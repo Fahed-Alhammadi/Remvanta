@@ -66,7 +66,7 @@ the networks allow it and through your own relay when they do not.
 | 0 | Foundations, decisions, WebRTC proof | Done |
 | 1 | Server and web console | Done, not released |
 | 2 | Shared core and the macOS app | Built and tested on one Mac, not released |
-| 3 | Windows app, then Linux app | Not started |
+| 3 | Linux app, then Windows app | Linux: built and tested in containers. Windows: written, never built or run |
 | 4 | Monitors, clipboard, files, audio, unattended access, browser viewer | Not started |
 | 5 | Hardening and first release | Not started |
 
@@ -154,6 +154,24 @@ Phase 2, the shared core and the macOS app:
   sessions (see [the core notes](docs/core-interface.md)).
 - The device key is a file that only your user account can read, not a key in the Secure Enclave. The app
   says so when you compare codes.
+
+Phase 3, the Linux and Windows apps:
+
+- **Linux, done and tested in containers:** the core builds on Linux (X11 screen capture, and mouse and
+  keyboard through XTEST), and a native Qt 6 app sits on top of it with the same screens as the Mac app.
+- How it was tested: [`scripts/e2e-linux.sh`](scripts/e2e-linux.sh) runs a session between two operating
+  systems, the Mac as controller and a Linux container with a virtual screen as host. The picture arrived at
+  the Linux screen's size, and the pointer, a click and a key press were read back from the Linux X server.
+  [`scripts/e2e-linux-app.sh`](scripts/e2e-linux-app.sh) runs the Qt app itself on a virtual screen: as the
+  controller (a real pointer move, click and key press in its session window arrive on the other computer),
+  and as the host (the question is answered with the keyboard, the banner shows, the other side gets the
+  screen, view only, and the banner goes away at the end).
+- Linux, not tested: a real desktop such as GNOME or KDE, Wayland, a real graphics card, x86-64 (the test
+  machine is Arm), a screen reader, a packaged install. The "computers" were containers on one Mac.
+- **Windows, written but never built or run.** The WinUI 3 app and the core's Windows input code were written
+  on a Mac. Two checks were possible: the app's C# code compiles against the real Windows App SDK in a .NET
+  container, and the input code type-checks for the Windows target. Nothing has been linked or started on
+  Windows. See [apps/windows/README.md](apps/windows/README.md) for what to try first.
 
 No independent security review has been done.
 
@@ -323,6 +341,16 @@ While someone is connected, this stays on screen:
 
 ![The banner that says who is viewing this Mac, with a Stop button](screenshots/desktop/macos/04-banner.png)
 
+The Linux app, a development build on a virtual screen in a container. The remote computer is another
+container whose screen shows only a clock and a pair of eyes.
+
+| | |
+|---|---|
+| ![The device list in the Linux app](screenshots/desktop/linux/02-devices.png) | ![A session window in the Linux app showing the other computer's screen](screenshots/desktop/linux/03-session.png) |
+| ![The question the Linux app shows before anyone can see the computer](screenshots/desktop/linux/05-request.png) | ![About Remvanta in the Linux app](screenshots/desktop/linux/08-about.png) |
+
+There are no Windows screenshots, because the Windows app has never run.
+
 ## Tech stack
 
 | Part | Technology |
@@ -337,13 +365,13 @@ While someone is connected, this stays on screen:
 ## Project structure
 
 ```
-apps/        console (the web console); macos (the Mac app); windows, linux (empty until their phase)
+apps/        console (the web console); macos, linux, windows (the desktop apps; windows is unbuilt)
 contracts/   openapi.yaml (API and signaling messages) and vectors/ (signed-message test vectors)
 core/        Rust core: crates/protocol, crates/engine, crates/ffi (the C library the apps link), agent
              (a command-line device for tests); core/proof is the Phase 0 test program
 server/      Go server: cmd/remvanta, internal/api, internal/secure, internal/console (the built console)
 docker/      entrypoint and start script of the image
-scripts/     link check, the image smoke test, the console and the core end-to-end tests
+scripts/     link check, the image smoke test, and the end-to-end tests (console, core, Linux, Linux app)
 docs/adr/    recorded decisions
 docs/security/  security designs
 docs/versions.md  dependency versions in use
@@ -390,7 +418,15 @@ builds a development copy with its own name ("Remvanta Dev"), its own data folde
 apps/macos/build.sh
 ```
 
-How the app and the core talk is in [docs/core-interface.md](docs/core-interface.md).
+The Linux app builds in a container, from any computer with Docker (see [apps/linux](apps/linux/README.md)):
+
+```bash
+apps/linux/build.sh
+```
+
+The Windows app needs a Windows PC and has not been built yet (see [apps/windows](apps/windows/README.md)).
+
+How the apps and the core talk is in [docs/core-interface.md](docs/core-interface.md).
 
 The Phase 0 screen-capture test program needs a Mac and Rust.
 
@@ -403,9 +439,10 @@ your own computer only.
 
 ## Known limitations
 
-- Nothing is released. There is no published image and no download of the Mac app. Windows and Linux apps
-  are not built yet.
-- The Mac app shows one display, has no clipboard, file transfer or sound yet, and the remote picture is at
+- Nothing is released. There is no published image and no download of any app.
+- The Windows app has never been built or run. The Linux app has only run in containers.
+- On Linux, a host in a Wayland session is watch only, and Wayland is untested.
+- The apps show one display, have no clipboard, file transfer or sound yet, and the remote picture is at
   most 1920 wide.
 - The device key is kept in a file, not in secure hardware.
 - Passkeys work only over HTTPS, and have been tested only with a browser's built-in test authenticator.
@@ -422,7 +459,7 @@ your own computer only.
   not built yet.
 - The Windows installer will not be code signed, so Windows will show a warning when it is installed.
 - Hardware video encoding, Retina-resolution capture, Safari and Firefox, and real networks between two machines
-  are untested. Every session so far had both ends on one Mac.
+  are untested. Every session so far had both ends on one Mac (as two programs, or as containers on it).
 - The peer verification design has not had an outside review.
 
 ## Security
@@ -450,7 +487,7 @@ uses pgx (MIT), google/uuid (BSD 3-Clause), golang.org/x/crypto (BSD 3-Clause), 
 go-webauthn (BSD 3-Clause).
 The web console uses React (MIT), qrcode-generator (MIT) and the Inter typeface (SIL Open Font License).
 
-It builds on libwebrtc (BSD 3-Clause) through the LiveKit `libwebrtc` crate (Apache 2.0). The Linux app will use
-Qt 6 under the LGPL. The interface uses the Inter typeface (SIL Open Font License) on the web and on Linux.
+It builds on libwebrtc (BSD 3-Clause) through the LiveKit `libwebrtc` crate (Apache 2.0). The Linux app uses
+Qt 6 under the LGPL (it loads the system's Qt, it does not carry it). The interface uses the Inter typeface (SIL Open Font License) on the web and on Linux.
 
 © 2026 Fahed Alhammadi. All rights reserved.

@@ -1,0 +1,328 @@
+#include "Core.h"
+
+#include <QClipboard>
+#include <QDateTime>
+#include <QDesktopServices>
+#include <QDir>
+#include <QFile>
+#include <QGuiApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QMutexLocker>
+#include <QStandardPaths>
+#include <QSysInfo>
+#include <QUrl>
+#include <QUuid>
+#include <algorithm>
+
+#include "remvanta_core.h"
+
+namespace {
+QString stateFolder() {
+#ifdef REMVANTA_DEV
+    // Only a development build can be pointed at another folder.
+    const QString override = qEnvironmentVariable("REMVANTA_STATE_DIR");
+    if (!override.isEmpty()) return override;
+#endif
+    return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+}
+}  // namespace
+
+Core::Core(QObject *parent) : QObject(parent) {
+    if (remvanta_abi_version() != REMVANTA_ABI_VERSION) return;
+    const QString folder = stateFolder();
+    QDir().mkpath(folder);
+    const QJsonObject config{
+        {"state_dir", folder},
+        {"platform", "linux"},
+        {"os_version", QSysInfo::prettyProductName()},
+        {"app_version", appVersion()},
+        {"computer_name", computerName()},
+        {"can_host", true},
+        {"system_input", true},
+    };
+    m_engine = remvanta_engine_start(QJsonDocument(config).toJson(QJsonDocument::Compact).constData(), this, &Core::onEvent, &Core::onFrame);
+}
+
+Core::~Core() {
+    if (m_engine) remvanta_engine_stop(m_engine);
+    m_engine = nullptr;
+}
+
+QString Core::appVersion() const { return QStringLiteral(REMVANTA_APP_VERSION); }
+
+QString Core::computerName() const {
+    const QString name = QSysInfo::machineHostName();
+    return name.isEmpty() ? QStringLiteral("Linux computer") : name;
+}
+
+static QString permissionWord(int value) { return value == 1 ? "granted" : value == 0 ? "denied" : "unknown"; }
+QString Core::screenPermission() const { return permissionWord(remvanta_permission_screen()); }
+QString Core::controlPermission() const { return permissionWord(remvanta_permission_control()); }
+
+// ---------------------------------------------------------------- the core's threads
+
+void Core::onEvent(void *context, const char *json) {
+    auto *self = static_cast<Core *>(context);
+    const QByteArray copy(json);
+    QMetaObject::invokeMethod(self, [self, copy] { self->handle(QJsonDocument::fromJson(copy).object()); }, Qt::QueuedConnection);
+}
+
+void Core::onFrame(void *context, const unsigned char *sessionId, unsigned width, unsigned height, const unsigned char *bgra, unsigned stride) {
+    auto *self = static_cast<Core *>(context);
+    const QString id = QUuid::fromRfc4122(QByteArrayView(reinterpret_cast<const char *>(sessionId), 16)).toString(QUuid::WithoutBraces);
+    // BGRA in memory is what Qt calls RGB32 on a little-endian computer. Copied: the memory is only valid during this call.
+    QImage picture = QImage(bgra, int(width), int(height), qsizetype(stride), QImage::Format_RGB32).copy();
+    bool announce = false;
+    {
+        QMutexLocker lock(&self->m_frameLock);
+        self->m_frames.insert(id, std::move(picture));
+        // One "draw again" in the queue at a time, however fast pictures arrive.
+        announce = !self->m_framePending.value(id);
+        self->m_framePending.insert(id, true);
+    }
+    if (announce) QMetaObject::invokeMethod(self, [self, id] { emit self->frameReady(id); }, Qt::QueuedConnection);
+}
+
+QImage Core::image(const QString &sessionId) {
+    QMutexLocker lock(&m_frameLock);
+    m_framePending.insert(sessionId, false);
+    return m_frames.value(sessionId);
+}
+
+// ---------------------------------------------------------------- commands
+
+void Core::send(const QJsonObject &command) {
+    if (m_engine) remvanta_engine_send(m_engine, QJsonDocument(command).toJson(QJsonDocument::Compact).constData());
+}
+
+void Core::setServer(const QString &url) { send({{"cmd", "set_server"}, {"url", url.trimmed()}}); }
+
+void Core::forgetServer() {
+    m_devices.clear();
+    m_devicesLoaded = false;
+    emit devicesChanged();
+    send({{"cmd", "forget_server"}});
+}
+
+void Core::signIn() {
+    m_signingIn = true;
+    emit busyChanged();
+    send({{"cmd", "sign_in"}});
+}
+
+void Core::signOut() {
+    m_devices.clear();
+    m_devicesLoaded = false;
+    emit devicesChanged();
+    send({{"cmd", "sign_out"}});
+}
+
+void Core::addThisComputer(const QString &name) {
+    m_enrolling = true;
+    emit busyChanged();
+    send({{"cmd", "add_this_device"}, {"name", name.trimmed()}});
+}
+
+void Core::enroll(const QString &code, const QString &name) {
+    m_enrolling = true;
+    emit busyChanged();
+    send({{"cmd", "enroll"}, {"code", code.trimmed()}, {"name", name.trimmed()}});
+}
+
+void Core::removeThisComputer() { send({{"cmd", "unenroll"}}); }
+void Core::refreshDevices() { send({{"cmd", "devices"}}); }
+
+void Core::connectTo(const QString &deviceId, bool control) {
+    QJsonArray capabilities{"view"};
+    if (control) capabilities.append("control");
+    send({{"cmd", "connect"}, {"device_id", deviceId}, {"capabilities", capabilities}});
+}
+
+void Core::decide(const QString &sessionId, bool approve, bool control) {
+    QJsonArray capabilities;
+    if (approve) capabilities.append("view");
+    if (approve && control) capabilities.append("control");
+    send({{"cmd", "decide"}, {"session_id", sessionId}, {"approve", approve}, {"capabilities", capabilities}});
+    m_requests.removeIf([&](const QVariant &r) { return r.toMap().value("session_id").toString() == sessionId; });
+    emit requestsChanged();
+}
+
+void Core::end(const QString &sessionId) { send({{"cmd", "end"}, {"session_id", sessionId}}); }
+
+void Core::endAllHostSessions() {
+    for (const QVariant &session : hostSessions()) end(session.toMap().value("session_id").toString());
+}
+
+void Core::verifyPeer(const QString &deviceId) { send({{"cmd", "verify_peer"}, {"device_id", deviceId}}); }
+void Core::setHosting(bool enabled) { send({{"cmd", "set_hosting"}, {"enabled", enabled}}); }
+
+void Core::input(const QString &sessionId, const QJsonObject &event) { send({{"cmd", "input"}, {"session_id", sessionId}, {"input", event}}); }
+
+void Core::clearError() {
+    m_error.clear();
+    emit errorChanged();
+}
+
+void Core::copy(const QString &text) { QGuiApplication::clipboard()->setText(text); }
+
+QString Core::legalText(const QString &name) const {
+    QFile file(":/legal/" + name);
+    if (!file.open(QIODevice::ReadOnly)) return tr("This text is missing from this build.");
+    return QString::fromUtf8(file.readAll());
+}
+
+QString Core::devOption(const QString &name) const {
+#ifdef REMVANTA_DEV
+    // REMVANTA_OPEN_PANE, REMVANTA_OPEN_PAGE, REMVANTA_AUTOCONNECT, REMVANTA_AUTOCONTROL, REMVANTA_AUTOAPPROVE
+    return qEnvironmentVariable(("REMVANTA_" + name).toLatin1().constData());
+#else
+    Q_UNUSED(name);
+    return {};
+#endif
+}
+
+// ---------------------------------------------------------------- events
+
+QVariantList Core::hostSessions() const {
+    QVariantList list;
+    for (const QVariantMap &session : m_sessions) {
+        if (session.value("role") == "host" && session.value("state") != "ended") list.append(session);
+    }
+    std::sort(list.begin(), list.end(), [](const QVariant &a, const QVariant &b) { return a.toMap().value("session_id").toString() < b.toMap().value("session_id").toString(); });
+    return list;
+}
+
+void Core::handle(const QJsonObject &event) {
+    const QString kind = event.value("event").toString();
+    if (kind == "state") {
+        const bool wasReady = m_state.value("signed_in").toBool() && m_state.value("enrolled").toBool() && m_state.value("online").toBool();
+        m_state = event.toVariantMap();
+        m_loaded = true;
+        if (m_state.value("enrolled").toBool()) m_enrolling = m_needsCode = false;
+        if (m_state.value("signed_in").toBool() && !m_state.value("user").isNull()) m_signingIn = false;
+        emit busyChanged();
+        emit stateChanged();
+        if (!wasReady && m_state.value("signed_in").toBool() && m_state.value("enrolled").toBool() && m_state.value("online").toBool()) refreshDevices();
+    } else if (kind == "sign_in_url") {
+        QDesktopServices::openUrl(QUrl(event.value("url").toString()));
+    } else if (kind == "devices") {
+        m_devices = event.value("items").toArray().toVariantList();
+        std::sort(m_devices.begin(), m_devices.end(), [](const QVariant &a, const QVariant &b) {
+            return a.toMap().value("name").toString().localeAwareCompare(b.toMap().value("name").toString()) < 0;
+        });
+        m_devicesLoaded = true;
+        emit devicesChanged();
+    } else if (kind == "session_requested") {
+        const QString id = event.value("session_id").toString();
+        m_requests.removeIf([&](const QVariant &r) { return r.toMap().value("session_id").toString() == id; });
+        m_requests.append(event.toVariantMap());
+        emit requestsChanged();
+    } else if (kind == "session") {
+        const QString id = event.value("session_id").toString();
+        const bool known = m_sessions.contains(id);
+        QVariantMap info = m_sessions.value(id);
+        const bool wasHost = info.value("role") == "host";
+        info.insert("session_id", id);
+        // An "ended" event for a session that never got as far as roles has empty fields: keep what is known.
+        for (const char *key : {"role", "peer_device_id", "peer_name", "verification_code", "trust", "key_protection"}) {
+            const QString value = event.value(QLatin1String(key)).toString();
+            if (!value.isEmpty()) info.insert(key, value);
+        }
+        const QVariantList capabilities = event.value("capabilities").toArray().toVariantList();
+        if (!capabilities.isEmpty()) info.insert("capabilities", capabilities);
+        info.insert("state", event.value("state").toString());
+        info.insert("route", event.value("route").toString());
+        info.insert("reason", event.value("reason").toString());
+        if (event.value("width").toInt() > 0) {
+            info.insert("width", event.value("width").toInt());
+            info.insert("height", event.value("height").toInt());
+        }
+        const bool host = info.value("role") == "host";
+        if (info.value("state") == "ended") {
+            const qsizetype before = m_requests.size();
+            m_requests.removeIf([&](const QVariant &r) { return r.toMap().value("session_id").toString() == id; });
+            if (m_requests.size() != before) emit requestsChanged();
+            // A host has no window for the session: nothing is left to show.
+            if (host || (!known && info.value("role").toString().isEmpty())) {
+                m_sessions.remove(id);
+            } else {
+                m_sessions.insert(id, info);
+            }
+            QMutexLocker lock(&m_frameLock);
+            m_framePending.remove(id);
+        } else {
+            m_sessions.insert(id, info);
+        }
+        if (!known && info.value("role") == "controller" && info.value("state") != "ended") emit controllerSessionOpened(id);
+        emit sessionChanged(id);
+        if (host || wasHost) emit sessionsChanged();
+    } else if (kind == "error") {
+        const QString code = event.value("code").toString();
+        m_signingIn = false;
+        const bool wasEnrolling = m_enrolling;
+        m_enrolling = false;
+        // Only an owner or admin may add a device without a code.
+        if (wasEnrolling && (code == "FORBIDDEN" || code == "ACCESS_DENIED")) {
+            m_needsCode = true;
+            emit busyChanged();
+            return;
+        }
+        emit busyChanged();
+        if (code == "SIGNED_OUT") return;
+        m_error = event.value("message").toString(tr("Something went wrong."));
+        emit errorChanged();
+    }
+}
+
+// ---------------------------------------------------------------- words
+
+QString Core::trustText(const QVariantMap &session) const {
+    const QString state = session.value("state").toString();
+    if (state != "connected" && state != "reconnecting") return tr("Not connected");
+    return session.value("trust") == "verified" ? tr("Encrypted · Verified") : tr("Encrypted · Not yet verified");
+}
+
+QString Core::routeText(const QVariantMap &session) const {
+    const QString route = session.value("route").toString();
+    if (route == "direct") return tr("Direct connection");
+    if (route == "relay") return tr("Through your server's relay");
+    return {};
+}
+
+QString Core::endText(const QVariantMap &session) const {
+    const QString reason = session.value("reason").toString();
+    static const QHash<QString, const char *> words{
+        {"declined", QT_TR_NOOP("The request was declined.")},
+        {"denied", QT_TR_NOOP("The request was declined.")},
+        {"approval_timeout", QT_TR_NOOP("Nobody answered the request in time.")},
+        {"expired", QT_TR_NOOP("Nobody answered the request in time.")},
+        {"peer_unverified", QT_TR_NOOP("Identity could not be verified. Connection stopped.")},
+        {"permission_missing", QT_TR_NOOP("The remote computer needs permission to share its screen.")},
+        {"connection_failed", QT_TR_NOOP("Could not establish a secure connection.")},
+        {"connection_lost", QT_TR_NOOP("The connection was lost.")},
+        {"lease_expired", QT_TR_NOOP("The connection to your server was lost, so the session was stopped.")},
+        {"revoked", QT_TR_NOOP("Access was removed, so the session was stopped.")},
+        {"device_revoked", QT_TR_NOOP("Access was removed, so the session was stopped.")},
+        {"policy_changed", QT_TR_NOOP("Access was removed, so the session was stopped.")},
+        {"access_removed", QT_TR_NOOP("Access was removed, so the session was stopped.")},
+        {"max_duration", QT_TR_NOOP("The session reached its time limit.")},
+    };
+    if (const char *text = words.value(reason)) return tr(text);
+    return tr("The session ended.");
+}
+
+QString Core::deviceStatus(const QVariantMap &device) const {
+    const QString status = device.value("status").toString();
+    if (status == "ONLINE") return tr("Online");
+    if (status == "BUSY") return tr("In a session");
+    if (status == "NEEDS_PERMISSION") return tr("Needs permission on that device");
+    if (status == "UPDATE_REQUIRED") return tr("Needs an update");
+    return tr("Offline");
+}
+
+int Core::secondsLeft(const QVariantMap &request) const {
+    const QDateTime expires = QDateTime::fromString(request.value("expires_at").toString(), Qt::ISODate);
+    if (!expires.isValid()) return 60;
+    return int(std::max<qint64>(0, QDateTime::currentDateTimeUtc().secsTo(expires)));
+}
