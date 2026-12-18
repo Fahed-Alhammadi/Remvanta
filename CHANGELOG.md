@@ -4,6 +4,19 @@ Newest first. Remvanta has no release yet.
 
 ## Unreleased
 
+**Phase 1, part A: the server's foundation and the single container.**
+
+- Added the API contract (`contracts/openapi.yaml`). The server's tests check every response against it.
+- Added the Go server: sign-in with a password, TOTP and recovery codes, forced two-step setup for owners and
+  admins, users and invitations, roles, groups, policies, device enrollment with proof of the device key,
+  device sign-in and heartbeat, and the audit log with CSV export.
+- Added the single image: the server, PostgreSQL 17 and coturn in one container that runs as `PUID:PGID` with
+  no capabilities after startup. `docker-compose.yaml` and `.env.example` are the two files a user edits.
+- The container creates its own keys. The owner's credentials can come from files
+  (`REMVANTA_ADMIN_USERNAME_FILE`, `REMVANTA_ADMIN_PASSWORD_FILE`) for Docker secrets.
+- Added `scripts/smoke.sh` and CI jobs for the server, the image and `govulncheck`.
+- Not yet: sessions and signaling, the web console, passkeys, backup and restore.
+
 **Phase 0: project foundations and the WebRTC proof.**
 
 - Added decision records for scope, deployment, licensing, the WebRTC library and peer verification

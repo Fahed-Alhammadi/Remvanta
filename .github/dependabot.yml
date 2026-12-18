@@ -12,6 +12,30 @@ updates:
       cargo-minor:
         update-types: [minor, patch]
 
+  # Go: the server
+  - package-ecosystem: gomod
+    directory: /server
+    schedule: { interval: weekly, day: monday }
+    open-pull-requests-limit: 5
+    commit-message: { prefix: "Server deps" }
+    groups:
+      go-minor:
+        update-types: [minor, patch]
+
+  # Docker: the base images of the server image
+  - package-ecosystem: docker
+    directory: /
+    schedule: { interval: weekly, day: monday }
+    commit-message: { prefix: "Image" }
+    groups:
+      images:
+        update-types: [minor, patch]
+    ignore:
+      # Debian's PostgreSQL major decides the database format. A new Debian release is a
+      # planned migration, never an automatic update.
+      - dependency-name: debian
+        update-types: [version-update:semver-major]
+
   # GitHub Actions (keeps the commit pins and their version comments current)
   - package-ecosystem: github-actions
     directory: /

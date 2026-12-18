@@ -1,0 +1,908 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/csv"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/getkin/kin-openapi/openapi3filter"
+	"github.com/getkin/kin-openapi/routers"
+	"github.com/getkin/kin-openapi/routers/gorillamux"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/Fahed-Alhammadi/Remvanta/server/internal/secure"
+)
+
+// These tests need a real PostgreSQL. Set REMVANTA_TEST_DATABASE_URL to an empty database
+// the tests may wipe. Without it they are skipped, and CI fails if they are skipped.
+
+const ownerPassword = "owner-password-for-tests"
+
+type harness struct {
+	t      *testing.T
+	s      *Server
+	h      http.Handler
+	router routers.Router
+	now    time.Time
+}
+
+var contract = func() *openapi3.T {
+	loader := openapi3.NewLoader()
+	doc, err := loader.LoadFromFile("../../../contracts/openapi.yaml")
+	if err != nil {
+		panic(err)
+	}
+	if err := doc.Validate(loader.Context); err != nil {
+		panic("contracts/openapi.yaml is not valid: " + err.Error())
+	}
+	return doc
+}()
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	url := os.Getenv("REMVANTA_TEST_DATABASE_URL")
+	if url == "" {
+		if os.Getenv("CI") != "" {
+			t.Fatal("REMVANTA_TEST_DATABASE_URL is not set in CI")
+		}
+		t.Skip("REMVANTA_TEST_DATABASE_URL is not set")
+	}
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(ctx, "DROP SCHEMA public CASCADE; CREATE SCHEMA public"); err != nil {
+		t.Fatal(err)
+	}
+	conn.Close(ctx)
+
+	cfg := Config{DatabaseURL: url, DataDir: t.TempDir(), Organization: "Test Org", AdminUsername: "owner", AdminPassword: ownerPassword,
+		PasswordParams: secure.PasswordParams{MemoryKiB: 64, Time: 1, Threads: 1}}
+	s, err := New(ctx, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	hn := &harness{t: t, s: s, h: s.Handler(), now: time.Now().UTC().Truncate(time.Second)}
+	s.now = func() time.Time { return hn.now }
+	if hn.router, err = gorillamux.NewRouter(contract); err != nil {
+		t.Fatal(err)
+	}
+	return hn
+}
+
+// client is one browser or one device.
+type client struct {
+	hn     *harness
+	cookie string
+	csrf   string
+	bearer string
+	ip     string
+	header map[string]string
+}
+
+func (hn *harness) client() *client { return &client{hn: hn, ip: "198.51.100.7"} }
+
+type response struct {
+	status int
+	header http.Header
+	raw    []byte
+	body   map[string]any
+}
+
+func (r response) code() string {
+	if e, ok := r.body["error"].(map[string]any); ok {
+		return e["code"].(string)
+	}
+	return ""
+}
+
+// do sends a request and checks the response against the contract. Requests the test
+// expects to succeed (want < 400) are checked against the contract too.
+func (c *client) do(method, path string, body any, want int) response {
+	t := c.hn.t
+	t.Helper()
+	var payload []byte
+	if body != nil {
+		payload, _ = json.Marshal(body)
+	}
+	req := httptest.NewRequest(method, "/api/v1"+path, bytes.NewReader(payload))
+	req.RemoteAddr = c.ip + ":40000"
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.cookie != "" {
+		req.AddCookie(&http.Cookie{Name: cookieName, Value: c.cookie})
+	}
+	if c.csrf != "" {
+		req.Header.Set("X-CSRF-Token", c.csrf)
+	}
+	if c.bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+c.bearer)
+	}
+	for k, v := range c.header {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	c.hn.h.ServeHTTP(rec, req)
+	res := response{status: rec.Code, header: rec.Header(), raw: rec.Body.Bytes()}
+	if strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") {
+		if err := json.Unmarshal(res.raw, &res.body); err != nil {
+			t.Fatalf("%s %s: response is not a JSON object: %s", method, path, res.raw)
+		}
+	}
+	if res.status != want {
+		t.Fatalf("%s %s: status %d, want %d: %s", method, path, res.status, want, res.raw)
+	}
+	for _, sc := range rec.Result().Cookies() {
+		if sc.Name == cookieName {
+			if !sc.HttpOnly || sc.SameSite != http.SameSiteLaxMode || sc.Path != "/" {
+				t.Fatalf("session cookie has weak attributes: %+v", sc)
+			}
+			c.cookie = sc.Value
+		}
+	}
+	if token, ok := res.body["csrf_token"].(string); ok {
+		c.csrf = token
+	}
+
+	// Contract check.
+	route, params, err := c.hn.router.FindRoute(req)
+	if err != nil {
+		t.Fatalf("%s %s is not in the contract: %v", method, path, err)
+	}
+	opts := &openapi3filter.Options{AuthenticationFunc: openapi3filter.NoopAuthenticationFunc, IncludeResponseStatus: true, MultiError: true}
+	reqInput := &openapi3filter.RequestValidationInput{Request: req, PathParams: params, Route: route, Options: opts}
+	if want < 400 {
+		req.Body = io.NopCloser(bytes.NewReader(payload))
+		if err := openapi3filter.ValidateRequest(context.Background(), reqInput); err != nil {
+			t.Fatalf("%s %s: the request does not match the contract: %v", method, path, err)
+		}
+	}
+	if err := openapi3filter.ValidateResponse(context.Background(), &openapi3filter.ResponseValidationInput{
+		RequestValidationInput: reqInput, Status: res.status, Header: res.header, Body: io.NopCloser(bytes.NewReader(res.raw)), Options: opts}); err != nil {
+		t.Fatalf("%s %s: the %d response does not match the contract: %v\n%s", method, path, res.status, err, res.raw)
+	}
+	return res
+}
+
+func (hn *harness) totp(secret string) string {
+	code, err := secure.TOTPCode(secret, hn.now)
+	if err != nil {
+		hn.t.Fatal(err)
+	}
+	return code
+}
+
+// owner signs in as the bootstrap owner and completes the forced two-step setup.
+func (hn *harness) owner() (*client, string, []string) {
+	hn.t.Helper()
+	c := hn.client()
+	res := c.do("POST", "/auth/login", map[string]any{"identifier": "owner", "password": ownerPassword}, 200)
+	if res.body["status"] != "mfa_setup_required" {
+		hn.t.Fatalf("a new owner must be forced to set up two-step sign-in, got %v", res.body["status"])
+	}
+	secret := c.do("POST", "/account/totp/setup", nil, 200).body["secret"].(string)
+	res = c.do("POST", "/account/totp/confirm", map[string]any{"code": hn.totp(secret)}, 200)
+	var codes []string
+	for _, v := range res.body["recovery_codes"].([]any) {
+		codes = append(codes, v.(string))
+	}
+	hn.now = hn.now.Add(31 * time.Second) // the next sign-in needs a fresh code
+	return c, secret, codes
+}
+
+// member invites a user, accepts the invitation and signs in.
+func (hn *harness) member(admin *client, name, role string) (*client, string) {
+	hn.t.Helper()
+	res := admin.do("POST", "/users", map[string]any{"username": name, "role": role}, 201)
+	token := res.body["invitation_token"].(string)
+	id := res.body["user"].(map[string]any)["id"].(string)
+	hn.client().do("POST", "/invitations/accept", map[string]any{"token": token, "password": name + "-password-123"}, 204)
+	c := hn.client()
+	c.do("POST", "/auth/login", map[string]any{"identifier": name, "password": name + "-password-123"}, 200)
+	return c, id
+}
+
+type testDevice struct {
+	key *ecdsa.PrivateKey
+	pub []byte
+	id  string
+}
+
+func (hn *harness) sign(key *ecdsa.PrivateKey, message []byte) string {
+	digest := sha256.Sum256(message)
+	r, s, err := ecdsa.Sign(rand.Reader, key, digest[:])
+	if err != nil {
+		hn.t.Fatal(err)
+	}
+	sig := make([]byte, 64)
+	r.FillBytes(sig[:32])
+	s.FillBytes(sig[32:])
+	return secure.Encode(sig)
+}
+
+func newKey(t *testing.T) (*ecdsa.PrivateKey, []byte) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := key.PublicKey.Bytes()
+	return key, raw
+}
+
+func (hn *harness) challenge() (string, []byte) {
+	res := hn.client().do("POST", "/agent/challenge", nil, 201)
+	nonce, _ := secure.Decode(res.body["nonce"].(string))
+	return res.body["challenge_id"].(string), nonce
+}
+
+func (hn *harness) enrollBody(d *testDevice, code string, signCode string) map[string]any {
+	id, nonce := hn.challenge()
+	return map[string]any{"challenge_id": id, "enrollment_code": code, "name": "Mac mini", "platform": "macos", "os_version": "27.2",
+		"agent_version": "0.1.0", "public_key": secure.Encode(d.pub), "key_protection": "hardware",
+		"proof": hn.sign(d.key, secure.EnrollMessage(signCode, nonce, d.pub))}
+}
+
+func (hn *harness) defaultGroup(admin *client) string {
+	return admin.do("GET", "/groups", nil, 200).body["items"].([]any)[0].(map[string]any)["id"].(string)
+}
+
+// enroll creates a code for the group and enrolls a new device with it.
+func (hn *harness) enroll(admin *client, group string) *testDevice {
+	hn.t.Helper()
+	code := admin.do("POST", "/enrollments", map[string]any{"group_id": group}, 201).body["code"].(string)
+	d := &testDevice{}
+	d.key, d.pub = newKey(hn.t)
+	res := hn.client().do("POST", "/agent/enroll", hn.enrollBody(d, code, code), 201)
+	d.id = res.body["device"].(map[string]any)["id"].(string)
+	return d
+}
+
+func (hn *harness) deviceToken(d *testDevice) string {
+	id, nonce := hn.challenge()
+	res := hn.client().do("POST", "/agent/auth", map[string]any{"challenge_id": id, "device_id": d.id,
+		"signature": hn.sign(d.key, secure.DeviceAuthMessage(uuid.MustParse(d.id), nonce))}, 200)
+	return res.body["token"].(string)
+}
+
+var heartbeat = map[string]any{"agent_version": "0.1.0", "os_version": "27.2", "capabilities": []string{"view", "control"},
+	"unattended_enabled": false, "readiness": map[string]any{"screen": "granted", "control": "granted", "audio": "unknown"}}
+
+// ---------------------------------------------------------------- the tests
+
+func TestRoutesMatchContract(t *testing.T) {
+	var inContract []string
+	for path, item := range contract.Paths.Map() {
+		for method := range item.Operations() {
+			inContract = append(inContract, method+" "+path)
+		}
+	}
+	implemented := Routes()
+	sort.Strings(inContract)
+	sort.Strings(implemented)
+	if strings.Join(inContract, "\n") != strings.Join(implemented, "\n") {
+		t.Fatalf("contract and server disagree.\ncontract:\n%s\n\nserver:\n%s", strings.Join(inContract, "\n"), strings.Join(implemented, "\n"))
+	}
+}
+
+func TestOwnerSignInAndTwoStep(t *testing.T) {
+	hn := newHarness(t)
+	info := hn.client().do("GET", "/server/info", nil, 200)
+	if info.body["setup_complete"] != true || info.body["organization"] != "Test Org" {
+		t.Fatalf("server info: %v", info.body)
+	}
+
+	// Before two-step setup the owner can do nothing else.
+	c := hn.client()
+	c.do("POST", "/auth/login", map[string]any{"identifier": "owner", "password": ownerPassword}, 200)
+	if got := c.do("GET", "/users", nil, 403).code(); got != "MFA_SETUP_REQUIRED" {
+		t.Fatalf("got %s", got)
+	}
+	secret := c.do("POST", "/account/totp/setup", nil, 200).body["secret"].(string)
+	c.do("POST", "/account/totp/confirm", map[string]any{"code": "000000"}, 400)
+	c.do("POST", "/account/totp/confirm", map[string]any{"code": hn.totp(secret)}, 200)
+	c.do("GET", "/users", nil, 200)
+	if me := c.do("GET", "/me", nil, 200); me.body["status"] != "authenticated" {
+		t.Fatalf("me: %v", me.body)
+	}
+
+	// The next sign-in stops at the second step, and the code just used does not work again.
+	c2 := hn.client()
+	res := c2.do("POST", "/auth/login", map[string]any{"identifier": "OWNER", "password": ownerPassword}, 200)
+	if res.body["status"] != "mfa_required" || res.body["user"] != nil {
+		t.Fatalf("expected mfa_required with no user details, got %v", res.body)
+	}
+	if got := c2.do("GET", "/users", nil, 403).code(); got != "MFA_REQUIRED" {
+		t.Fatalf("got %s", got)
+	}
+	if got := c2.do("POST", "/account/totp/setup", nil, 403).code(); got != "MFA_REQUIRED" {
+		t.Fatalf("a half signed-in session could replace the TOTP secret: %s", got)
+	}
+	c2.do("POST", "/auth/mfa", map[string]any{"code": hn.totp(secret)}, 401) // replay of the setup code
+	hn.now = hn.now.Add(31 * time.Second)
+	c2.do("POST", "/auth/mfa", map[string]any{"code": hn.totp(secret)}, 200)
+	c2.do("GET", "/users", nil, 200)
+
+	// Logout ends the session on the server, not just in the browser.
+	old := c2.cookie
+	c2.do("POST", "/auth/logout", nil, 204)
+	c2.cookie = old
+	c2.do("GET", "/me", nil, 401)
+}
+
+func TestRecoveryCodeWorksOnce(t *testing.T) {
+	hn := newHarness(t)
+	_, _, codes := hn.owner()
+	for i, want := range []int{200, 401} {
+		c := hn.client()
+		c.do("POST", "/auth/login", map[string]any{"identifier": "owner", "password": ownerPassword}, 200)
+		c.do("POST", "/auth/mfa", map[string]any{"recovery_code": strings.ToLower(codes[0])}, want)
+		_ = i
+	}
+}
+
+func TestFiveWrongCodesEndTheAttempt(t *testing.T) {
+	hn := newHarness(t)
+	_, secret, _ := hn.owner()
+	c := hn.client()
+	c.do("POST", "/auth/login", map[string]any{"identifier": "owner", "password": ownerPassword}, 200)
+	for range 5 {
+		c.do("POST", "/auth/mfa", map[string]any{"code": "000000"}, 401)
+	}
+	if got := c.do("POST", "/auth/mfa", map[string]any{"code": hn.totp(secret)}, 401).code(); got != "UNAUTHENTICATED" {
+		t.Fatalf("the right code was accepted after five wrong ones: %s", got)
+	}
+}
+
+func TestLoginFailuresLookAlikeAndAreLimited(t *testing.T) {
+	hn := newHarness(t)
+	a := hn.client().do("POST", "/auth/login", map[string]any{"identifier": "owner", "password": "wrong-password-1"}, 401)
+	elsewhere := hn.client()
+	elsewhere.ip = "198.51.100.50"
+	b := elsewhere.do("POST", "/auth/login", map[string]any{"identifier": "nobody", "password": "wrong-password-1"}, 401)
+	if a.code() != b.code() || a.body["error"].(map[string]any)["message"] != b.body["error"].(map[string]any)["message"] {
+		t.Fatal("a wrong password and an unknown user give different answers")
+	}
+	for range limitFailures - 1 {
+		hn.client().do("POST", "/auth/login", map[string]any{"identifier": "owner", "password": "wrong-password-1"}, 401)
+	}
+	res := hn.client().do("POST", "/auth/login", map[string]any{"identifier": "owner", "password": ownerPassword}, 429)
+	if res.header.Get("Retry-After") == "" {
+		t.Fatal("no Retry-After on a rate-limited sign-in")
+	}
+	// The limit is per address and per account: another address is still blocked for this account.
+	other := hn.client()
+	other.ip = "198.51.100.99"
+	other.do("POST", "/auth/login", map[string]any{"identifier": "owner", "password": ownerPassword}, 429)
+	hn.now = hn.now.Add(limitWindow + time.Second)
+	other.do("POST", "/auth/login", map[string]any{"identifier": "owner", "password": ownerPassword}, 200)
+}
+
+func TestCSRFAndOrigin(t *testing.T) {
+	hn := newHarness(t)
+	c, _, _ := hn.owner()
+	token := c.csrf
+	c.csrf = ""
+	if got := c.do("POST", "/policies", map[string]any{}, 403).code(); got != "CSRF" {
+		t.Fatalf("a request without the CSRF token got %s", got)
+	}
+	c.csrf = "wrong"
+	c.do("POST", "/auth/logout", nil, 403)
+	c.csrf = token
+	c.header = map[string]string{"Origin": "https://evil.example"}
+	if got := c.do("POST", "/auth/logout", nil, 403).code(); got != "CSRF" {
+		t.Fatalf("a cross-site request got %s", got)
+	}
+	// Sign-in itself refuses a cross-site request too.
+	x := hn.client()
+	x.header = map[string]string{"Origin": "https://evil.example"}
+	x.do("POST", "/auth/login", map[string]any{"identifier": "owner", "password": ownerPassword}, 403)
+	c.header = map[string]string{"Origin": "http://example.com"} // httptest's own host
+	c.do("POST", "/auth/logout", nil, 204)
+}
+
+func TestSecureCookieFollowsTheConnection(t *testing.T) {
+	hn := newHarness(t)
+	for proto, want := range map[string]bool{"": false, "https": true} {
+		req := httptest.NewRequest("POST", "/api/v1/auth/login", strings.NewReader(`{"identifier":"owner","password":"`+ownerPassword+`"}`))
+		if proto != "" {
+			req.Header.Set("X-Forwarded-Proto", proto)
+		}
+		rec := httptest.NewRecorder()
+		hn.h.ServeHTTP(rec, req)
+		cookies := rec.Result().Cookies()
+		if len(cookies) != 1 || cookies[0].Secure != want {
+			t.Fatalf("proto %q: Secure=%v, want %v", proto, cookies, want)
+		}
+	}
+}
+
+func TestSessionExpires(t *testing.T) {
+	hn := newHarness(t)
+	c, _, _ := hn.owner()
+	hn.now = hn.now.Add(sessionIdle - time.Hour)
+	c.do("GET", "/me", nil, 200) // activity slides the idle timeout
+	hn.now = hn.now.Add(sessionIdle - time.Hour)
+	c.do("GET", "/me", nil, 200)
+	hn.now = hn.now.Add(sessionIdle + time.Minute)
+	c.do("GET", "/me", nil, 401)
+}
+
+func TestUsersAndRoles(t *testing.T) {
+	hn := newHarness(t)
+	owner, _, _ := hn.owner()
+	ownerID := owner.do("GET", "/me", nil, 200).body["user"].(map[string]any)["id"].(string)
+
+	// Validation and duplicates.
+	owner.do("POST", "/users", map[string]any{"username": "Bad Name", "role": "viewer"}, 400)
+	owner.do("POST", "/users", map[string]any{"username": "tech", "role": "root"}, 400)
+	tech, techID := hn.member(owner, "tech", "technician")
+	if got := owner.do("POST", "/users", map[string]any{"username": "tech", "role": "viewer"}, 409).code(); got != "ALREADY_EXISTS" {
+		t.Fatalf("got %s", got)
+	}
+
+	// A technician cannot manage anything.
+	for _, path := range []string{"/users", "/groups", "/policies", "/audit"} {
+		if got := tech.do("GET", path, nil, 403).code(); got != "ACCESS_DENIED" {
+			t.Fatalf("technician on %s: %s", path, got)
+		}
+	}
+	tech.do("POST", "/enrollments", map[string]any{"group_id": uuid.NewString()}, 403)
+	tech.do("PATCH", "/users/"+techID, map[string]any{"role": "owner"}, 403)
+
+	// An invitation works once and not after it expires.
+	res := owner.do("POST", "/users", map[string]any{"username": "late", "role": "viewer", "email": "late@example.com"}, 201)
+	token := res.body["invitation_token"].(string)
+	hn.client().do("POST", "/invitations/accept", map[string]any{"token": token, "password": "short"}, 400)
+	hn.now = hn.now.Add(invitationTTL + time.Minute)
+	hn.client().do("POST", "/invitations/accept", map[string]any{"token": token, "password": "long-enough-password"}, 400)
+	hn.client().do("POST", "/auth/login", map[string]any{"identifier": "late@example.com", "password": "long-enough-password"}, 401)
+
+	// An admin must set up two-step sign-in, and cannot touch owners.
+	hn.now = hn.now.Add(-invitationTTL)
+	res = owner.do("POST", "/users", map[string]any{"username": "adm", "role": "admin"}, 201)
+	hn.client().do("POST", "/invitations/accept", map[string]any{"token": res.body["invitation_token"], "password": "adm-password-12345"}, 204)
+	hn.client().do("POST", "/invitations/accept", map[string]any{"token": res.body["invitation_token"], "password": "adm-password-99999"}, 400)
+	adm := hn.client()
+	if st := adm.do("POST", "/auth/login", map[string]any{"identifier": "adm", "password": "adm-password-12345"}, 200).body["status"]; st != "mfa_setup_required" {
+		t.Fatalf("admin sign-in status %v", st)
+	}
+	secret := adm.do("POST", "/account/totp/setup", nil, 200).body["secret"].(string)
+	adm.do("POST", "/account/totp/confirm", map[string]any{"code": hn.totp(secret)}, 200)
+	adm.do("POST", "/users", map[string]any{"username": "owner2", "role": "owner"}, 403)
+	adm.do("PATCH", "/users/"+ownerID, map[string]any{"status": "disabled"}, 403)
+	adm.do("PATCH", "/users/"+ownerID, map[string]any{"role": "viewer"}, 403)
+	adm.do("PATCH", "/users/"+techID, map[string]any{"role": "owner"}, 403)
+
+	// The last owner cannot be demoted or disabled, even by themselves.
+	if got := owner.do("PATCH", "/users/"+ownerID, map[string]any{"role": "admin"}, 409).code(); got != "LAST_OWNER" {
+		t.Fatalf("got %s", got)
+	}
+	owner.do("PATCH", "/users/"+ownerID, map[string]any{"status": "disabled"}, 409)
+
+	// Disabling a user ends their session at once; a role change does too.
+	tech.do("GET", "/me", nil, 200)
+	owner.do("PATCH", "/users/"+techID, map[string]any{"role": "viewer"}, 200)
+	tech.do("GET", "/me", nil, 401)
+	tech.do("POST", "/auth/login", map[string]any{"identifier": "tech", "password": "tech-password-123"}, 200)
+	owner.do("PATCH", "/users/"+techID, map[string]any{"status": "disabled"}, 200)
+	tech.do("GET", "/me", nil, 401)
+	tech.do("POST", "/auth/login", map[string]any{"identifier": "tech", "password": "tech-password-123"}, 401)
+
+	// Password change: needs the current one, ends other sessions.
+	second := hn.client()
+	second.do("POST", "/auth/login", map[string]any{"identifier": "adm", "password": "adm-password-12345"}, 200)
+	adm.do("POST", "/account/password", map[string]any{"current_password": "wrong", "new_password": "a-new-long-password"}, 400)
+	adm.do("POST", "/account/password", map[string]any{"current_password": "adm-password-12345", "new_password": "a-new-long-password"}, 204)
+	adm.do("GET", "/me", nil, 200)
+	second.do("GET", "/me", nil, 401)
+
+	// Lists are paged.
+	page := owner.do("GET", "/users?limit=2", nil, 200)
+	if len(page.body["items"].([]any)) != 2 || page.body["next_cursor"] == nil {
+		t.Fatalf("paging: %v", page.body)
+	}
+	rest := owner.do("GET", "/users?limit=100&cursor="+page.body["next_cursor"].(string), nil, 200)
+	if len(rest.body["items"].([]any)) != 2 || rest.body["next_cursor"] != nil {
+		t.Fatalf("second page: %v", rest.body)
+	}
+}
+
+func policyBody(name string) map[string]any {
+	return map[string]any{"name": name, "allowed_capabilities": []string{"control", "view"}, "unattended_allowed": false,
+		"browser_unattended_allowed": false, "max_session_seconds": 3600, "approval_timeout_seconds": 60}
+}
+
+func TestPoliciesAndGroups(t *testing.T) {
+	hn := newHarness(t)
+	owner, _, _ := hn.owner()
+
+	// First start made one restricted policy and one group.
+	policies := owner.do("GET", "/policies", nil, 200).body["items"].([]any)
+	if len(policies) != 1 || fmt.Sprint(policies[0].(map[string]any)["allowed_capabilities"]) != "[view]" {
+		t.Fatalf("default policy: %v", policies)
+	}
+
+	bad := policyBody("Bad")
+	bad["allowed_capabilities"] = []string{"view", "root"}
+	owner.do("POST", "/policies", bad, 400)
+	bad = policyBody("Bad")
+	bad["browser_unattended_allowed"] = true
+	owner.do("POST", "/policies", bad, 400)
+	bad = policyBody("Bad")
+	bad["max_session_seconds"] = 999999
+	owner.do("POST", "/policies", bad, 400)
+	bad = policyBody("Bad")
+	bad["allowed_capabilities"] = []string{"view", "view"}
+	owner.do("POST", "/policies", bad, 400)
+
+	created := owner.do("POST", "/policies", policyBody("Support"), 201)
+	id := created.body["id"].(string)
+	if fmt.Sprint(created.body["allowed_capabilities"]) != "[view control]" {
+		t.Fatalf("capabilities were not cleaned: %v", created.body["allowed_capabilities"])
+	}
+	owner.do("POST", "/policies", policyBody("support"), 409)
+
+	// Editing needs the revision, and a stale one is refused.
+	owner.do("PATCH", "/policies/"+id, policyBody("Support"), 428)
+	owner.header = map[string]string{"If-Match": "1"}
+	if rev := owner.do("PATCH", "/policies/"+id, policyBody("Support 2"), 200).body["revision"]; rev != float64(2) {
+		t.Fatalf("revision %v", rev)
+	}
+	if got := owner.do("PATCH", "/policies/"+id, policyBody("Support 3"), 412).code(); got != "CHANGED" {
+		t.Fatalf("got %s", got)
+	}
+	owner.do("PATCH", "/policies/"+uuid.NewString(), policyBody("X"), 404)
+	owner.header = nil
+
+	owner.do("POST", "/groups", map[string]any{"name": "Office", "policy_id": uuid.NewString()}, 400)
+	group := owner.do("POST", "/groups", map[string]any{"name": "Office", "policy_id": id}, 201).body["id"].(string)
+	owner.do("POST", "/groups", map[string]any{"name": "office", "policy_id": id}, 409)
+	owner.do("PATCH", "/groups/"+group, map[string]any{"name": "Office 2", "description": "Front desk", "policy_id": id}, 200)
+
+	_, techID := hn.member(owner, "tech", "technician")
+	owner.do("PUT", "/groups/"+group+"/members", map[string]any{"items": []any{map[string]any{"user_id": uuid.NewString(), "capabilities": []string{"view"}}}}, 400)
+	owner.do("PUT", "/groups/"+group+"/members", map[string]any{"items": []any{map[string]any{"user_id": techID, "capabilities": []string{"view", "fly"}}}}, 400)
+	owner.do("PUT", "/groups/"+group+"/members", map[string]any{"items": []any{map[string]any{"user_id": techID, "capabilities": []string{"control", "view"}}}}, 200)
+	members := owner.do("GET", "/groups/"+group+"/members", nil, 200).body["items"].([]any)
+	if len(members) != 1 || fmt.Sprint(members[0].(map[string]any)["capabilities"]) != "[view control]" {
+		t.Fatalf("members: %v", members)
+	}
+
+	// A group with a device cannot be deleted; an empty one can.
+	hn.enroll(owner, group)
+	if got := owner.do("DELETE", "/groups/"+group, nil, 409).code(); got != "GROUP_NOT_EMPTY" {
+		t.Fatalf("got %s", got)
+	}
+	empty := owner.do("POST", "/groups", map[string]any{"name": "Empty", "policy_id": id}, 201).body["id"].(string)
+	owner.do("DELETE", "/groups/"+empty, nil, 204)
+	owner.do("DELETE", "/groups/"+empty, nil, 404)
+}
+
+func TestEnrollmentProof(t *testing.T) {
+	hn := newHarness(t)
+	owner, _, _ := hn.owner()
+	group := hn.defaultGroup(owner)
+	code := owner.do("POST", "/enrollments", map[string]any{"group_id": group}, 201).body["code"].(string)
+	d := &testDevice{}
+	d.key, d.pub = newKey(t)
+	other, _ := newKey(t)
+
+	// A proof made with another key, or for another code, is refused and does not spend the code.
+	wrongKey := hn.enrollBody(d, code, code)
+	_, nonce := hn.challenge()
+	wrongKey["proof"] = hn.sign(other, secure.EnrollMessage(code, nonce, d.pub))
+	if got := hn.client().do("POST", "/agent/enroll", wrongKey, 400).code(); got != "ENROLLMENT_INVALID" {
+		t.Fatalf("got %s", got)
+	}
+	hn.client().do("POST", "/agent/enroll", hn.enrollBody(d, code, "AAAA-AAAA-AAAA-AAAA-AAAA"), 400)
+	hn.client().do("POST", "/agent/enroll", hn.enrollBody(d, "AAAA-AAAA-AAAA-AAAA-AAAA", "AAAA-AAAA-AAAA-AAAA-AAAA"), 400)
+
+	// A challenge works once.
+	body := hn.enrollBody(d, code, code)
+	res := hn.client().do("POST", "/agent/enroll", body, 201)
+	dev := res.body["device"].(map[string]any)
+	if dev["status"] != "OFFLINE" || dev["key_fingerprint"] != secure.Fingerprint(d.pub) || dev["verification_code"] != secure.VerificationCode(d.pub) {
+		t.Fatalf("device: %v", dev)
+	}
+	hn.client().do("POST", "/agent/enroll", body, 400)
+
+	// The code works once, even with a fresh challenge and a new key.
+	d2 := &testDevice{}
+	d2.key, d2.pub = newKey(t)
+	hn.client().do("POST", "/agent/enroll", hn.enrollBody(d2, code, code), 400)
+
+	// A key that is already enrolled cannot be enrolled again.
+	code2 := owner.do("POST", "/enrollments", map[string]any{"group_id": group}, 201).body["code"].(string)
+	if got := hn.client().do("POST", "/agent/enroll", hn.enrollBody(d, code2, code2), 409).code(); got != "KEY_ALREADY_ENROLLED" {
+		t.Fatalf("got %s", got)
+	}
+
+	// A code expires after ten minutes.
+	code3 := owner.do("POST", "/enrollments", map[string]any{"group_id": group}, 201).body["code"].(string)
+	hn.now = hn.now.Add(enrollmentTTL + time.Second)
+	hn.client().do("POST", "/agent/enroll", hn.enrollBody(d2, code3, code3), 400)
+
+	// The code is never stored or logged in the clear.
+	var leaked int
+	if err := hn.s.db.QueryRow(context.Background(), `SELECT count(*) FROM audit_events WHERE metadata::text ILIKE '%' || $1 || '%'`, code).Scan(&leaked); err != nil || leaked != 0 {
+		t.Fatalf("enrollment code found in the audit log (%d, %v)", leaked, err)
+	}
+}
+
+func TestDeviceAuthHeartbeatAndRevoke(t *testing.T) {
+	hn := newHarness(t)
+	owner, _, _ := hn.owner()
+	d := hn.enroll(owner, hn.defaultGroup(owner))
+
+	// A signature from another key, or for another device, gets no token.
+	other, _ := newKey(t)
+	id, nonce := hn.challenge()
+	hn.client().do("POST", "/agent/auth", map[string]any{"challenge_id": id, "device_id": d.id,
+		"signature": hn.sign(other, secure.DeviceAuthMessage(uuid.MustParse(d.id), nonce))}, 401)
+	id, nonce = hn.challenge()
+	hn.client().do("POST", "/agent/auth", map[string]any{"challenge_id": id, "device_id": d.id,
+		"signature": hn.sign(d.key, secure.DeviceAuthMessage(uuid.New(), nonce))}, 401)
+	// An enrollment proof cannot be replayed as a sign-in.
+	id, nonce = hn.challenge()
+	hn.client().do("POST", "/agent/auth", map[string]any{"challenge_id": id, "device_id": d.id,
+		"signature": hn.sign(d.key, secure.EnrollMessage("x", nonce, d.pub))}, 401)
+
+	agent := hn.client()
+	agent.do("POST", "/agent/heartbeat", heartbeat, 401)
+	agent.bearer = hn.deviceToken(d)
+	if st := agent.do("POST", "/agent/heartbeat", heartbeat, 200).body["status"]; st != "ONLINE" {
+		t.Fatalf("status %v", st)
+	}
+	got := owner.do("GET", "/devices/"+d.id, nil, 200).body
+	if got["status"] != "ONLINE" || fmt.Sprint(got["capabilities"]) != "[view control]" {
+		t.Fatalf("device after heartbeat: %v", got)
+	}
+	denied := map[string]any{}
+	for k, v := range heartbeat {
+		denied[k] = v
+	}
+	denied["readiness"] = map[string]any{"screen": "denied", "control": "unknown", "audio": "unsupported", "note": "Screen Recording is off"}
+	if st := agent.do("POST", "/agent/heartbeat", denied, 200).body["status"]; st != "NEEDS_PERMISSION" {
+		t.Fatalf("status %v", st)
+	}
+	hn.now = hn.now.Add(offlineAfter + time.Second)
+	if st := owner.do("GET", "/devices/"+d.id, nil, 200).body["status"]; st != "OFFLINE" {
+		t.Fatalf("a silent device shows %v", st)
+	}
+
+	// The token is short-lived.
+	hn.now = hn.now.Add(deviceTokenTTL)
+	agent.do("POST", "/agent/heartbeat", heartbeat, 401)
+	agent.bearer = hn.deviceToken(d)
+	agent.do("POST", "/agent/heartbeat", heartbeat, 200)
+
+	// Revoking ends the token and the key at once.
+	owner.do("PATCH", "/devices/"+d.id, map[string]any{"name": "Studio Mac"}, 200)
+	owner.do("DELETE", "/devices/"+d.id, nil, 204)
+	agent.do("POST", "/agent/heartbeat", heartbeat, 401)
+	id, nonce = hn.challenge()
+	hn.client().do("POST", "/agent/auth", map[string]any{"challenge_id": id, "device_id": d.id,
+		"signature": hn.sign(d.key, secure.DeviceAuthMessage(uuid.MustParse(d.id), nonce))}, 401)
+	owner.do("GET", "/devices/"+d.id, nil, 404)
+	owner.do("DELETE", "/devices/"+d.id, nil, 404)
+}
+
+func TestDeviceVisibilityFollowsGroups(t *testing.T) {
+	hn := newHarness(t)
+	owner, _, _ := hn.owner()
+	groupA := hn.defaultGroup(owner)
+	policy := owner.do("GET", "/policies", nil, 200).body["items"].([]any)[0].(map[string]any)["id"].(string)
+	groupB := owner.do("POST", "/groups", map[string]any{"name": "B", "policy_id": policy}, 201).body["id"].(string)
+	a, b := hn.enroll(owner, groupA), hn.enroll(owner, groupB)
+
+	tech, techID := hn.member(owner, "tech", "technician")
+	if n := len(tech.do("GET", "/devices", nil, 200).body["items"].([]any)); n != 0 {
+		t.Fatalf("a technician in no group sees %d devices", n)
+	}
+	owner.do("PUT", "/groups/"+groupA+"/members", map[string]any{"items": []any{map[string]any{"user_id": techID, "capabilities": []string{"view"}}}}, 200)
+	items := tech.do("GET", "/devices", nil, 200).body["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["id"] != a.id {
+		t.Fatalf("technician sees %v", items)
+	}
+	tech.do("GET", "/devices/"+a.id, nil, 200)
+	// Another group's device is "not found", not "forbidden": its existence does not leak.
+	if got := tech.do("GET", "/devices/"+b.id, nil, 404).code(); got != "NOT_FOUND" {
+		t.Fatalf("got %s", got)
+	}
+	tech.do("PATCH", "/devices/"+a.id, map[string]any{"name": "Mine"}, 403)
+	tech.do("DELETE", "/devices/"+a.id, nil, 403)
+	if n := len(tech.do("GET", "/devices?group_id="+groupB, nil, 200).body["items"].([]any)); n != 0 {
+		t.Fatal("the group filter showed another group's devices")
+	}
+
+	// Moving the device moves who can see it. Search treats % as text.
+	owner.do("PATCH", "/devices/"+a.id, map[string]any{"group_id": uuid.NewString()}, 400)
+	owner.do("PATCH", "/devices/"+a.id, map[string]any{"group_id": groupB}, 200)
+	tech.do("GET", "/devices/"+a.id, nil, 404)
+	if n := len(owner.do("GET", "/devices?q=mac", nil, 200).body["items"].([]any)); n != 2 {
+		t.Fatalf("search found %d", n)
+	}
+	if n := len(owner.do("GET", "/devices?q=%25", nil, 200).body["items"].([]any)); n != 0 {
+		t.Fatalf("a %% in the search matched %d devices", n)
+	}
+}
+
+func TestAudit(t *testing.T) {
+	hn := newHarness(t)
+	owner, _, _ := hn.owner()
+	policy := owner.do("GET", "/policies", nil, 200).body["items"].([]any)[0].(map[string]any)["id"].(string)
+	owner.do("POST", "/groups", map[string]any{"name": "=HYPERLINK(\"http://evil\")", "policy_id": policy}, 201)
+	hn.client().do("POST", "/auth/login", map[string]any{"identifier": "owner", "password": "wrong-password-1"}, 401)
+	auditor, _ := hn.member(owner, "aud", "auditor")
+	auditor.do("GET", "/users", nil, 403)
+
+	all := auditor.do("GET", "/audit?limit=100", nil, 200).body["items"].([]any)
+	seen := map[string]bool{}
+	for _, item := range all {
+		e := item.(map[string]any)
+		seen[e["event"].(string)+"/"+e["outcome"].(string)] = true
+	}
+	for _, want := range []string{"owner.created/success", "auth.login/success", "auth.login/failure", "account.mfa_enabled/success",
+		"group.created/success", "user.invited/success", "user.invitation_accepted/success"} {
+		if !seen[want] {
+			t.Errorf("no audit event %s in %v", want, seen)
+		}
+	}
+	if first := all[0].(map[string]any)["event"]; first != "auth.login" {
+		t.Errorf("newest event first: got %v", first)
+	}
+	failures := auditor.do("GET", "/audit?outcome=failure&event=auth.login", nil, 200).body["items"].([]any)
+	if len(failures) != 1 {
+		t.Fatalf("filter returned %d", len(failures))
+	}
+	page := auditor.do("GET", "/audit?limit=2", nil, 200)
+	next := auditor.do("GET", "/audit?limit=2&cursor="+page.body["next_cursor"].(string), nil, 200).body["items"].([]any)
+	if next[0].(map[string]any)["id"] != all[2].(map[string]any)["id"] {
+		t.Fatal("the second page does not continue from the first")
+	}
+	auditor.do("GET", "/audit?from=yesterday", nil, 400)
+
+	// Nothing secret is in the log.
+	raw := string(auditor.do("GET", "/audit?limit=100", nil, 200).raw)
+	for _, secret := range []string{ownerPassword, "wrong-password-1", "aud-password-123"} {
+		if strings.Contains(raw, secret) {
+			t.Fatalf("the audit log contains a password")
+		}
+	}
+
+	// CSV export: formula cells are neutralized, and the export is itself logged.
+	res := auditor.do("GET", "/audit/export", nil, 200)
+	rows, err := csv.NewReader(bytes.NewReader(res.raw)).ReadAll()
+	if err != nil || len(rows) < 5 || rows[0][0] != "time" {
+		t.Fatalf("csv: %v %v", err, rows)
+	}
+	found := false
+	for _, row := range rows {
+		for _, cell := range row {
+			if strings.HasPrefix(cell, "=") || strings.HasPrefix(cell, "+") || strings.HasPrefix(cell, "@") {
+				t.Fatalf("a cell would run as a formula: %q", cell)
+			}
+			if strings.Contains(cell, "HYPERLINK") {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatal("the test group name is not in the export")
+	}
+	if n := len(owner.do("GET", "/audit?event=audit.exported", nil, 200).body["items"].([]any)); n != 1 {
+		t.Fatalf("export logged %d times", n)
+	}
+}
+
+func TestBadRequests(t *testing.T) {
+	hn := newHarness(t)
+	owner, _, _ := hn.owner()
+	send := func(body string, want int) {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/api/v1/policies", strings.NewReader(body))
+		req.AddCookie(&http.Cookie{Name: cookieName, Value: owner.cookie})
+		req.Header.Set("X-CSRF-Token", owner.csrf)
+		rec := httptest.NewRecorder()
+		hn.h.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("body %.40q: status %d, want %d", body, rec.Code, want)
+		}
+	}
+	send(`{"name":"x","surprise":true}`, 400) // unknown field
+	send(`{"name":"x"} {"again":1}`, 400)     // trailing data
+	send(`not json`, 400)
+	send(`{"name":"`+strings.Repeat("a", maxBodyBytes)+`"}`, 400) // too large
+	owner.do("GET", "/users?limit=1000", nil, 400)
+	owner.do("GET", "/devices/not-a-uuid", nil, 404)
+
+	res := hn.client().do("GET", "/server/info", nil, 200)
+	for _, h := range []string{"X-Content-Type-Options", "X-Frame-Options", "Content-Security-Policy", "X-Request-Id"} {
+		if res.header.Get(h) == "" {
+			t.Errorf("missing header %s", h)
+		}
+	}
+	rec := httptest.NewRecorder()
+	hn.h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/nope", nil))
+	if rec.Code != 404 || !strings.Contains(rec.Body.String(), "NOT_FOUND") {
+		t.Fatalf("unknown API path: %d %s", rec.Code, rec.Body)
+	}
+	for _, path := range []string{"/healthz", "/readyz"} {
+		rec := httptest.NewRecorder()
+		hn.h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		if rec.Code != 200 {
+			t.Fatalf("%s: %d", path, rec.Code)
+		}
+	}
+}
+
+func TestForwardedAddressNeedsATrustedProxy(t *testing.T) {
+	hn := newHarness(t)
+	if got := hn.s.clientIP("203.0.113.9:1234", "10.0.0.1"); got != "203.0.113.9" {
+		t.Fatalf("an untrusted peer set the client address: %s", got)
+	}
+	hn.s.cfg.TrustedProxies = mustPrefixes("172.16.0.0/12")
+	if got := hn.s.clientIP("172.18.0.2:1234", "198.51.100.5, 172.18.0.3"); got != "198.51.100.5" {
+		t.Fatalf("got %s", got)
+	}
+	if got := hn.s.clientIP("172.18.0.2:1234", "1.2.3.4, 198.51.100.5"); got != "198.51.100.5" {
+		t.Fatalf("a client-supplied first hop was believed: %s", got)
+	}
+}
+
+func TestRestartKeepsTheOwnerPassword(t *testing.T) {
+	hn := newHarness(t)
+	cfg := hn.s.cfg
+	cfg.AdminPassword = "a-different-password-in-env"
+	again, err := New(context.Background(), cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	hn.client().do("POST", "/auth/login", map[string]any{"identifier": "owner", "password": "a-different-password-in-env"}, 401)
+	hn.client().do("POST", "/auth/login", map[string]any{"identifier": "owner", "password": ownerPassword}, 200)
+}
+
+func TestBootstrapRefusesWeakOwner(t *testing.T) {
+	hn := newHarness(t)
+	for _, password := range []string{"short", "change-me-to-a-long-password"} {
+		if _, err := hn.s.db.Exec(context.Background(), "DELETE FROM audit_events; DELETE FROM users"); err != nil {
+			t.Fatal(err)
+		}
+		cfg := hn.s.cfg
+		cfg.AdminPassword = password
+		if s, err := New(context.Background(), cfg, slog.New(slog.NewTextHandler(io.Discard, nil))); err == nil {
+			s.Close()
+			t.Fatalf("the server started with the owner password %q", password)
+		}
+	}
+}
+
+func mustPrefixes(values ...string) []netip.Prefix {
+	var out []netip.Prefix
+	for _, v := range values {
+		out = append(out, netip.MustParsePrefix(v))
+	}
+	return out
+}

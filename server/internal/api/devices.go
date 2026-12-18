@@ -1,0 +1,470 @@
+package api
+
+import (
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/Fahed-Alhammadi/Remvanta/server/internal/secure"
+)
+
+type readiness struct {
+	Screen  string `json:"screen"`
+	Control string `json:"control"`
+	Audio   string `json:"audio"`
+	Note    string `json:"note,omitempty"`
+}
+
+func (r *readiness) valid() bool {
+	three := []string{"granted", "denied", "unknown"}
+	return r != nil && slices.Contains(three, r.Screen) && slices.Contains(three, r.Control) &&
+		slices.Contains(append(three, "unsupported"), r.Audio) && len(r.Note) <= 128
+}
+
+type device struct {
+	ID                uuid.UUID  `json:"id"`
+	Name              string     `json:"name"`
+	GroupID           uuid.UUID  `json:"group_id"`
+	Platform          string     `json:"platform"`
+	OSVersion         string     `json:"os_version,omitempty"`
+	AgentVersion      string     `json:"agent_version,omitempty"`
+	Status            string     `json:"status"`
+	PublicKey         string     `json:"public_key"`
+	KeyFingerprint    string     `json:"key_fingerprint"`
+	VerificationCode  string     `json:"verification_code"`
+	KeyProtection     string     `json:"key_protection"`
+	UnattendedEnabled bool       `json:"unattended_enabled"`
+	Capabilities      []string   `json:"capabilities"`
+	Readiness         *readiness `json:"readiness,omitempty"`
+	LastSeenAt        *time.Time `json:"last_seen_at,omitempty"`
+	CreatedAt         time.Time  `json:"created_at"`
+}
+
+const deviceColumns = `d.id, d.name, d.group_id, d.platform, d.os_version, d.agent_version, d.public_key, d.key_protection,
+	d.unattended_enabled, d.capabilities, d.readiness, d.last_seen_at, d.created_at`
+
+// deviceStatus is worked out from the last heartbeat. BUSY is added with sessions in part B.
+func deviceStatus(lastSeen *time.Time, r *readiness, now time.Time) string {
+	if lastSeen == nil || now.Sub(*lastSeen) > offlineAfter {
+		return "OFFLINE"
+	}
+	if r != nil && r.Screen == "denied" {
+		return "NEEDS_PERMISSION"
+	}
+	return "ONLINE"
+}
+
+func (s *Server) scanDevice(row pgx.Row) (device, error) {
+	var d device
+	var key, ready []byte
+	if err := row.Scan(&d.ID, &d.Name, &d.GroupID, &d.Platform, &d.OSVersion, &d.AgentVersion, &key, &d.KeyProtection,
+		&d.UnattendedEnabled, &d.Capabilities, &ready, &d.LastSeenAt, &d.CreatedAt); err != nil {
+		return d, err
+	}
+	if ready != nil {
+		d.Readiness = &readiness{}
+		if err := json.Unmarshal(ready, d.Readiness); err != nil {
+			return d, err
+		}
+	}
+	if d.Capabilities == nil {
+		d.Capabilities = []string{}
+	}
+	d.PublicKey, d.KeyFingerprint, d.VerificationCode = secure.Encode(key), secure.Fingerprint(key), secure.VerificationCode(key)
+	d.Status = deviceStatus(d.LastSeenAt, d.Readiness, s.now())
+	return d, nil
+}
+
+// seesAllDevices: owners and admins manage every device. Everyone else sees only the
+// devices of groups they are a member of.
+func seesAllDevices(role string) bool { return role == "owner" || role == "admin" }
+
+const deviceVisible = ` AND d.tenant_id=$1 AND d.revoked_at IS NULL
+	AND ($2 OR EXISTS (SELECT 1 FROM group_members m WHERE m.group_id = d.group_id AND m.user_id = $3))`
+
+func (s *Server) listDevices(q *request) error {
+	after, limit, err := q.page()
+	if err != nil {
+		return err
+	}
+	var groupID *uuid.UUID
+	if raw := q.r.URL.Query().Get("group_id"); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil {
+			return errField("group_id", "Not a valid id.")
+		}
+		groupID = &id
+	}
+	search := q.r.URL.Query().Get("q")
+	if len(search) > 128 {
+		return errField("q", "At most 128 characters.")
+	}
+	// The search text is data, never a pattern: escape LIKE's own characters.
+	like := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(search) + "%"
+	rows, err := s.db.Query(q.ctx(), `SELECT `+deviceColumns+` FROM devices d WHERE d.id > $4 AND ($5::uuid IS NULL OR d.group_id = $5)
+		AND d.name ILIKE $6`+deviceVisible+` ORDER BY d.id LIMIT $7`,
+		s.tenantID, seesAllDevices(q.sess.User.Role), q.sess.User.ID, after, groupID, like, limit+1)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	items := []device{}
+	for rows.Next() {
+		d, err := s.scanDevice(rows)
+		if err != nil {
+			return err
+		}
+		items = append(items, d)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return q.json(http.StatusOK, pageOf(items, limit, func(d device) uuid.UUID { return d.ID }))
+}
+
+func (s *Server) visibleDevice(q *request, db querier, id uuid.UUID, lock string) (device, error) {
+	d, err := s.scanDevice(db.QueryRow(q.ctx(), `SELECT `+deviceColumns+` FROM devices d WHERE d.id=$4`+deviceVisible+lock,
+		s.tenantID, seesAllDevices(q.sess.User.Role), q.sess.User.ID, id))
+	if isNoRows(err) {
+		return d, errNotFound
+	}
+	return d, err
+}
+
+func (s *Server) getDevice(q *request) error {
+	id, err := q.pathID()
+	if err != nil {
+		return err
+	}
+	d, err := s.visibleDevice(q, s.db, id, "")
+	if err != nil {
+		return err
+	}
+	return q.json(http.StatusOK, d)
+}
+
+func (s *Server) updateDevice(q *request) error {
+	id, err := q.pathID()
+	if err != nil {
+		return err
+	}
+	var body struct {
+		Name    *string    `json:"name"`
+		GroupID *uuid.UUID `json:"group_id"`
+	}
+	if err := q.decode(&body); err != nil {
+		return err
+	}
+	if body.Name != nil {
+		trimmed := strings.TrimSpace(*body.Name)
+		if trimmed == "" || len(trimmed) > 128 {
+			return errField("name", "Use 1 to 128 characters.")
+		}
+		body.Name = &trimmed
+	}
+	var updated device
+	err = s.tx(q.ctx(), func(tx pgx.Tx) error {
+		current, err := s.visibleDevice(q, tx, id, " FOR UPDATE OF d")
+		if err != nil {
+			return err
+		}
+		meta := map[string]string{}
+		if body.GroupID != nil && *body.GroupID != current.GroupID {
+			name, err := s.groupExists(q, tx, *body.GroupID)
+			if err != nil {
+				return errField("group_id", "No such group.")
+			}
+			meta["moved_to"] = name
+		}
+		if _, err := tx.Exec(q.ctx(), `UPDATE devices SET name=COALESCE($2, name), group_id=COALESCE($3, group_id) WHERE id=$1`, id, body.Name, body.GroupID); err != nil {
+			return err
+		}
+		if updated, err = s.visibleDevice(q, tx, id, ""); err != nil {
+			return err
+		}
+		return s.audit(q.ctx(), tx, q.auditAs(auditEntry{Event: "device.updated", DeviceID: &id, DeviceName: updated.Name, Metadata: meta}))
+	})
+	if err != nil {
+		return err
+	}
+	return q.json(http.StatusOK, updated)
+}
+
+// revokeDevice keeps the row for the audit trail but ends the device's key and tokens.
+func (s *Server) revokeDevice(q *request) error {
+	id, err := q.pathID()
+	if err != nil {
+		return err
+	}
+	if err := s.tx(q.ctx(), func(tx pgx.Tx) error {
+		var name string
+		err := tx.QueryRow(q.ctx(), `UPDATE devices SET revoked_at=$3 WHERE id=$1 AND tenant_id=$2 AND revoked_at IS NULL RETURNING name`,
+			id, s.tenantID, s.now()).Scan(&name)
+		if isNoRows(err) {
+			return errNotFound
+		} else if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(q.ctx(), `DELETE FROM device_tokens WHERE device_id=$1`, id); err != nil {
+			return err
+		}
+		return s.audit(q.ctx(), tx, q.auditAs(auditEntry{Event: "device.revoked", DeviceID: &id, DeviceName: name}))
+	}); err != nil {
+		return err
+	}
+	return q.noContent()
+}
+
+// ---------------------------------------------------------------- enrollment
+
+func (s *Server) createEnrollment(q *request) error {
+	var body struct {
+		GroupID uuid.UUID `json:"group_id"`
+		Label   string    `json:"label"`
+	}
+	if err := q.decode(&body); err != nil {
+		return err
+	}
+	if len(body.Label) > 128 {
+		return errField("label", "At most 128 characters.")
+	}
+	id, code, expires := uuid.Must(uuid.NewV7()), secure.NewCode(), s.now().Add(enrollmentTTL)
+	err := s.tx(q.ctx(), func(tx pgx.Tx) error {
+		group, err := s.groupExists(q, tx, body.GroupID)
+		if err != nil {
+			return errField("group_id", "No such group.")
+		}
+		if _, err := tx.Exec(q.ctx(), `INSERT INTO enrollment_tokens (id, tenant_id, group_id, label, token_hash, issued_by, expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+			id, s.tenantID, body.GroupID, body.Label, secure.HashToken(secure.NormalizeCode(code)), q.sess.User.ID, expires); err != nil {
+			return err
+		}
+		return s.audit(q.ctx(), tx, q.auditAs(auditEntry{Event: "enrollment.created", Metadata: map[string]string{"group": group}}))
+	})
+	if err != nil {
+		return err
+	}
+	return q.json(http.StatusCreated, map[string]any{"id": id, "code": code, "expires_at": expires})
+}
+
+func (s *Server) agentChallenge(q *request) error {
+	key := "challenge-ip:" + q.ip
+	if wait, blocked := s.limiter.blocked(key, s.now()); blocked {
+		return errRateLimited(wait)
+	}
+	id, nonce, expires := uuid.Must(uuid.NewV7()), secure.RandomBytes(32), s.now().Add(challengeTTL)
+	// Old challenges are swept here, so the table cannot grow without bound.
+	if _, err := s.db.Exec(q.ctx(), `DELETE FROM challenges WHERE expires_at < $1`, s.now()); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(q.ctx(), `INSERT INTO challenges (id, nonce, expires_at) VALUES ($1,$2,$3)`, id, nonce, expires); err != nil {
+		return err
+	}
+	return q.json(http.StatusCreated, map[string]any{"challenge_id": id, "nonce": secure.Encode(nonce), "expires_at": expires})
+}
+
+// takeChallenge returns a challenge's nonce and deletes it, so it works once.
+func (s *Server) takeChallenge(q *request, tx pgx.Tx, id uuid.UUID) ([]byte, bool, error) {
+	var nonce []byte
+	err := tx.QueryRow(q.ctx(), `DELETE FROM challenges WHERE id=$1 AND expires_at > $2 RETURNING nonce`, id, s.now()).Scan(&nonce)
+	if isNoRows(err) {
+		return nil, false, nil
+	}
+	return nonce, err == nil, err
+}
+
+var errEnrollment = &apiError{Status: http.StatusBadRequest, Code: "ENROLLMENT_INVALID", Message: "This code is not valid or has expired."}
+
+// agentEnroll redeems a code. The device proves it holds the private key by signing the
+// server's nonce together with the code and its public key. Every failure looks the same.
+func (s *Server) agentEnroll(q *request) error {
+	var body struct {
+		ChallengeID   uuid.UUID `json:"challenge_id"`
+		Code          string    `json:"enrollment_code"`
+		Name          string    `json:"name"`
+		Platform      string    `json:"platform"`
+		OSVersion     string    `json:"os_version"`
+		AgentVersion  string    `json:"agent_version"`
+		PublicKey     string    `json:"public_key"`
+		KeyProtection string    `json:"key_protection"`
+		Proof         string    `json:"proof"`
+	}
+	if err := q.decode(&body); err != nil {
+		return err
+	}
+	body.Name = strings.TrimSpace(body.Name)
+	fields := map[string]string{}
+	if body.Name == "" || len(body.Name) > 128 {
+		fields["name"] = "Use 1 to 128 characters."
+	}
+	if !slices.Contains([]string{"macos", "windows", "linux"}, body.Platform) {
+		fields["platform"] = "Not a supported platform."
+	}
+	if body.KeyProtection != "hardware" && body.KeyProtection != "software" {
+		fields["key_protection"] = "Must be hardware or software."
+	}
+	if body.AgentVersion == "" || len(body.AgentVersion) > 32 || len(body.OSVersion) > 64 {
+		fields["agent_version"] = "Not valid."
+	}
+	pub, raw, err := secure.ParsePublicKey(body.PublicKey)
+	if err != nil {
+		fields["public_key"] = "Not a valid P-256 public key."
+	}
+	if len(fields) > 0 {
+		return errInvalid("Some values are not valid.", fields)
+	}
+	key := "enroll-ip:" + q.ip
+	if wait, blocked := s.limiter.blocked(key, s.now()); blocked {
+		return errRateLimited(wait)
+	}
+
+	var created device
+	var org string
+	failed := false
+	err = s.tx(q.ctx(), func(tx pgx.Tx) error {
+		nonce, ok, err := s.takeChallenge(q, tx, body.ChallengeID)
+		if err != nil {
+			return err
+		}
+		if !ok || !secure.VerifySignature(pub, secure.EnrollMessage(body.Code, nonce, raw), body.Proof) {
+			failed = true
+			return nil
+		}
+		// Spend the code. The row lock makes two devices racing for one code safe.
+		var tokenID, groupID uuid.UUID
+		err = tx.QueryRow(q.ctx(), `UPDATE enrollment_tokens SET used_at=$2 WHERE token_hash=$1 AND tenant_id=$3 AND used_at IS NULL AND expires_at > $2
+			RETURNING id, group_id`, secure.HashToken(secure.NormalizeCode(body.Code)), s.now(), s.tenantID).Scan(&tokenID, &groupID)
+		if isNoRows(err) {
+			failed = true
+			return nil
+		} else if err != nil {
+			return err
+		}
+		id := uuid.Must(uuid.NewV7())
+		created, err = s.scanDevice(tx.QueryRow(q.ctx(), `INSERT INTO devices AS d (id, tenant_id, group_id, name, platform, os_version, agent_version, public_key, key_protection)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING `+deviceColumns, id, s.tenantID, groupID, body.Name, body.Platform, body.OSVersion, body.AgentVersion, raw, body.KeyProtection))
+		if isUnique(err) {
+			return errConflict("KEY_ALREADY_ENROLLED", "This device is already enrolled.")
+		} else if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(q.ctx(), `UPDATE enrollment_tokens SET device_id=$2 WHERE id=$1`, tokenID, id); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(q.ctx(), `SELECT name FROM tenants WHERE id=$1`, s.tenantID).Scan(&org); err != nil {
+			return err
+		}
+		return s.audit(q.ctx(), tx, auditEntry{Event: "device.enrolled", Outcome: "success", DeviceID: &id, DeviceName: created.Name,
+			Metadata: map[string]string{"ip": q.ip, "platform": body.Platform, "key_protection": body.KeyProtection}})
+	})
+	if err != nil {
+		return err
+	}
+	if failed {
+		s.limiter.fail(key, s.now())
+		if err := s.audit(q.ctx(), s.db, auditEntry{Event: "device.enrolled", Outcome: "failure", Metadata: map[string]string{"ip": q.ip}}); err != nil {
+			return err
+		}
+		return errEnrollment
+	}
+	return q.json(http.StatusCreated, map[string]any{"device": created, "organization": org})
+}
+
+// agentAuth gives an enrolled device a short-lived token in exchange for a signed nonce.
+func (s *Server) agentAuth(q *request) error {
+	var body struct {
+		ChallengeID uuid.UUID `json:"challenge_id"`
+		DeviceID    uuid.UUID `json:"device_id"`
+		Signature   string    `json:"signature"`
+	}
+	if err := q.decode(&body); err != nil {
+		return err
+	}
+	key := "device-auth-ip:" + q.ip
+	if wait, blocked := s.limiter.blocked(key, s.now()); blocked {
+		return errRateLimited(wait)
+	}
+	token, expires := secure.NewToken(), s.now().Add(deviceTokenTTL)
+	ok := false
+	err := s.tx(q.ctx(), func(tx pgx.Tx) error {
+		nonce, found, err := s.takeChallenge(q, tx, body.ChallengeID)
+		if err != nil || !found {
+			return err
+		}
+		var raw []byte
+		if err := tx.QueryRow(q.ctx(), `SELECT public_key FROM devices WHERE id=$1 AND tenant_id=$2 AND revoked_at IS NULL`, body.DeviceID, s.tenantID).Scan(&raw); isNoRows(err) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		pub, _, err := secure.ParsePublicKey(secure.Encode(raw))
+		if err != nil || !secure.VerifySignature(pub, secure.DeviceAuthMessage(body.DeviceID, nonce), body.Signature) {
+			return nil
+		}
+		ok = true
+		if _, err := tx.Exec(q.ctx(), `DELETE FROM device_tokens WHERE expires_at < $1`, s.now()); err != nil {
+			return err
+		}
+		_, err = tx.Exec(q.ctx(), `INSERT INTO device_tokens (token_hash, device_id, expires_at) VALUES ($1,$2,$3)`, secure.HashToken(token), body.DeviceID, expires)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if !ok {
+		s.limiter.fail(key, s.now())
+		return errUnauthenticated
+	}
+	return q.json(http.StatusOK, map[string]any{"token": token, "expires_at": expires})
+}
+
+type deviceAuth struct {
+	ID   uuid.UUID
+	Name string
+}
+
+func (s *Server) loadDevice(q *request) (*deviceAuth, error) {
+	token, ok := strings.CutPrefix(q.r.Header.Get("Authorization"), "Bearer ")
+	if !ok || token == "" {
+		return nil, errUnauthenticated
+	}
+	var d deviceAuth
+	err := s.db.QueryRow(q.ctx(), `SELECT d.id, d.name FROM device_tokens t JOIN devices d ON d.id = t.device_id
+		WHERE t.token_hash=$1 AND t.expires_at > $2 AND d.revoked_at IS NULL AND d.tenant_id=$3`, secure.HashToken(token), s.now(), s.tenantID).Scan(&d.ID, &d.Name)
+	if isNoRows(err) {
+		return nil, errUnauthenticated
+	}
+	return &d, err
+}
+
+func (s *Server) agentHeartbeat(q *request) error {
+	var body struct {
+		AgentVersion      string     `json:"agent_version"`
+		OSVersion         string     `json:"os_version"`
+		Capabilities      []string   `json:"capabilities"`
+		UnattendedEnabled *bool      `json:"unattended_enabled"`
+		Readiness         *readiness `json:"readiness"`
+	}
+	if err := q.decode(&body); err != nil {
+		return err
+	}
+	caps, ok := cleanCapabilities(body.Capabilities)
+	if !ok || body.Capabilities == nil || body.UnattendedEnabled == nil || !body.Readiness.valid() ||
+		body.AgentVersion == "" || len(body.AgentVersion) > 32 || len(body.OSVersion) > 64 {
+		return errInvalid("The heartbeat is not valid.", nil)
+	}
+	ready, err := json.Marshal(body.Readiness)
+	if err != nil {
+		return err
+	}
+	now := s.now()
+	if _, err := s.db.Exec(q.ctx(), `UPDATE devices SET agent_version=$2, os_version=$3, capabilities=$4, unattended_enabled=$5, readiness=$6, last_seen_at=$7 WHERE id=$1`,
+		q.dev.ID, body.AgentVersion, body.OSVersion, caps, *body.UnattendedEnabled, ready, now); err != nil {
+		return err
+	}
+	return q.json(http.StatusOK, map[string]any{"status": deviceStatus(&now, body.Readiness, now), "next_heartbeat_seconds": int(heartbeatInterval.Seconds())})
+}

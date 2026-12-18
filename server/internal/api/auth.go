@@ -1,0 +1,379 @@
+package api
+
+import (
+	"context"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/Fahed-Alhammadi/Remvanta/server/internal/secure"
+)
+
+// user is an account as the API returns it.
+type user struct {
+	ID           uuid.UUID  `json:"id"`
+	Username     string     `json:"username"`
+	Email        *string    `json:"email,omitempty"`
+	DisplayName  string     `json:"display_name,omitempty"`
+	Role         string     `json:"role"`
+	Status       string     `json:"status"`
+	MFAEnabled   bool       `json:"mfa_enabled"`
+	CreatedAt    time.Time  `json:"created_at"`
+	LastActiveAt *time.Time `json:"last_active_at,omitempty"`
+}
+
+const userColumns = `u.id, u.username, u.email, u.display_name, u.role, u.status, u.totp_secret IS NOT NULL, u.created_at, u.last_active_at`
+
+func scanUser(row pgx.Row, extra ...any) (user, error) {
+	var u user
+	dest := append([]any{&u.ID, &u.Username, &u.Email, &u.DisplayName, &u.Role, &u.Status, &u.MFAEnabled, &u.CreatedAt, &u.LastActiveAt}, extra...)
+	return u, row.Scan(dest...)
+}
+
+// webSession is a browser session and the user it belongs to.
+type webSession struct {
+	ID         uuid.UUID
+	CSRF       string
+	MFAPending bool
+	User       user
+}
+
+// mfaRequiredFor says which roles must use two-step sign-in. Owners and admins can change
+// who may reach which computer, so for them it is not optional.
+func mfaRequiredFor(role string) bool { return role == "owner" || role == "admin" }
+
+func (w *webSession) setupRequired() bool { return mfaRequiredFor(w.User.Role) && !w.User.MFAEnabled }
+
+func (w *webSession) state() map[string]any {
+	status := "authenticated"
+	switch {
+	case w.MFAPending:
+		status = "mfa_required"
+	case w.setupRequired():
+		status = "mfa_setup_required"
+	}
+	out := map[string]any{"status": status, "csrf_token": w.CSRF}
+	if !w.MFAPending {
+		out["user"] = w.User
+	}
+	return out
+}
+
+// loadSession finds the session for the request's cookie. Expired, revoked and disabled
+// all give the same answer.
+func (s *Server) loadSession(q *request) (*webSession, error) {
+	cookie, err := q.r.Cookie(cookieName)
+	if err != nil || cookie.Value == "" {
+		return nil, errUnauthenticated
+	}
+	now := s.now()
+	var sess webSession
+	sess.User, err = scanUser(s.db.QueryRow(q.ctx(), `SELECT `+userColumns+`, w.id, w.csrf_token, w.mfa_pending
+		FROM web_sessions w JOIN users u ON u.id = w.user_id
+		WHERE w.token_hash = $1 AND w.revoked_at IS NULL AND w.expires_at > $2 AND w.idle_expires_at > $2
+		  AND u.status = 'active' AND u.tenant_id = $3`, secure.HashToken(cookie.Value), now, s.tenantID),
+		&sess.ID, &sess.CSRF, &sess.MFAPending)
+	if isNoRows(err) {
+		return nil, errUnauthenticated
+	} else if err != nil {
+		return nil, err
+	}
+	if !sess.MFAPending {
+		// Slide the idle timeout. Best effort: a failure here must not fail the request.
+		s.db.Exec(q.ctx(), `UPDATE web_sessions SET last_seen_at=$2, idle_expires_at=$3 WHERE id=$1 AND last_seen_at < $4`, //nolint:errcheck
+			sess.ID, now, now.Add(sessionIdle), now.Add(-time.Minute))
+	}
+	return &sess, nil
+}
+
+func (s *Server) setCookie(q *request, token string, maxAge time.Duration) {
+	http.SetCookie(q.w, &http.Cookie{
+		Name: cookieName, Value: token, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode,
+		Secure: s.secureRequest(q), MaxAge: int(maxAge.Seconds()),
+	})
+}
+
+func (s *Server) serverInfo(q *request) error {
+	var users int
+	var org string
+	if err := s.db.QueryRow(q.ctx(), `SELECT (SELECT count(*) FROM users WHERE tenant_id=$1), name FROM tenants WHERE id=$1`, s.tenantID).Scan(&users, &org); err != nil {
+		return err
+	}
+	return q.json(http.StatusOK, map[string]any{
+		"name": "Remvanta", "version": Version, "organization": org,
+		"protocol": protocolVersion, "min_supported_protocol": minProtocolVersion, "setup_complete": users > 0,
+	})
+}
+
+func (s *Server) login(q *request) error {
+	var body struct {
+		Identifier string `json:"identifier"`
+		Password   string `json:"password"`
+	}
+	if err := q.decode(&body); err != nil {
+		return err
+	}
+	identifier := strings.ToLower(strings.TrimSpace(body.Identifier))
+	if identifier == "" || len(identifier) > 254 || body.Password == "" || len(body.Password) > 1024 {
+		return errBadCredentials
+	}
+	now := s.now()
+	ipKey, idKey := "login-ip:"+q.ip, "login-id:"+identifier
+	for _, key := range []string{ipKey, idKey} {
+		if wait, blocked := s.limiter.blocked(key, now); blocked {
+			return errRateLimited(wait)
+		}
+	}
+
+	var hash *string
+	u, err := scanUser(s.db.QueryRow(q.ctx(), `SELECT `+userColumns+`, u.password_hash FROM users u
+		WHERE u.tenant_id=$1 AND (u.username=$2 OR lower(u.email)=$2) AND u.status='active'`, s.tenantID, identifier), &hash)
+	if err != nil && !isNoRows(err) {
+		return err
+	}
+	known := err == nil && hash != nil
+	candidate := s.dummyHash
+	if known {
+		candidate = *hash
+	}
+	// Always one Argon2 run, whether or not the user exists.
+	if ok := secure.VerifyPassword(body.Password, candidate); !ok || !known {
+		s.limiter.fail(ipKey, now)
+		s.limiter.fail(idKey, now)
+		entry := auditEntry{Event: "auth.login", Outcome: "failure", Metadata: map[string]string{"ip": q.ip}}
+		if known {
+			entry.ActorID, entry.ActorName = &u.ID, u.Username
+		}
+		if err := s.audit(q.ctx(), s.db, entry); err != nil {
+			return err
+		}
+		return errBadCredentials
+	}
+	s.limiter.reset(idKey)
+
+	token := secure.NewToken()
+	sess := webSession{ID: uuid.Must(uuid.NewV7()), CSRF: secure.NewToken(), MFAPending: u.MFAEnabled, User: u}
+	idle := sessionIdle
+	if sess.MFAPending {
+		idle = mfaPendingTTL
+	}
+	err = s.tx(q.ctx(), func(tx pgx.Tx) error {
+		if _, err := tx.Exec(q.ctx(), `INSERT INTO web_sessions (id, user_id, token_hash, csrf_token, mfa_pending, created_at, last_seen_at, idle_expires_at, expires_at, ip, user_agent)
+			VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10)`, sess.ID, u.ID, secure.HashToken(token), sess.CSRF, sess.MFAPending,
+			now, now.Add(idle), now.Add(sessionMax), q.ip, truncate(q.r.UserAgent(), 256)); err != nil {
+			return err
+		}
+		if sess.MFAPending {
+			return nil // the sign-in is audited when the second step succeeds or fails
+		}
+		return s.finishLogin(q.ctx(), tx, &sess, q.ip, "password")
+	})
+	if err != nil {
+		return err
+	}
+	s.setCookie(q, token, sessionMax)
+	return q.json(http.StatusOK, sess.state())
+}
+
+func (s *Server) finishLogin(ctx context.Context, tx pgx.Tx, sess *webSession, ip, method string) error {
+	if _, err := tx.Exec(ctx, `UPDATE users SET last_active_at=$2 WHERE id=$1`, sess.User.ID, s.now()); err != nil {
+		return err
+	}
+	return s.audit(ctx, tx, auditEntry{Event: "auth.login", Outcome: "success", ActorID: &sess.User.ID, ActorName: sess.User.Username,
+		Metadata: map[string]string{"ip": ip, "method": method}})
+}
+
+func (s *Server) completeMFA(q *request) error {
+	var body struct {
+		Code         string `json:"code"`
+		RecoveryCode string `json:"recovery_code"`
+	}
+	if err := q.decode(&body); err != nil {
+		return err
+	}
+	if (body.Code == "") == (body.RecoveryCode == "") {
+		return errInvalid("Send a code or a recovery code.", nil)
+	}
+	sess, now := q.sess, s.now()
+	method, ok := "totp", false
+	err := s.tx(q.ctx(), func(tx pgx.Tx) error {
+		// Lock the user row so two requests cannot both spend one code.
+		var sealed []byte
+		var lastStep int64
+		if err := tx.QueryRow(q.ctx(), `SELECT totp_secret, totp_last_step FROM users WHERE id=$1 FOR UPDATE`, sess.User.ID).Scan(&sealed, &lastStep); err != nil {
+			return err
+		}
+		if body.Code != "" && sealed != nil {
+			secret, err := s.sealer.Open("totp", sealed)
+			if err != nil {
+				return err
+			}
+			var step int64
+			if step, ok = secure.VerifyTOTP(string(secret), body.Code, now, lastStep); ok {
+				if _, err := tx.Exec(q.ctx(), `UPDATE users SET totp_last_step=$2 WHERE id=$1`, sess.User.ID, step); err != nil {
+					return err
+				}
+			}
+		} else if body.RecoveryCode != "" {
+			method = "recovery_code"
+			tag, err := tx.Exec(q.ctx(), `UPDATE recovery_codes SET used_at=$3 WHERE user_id=$1 AND code_hash=$2 AND used_at IS NULL`,
+				sess.User.ID, secure.HashToken(secure.NormalizeCode(body.RecoveryCode)), now)
+			if err != nil {
+				return err
+			}
+			ok = tag.RowsAffected() == 1
+		}
+		if !ok {
+			// Five wrong codes end the half-finished session: the password must be given again.
+			if _, err := tx.Exec(q.ctx(), `UPDATE web_sessions SET mfa_failures = mfa_failures + 1,
+				revoked_at = CASE WHEN mfa_failures + 1 >= 5 THEN $2 ELSE revoked_at END WHERE id=$1`, sess.ID, now); err != nil {
+				return err
+			}
+			return s.audit(q.ctx(), tx, auditEntry{Event: "auth.mfa", Outcome: "failure", ActorID: &sess.User.ID, ActorName: sess.User.Username,
+				Metadata: map[string]string{"ip": q.ip, "method": method}})
+		}
+		if _, err := tx.Exec(q.ctx(), `UPDATE web_sessions SET mfa_pending=false, last_seen_at=$2, idle_expires_at=$3 WHERE id=$1`,
+			sess.ID, now, now.Add(sessionIdle)); err != nil {
+			return err
+		}
+		sess.MFAPending = false
+		return s.finishLogin(q.ctx(), tx, sess, q.ip, method)
+	})
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errBadCredentials
+	}
+	return q.json(http.StatusOK, sess.state())
+}
+
+func (s *Server) logout(q *request) error {
+	if _, err := s.db.Exec(q.ctx(), `UPDATE web_sessions SET revoked_at=$2 WHERE id=$1`, q.sess.ID, s.now()); err != nil {
+		return err
+	}
+	s.setCookie(q, "", -time.Second)
+	return q.noContent()
+}
+
+func (s *Server) me(q *request) error { return q.json(http.StatusOK, q.sess.state()) }
+
+// totpSetup stores a new secret as pending. The old one, if any, keeps working until the
+// new one is confirmed, so an abandoned setup changes nothing.
+func (s *Server) totpSetup(q *request) error {
+	secret := secure.NewTOTPSecret()
+	if _, err := s.db.Exec(q.ctx(), `UPDATE users SET totp_pending_secret=$2, updated_at=$3 WHERE id=$1`,
+		q.sess.User.ID, s.sealer.Seal("totp", []byte(secret)), s.now()); err != nil {
+		return err
+	}
+	var org string
+	if err := s.db.QueryRow(q.ctx(), `SELECT name FROM tenants WHERE id=$1`, s.tenantID).Scan(&org); err != nil {
+		return err
+	}
+	return q.json(http.StatusOK, map[string]any{"secret": secret, "otpauth_url": secure.TOTPURL("Remvanta "+org, q.sess.User.Username, secret)})
+}
+
+func (s *Server) totpConfirm(q *request) error {
+	var body struct {
+		Code string `json:"code"`
+	}
+	if err := q.decode(&body); err != nil {
+		return err
+	}
+	now := s.now()
+	var codes []string
+	err := s.tx(q.ctx(), func(tx pgx.Tx) error {
+		var sealed []byte
+		if err := tx.QueryRow(q.ctx(), `SELECT totp_pending_secret FROM users WHERE id=$1 FOR UPDATE`, q.sess.User.ID).Scan(&sealed); err != nil {
+			return err
+		}
+		if sealed == nil {
+			return errConflict("NO_PENDING_SETUP", "Start the setup again.")
+		}
+		secret, err := s.sealer.Open("totp", sealed)
+		if err != nil {
+			return err
+		}
+		step, ok := secure.VerifyTOTP(string(secret), body.Code, now, 0)
+		if !ok {
+			return errField("code", "That code is not correct.")
+		}
+		if _, err := tx.Exec(q.ctx(), `UPDATE users SET totp_secret=totp_pending_secret, totp_pending_secret=NULL, totp_last_step=$2, updated_at=$3 WHERE id=$1`,
+			q.sess.User.ID, step, now); err != nil {
+			return err
+		}
+		// New recovery codes replace any old ones.
+		if _, err := tx.Exec(q.ctx(), `DELETE FROM recovery_codes WHERE user_id=$1`, q.sess.User.ID); err != nil {
+			return err
+		}
+		for range 10 {
+			code := secure.NewCode()
+			codes = append(codes, code)
+			if _, err := tx.Exec(q.ctx(), `INSERT INTO recovery_codes (id, user_id, code_hash) VALUES ($1,$2,$3)`,
+				uuid.Must(uuid.NewV7()), q.sess.User.ID, secure.HashToken(secure.NormalizeCode(code))); err != nil {
+				return err
+			}
+		}
+		// Every other session of this user ends: they were made before two-step sign-in.
+		if _, err := tx.Exec(q.ctx(), `UPDATE web_sessions SET revoked_at=$3 WHERE user_id=$1 AND id<>$2 AND revoked_at IS NULL`,
+			q.sess.User.ID, q.sess.ID, now); err != nil {
+			return err
+		}
+		return s.audit(q.ctx(), tx, q.auditAs(auditEntry{Event: "account.mfa_enabled"}))
+	})
+	if err != nil {
+		return err
+	}
+	return q.json(http.StatusOK, map[string]any{"recovery_codes": codes})
+}
+
+func (s *Server) changePassword(q *request) error {
+	var body struct {
+		Current string `json:"current_password"`
+		New     string `json:"new_password"`
+	}
+	if err := q.decode(&body); err != nil {
+		return err
+	}
+	if err := checkNewPassword(body.New); err != nil {
+		return err
+	}
+	var hash *string
+	if err := s.db.QueryRow(q.ctx(), `SELECT password_hash FROM users WHERE id=$1`, q.sess.User.ID).Scan(&hash); err != nil {
+		return err
+	}
+	if hash == nil || !secure.VerifyPassword(body.Current, *hash) {
+		return errField("current_password", "That password is not correct.")
+	}
+	newHash := secure.HashPassword(body.New, s.cfg.PasswordParams)
+	if err := s.tx(q.ctx(), func(tx pgx.Tx) error {
+		if _, err := tx.Exec(q.ctx(), `UPDATE users SET password_hash=$2, updated_at=$3 WHERE id=$1`, q.sess.User.ID, newHash, s.now()); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(q.ctx(), `UPDATE web_sessions SET revoked_at=$3 WHERE user_id=$1 AND id<>$2 AND revoked_at IS NULL`,
+			q.sess.User.ID, q.sess.ID, s.now()); err != nil {
+			return err
+		}
+		return s.audit(q.ctx(), tx, q.auditAs(auditEntry{Event: "account.password_changed"}))
+	}); err != nil {
+		return err
+	}
+	return q.noContent()
+}
+
+func checkNewPassword(password string) error {
+	if len(password) < minPasswordLength || len(password) > 1024 {
+		return errField("new_password", "Use at least 12 characters.")
+	}
+	return nil
+}
+
+func truncate(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}

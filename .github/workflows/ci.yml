@@ -26,6 +26,59 @@ jobs:
       - name: Links between docs resolve
         run: python3 scripts/check-links.py
 
+  server:
+    name: Server
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: server
+    services:
+      postgres:
+        image: postgres:17.12
+        env:
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: remvanta_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      # A throwaway database inside this job only.
+      REMVANTA_TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/remvanta_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Formatting
+        run: test -z "$(gofmt -l .)"
+      - run: go vet ./...
+      - name: Tests (every response is checked against contracts/openapi.yaml)
+        run: go test -race -count=1 -p 1 ./...
+
+  image:
+    name: Image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The two files a user edits are valid
+        run: cp .env.example .env && docker compose config -q
+      - name: Shell scripts
+        run: shellcheck docker/entrypoint.sh docker/run.sh scripts/smoke.sh
+      - name: Dockerfile checks
+        run: docker build --check .
+      - name: Build
+        run: docker build -t remvanta:ci .
+      - name: Smoke test (required settings only, hardened flags)
+        run: sh scripts/smoke.sh remvanta:ci
+
   proof:
     name: Core proof (macOS)
     runs-on: macos-latest
@@ -54,10 +107,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Go (govulncheck)
+        working-directory: server
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
       - name: Install cargo-audit
+        if: always()
         run: cargo install cargo-audit --locked
-      - name: Audit
-        id: audit
+      - name: Rust (cargo audit)
+        if: always()
         run: cargo audit --file core/proof/Cargo.lock
       - name: Open an issue on a scheduled failure
         if: failure() && github.event_name == 'schedule'

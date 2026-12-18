@@ -22,7 +22,8 @@ Remvanta is a remote desktop system you host yourself. A small server signs peop
 computers to each other; the screen and input then travel between the two computers, encrypted, directly when
 the networks allow it and through your own relay when they do not.
 
-> **Status:** in development, before the first release. There is nothing to install yet, and no screenshots
+> **Status:** in development, before the first release. The server's API runs, but there is no web console and
+> no desktop app yet, so it cannot start a remote session. No image is published. There are no screenshots
 > because no interface exists yet. See [Status](#status) for exactly what exists and what has been tested.
 
 ## Why Remvanta
@@ -41,6 +42,10 @@ the networks allow it and through your own relay when they do not.
 - [Status](#status)
 - [Planned features](#planned-features)
 - [How it works](#how-it-works)
+- [Run the server (development build)](#run-the-server-development-build)
+- [Configuration](#configuration)
+- [Docker secrets](#docker-secrets)
+- [Backup](#backup)
 - [Ports](#ports)
 - [Tech stack](#tech-stack)
 - [Project structure](#project-structure)
@@ -56,7 +61,7 @@ the networks allow it and through your own relay when they do not.
 | Phase | Content | State |
 |---|---|---|
 | 0 | Foundations, decisions, WebRTC proof | Done |
-| 1 | Server and web console | Not started |
+| 1 | Server and web console | In progress: part A of four is done |
 | 2 | Shared core and the macOS app | Not started |
 | 3 | Windows app, then Linux app | Not started |
 | 4 | Monitors, clipboard, files, audio, unattended access, browser viewer | Not started |
@@ -64,8 +69,22 @@ the networks allow it and through your own relay when they do not.
 
 What has actually been run so far: a test program ([`core/proof`](core/proof/)) captured a Mac's screen with
 libwebrtc and showed it in a browser on the same Mac, with H.264 and VP8, directly and through a coturn relay
-over UDP and TCP. Nothing else is implemented. The details, and what that test did not show, are in
+over UDP and TCP. The details, and what that test did not show, are in
 [decision record 0004](docs/adr/0004-libwebrtc-source.md).
+
+Phase 1, part A, the server's foundation:
+
+- Done and tested: sign-in with a password, TOTP and recovery codes; forced two-step setup for owners and
+  admins; users, invitations and roles; groups and members; policies; device enrollment with proof of the
+  device key; device sign-in and heartbeat; the audit log and its CSV export; the single container.
+- How it was tested: 25 automated tests against a real PostgreSQL, each response checked against
+  [`contracts/openapi.yaml`](contracts/openapi.yaml), and a smoke test of the image with the hardened flags
+  ([`scripts/smoke.sh`](scripts/smoke.sh)). Both ran on one Mac. CI has not run, because the repository is not
+  on GitHub yet.
+- Not built yet: sessions, signaling and relay credentials (part B), the web console (part C), passkeys,
+  settings, retention and restore (part D).
+- Not tested: the relay inside the image (coturn starts, but nothing can ask it for credentials until part B),
+  a reverse proxy in front, upgrades between versions, and load.
 
 No independent security review has been done.
 
@@ -97,15 +116,80 @@ Not planned: remote shell or scripts, hidden monitoring, keystroke logging, cred
 The server never sees the screen. It knows who connected to which device, when and for how long, and keeps that
 in the audit log.
 
+## Run the server (development build)
+
+No image is published yet, so build it yourself. You need Docker.
+
+```bash
+docker build -t ghcr.io/fahed-alhammadi/remvanta:latest .
+```
+
+```bash
+cp .env.example .env
+```
+
+Edit `.env`: set `PUID` and `PGID` to the user that should own the data, and choose the owner's username and a
+long password. Then:
+
+```bash
+docker compose up -d
+```
+
+The server answers on port 8080. Without the console there is no page to sign in on yet; the API is described
+in [`contracts/openapi.yaml`](contracts/openapi.yaml). The owner must set up two-step sign-in at first sign-in.
+
+The owner's username and password are read once, when the first account is created. Changing them in `.env`
+later does nothing.
+
+## Configuration
+
+Two files: [`docker-compose.yaml`](docker-compose.yaml) for ports and the data volume, and `.env` for the
+rest. Everything else has a default.
+
+| Variable | Meaning |
+|---|---|
+| `PUID`, `PGID` | The user and group the server runs as and that own its data. Not 0. |
+| `REMVANTA_ADMIN_USERNAME`, `REMVANTA_ADMIN_PASSWORD` | The first owner account. At least 12 characters. |
+| `REMVANTA_ORGANIZATION` | Optional. The name people see. Read on first start only. |
+| `REMVANTA_PUBLIC_URL` | Optional. The https address people use, when behind a reverse proxy. |
+| `REMVANTA_TRUSTED_PROXIES` | Optional. Your proxy's address ranges, so the real client address is used. |
+| `REMVANTA_EXTERNAL_IP` | Optional. The server's public address for the relay, when it is behind NAT. |
+
+The container creates its own keys on first start, in the data volume. You never supply them.
+
+## Docker secrets
+
+Each credential can come from a file instead: `REMVANTA_ADMIN_USERNAME_FILE` and
+`REMVANTA_ADMIN_PASSWORD_FILE`. Set a variable or its `_FILE` form, never both.
+
+```yaml
+services:
+  remvanta:
+    environment:
+      REMVANTA_ADMIN_USERNAME: admin
+      REMVANTA_ADMIN_PASSWORD_FILE: /run/secrets/remvanta_admin_password
+    secrets: [remvanta_admin_password]
+
+secrets:
+  remvanta_admin_password:
+    file: ./admin-password.txt
+```
+
+## Backup
+
+Everything is in the `remvanta-data` volume: the database and the generated keys. Stop the container, copy the
+volume, start it again. A backup without the keys cannot read the stored two-step secrets. A built-in backup and
+a tested restore come later in Phase 1; until then, treat this as a development build.
+
 ## Ports
 
-Planned for the single container:
+For the single container:
 
 | Port | Protocol | Purpose | Needed |
 |---|---|---|---|
 | 8080 | TCP | Console, API and signaling, behind your HTTPS reverse proxy | Always |
 | 3478 | UDP and TCP | Helps two computers find each other, and relay | Sessions over the internet |
-| 5349 | TCP | Relay over TLS for networks that block UDP | Optional |
+| 5349 | TCP | Relay over TLS for networks that block UDP | Optional, not built yet |
 | 49160 to 49179 | UDP | Relayed sessions | Sessions over the internet |
 
 On a LAN or over a VPN only the first one is needed.
@@ -125,8 +209,11 @@ On a LAN or over a VPN only the first one is needed.
 
 ```
 apps/        console, macos, windows, linux (empty until their phase)
+contracts/   openapi.yaml, the API contract the server is tested against
 core/        Rust core; core/proof is the Phase 0 test program
-server/      Go server (empty until Phase 1)
+server/      Go server: cmd/remvanta, internal/api, internal/secure
+docker/      entrypoint and start script of the image
+scripts/     link check and the image smoke test
 docs/adr/    recorded decisions
 docs/security/  security designs
 docs/versions.md  dependency versions in use
@@ -135,7 +222,13 @@ Website/     the project website
 
 ## Build from source
 
-Only the test program can be built today. It needs a Mac and Rust.
+The server needs Go 1.27 and a PostgreSQL 17 database that the tests may wipe:
+
+```bash
+cd server && REMVANTA_TEST_DATABASE_URL=postgres://USER:PASSWORD@127.0.0.1:5432/remvanta_test go test ./...
+```
+
+The screen-capture test program needs a Mac and Rust.
 
 ```bash
 cd core/proof && cargo run -- --codec h264
@@ -146,7 +239,10 @@ your own computer only.
 
 ## Known limitations
 
-- Nothing is released. There is no server image and no desktop app yet.
+- Nothing is released. There is no published image, no web console and no desktop app yet.
+- The image is about 455 MB.
+- The relay in the image is coturn 4.6.1 from Debian, with Debian's security fixes, not the newest upstream.
+- Sign-in attempts are limited in memory, so a restart clears the counters.
 - The Windows installer will not be code signed, so Windows will show a warning when it is installed.
 - Hardware video encoding, Retina-resolution capture, Safari and Firefox, and real networks between two machines
   are untested.
@@ -171,6 +267,9 @@ change, so effort is not wasted. Decisions are recorded in [`docs/adr/`](docs/ad
 ## License
 
 Remvanta is released under the [MIT License](LICENSE).
+
+The server image contains PostgreSQL (PostgreSQL License), coturn (BSD 3-Clause) and tini (MIT). The server
+uses pgx (MIT), google/uuid (BSD 3-Clause) and golang.org/x/crypto (BSD 3-Clause).
 
 It builds on libwebrtc (BSD 3-Clause) through the LiveKit `libwebrtc` crate (Apache 2.0). The Linux app will use
 Qt 6 under the LGPL. The interface uses the Inter typeface (SIL Open Font License) on the web and on Linux.

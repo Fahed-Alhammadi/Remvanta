@@ -11,7 +11,13 @@ Looked up at the source on 2026-12-18. Check again before pinning anything new; 
 | tokio-tungstenite | 0.30.0 | Proof only |
 | PostgreSQL | 17.12 | Server image |
 | pgx | 5.13.0 | Server |
-| coturn | 4.19.2 | Server image |
+| coturn | 4.6.1 (Debian 13 package; upstream is 4.19.2) | Server image. Debian's package is used for its security updates. To revisit in Phase 1 part B. |
+| Debian | 13 (trixie) slim | Server image base |
+| tini | 0.19.0 | Server image |
+| golang.org/x/crypto | 0.62.0 | Server |
+| google/uuid | 1.6.0 | Server |
+| kin-openapi | 0.154.0 | Server tests |
+| govulncheck | 1.11.0 | CI |
 | Node.js | 26.15.1 LTS | Console build |
 | React | 19.3.1 | Console |
 | Vite | 8.4.4 | Console build |

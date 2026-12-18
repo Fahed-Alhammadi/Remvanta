@@ -1,0 +1,147 @@
+#!/bin/sh
+# Smoke test of the image: starts it with only the required settings and the hardened flags
+# from docker-compose.yaml, and checks what a first-time user depends on.
+#
+#   scripts/smoke.sh <image>
+#
+# It creates only containers and volumes named remvanta-smoke*, and removes them at the end.
+set -eu
+
+IMAGE="${1:?usage: scripts/smoke.sh <image>}"
+NAME=remvanta-smoke
+PORT=18080
+PASSWORD=smoke-test-password-1234
+HARDENED="--security-opt no-new-privileges:true --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID"
+
+cleanup() {
+    docker rm -f "$NAME" >/dev/null 2>&1 || true
+    docker volume rm "$NAME-data" "$NAME-secrets" >/dev/null 2>&1 || true
+}
+trap cleanup EXIT
+cleanup
+
+fail() {
+    echo "FAIL: $*" >&2
+    docker logs "$NAME" 2>&1 | tail -40 >&2 || true
+    exit 1
+}
+pass() { echo "ok: $*"; }
+
+wait_ready() {
+    i=0
+    until curl -fsS "http://127.0.0.1:$PORT/readyz" >/dev/null 2>&1; do
+        i=$((i + 1))
+        [ "$i" -le 90 ] || fail "the server did not become ready"
+        [ "$(docker inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" = "true" ] || fail "the container stopped"
+        sleep 1
+    done
+}
+
+login() { # login <username> <password>: prints "<http status> <body>" and saves headers
+    curl -sS -o "$TMP/body" -D "$TMP/headers" -w '%{http_code}' -H 'Content-Type: application/json' \
+        -d "{\"identifier\":\"$1\",\"password\":\"$2\"}" "http://127.0.0.1:$PORT/api/v1/auth/login"
+}
+
+TMP=$(mktemp -d)
+
+# ---- 1. required settings only, hardened, a PUID that is not the image's default
+# shellcheck disable=SC2086
+docker run -d --name "$NAME" $HARDENED -p "127.0.0.1:$PORT:8080" -v "$NAME-data:/data" \
+    -e PUID=1234 -e PGID=1234 -e REMVANTA_ADMIN_USERNAME=admin -e REMVANTA_ADMIN_PASSWORD="$PASSWORD" "$IMAGE" >/dev/null
+wait_ready
+pass "starts with the hardened flags and becomes ready"
+
+# Looked at from inside, as PUID, so the looking shell is not itself a root process.
+users=$(docker exec --user 1234:1234 "$NAME" sh -c 'for p in /proc/[0-9]*; do awk "/^Uid:/{print \$2}" "$p/status" 2>/dev/null; done | sort -u | tr "\n" " "')
+[ "$users" = "1234 " ] || fail "processes run as '$users', expected only 1234"
+pass "every process runs as PUID 1234"
+
+caps=$(docker exec --user 1234:1234 "$NAME" sh -c "sed -n 's/^CapEff:[[:space:]]*//p' /proc/1/status")
+[ "$caps" = "0000000000000000" ] || fail "process 1 still has capabilities: $caps"
+pass "no capabilities are left after startup"
+
+names=$(docker exec --user 1234:1234 "$NAME" sh -c 'cat /proc/[0-9]*/comm 2>/dev/null')
+for proc in postgres turnserver remvanta; do
+    echo "$names" | grep -qx "$proc" || fail "$proc is not running"
+done
+pass "PostgreSQL, coturn and the server are running"
+
+status=$(login admin "$PASSWORD")
+[ "$status" = "200" ] || fail "sign-in over HTTP returned $status: $(cat "$TMP/body")"
+grep -q '"status":"mfa_setup_required"' "$TMP/body" || fail "the owner was not asked to set up two-step sign-in: $(cat "$TMP/body")"
+grep -i '^set-cookie:' "$TMP/headers" | grep -qi 'httponly' || fail "the session cookie is not HttpOnly"
+if grep -i '^set-cookie:' "$TMP/headers" | grep -qi '; *secure'; then
+    fail "the cookie is marked Secure on plain HTTP, so sign-in on a LAN would not work"
+fi
+pass "the owner signs in over plain HTTP and must set up two-step sign-in"
+
+status=$(login admin wrong-password-000)
+[ "$status" = "401" ] || fail "a wrong password returned $status"
+pass "a wrong password is refused"
+
+mode=$(docker exec --user 1234:1234 "$NAME" stat -c '%a %u' /data/secrets/master.key)
+[ "$mode" = "600 1234" ] || fail "master.key has mode/owner '$mode', expected '600 1234'"
+mode=$(docker exec --user 1234:1234 "$NAME" stat -c '%a %u' /data/secrets/turn.secret)
+[ "$mode" = "600 1234" ] || fail "turn.secret has mode/owner '$mode', expected '600 1234'"
+pass "generated secrets are private to the server's user"
+
+# The server itself needs it; PostgreSQL and coturn must not have it.
+for proc in postgres turnserver; do
+    pid=$(docker exec --user 1234:1234 "$NAME" sh -c "for p in /proc/[0-9]*; do [ \"\$(cat \$p/comm 2>/dev/null)\" = $proc ] && echo \${p#/proc/} && break; done")
+    if docker exec --user 1234 "$NAME" sh -c "tr '\\0' '\\n' </proc/$pid/environ" | grep -q '^REMVANTA_ADMIN_PASSWORD='; then
+        fail "$proc has the owner's password in its environment"
+    fi
+done
+pass "the owner's password is not passed to PostgreSQL or coturn"
+
+# ---- 2. a restart keeps the data and ignores a changed password in the environment
+docker stop -t 30 "$NAME" >/dev/null
+code=$(docker inspect -f '{{.State.ExitCode}}' "$NAME")
+[ "$code" = "0" ] || fail "a normal stop exited with $code"
+docker rm "$NAME" >/dev/null
+# shellcheck disable=SC2086
+docker run -d --name "$NAME" $HARDENED -p "127.0.0.1:$PORT:8080" -v "$NAME-data:/data" \
+    -e PUID=1234 -e PGID=1234 -e REMVANTA_ADMIN_USERNAME=admin -e REMVANTA_ADMIN_PASSWORD=another-password-5678 "$IMAGE" >/dev/null
+wait_ready
+[ "$(login admin "$PASSWORD")" = "200" ] || fail "the owner cannot sign in after a restart"
+[ "$(login admin another-password-5678)" = "401" ] || fail "a restart with a new password in the environment changed the owner's password"
+pass "a clean stop exits 0, and a restart keeps the data and the owner's password"
+docker rm -f "$NAME" >/dev/null
+docker volume rm "$NAME-data" >/dev/null
+
+# ---- 3. secrets from files
+docker run --rm -v "$NAME-secrets:/s" --entrypoint sh "$IMAGE" -c \
+    "printf 'fileadmin\r\n' >/s/username; printf '%s\n' '$PASSWORD' >/s/password; : >/s/empty; chmod 600 /s/*" >/dev/null
+# shellcheck disable=SC2086
+docker run -d --name "$NAME" $HARDENED -p "127.0.0.1:$PORT:8080" -v "$NAME-data:/data" -v "$NAME-secrets:/run/secrets:ro" \
+    -e REMVANTA_ADMIN_USERNAME_FILE=/run/secrets/username -e REMVANTA_ADMIN_PASSWORD_FILE=/run/secrets/password "$IMAGE" >/dev/null
+wait_ready
+[ "$(login fileadmin "$PASSWORD")" = "200" ] || fail "sign-in with credentials from root-only secret files failed: $(cat "$TMP/body")"
+pass "credentials are read from root-only secret files (line endings stripped)"
+docker rm -f "$NAME" >/dev/null
+docker volume rm "$NAME-data" >/dev/null
+
+expect_refused() { # expect_refused <description> <exit code> <docker run arguments...>
+    what=$1
+    want=$2
+    shift 2
+    set +e
+    # shellcheck disable=SC2086
+    timeout 120 docker run --name "$NAME" ${CAPS:-$HARDENED} -v "$NAME-secrets:/run/secrets:ro" "$@" "$IMAGE" >"$TMP/out" 2>&1
+    got=$?
+    set -e
+    docker rm -f "$NAME" >/dev/null 2>&1 || true
+    [ "$got" = "$want" ] || fail "$what: exit code $got, expected $want: $(cat "$TMP/out")"
+    if grep -q "$PASSWORD" "$TMP/out"; then
+        fail "$what: the password was printed"
+    fi
+    pass "$what is refused: $(head -1 "$TMP/out")"
+}
+expect_refused "a variable and its _FILE together" 64 -e REMVANTA_ADMIN_PASSWORD=x -e REMVANTA_ADMIN_PASSWORD_FILE=/run/secrets/password
+expect_refused "a missing secret file" 1 -e REMVANTA_ADMIN_PASSWORD_FILE=/run/secrets/nope
+expect_refused "an empty secret file" 64 -e REMVANTA_ADMIN_PASSWORD_FILE=/run/secrets/empty
+expect_refused "the example password" 1 -e REMVANTA_ADMIN_USERNAME=admin -e REMVANTA_ADMIN_PASSWORD=change-me-to-a-long-password
+CAPS="--security-opt no-new-privileges:true --cap-drop ALL --cap-add CHOWN --cap-add SETGID"
+expect_refused "a missing capability" 1 -e REMVANTA_ADMIN_USERNAME=admin -e REMVANTA_ADMIN_PASSWORD="$PASSWORD"
+
+echo "smoke test passed"

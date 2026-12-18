@@ -1,0 +1,752 @@
+openapi: 3.0.3
+info:
+  title: Remvanta API
+  version: 0.1.0
+  description: >
+    The Remvanta server API. This file is the source of truth: the server's tests validate every
+    request and response against it, and the console's types are generated from it.
+    Part A covers sign-in, users, groups, policies, devices, enrollment, audit and health.
+    Sessions, signaling and relay credentials are added in part B.
+servers:
+  - url: /api/v1
+security:
+  - browserSession: []
+tags:
+  - name: server
+  - name: auth
+  - name: account
+  - name: users
+  - name: groups
+  - name: policies
+  - name: devices
+  - name: agent
+  - name: audit
+
+paths:
+  /server/info:
+    get:
+      tags: [server]
+      operationId: getServerInfo
+      summary: Public facts a client needs before sign-in or enrollment.
+      security: []
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/ServerInfo" } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /auth/login:
+    post:
+      tags: [auth]
+      operationId: login
+      summary: Start a browser session with a username or email and a password.
+      security: []
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/LoginRequest" } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/AuthState" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /auth/mfa:
+    post:
+      tags: [auth]
+      operationId: completeMfa
+      summary: Finish sign-in with a TOTP code or a recovery code.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/MfaRequest" } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/AuthState" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /auth/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      responses:
+        "204": { description: "Signed out" }
+        default: { $ref: "#/components/responses/Error" }
+  /me:
+    get:
+      tags: [auth]
+      operationId: getMe
+      summary: The signed-in user and the state of the session.
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/AuthState" } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /account/totp/setup:
+    post:
+      tags: [account]
+      operationId: beginTotpSetup
+      summary: Create a pending TOTP secret. It takes effect only after it is confirmed.
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/TotpSetup" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /account/totp/confirm:
+    post:
+      tags: [account]
+      operationId: confirmTotpSetup
+      summary: Confirm the pending secret with a code. Returns recovery codes, shown once.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/TotpConfirmRequest" } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/RecoveryCodes" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /account/password:
+    post:
+      tags: [account]
+      operationId: changePassword
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/PasswordChangeRequest" } } }
+      responses:
+        "204": { description: "Changed. Other sessions of this user are ended." }
+        default: { $ref: "#/components/responses/Error" }
+
+  /invitations/accept:
+    post:
+      tags: [users]
+      operationId: acceptInvitation
+      summary: Set a password with a one-time invitation token.
+      security: []
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/InvitationAcceptRequest" } } }
+      responses:
+        "204": { description: "Accepted. The user can now sign in." }
+        default: { $ref: "#/components/responses/Error" }
+
+  /users:
+    get:
+      tags: [users]
+      operationId: listUsers
+      parameters: [{ $ref: "#/components/parameters/Cursor" }, { $ref: "#/components/parameters/Limit" }]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/UserList" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [users]
+      operationId: inviteUser
+      summary: Create a user. The invitation token is returned once.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/UserInviteRequest" } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/UserInvited" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /users/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    patch:
+      tags: [users]
+      operationId: updateUser
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/UserPatch" } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /policies:
+    get:
+      tags: [policies]
+      operationId: listPolicies
+      parameters: [{ $ref: "#/components/parameters/Cursor" }, { $ref: "#/components/parameters/Limit" }]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/PolicyList" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [policies]
+      operationId: createPolicy
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/PolicyInput" } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Policy" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /policies/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    patch:
+      tags: [policies]
+      operationId: updatePolicy
+      summary: Replace a policy's settings. If-Match must carry the current revision.
+      parameters:
+        - { name: If-Match, in: header, required: true, schema: { type: string, maxLength: 32 } }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/PolicyInput" } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Policy" } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /groups:
+    get:
+      tags: [groups]
+      operationId: listGroups
+      parameters: [{ $ref: "#/components/parameters/Cursor" }, { $ref: "#/components/parameters/Limit" }]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/GroupList" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [groups]
+      operationId: createGroup
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/GroupInput" } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Group" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /groups/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    patch:
+      tags: [groups]
+      operationId: updateGroup
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/GroupInput" } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Group" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [groups]
+      operationId: deleteGroup
+      summary: Delete an empty group. A group that still has devices is refused.
+      responses:
+        "204": { description: "Deleted" }
+        default: { $ref: "#/components/responses/Error" }
+  /groups/{id}/members:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      tags: [groups]
+      operationId: listGroupMembers
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/GroupMemberList" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      tags: [groups]
+      operationId: replaceGroupMembers
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/GroupMemberList" } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/GroupMemberList" } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /devices:
+    get:
+      tags: [devices]
+      operationId: listDevices
+      summary: Devices the caller may see. Admins see all; others see the groups they belong to.
+      parameters:
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+        - { name: group_id, in: query, schema: { $ref: "#/components/schemas/Uuid" } }
+        - { name: q, in: query, schema: { type: string, maxLength: 128 } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceList" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /devices/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      tags: [devices]
+      operationId: getDevice
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Device" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    patch:
+      tags: [devices]
+      operationId: updateDevice
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/DevicePatch" } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Device" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [devices]
+      operationId: revokeDevice
+      summary: Revoke a device. Its key and tokens stop working at once.
+      responses:
+        "204": { description: "Revoked" }
+        default: { $ref: "#/components/responses/Error" }
+
+  /enrollments:
+    post:
+      tags: [devices]
+      operationId: createEnrollment
+      summary: Create a one-time enrollment code for a group. Shown once, valid ten minutes.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/EnrollmentRequest" } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Enrollment" } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /agent/challenge:
+    post:
+      tags: [agent]
+      operationId: createAgentChallenge
+      summary: A fresh nonce for an enrollment or device sign-in proof. Valid sixty seconds, used once.
+      security: []
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Challenge" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /agent/enroll:
+    post:
+      tags: [agent]
+      operationId: enrollDevice
+      summary: Redeem an enrollment code with proof of the device key.
+      security: []
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/AgentEnrollRequest" } } }
+      responses:
+        "201": { description: Enrolled, content: { application/json: { schema: { $ref: "#/components/schemas/AgentEnrolled" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /agent/auth:
+    post:
+      tags: [agent]
+      operationId: authenticateDevice
+      summary: Exchange a signed challenge for a short-lived device token.
+      security: []
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/AgentAuthRequest" } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceToken" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /agent/heartbeat:
+    post:
+      tags: [agent]
+      operationId: deviceHeartbeat
+      security: [{ deviceToken: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/Heartbeat" } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/HeartbeatResult" } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /audit:
+    get:
+      tags: [audit]
+      operationId: listAuditEvents
+      parameters:
+        - { $ref: "#/components/parameters/Cursor" }
+        - { $ref: "#/components/parameters/Limit" }
+        - { $ref: "#/components/parameters/AuditFrom" }
+        - { $ref: "#/components/parameters/AuditTo" }
+        - { $ref: "#/components/parameters/AuditEvent" }
+        - { $ref: "#/components/parameters/AuditOutcome" }
+        - { $ref: "#/components/parameters/AuditActor" }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/AuditEventList" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /audit/export:
+    get:
+      tags: [audit]
+      operationId: exportAuditEvents
+      summary: The filtered events as CSV, at most 10000 rows, newest first.
+      parameters:
+        - { $ref: "#/components/parameters/AuditFrom" }
+        - { $ref: "#/components/parameters/AuditTo" }
+        - { $ref: "#/components/parameters/AuditEvent" }
+        - { $ref: "#/components/parameters/AuditOutcome" }
+        - { $ref: "#/components/parameters/AuditActor" }
+      responses:
+        "200": { description: CSV, content: { text/csv: { schema: { type: string } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+components:
+  securitySchemes:
+    browserSession:
+      type: apiKey
+      in: cookie
+      name: rv_session
+      description: Set by /auth/login. Requests that change something must also send X-CSRF-Token.
+    deviceToken:
+      type: http
+      scheme: bearer
+      description: A short-lived token from /agent/auth.
+
+  parameters:
+    Id: { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/Uuid" } }
+    Cursor: { name: cursor, in: query, schema: { type: string, maxLength: 64 } }
+    Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
+    AuditFrom: { name: from, in: query, schema: { type: string, format: date-time } }
+    AuditTo: { name: to, in: query, schema: { type: string, format: date-time } }
+    AuditEvent: { name: event, in: query, schema: { type: string, maxLength: 64 } }
+    AuditOutcome: { name: outcome, in: query, schema: { $ref: "#/components/schemas/Outcome" } }
+    AuditActor: { name: actor_id, in: query, schema: { $ref: "#/components/schemas/Uuid" } }
+
+  responses:
+    Error:
+      description: Error
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+
+  schemas:
+    Uuid: { type: string, format: uuid }
+    Timestamp: { type: string, format: date-time }
+    Role: { type: string, enum: [owner, admin, technician, viewer, auditor] }
+    Outcome: { type: string, enum: [success, failure, denied] }
+    Capability: { type: string, enum: [view, control, clipboard, files, audio, restart] }
+    Capabilities:
+      type: array
+      uniqueItems: true
+      maxItems: 6
+      items: { $ref: "#/components/schemas/Capability" }
+    Platform: { type: string, enum: [macos, windows, linux] }
+
+    Error:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error:
+          type: object
+          additionalProperties: false
+          required: [code, message, request_id]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            request_id: { type: string }
+            fields:
+              type: object
+              additionalProperties: { type: string }
+
+    ServerInfo:
+      type: object
+      additionalProperties: false
+      required: [name, version, organization, protocol, min_supported_protocol, setup_complete]
+      properties:
+        name: { type: string, enum: [Remvanta] }
+        version: { type: string }
+        organization: { type: string }
+        protocol: { type: integer, minimum: 1 }
+        min_supported_protocol: { type: integer, minimum: 1 }
+        setup_complete: { type: boolean, description: "False until an owner account exists." }
+
+    LoginRequest:
+      type: object
+      additionalProperties: false
+      required: [identifier, password]
+      properties:
+        identifier: { type: string, minLength: 1, maxLength: 254, description: "Username or email." }
+        password: { type: string, minLength: 1, maxLength: 1024 }
+    MfaRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        code: { type: string, pattern: "^[0-9]{6}$" }
+        recovery_code: { type: string, minLength: 8, maxLength: 64 }
+    AuthState:
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [authenticated, mfa_required, mfa_setup_required]
+          description: >
+            mfa_required: send /auth/mfa next. mfa_setup_required: this role must set up TOTP
+            before anything else is allowed.
+        csrf_token: { type: string, description: "Send as X-CSRF-Token on requests that change something." }
+        user: { $ref: "#/components/schemas/User" }
+    TotpSetup:
+      type: object
+      additionalProperties: false
+      required: [secret, otpauth_url]
+      properties:
+        secret: { type: string, description: "Base32 secret, shown once." }
+        otpauth_url: { type: string }
+    TotpConfirmRequest:
+      type: object
+      additionalProperties: false
+      required: [code]
+      properties:
+        code: { type: string, pattern: "^[0-9]{6}$" }
+    RecoveryCodes:
+      type: object
+      additionalProperties: false
+      required: [recovery_codes]
+      properties:
+        recovery_codes: { type: array, items: { type: string }, minItems: 10, maxItems: 10 }
+    PasswordChangeRequest:
+      type: object
+      additionalProperties: false
+      required: [current_password, new_password]
+      properties:
+        current_password: { type: string, minLength: 1, maxLength: 1024 }
+        new_password: { type: string, minLength: 12, maxLength: 1024 }
+    InvitationAcceptRequest:
+      type: object
+      additionalProperties: false
+      required: [token, password]
+      properties:
+        token: { type: string, minLength: 20, maxLength: 128 }
+        password: { type: string, minLength: 12, maxLength: 1024 }
+
+    User:
+      type: object
+      additionalProperties: false
+      required: [id, username, role, status, mfa_enabled, created_at]
+      properties:
+        id: { $ref: "#/components/schemas/Uuid" }
+        username: { type: string }
+        email: { type: string, format: email }
+        display_name: { type: string }
+        role: { $ref: "#/components/schemas/Role" }
+        status: { type: string, enum: [active, invited, disabled] }
+        mfa_enabled: { type: boolean }
+        created_at: { $ref: "#/components/schemas/Timestamp" }
+        last_active_at: { $ref: "#/components/schemas/Timestamp" }
+    UserList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/User" } }
+        next_cursor: { type: string }
+    UserInviteRequest:
+      type: object
+      additionalProperties: false
+      required: [username, role]
+      properties:
+        username: { type: string, pattern: "^[a-z0-9][a-z0-9._-]{1,62}$" }
+        email: { type: string, format: email, maxLength: 254 }
+        display_name: { type: string, maxLength: 128 }
+        role: { $ref: "#/components/schemas/Role" }
+    UserInvited:
+      type: object
+      additionalProperties: false
+      required: [user, invitation_token, expires_at]
+      properties:
+        user: { $ref: "#/components/schemas/User" }
+        invitation_token: { type: string, description: "Shown once. Valid 24 hours." }
+        expires_at: { $ref: "#/components/schemas/Timestamp" }
+    UserPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        display_name: { type: string, maxLength: 128 }
+        role: { $ref: "#/components/schemas/Role" }
+        status: { type: string, enum: [active, disabled] }
+
+    PolicyInput:
+      type: object
+      additionalProperties: false
+      required: [name, allowed_capabilities, unattended_allowed, browser_unattended_allowed, max_session_seconds, approval_timeout_seconds]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 64 }
+        allowed_capabilities: { $ref: "#/components/schemas/Capabilities" }
+        unattended_allowed: { type: boolean }
+        browser_unattended_allowed: { type: boolean }
+        max_session_seconds: { type: integer, minimum: 60, maximum: 28800 }
+        approval_timeout_seconds: { type: integer, minimum: 15, maximum: 60 }
+    Policy:
+      type: object
+      additionalProperties: false
+      required: [id, name, revision, allowed_capabilities, unattended_allowed, browser_unattended_allowed, max_session_seconds, approval_timeout_seconds, group_count]
+      properties:
+        id: { $ref: "#/components/schemas/Uuid" }
+        name: { type: string }
+        revision: { type: integer, minimum: 1 }
+        allowed_capabilities: { $ref: "#/components/schemas/Capabilities" }
+        unattended_allowed: { type: boolean }
+        browser_unattended_allowed: { type: boolean }
+        max_session_seconds: { type: integer }
+        approval_timeout_seconds: { type: integer }
+        group_count: { type: integer, minimum: 0 }
+    PolicyList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Policy" } }
+        next_cursor: { type: string }
+
+    GroupInput:
+      type: object
+      additionalProperties: false
+      required: [name, policy_id]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 64 }
+        description: { type: string, maxLength: 256 }
+        policy_id: { $ref: "#/components/schemas/Uuid" }
+    Group:
+      type: object
+      additionalProperties: false
+      required: [id, name, policy_id, device_count, member_count]
+      properties:
+        id: { $ref: "#/components/schemas/Uuid" }
+        name: { type: string }
+        description: { type: string }
+        policy_id: { $ref: "#/components/schemas/Uuid" }
+        device_count: { type: integer, minimum: 0 }
+        member_count: { type: integer, minimum: 0 }
+    GroupList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Group" } }
+        next_cursor: { type: string }
+    GroupMember:
+      type: object
+      additionalProperties: false
+      required: [user_id, capabilities]
+      properties:
+        user_id: { $ref: "#/components/schemas/Uuid" }
+        capabilities: { $ref: "#/components/schemas/Capabilities" }
+    GroupMemberList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: { type: array, maxItems: 1000, items: { $ref: "#/components/schemas/GroupMember" } }
+
+    Readiness:
+      type: object
+      additionalProperties: false
+      required: [screen, control, audio]
+      properties:
+        screen: { type: string, enum: [granted, denied, unknown] }
+        control: { type: string, enum: [granted, denied, unknown] }
+        audio: { type: string, enum: [granted, denied, unsupported, unknown] }
+        note: { type: string, maxLength: 128, description: "For example the Wayland portal mode." }
+    Device:
+      type: object
+      additionalProperties: false
+      required: [id, name, group_id, platform, status, key_fingerprint, verification_code, key_protection, unattended_enabled, capabilities, created_at]
+      properties:
+        id: { $ref: "#/components/schemas/Uuid" }
+        name: { type: string }
+        group_id: { $ref: "#/components/schemas/Uuid" }
+        platform: { $ref: "#/components/schemas/Platform" }
+        os_version: { type: string }
+        agent_version: { type: string }
+        status: { type: string, enum: [ONLINE, OFFLINE, BUSY, NEEDS_PERMISSION, UPDATE_REQUIRED] }
+        public_key: { type: string, description: "P-256 public key, 65-byte uncompressed point, base64url." }
+        key_fingerprint: { type: string, description: "SHA-256 of the public key, hex." }
+        verification_code: { type: string, description: "The code people compare, five groups of four." }
+        key_protection: { type: string, enum: [hardware, software] }
+        unattended_enabled: { type: boolean, description: "The host's own local opt-in." }
+        capabilities: { $ref: "#/components/schemas/Capabilities" }
+        readiness: { $ref: "#/components/schemas/Readiness" }
+        last_seen_at: { $ref: "#/components/schemas/Timestamp" }
+        created_at: { $ref: "#/components/schemas/Timestamp" }
+    DeviceList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Device" } }
+        next_cursor: { type: string }
+    DevicePatch:
+      type: object
+      additionalProperties: false
+      properties:
+        name: { type: string, minLength: 1, maxLength: 128 }
+        group_id: { $ref: "#/components/schemas/Uuid" }
+
+    EnrollmentRequest:
+      type: object
+      additionalProperties: false
+      required: [group_id]
+      properties:
+        group_id: { $ref: "#/components/schemas/Uuid" }
+        label: { type: string, maxLength: 128 }
+    Enrollment:
+      type: object
+      additionalProperties: false
+      required: [id, code, expires_at]
+      properties:
+        id: { $ref: "#/components/schemas/Uuid" }
+        code: { type: string, description: "One-time secret. Never logged." }
+        expires_at: { $ref: "#/components/schemas/Timestamp" }
+
+    Challenge:
+      type: object
+      additionalProperties: false
+      required: [challenge_id, nonce, expires_at]
+      properties:
+        challenge_id: { $ref: "#/components/schemas/Uuid" }
+        nonce: { type: string, description: "32 random bytes, base64url." }
+        expires_at: { $ref: "#/components/schemas/Timestamp" }
+    AgentEnrollRequest:
+      type: object
+      additionalProperties: false
+      required: [challenge_id, enrollment_code, name, platform, agent_version, public_key, key_protection, proof]
+      properties:
+        challenge_id: { $ref: "#/components/schemas/Uuid" }
+        enrollment_code: { type: string, minLength: 8, maxLength: 64 }
+        name: { type: string, minLength: 1, maxLength: 128 }
+        platform: { $ref: "#/components/schemas/Platform" }
+        os_version: { type: string, maxLength: 64 }
+        agent_version: { type: string, minLength: 1, maxLength: 32 }
+        public_key: { type: string, minLength: 80, maxLength: 100 }
+        key_protection: { type: string, enum: [hardware, software] }
+        proof: { type: string, minLength: 80, maxLength: 100, description: "Signature, r||s, base64url. See docs/security/peer-binding.md." }
+    AgentEnrolled:
+      type: object
+      additionalProperties: false
+      required: [device, organization]
+      properties:
+        device: { $ref: "#/components/schemas/Device" }
+        organization: { type: string }
+    AgentAuthRequest:
+      type: object
+      additionalProperties: false
+      required: [challenge_id, device_id, signature]
+      properties:
+        challenge_id: { $ref: "#/components/schemas/Uuid" }
+        device_id: { $ref: "#/components/schemas/Uuid" }
+        signature: { type: string, minLength: 80, maxLength: 100 }
+    DeviceToken:
+      type: object
+      additionalProperties: false
+      required: [token, expires_at]
+      properties:
+        token: { type: string }
+        expires_at: { $ref: "#/components/schemas/Timestamp" }
+    Heartbeat:
+      type: object
+      additionalProperties: false
+      required: [agent_version, capabilities, unattended_enabled, readiness]
+      properties:
+        agent_version: { type: string, minLength: 1, maxLength: 32 }
+        os_version: { type: string, maxLength: 64 }
+        capabilities: { $ref: "#/components/schemas/Capabilities" }
+        unattended_enabled: { type: boolean }
+        readiness: { $ref: "#/components/schemas/Readiness" }
+    HeartbeatResult:
+      type: object
+      additionalProperties: false
+      required: [status, next_heartbeat_seconds]
+      properties:
+        status: { type: string, enum: [ONLINE, BUSY, NEEDS_PERMISSION, UPDATE_REQUIRED] }
+        next_heartbeat_seconds: { type: integer, minimum: 1 }
+
+    AuditEvent:
+      type: object
+      additionalProperties: false
+      required: [id, event, outcome, occurred_at]
+      properties:
+        id: { $ref: "#/components/schemas/Uuid" }
+        event: { type: string }
+        outcome: { $ref: "#/components/schemas/Outcome" }
+        occurred_at: { $ref: "#/components/schemas/Timestamp" }
+        actor_id: { $ref: "#/components/schemas/Uuid" }
+        actor_name: { type: string }
+        device_id: { $ref: "#/components/schemas/Uuid" }
+        device_name: { type: string }
+        session_id: { $ref: "#/components/schemas/Uuid" }
+        metadata:
+          type: object
+          additionalProperties: { type: string }
+          description: Short facts about the event. Never content, keys, tokens or codes.
+    AuditEventList:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/AuditEvent" } }
+        next_cursor: { type: string }
