@@ -66,6 +66,16 @@ for proc in postgres turnserver remvanta; do
 done
 pass "PostgreSQL, coturn and the server are running"
 
+# The web console is part of the image and is served with the strict content policy.
+page=$(curl -sS -D "$TMP/console-headers" "http://127.0.0.1:$PORT/devices")
+echo "$page" | grep -q '<div id="root">' || fail "the web console is not served"
+grep -qi "^content-security-policy: default-src 'self'" "$TMP/console-headers" || fail "the console has no content security policy"
+asset=$(echo "$page" | sed -n 's/.*src="\(\/assets\/[^"]*\.js\)".*/\1/p' | head -1)
+[ -n "$asset" ] || fail "the console page names no script"
+[ "$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT$asset")" = 200 ] || fail "the console script $asset is not served"
+[ "$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/assets/none.js")" = 404 ] || fail "a missing asset is not a 404"
+pass "the web console is served, with its content policy"
+
 # The relay: coturn's own test client allocates a relay and sends packets through it, with
 # credentials made by the server from the shared secret. A wrong password must get nothing.
 relay() { # relay <password or empty for the real one>: prints the test client's output

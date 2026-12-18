@@ -18,13 +18,16 @@
   <a href="SECURITY.md">Security</a>
 </p>
 
+<p align="center"><img src="screenshots/web/02-overview.png" alt="The Remvanta web console: counts of online and offline computers, one active session and the server's health" width="860"></p>
+
 Remvanta is a remote desktop system you host yourself. A small server signs people in and introduces two
 computers to each other; the screen and input then travel between the two computers, encrypted, directly when
 the networks allow it and through your own relay when they do not.
 
-> **Status:** in development, before the first release. The server runs, including sessions and the relay, but
-> there is no web console and no desktop app yet, so nobody can use it to see a screen. No image is published. There are no screenshots
-> because no interface exists yet. See [Status](#status) for exactly what exists and what has been tested.
+> **Status:** in development, before the first release. The server and its web console run, including sessions
+> and the relay, but there is no desktop app yet, so nobody can use it to see a screen. No image is published.
+> The screenshots show the real console with simulated devices. See [Status](#status) for exactly what exists
+> and what has been tested.
 
 ## Why Remvanta
 
@@ -61,7 +64,7 @@ the networks allow it and through your own relay when they do not.
 | Phase | Content | State |
 |---|---|---|
 | 0 | Foundations, decisions, WebRTC proof | Done |
-| 1 | Server and web console | In progress: parts A and B of four are done |
+| 1 | Server and web console | In progress: parts A, B and C of four are done |
 | 2 | Shared core and the macOS app | Not started |
 | 3 | Windows app, then Linux app | Not started |
 | 4 | Monitors, clipboard, files, audio, unattended access, browser viewer | Not started |
@@ -81,7 +84,7 @@ Phase 1, part A, the server's foundation:
   [`contracts/openapi.yaml`](contracts/openapi.yaml), and a smoke test of the image with the hardened flags
   ([`scripts/smoke.sh`](scripts/smoke.sh)). Both ran on one Mac. CI has not run, because the repository is not
   on GitHub yet.
-- Not built yet: the web console (part C), passkeys, settings, retention and restore (part D).
+- Not built yet: passkeys, settings, retention and restore (part D).
 
 Phase 1, part B, sessions:
 
@@ -97,6 +100,22 @@ Phase 1, part B, sessions:
 - Not built yet: unattended sessions and the browser viewer (Phase 4), relay over TLS on port 5349.
 - Not tested: a reverse proxy in front (WebSocket through a proxy included), the relay from another network,
   upgrades between versions, and load.
+
+Phase 1, part C, the web console:
+
+- Done and tested: sign-in, forced two-step setup with a QR code and recovery codes, accepting an invitation,
+  Overview, Devices with search and filters, device details, Groups and members, Sessions (active and
+  history, ending a session), Users, Policies, the audit log with filters and CSV export, read-only Settings,
+  Account, light and dark appearance, and a phone-sized layout. What each role sees follows the server's rules.
+- How it was tested: 11 unit tests, and one end-to-end test that drives a headless Chromium through the whole
+  journey against the built image with the hardened flags ([`scripts/e2e-console.sh`](scripts/e2e-console.sh)).
+  The test fails if the browser blocks anything under the content security policy. The server suite grew to
+  36 tests.
+- The devices in that test and in the screenshots are simulated by a small development tool. They enroll,
+  stay connected and approve a session like an app would, but they send no screen.
+- The console cannot start a session. That needs the desktop apps (Phase 2).
+- Not tested: Safari and Firefox, a screen reader, a reverse proxy in front, and lists long enough to need
+  more than one page in the browser.
 
 No independent security review has been done.
 
@@ -147,8 +166,9 @@ long password. Then:
 docker compose up -d
 ```
 
-The server answers on port 8080. Without the console there is no page to sign in on yet; the API is described
-in [`contracts/openapi.yaml`](contracts/openapi.yaml). The owner must set up two-step sign-in at first sign-in.
+Open `http://localhost:8080` and sign in. The owner must set up two-step sign-in at first sign-in, so have an
+authenticator app ready. The API behind the console is described in
+[`contracts/openapi.yaml`](contracts/openapi.yaml).
 
 The owner's username and password are read once, when the first account is created. Changing them in `.env`
 later does nothing.
@@ -207,12 +227,23 @@ For the single container:
 
 On a LAN or over a VPN only the first one is needed.
 
+## Screenshots
+
+The real console, running in the built image. The devices are simulated, because the desktop apps do not
+exist yet.
+
+| | |
+|---|---|
+| ![The Devices page with five computers and their status](screenshots/web/03-devices.png) | ![One device: its identity, permissions and recent sessions](screenshots/web/05-device.png) |
+| ![The Sessions page with one connected session](screenshots/web/06-sessions.png) | ![The audit log](screenshots/web/08-audit.png) |
+| ![Creating a policy](screenshots/web/07-policy.png) | ![The Devices page in dark appearance](screenshots/web/09-devices-dark.png) |
+
 ## Tech stack
 
 | Part | Technology |
 |---|---|
 | Server | Go, PostgreSQL 17, coturn |
-| Web console | React, TypeScript |
+| Web console | React, TypeScript, Vite. No interface framework; the console is compiled into the server |
 | Shared core | Rust, libwebrtc |
 | macOS | SwiftUI and AppKit, ScreenCaptureKit, VideoToolbox, Metal |
 | Windows | WinUI 3 (C#), Windows Graphics Capture, Media Foundation, Direct3D 11 |
@@ -221,12 +252,12 @@ On a LAN or over a VPN only the first one is needed.
 ## Project structure
 
 ```
-apps/        console, macos, windows, linux (empty until their phase)
+apps/        console (the web console); macos, windows, linux (empty until their phase)
 contracts/   openapi.yaml (API and signaling messages) and vectors/ (signed-message test vectors)
 core/        Rust core; core/proof is the Phase 0 test program
-server/      Go server: cmd/remvanta, internal/api, internal/secure
+server/      Go server: cmd/remvanta, internal/api, internal/secure, internal/console (the built console)
 docker/      entrypoint and start script of the image
-scripts/     link check and the image smoke test
+scripts/     link check, the image smoke test and the console end-to-end test
 docs/adr/    recorded decisions
 docs/security/  security designs
 docs/versions.md  dependency versions in use
@@ -241,6 +272,20 @@ The server needs Go 1.27 and a PostgreSQL 17 database that the tests may wipe:
 cd server && REMVANTA_TEST_DATABASE_URL=postgres://USER:PASSWORD@127.0.0.1:5432/remvanta_test go test ./...
 ```
 
+The console needs Node.js 26 and pnpm. `pnpm build` also copies the result into the server, so a server built
+after it contains the console. A server built without it says so on port 8080 and still serves the API.
+
+```bash
+cd apps/console && pnpm install && pnpm test && pnpm build
+```
+
+For work on the console, start a server on port 8080 and run `pnpm dev`. The end-to-end test needs Docker and
+a built image:
+
+```bash
+REMVANTA_E2E_IMAGE=remvanta:test sh scripts/e2e-console.sh
+```
+
 The screen-capture test program needs a Mac and Rust.
 
 ```bash
@@ -252,7 +297,9 @@ your own computer only.
 
 ## Known limitations
 
-- Nothing is released. There is no published image, no web console and no desktop app yet.
+- Nothing is released. There is no published image and no desktop app yet.
+- The console's settings page only shows values. Passkeys are not built yet.
+- The server does not send email. An invitation is a link that you pass on yourself.
 - The image is about 455 MB.
 - The relay in the image is coturn 4.6.1 from Debian, with Debian's security fixes, not the newest upstream.
 - Sign-in attempts are limited in memory, so a restart clears the counters.
@@ -287,6 +334,7 @@ Remvanta is released under the [MIT License](LICENSE).
 
 The server image contains PostgreSQL (PostgreSQL License), coturn (BSD 3-Clause) and tini (MIT). The server
 uses pgx (MIT), google/uuid (BSD 3-Clause), golang.org/x/crypto (BSD 3-Clause) and coder/websocket (ISC).
+The web console uses React (MIT), qrcode-generator (MIT) and the Inter typeface (SIL Open Font License).
 
 It builds on libwebrtc (BSD 3-Clause) through the LiveKit `libwebrtc` crate (Apache 2.0). The Linux app will use
 Qt 6 under the LGPL. The interface uses the Inter typeface (SIL Open Font License) on the web and on Linux.

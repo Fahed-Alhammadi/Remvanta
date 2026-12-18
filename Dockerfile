@@ -1,12 +1,22 @@
 # Remvanta: one image with the server, its PostgreSQL 17 database and the coturn relay.
 # The entrypoint prepares as root, then everything runs as PUID:PGID with no capabilities.
 
+# The web console is built first and then compiled into the server binary.
+FROM node:26.15.1-trixie-slim AS console
+WORKDIR /src/apps/console
+RUN npm install -g pnpm@10.34.9
+COPY apps/console/package.json apps/console/pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
+COPY apps/console/ ./
+RUN pnpm exec tsc --noEmit && pnpm exec vite build
+
 FROM golang:1.27.5-trixie AS build
 ARG VERSION=dev
 WORKDIR /src/server
 COPY server/go.mod server/go.sum ./
 RUN go mod download
 COPY server/ ./
+COPY --from=console /src/apps/console/dist/ ./internal/console/web/
 RUN CGO_ENABLED=0 go build -trimpath \
       -ldflags "-s -w -X github.com/Fahed-Alhammadi/Remvanta/server/internal/api.Version=${VERSION}" \
       -o /out/remvanta ./cmd/remvanta

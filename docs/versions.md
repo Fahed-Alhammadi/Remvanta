@@ -20,9 +20,14 @@ Looked up at the source on 2026-12-18. Check again before pinning anything new; 
 | kin-openapi | 0.154.0 | Server tests |
 | govulncheck | 1.11.0 | CI |
 | Node.js | 26.15.1 LTS | Console build |
+| pnpm | 10.34.9 | Console build |
 | React | 19.3.1 | Console |
-| Vite | 8.4.4 | Console build |
+| Vite | 8.4.4 (`@vitejs/plugin-react` 6.3.1) | Console build |
 | TypeScript | 7.1.2 | Console |
+| Vitest | 5.1.2 | Console unit tests |
+| Playwright | 1.66.1 | Console end-to-end test |
+| Inter (`@fontsource-variable/inter`) | 5.3.2 | Console typeface, served by the server itself |
+| qrcode-generator | 2.0.4 | Console, the two-step setup code |
 | Sparkle | 2.11.0 | macOS updates |
 | Xcode | 27.2 | macOS app |
 

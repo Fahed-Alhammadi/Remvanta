@@ -1,0 +1,80 @@
+// Small pure helpers for showing times, durations and names.
+
+export function relativeTime(iso: string | undefined, now: Date = new Date()): string {
+  if (!iso) return "Never";
+  const seconds = Math.round((now.getTime() - new Date(iso).getTime()) / 1000);
+  if (seconds < 60) return "Just now";
+  const steps: [number, string][] = [[60, "minute"], [60, "hour"], [24, "day"], [30, "month"], [12, "year"]];
+  let value = seconds;
+  let unit = "second";
+  for (const [size, name] of steps) {
+    if (value < size) break;
+    value = Math.floor(value / size);
+    unit = name;
+  }
+  return `${value} ${unit}${value === 1 ? "" : "s"} ago`;
+}
+
+export function duration(fromIso: string | undefined, toIso: string | undefined, now: Date = new Date()): string {
+  if (!fromIso) return "";
+  const total = Math.max(0, Math.round(((toIso ? new Date(toIso) : now).getTime() - new Date(fromIso).getTime()) / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  if (h > 0) return `${h} h ${m} min`;
+  if (m > 0) return `${m} min ${s} s`;
+  return `${s} s`;
+}
+
+export function dateTime(iso: string | undefined, utc = false): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (utc) return d.toISOString().slice(0, 19).replace("T", " ") + " UTC";
+  return d.toLocaleString(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+/** "session.requested" becomes "Session requested". */
+/** Events whose plain name reads badly when it is only reworded from the code. */
+const eventNames: Record<string, string> = {
+  "auth.login": "Signed in",
+  "auth.logout": "Signed out",
+  "auth.login_failed": "Sign-in failed",
+};
+
+export function eventLabel(event: string): string {
+  const known = eventNames[event];
+  if (known) return known;
+  const words = event.replace(/[._]/g, " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/** "ended_by_controller" becomes "Ended by controller". */
+export function reasonLabel(reason: string | undefined): string {
+  return reason ? eventLabel(reason) : "";
+}
+
+export function initials(name: string): string {
+  const parts = name.trim().split(/[\s._-]+/).filter(Boolean);
+  const first = parts[0]?.[0] ?? "?";
+  const second = parts.length > 1 ? parts[parts.length - 1]![0] : (parts[0]?.[1] ?? "");
+  return (first + second).toUpperCase();
+}
+
+export const platformNames: Record<string, string> = { macos: "macOS", windows: "Windows", linux: "Linux" };
+
+export const capabilityNames: Record<string, string> = {
+  view: "View screen", control: "Control keyboard and mouse", clipboard: "Clipboard text",
+  files: "File transfer", audio: "System audio", restart: "Restart",
+};
+export const capabilityOrder = ["view", "control", "clipboard", "files", "audio", "restart"] as const;
+
+/** The start of a time range, counted back from now, as an ISO string. */
+export function rangeStart(range: string, now: Date = new Date()): string | undefined {
+  const d = new Date(now);
+  switch (range) {
+    case "today": d.setHours(0, 0, 0, 0); return d.toISOString();
+    case "7d": d.setDate(d.getDate() - 7); return d.toISOString();
+    case "30d": d.setDate(d.getDate() - 30); return d.toISOString();
+    default: return undefined;
+  }
+}

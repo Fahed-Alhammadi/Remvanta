@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/Fahed-Alhammadi/Remvanta/server/internal/console"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -106,6 +108,8 @@ type Server struct {
 	tenantID uuid.UUID
 	limiter  *limiter
 	hub      *hub
+	console  fs.FS
+	relayUp  func(context.Context) bool
 	// signingKey signs session grants. turnSecret is shared with coturn to make relay credentials.
 	signingKey ed25519.PrivateKey
 	turnSecret []byte
@@ -121,7 +125,8 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("database: %w", err)
 	}
-	s := &Server{cfg: cfg, db: pool, log: log, limiter: newLimiter(), hub: newHub(), now: time.Now}
+	s := &Server{cfg: cfg, db: pool, log: log, limiter: newLimiter(), hub: newHub(), now: time.Now,
+		console: console.Files(), relayUp: (&relayProbe{}).check}
 	if err := s.migrate(ctx); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("migrations: %w", err)

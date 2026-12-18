@@ -22,6 +22,20 @@ updates:
       go-minor:
         update-types: [minor, patch]
 
+  # npm: the web console
+  - package-ecosystem: npm
+    directory: /apps/console
+    schedule: { interval: weekly, day: monday }
+    open-pull-requests-limit: 5
+    commit-message: { prefix: "Console deps" }
+    groups:
+      console-minor:
+        update-types: [minor, patch]
+    ignore:
+      # Kept at the major of the Node.js that builds the console.
+      - dependency-name: "@types/node"
+        update-types: [version-update:semver-major]
+
   # Docker: the base images of the server image
   - package-ecosystem: docker
     directory: /

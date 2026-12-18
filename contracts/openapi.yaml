@@ -249,6 +249,7 @@ paths:
         - { $ref: "#/components/parameters/Limit" }
         - { name: group_id, in: query, schema: { $ref: "#/components/schemas/Uuid" } }
         - { name: q, in: query, schema: { type: string, maxLength: 128 } }
+        - { name: status, in: query, schema: { type: string, enum: [ONLINE, OFFLINE, BUSY, NEEDS_PERMISSION] } }
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceList" } } } }
         default: { $ref: "#/components/responses/Error" }
@@ -382,6 +383,15 @@ paths:
       summary: End a session. Your own ends normally; an owner or admin ending another's revokes it.
       responses:
         "200": { description: "The session as it is now. Ending an ended session changes nothing.", content: { application/json: { schema: { $ref: "#/components/schemas/Session" } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /overview:
+    get:
+      tags: [server]
+      operationId: getOverview
+      summary: Counts of the devices and live sessions the caller may see. Health for owners and admins.
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Overview" } } } }
         default: { $ref: "#/components/responses/Error" }
 
   /audit:
@@ -811,6 +821,37 @@ components:
         items: { type: array, items: { $ref: "#/components/schemas/AuditEvent" } }
         next_cursor: { type: string }
 
+    Overview:
+      type: object
+      additionalProperties: false
+      required: [devices, sessions]
+      properties:
+        devices:
+          type: object
+          additionalProperties: false
+          required: [online, busy, needs_permission, offline]
+          properties:
+            online: { type: integer, minimum: 0 }
+            busy: { type: integer, minimum: 0 }
+            needs_permission: { type: integer, minimum: 0 }
+            offline: { type: integer, minimum: 0 }
+        sessions:
+          type: object
+          additionalProperties: false
+          required: [active, waiting, direct, relay]
+          properties:
+            active: { type: integer, minimum: 0, description: "Sessions with a grant: being set up, connected or reconnecting." }
+            waiting: { type: integer, minimum: 0, description: "Requests the host has not answered yet." }
+            direct: { type: integer, minimum: 0 }
+            relay: { type: integer, minimum: 0 }
+        health:
+          type: object
+          additionalProperties: false
+          required: [database, relay]
+          properties:
+            database: { type: string, enum: [ok] }
+            relay: { type: string, enum: [ok, unavailable], description: "Whether the relay in this container accepts connections." }
+
     SessionState:
       type: string
       enum: [REQUESTED, AWAITING_APPROVAL, AUTHORIZED, NEGOTIATING, CONNECTED, RECONNECTING, ENDED, DECLINED, EXPIRED, FAILED, REVOKED]
@@ -836,7 +877,8 @@ components:
         controller_device_id: { $ref: "#/components/schemas/Uuid" }
         controller_device_name: { type: string }
         user_id: { $ref: "#/components/schemas/Uuid" }
-        user_name: { type: string }
+        user_name: { type: string, description: "The username." }
+        user_display_name: { type: string, description: "The name to show, when the user has one." }
         requested_capabilities: { $ref: "#/components/schemas/Capabilities" }
         granted_capabilities: { $ref: "#/components/schemas/Capabilities" }
         route: { $ref: "#/components/schemas/Route" }

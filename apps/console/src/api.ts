@@ -1,0 +1,125 @@
+// The console's only way to the server. Types follow contracts/openapi.yaml.
+
+export type Role = "owner" | "admin" | "technician" | "viewer" | "auditor";
+export type Capability = "view" | "control" | "clipboard" | "files" | "audio" | "restart";
+export type DeviceStatus = "ONLINE" | "OFFLINE" | "BUSY" | "NEEDS_PERMISSION" | "UPDATE_REQUIRED";
+export type SessionState =
+  | "REQUESTED" | "AWAITING_APPROVAL" | "AUTHORIZED" | "NEGOTIATING" | "CONNECTED" | "RECONNECTING"
+  | "ENDED" | "DECLINED" | "EXPIRED" | "FAILED" | "REVOKED";
+
+export interface User {
+  id: string; username: string; email?: string; display_name?: string; role: Role;
+  status: "active" | "invited" | "disabled"; mfa_enabled: boolean; created_at: string; last_active_at?: string;
+}
+export interface AuthState { status: "authenticated" | "mfa_required" | "mfa_setup_required"; csrf_token?: string; user?: User }
+export interface ServerInfo { name: string; version: string; organization: string; protocol: number; min_supported_protocol: number; setup_complete: boolean }
+export interface Policy {
+  id: string; name: string; revision: number; allowed_capabilities: Capability[]; unattended_allowed: boolean;
+  browser_unattended_allowed: boolean; max_session_seconds: number; approval_timeout_seconds: number; group_count: number;
+}
+export type PolicyInput = Omit<Policy, "id" | "revision" | "group_count">;
+export interface Group { id: string; name: string; description?: string; policy_id: string; device_count: number; member_count: number }
+export interface GroupMember { user_id: string; capabilities: Capability[] }
+export interface Readiness { screen: string; control: string; audio: string; note?: string }
+export interface Device {
+  id: string; name: string; group_id: string; platform: "macos" | "windows" | "linux"; os_version?: string; agent_version?: string;
+  status: DeviceStatus; key_fingerprint: string; verification_code: string; key_protection: "hardware" | "software";
+  unattended_enabled: boolean; capabilities: Capability[]; readiness?: Readiness; last_seen_at?: string; created_at: string;
+}
+export interface Enrollment { id: string; code: string; expires_at: string }
+export interface Session {
+  id: string; state: SessionState; device_id: string; device_name: string; controller_device_id: string; controller_device_name: string;
+  user_id: string; user_name: string; user_display_name?: string; requested_capabilities: Capability[]; granted_capabilities: Capability[]; route?: "direct" | "relay";
+  end_reason?: string; created_at: string; authorized_at?: string; connected_at?: string; ended_at?: string;
+}
+export interface AuditEvent {
+  id: string; event: string; outcome: "success" | "failure" | "denied"; occurred_at: string; actor_id?: string; actor_name?: string;
+  device_id?: string; device_name?: string; session_id?: string; metadata?: Record<string, string>;
+}
+export interface Overview {
+  devices: { online: number; busy: number; needs_permission: number; offline: number };
+  sessions: { active: number; waiting: number; direct: number; relay: number };
+  health?: { database: "ok"; relay: "ok" | "unavailable" };
+}
+export interface Page<T> { items: T[]; next_cursor?: string }
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    readonly fields: Record<string, string> = {},
+  ) {
+    super(message);
+  }
+}
+
+let csrfToken = "";
+let onSignedOut: () => void = () => {};
+
+export function setCsrfToken(token: string | undefined) { csrfToken = token ?? ""; }
+/** Called when the server says the session is gone, so the app can show sign-in. */
+export function onUnauthenticated(handler: () => void) { onSignedOut = handler; }
+
+type Fetch = typeof fetch;
+
+export async function request<T>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}, doFetch: Fetch = fetch): Promise<T> {
+  const init: RequestInit = { method, credentials: "same-origin", headers: { Accept: "application/json", ...headers } };
+  if (method !== "GET") {
+    (init.headers as Record<string, string>)["X-CSRF-Token"] = csrfToken;
+    if (body !== undefined) {
+      (init.headers as Record<string, string>)["Content-Type"] = "application/json";
+      init.body = JSON.stringify(body);
+    }
+  }
+  let res: Response;
+  try {
+    res = await doFetch("/api/v1" + path, init);
+  } catch {
+    throw new ApiError(0, "UNREACHABLE", "Cannot reach your server. Check the connection and try again.");
+  }
+  if (res.status === 204) return undefined as T;
+  let data: unknown;
+  try {
+    data = await res.json();
+  } catch {
+    throw new ApiError(res.status, "BAD_RESPONSE", "The server sent an answer the console could not read.");
+  }
+  if (!res.ok) {
+    const e = (data as { error?: { code?: string; message?: string; fields?: Record<string, string> } }).error ?? {};
+    const err = new ApiError(res.status, e.code ?? "ERROR", e.message ?? "Something went wrong.", e.fields ?? {});
+    if (err.code === "UNAUTHENTICATED") onSignedOut();
+    throw err;
+  }
+  return data as T;
+}
+
+/** Builds a query string, leaving out empty values. */
+export function query(params: Record<string, string | number | boolean | undefined | null>): string {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== "") q.set(k, String(v));
+  }
+  const s = q.toString();
+  return s ? "?" + s : "";
+}
+
+export const api = {
+  get: <T>(path: string) => request<T>("GET", path),
+  post: <T>(path: string, body?: unknown) => request<T>("POST", path, body ?? {}),
+  patch: <T>(path: string, body: unknown, headers?: Record<string, string>) => request<T>("PATCH", path, body, headers),
+  put: <T>(path: string, body: unknown) => request<T>("PUT", path, body),
+  delete: <T>(path: string) => request<T>("DELETE", path),
+  /** Follows next_cursor until everything is loaded. For short lists such as groups and policies. */
+  async all<T>(path: string): Promise<T[]> {
+    const items: T[] = [];
+    let cursor: string | undefined;
+    do {
+      const sep = path.includes("?") ? "&" : "?";
+      const page: Page<T> = await request("GET", `${path}${sep}limit=100${cursor ? "&cursor=" + encodeURIComponent(cursor) : ""}`);
+      items.push(...page.items);
+      cursor = page.next_cursor;
+    } while (cursor && items.length < 2000);
+    return items;
+  },
+};

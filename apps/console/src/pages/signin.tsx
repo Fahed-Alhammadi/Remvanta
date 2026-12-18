@@ -1,0 +1,213 @@
+import qrcode from "qrcode-generator";
+import { useEffect, useMemo, useState } from "react";
+import type { FormEvent, ReactNode } from "react";
+import { api } from "../api";
+import type { AuthState, ServerInfo } from "../api";
+import { Mark } from "../icons";
+import { navigate, useTitle } from "../router";
+import { Button, Check, CopyButton, Field, FormError, useAction } from "../ui";
+
+function AuthCard({ info, title, children, wide }: { info?: ServerInfo; title: string; children: ReactNode; wide?: boolean }) {
+  useTitle(title);
+  return (
+    <main className="auth">
+      <div className={`panel auth-card${wide ? " wide" : ""}`}>
+        <div className="auth-brand"><Mark size={36} />Remvanta</div>
+        <div>
+          <h1>{title}</h1>
+          {info && <p className="muted">{info.organization}</p>}
+        </div>
+        {children}
+      </div>
+    </main>
+  );
+}
+
+export function SignIn({ info, onState }: { info: ServerInfo; onState: (s: AuthState) => void }) {
+  const [identifier, setIdentifier] = useState("");
+  const [password, setPassword] = useState("");
+  const { busy, error, run } = useAction();
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void run(async () => onState(await api.post<AuthState>("/auth/login", { identifier, password })));
+  };
+  return (
+    <AuthCard info={info} title="Sign in">
+      <form onSubmit={submit}>
+        <FormError error={error} />
+        <Field label="Username or email">
+          <input className="input" value={identifier} onChange={(e) => setIdentifier(e.target.value)} autoComplete="username" autoCapitalize="none" spellCheck={false} required autoFocus />
+        </Field>
+        <Field label="Password">
+          <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
+        </Field>
+        <Button variant="primary" type="submit" busy={busy} disabled={!identifier || !password}>Sign in</Button>
+      </form>
+      <p className="auth-foot">Forgot your password? Ask an owner of this server to invite you again.</p>
+    </AuthCard>
+  );
+}
+
+export function VerifyIdentity({ info, onState, onCancel }: { info: ServerInfo; onState: (s: AuthState) => void; onCancel: () => void }) {
+  const [recovery, setRecovery] = useState(false);
+  const [code, setCode] = useState("");
+  const { busy, error, run, clear } = useAction();
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void run(async () => onState(await api.post<AuthState>("/auth/mfa", recovery ? { recovery_code: code.trim() } : { code })));
+  };
+  return (
+    <AuthCard info={info} title="Verify your identity">
+      <form onSubmit={submit}>
+        <FormError error={error} />
+        {recovery ? (
+          <Field label="Recovery code" hint="Each recovery code works once.">
+            <input className="input" value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" autoCapitalize="characters" spellCheck={false} autoFocus />
+          </Field>
+        ) : (
+          <Field label="Code from your authenticator app">
+            <input className="input code" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+              inputMode="numeric" autoComplete="one-time-code" autoFocus />
+          </Field>
+        )}
+        <Button variant="primary" type="submit" busy={busy} disabled={recovery ? code.trim().length < 8 : code.length !== 6}>Verify</Button>
+        <div className="row">
+          <button type="button" className="link" onClick={() => { setRecovery(!recovery); setCode(""); clear(); }}>
+            {recovery ? "Use an authenticator code" : "Use a recovery code"}
+          </button>
+          <button type="button" className="link right" onClick={onCancel}>Cancel</button>
+        </div>
+      </form>
+    </AuthCard>
+  );
+}
+
+/** The QR code is drawn as SVG shapes: no image data, so the strict content policy allows it. */
+function QR({ text }: { text: string }) {
+  const { size, path } = useMemo(() => {
+    const qr = qrcode(0, "M");
+    qr.addData(text);
+    qr.make();
+    const n = qr.getModuleCount();
+    let d = "";
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) d += `M${c} ${r}h1v1h-1z`;
+    return { size: n, path: d };
+  }, [text]);
+  return (
+    <svg className="qr" viewBox={`0 0 ${size} ${size}`} role="img" aria-label="QR code for your authenticator app" shapeRendering="crispEdges">
+      <path d={path} fill="#000000" />
+    </svg>
+  );
+}
+
+/** Two-step setup: scan, confirm with a code, then keep the recovery codes. Used at first sign-in and from Account. */
+export function TotpSetup({ onDone, doneLabel }: { onDone: () => void; doneLabel: string }) {
+  const [setup, setSetup] = useState<{ secret: string; otpauth_url: string }>();
+  const [code, setCode] = useState("");
+  const [codes, setCodes] = useState<string[]>();
+  const [saved, setSaved] = useState(false);
+  const start = useAction();
+  const confirm = useAction();
+  useEffect(() => {
+    void start.run(async () => setSetup(await api.post("/account/totp/setup")));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  if (codes) {
+    return (
+      <div className="stack">
+        <div className="banner warning"><span>Keep these recovery codes somewhere safe. They are shown only now. Each one signs you in once if you lose your authenticator.</span></div>
+        <div className="row">
+          <ol className="codes grow">{codes.map((c) => <li key={c}>{c}</li>)}</ol>
+        </div>
+        <div className="row">
+          <span className="muted grow">Copy all ten codes</span>
+          <CopyButton value={codes.join("\n")} label="Copy recovery codes" />
+        </div>
+        <Check label="I have saved these codes" checked={saved} onChange={setSaved} />
+        <Button variant="primary" disabled={!saved} onClick={onDone}>{doneLabel}</Button>
+      </div>
+    );
+  }
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void confirm.run(async () => setCodes((await api.post<{ recovery_codes: string[] }>("/account/totp/confirm", { code })).recovery_codes));
+  };
+  return (
+    <form onSubmit={submit} className="stack">
+      <FormError error={start.error ?? confirm.error} />
+      <p>Scan this with an authenticator app, then enter the 6-digit code it shows.</p>
+      {setup ? (
+        <>
+          <QR text={setup.otpauth_url} />
+          <div className="field">
+            <span className="label">Or type this key into the app</span>
+            <div className="secret"><span className="value long grow">{setup.secret}</span><CopyButton value={setup.secret} label="Copy key" /></div>
+          </div>
+        </>
+      ) : !start.error && <span className="skeleton w3" />}
+      <Field label="Code from your authenticator app">
+        <input className="input code" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" />
+      </Field>
+      <Button variant="primary" type="submit" busy={confirm.busy} disabled={code.length !== 6 || !setup}>Turn on two-step sign-in</Button>
+    </form>
+  );
+}
+
+export function FirstTotpSetup({ info, onDone, onCancel }: { info: ServerInfo; onDone: () => void; onCancel: () => void }) {
+  return (
+    <AuthCard info={info} title="Set up two-step sign-in" wide>
+      <p className="muted">Your role can change who reaches every device, so it needs a second step at sign-in.</p>
+      <TotpSetup onDone={onDone} doneLabel="Continue to the console" />
+      <button type="button" className="link" onClick={onCancel}>Sign out</button>
+    </AuthCard>
+  );
+}
+
+/** Opened from an invitation link. The token is after the # so it is never sent in a request line or logged. */
+export function AcceptInvitation({ info }: { info?: ServerInfo }) {
+  const token = window.location.hash.slice(1);
+  const [password, setPassword] = useState("");
+  const [again, setAgain] = useState("");
+  const [done, setDone] = useState(false);
+  const { busy, error, run } = useAction();
+  const mismatch = again !== "" && again !== password;
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void run(async () => {
+      await api.post("/invitations/accept", { token, password });
+      window.history.replaceState(null, "", "/invite");
+      setDone(true);
+    });
+  };
+  if (done) {
+    return (
+      <AuthCard info={info} title="Your account is ready">
+        <p>Sign in with your username and the password you just chose.</p>
+        <Button variant="primary" onClick={() => navigate("/")}>Go to sign in</Button>
+      </AuthCard>
+    );
+  }
+  if (token.length < 20) {
+    return (
+      <AuthCard info={info} title="This invitation link is not complete">
+        <p>Open the full link you were sent, or ask for a new invitation.</p>
+        <Button onClick={() => navigate("/")}>Go to sign in</Button>
+      </AuthCard>
+    );
+  }
+  return (
+    <AuthCard info={info} title="Choose a password">
+      <form onSubmit={submit}>
+        <FormError error={error} />
+        <Field label="New password" hint="At least 12 characters." error={error?.fields.password}>
+          <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" minLength={12} autoFocus />
+        </Field>
+        <Field label="New password again" error={mismatch ? "The two passwords are not the same." : undefined}>
+          <input className="input" type="password" value={again} onChange={(e) => setAgain(e.target.value)} autoComplete="new-password" aria-invalid={mismatch} />
+        </Field>
+        <Button variant="primary" type="submit" busy={busy} disabled={password.length < 12 || password !== again}>Set password</Button>
+      </form>
+    </AuthCard>
+  );
+}

@@ -47,7 +47,7 @@ type device struct {
 
 const deviceColumns = `d.id, d.name, d.group_id, d.platform, d.os_version, d.agent_version, d.public_key, d.key_protection,
 	d.unattended_enabled, d.capabilities, d.readiness, d.last_seen_at, d.created_at,
-	EXISTS (SELECT 1 FROM sessions x WHERE x.host_device_id = d.id AND x.state IN ('AUTHORIZED','NEGOTIATING','CONNECTED','RECONNECTING'))`
+	` + deviceBusySQL
 
 // deviceStatus is worked out from the last heartbeat and from whether the device is
 // hosting a session right now.
@@ -106,6 +106,15 @@ func (s *Server) listDevices(q *request) error {
 		}
 		groupID = &id
 	}
+	var status *string
+	if raw := q.r.URL.Query().Get("status"); raw != "" {
+		switch raw {
+		case "ONLINE", "OFFLINE", "BUSY", "NEEDS_PERMISSION":
+			status = &raw
+		default:
+			return errField("status", "Not a known status.")
+		}
+	}
 	search := q.r.URL.Query().Get("q")
 	if len(search) > 128 {
 		return errField("q", "At most 128 characters.")
@@ -113,8 +122,8 @@ func (s *Server) listDevices(q *request) error {
 	// The search text is data, never a pattern: escape LIKE's own characters.
 	like := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(search) + "%"
 	rows, err := s.db.Query(q.ctx(), `SELECT `+deviceColumns+` FROM devices d WHERE d.id > $4 AND ($5::uuid IS NULL OR d.group_id = $5)
-		AND d.name ILIKE $6`+deviceVisible+` ORDER BY d.id LIMIT $7`,
-		s.tenantID, seesAllDevices(q.sess.User.Role), q.sess.User.ID, after, groupID, like, limit+1)
+		AND d.name ILIKE $6 AND ($8::text IS NULL OR `+deviceStatusSQL("$9")+` = $8)`+deviceVisible+` ORDER BY d.id LIMIT $7`,
+		s.tenantID, seesAllDevices(q.sess.User.Role), q.sess.User.ID, after, groupID, like, limit+1, status, s.now().Add(-offlineAfter))
 	if err != nil {
 		return err
 	}

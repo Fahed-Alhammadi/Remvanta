@@ -23,3 +23,7 @@ DerivedData/
 
 # The owner's private implementation kit: ideas and guidance, never published
 kit/
+
+# The built web console, copied into the server before it is compiled
+server/internal/console/web/*
+!server/internal/console/web/.gitkeep

@@ -1,0 +1,146 @@
+import { useEffect, useState } from "react";
+import { api, query } from "../api";
+import type { Device, Enrollment, Group, Page } from "../api";
+import { platformNames, relativeTime } from "../format";
+import { useDebounced, useLoad, usePaged } from "../hooks";
+import { Icon } from "../icons";
+import { useQueryState } from "../router";
+import { useSession } from "../session";
+import { Button, CopyButton, DeviceStatusBadge, Dialog, Empty, Field, FormError, Link, LoadError, MoreRows, PageHead, SearchField, SkeletonRows, StaleNote, deviceStatusNames, useAction } from "../ui";
+
+export function Devices() {
+  const { isAdmin } = useSession();
+  const [params, setParams] = useQueryState();
+  const [search, setSearch] = useState(params.get("q") ?? "");
+  const q = useDebounced(search);
+  const status = params.get("status") ?? "";
+  const group = params.get("group") ?? "";
+  const [adding, setAdding] = useState(false);
+  useEffect(() => {
+    if (q !== (params.get("q") ?? "")) setParams({ q });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q]);
+
+  // Only owners and admins may list groups; other roles see devices without the group column.
+  const groups = useLoad(() => (isAdmin ? api.all<Group>("/groups") : Promise.resolve([] as Group[])), [isAdmin]);
+  const groupName = new Map((groups.data ?? []).map((g) => [g.id, g.name]));
+  const list = usePaged((cursor) => api.get<Page<Device>>("/devices" + query({ q, status, group_id: group, limit: 25, cursor })), [q, status, group], 10000);
+  const filtered = !!(q || status || group);
+  const clear = () => { setSearch(""); setParams({ q: "", status: "", group: "" }); };
+  const columns = isAdmin ? 5 : 4;
+
+  return (
+    <>
+      <PageHead title="Devices" sub="Computers enrolled with this server.">
+        {isAdmin && <Button variant="primary" icon="plus" onClick={() => setAdding(true)}>Add device</Button>}
+      </PageHead>
+      <StaleNote show={list.stale} retry={list.reload} />
+      <div className="panel">
+        <div className="filters">
+          <SearchField value={search} onChange={setSearch} label="Search device name" />
+          {isAdmin && (
+            <select className="select auto" aria-label="Group" value={group} onChange={(e) => setParams({ group: e.target.value })}>
+              <option value="">All groups</option>
+              {(groups.data ?? []).map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
+            </select>
+          )}
+          <select className="select auto" aria-label="Status" value={status} onChange={(e) => setParams({ status: e.target.value })}>
+            <option value="">All statuses</option>
+            {deviceStatusNames.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+          </select>
+        </div>
+        {list.error && !list.items ? <LoadError error={list.error} retry={list.reload} /> : list.items?.length === 0 ? (
+          filtered ? <Empty icon="search" title="No matching devices" action={<Button onClick={clear}>Clear filters</Button>} />
+            : isAdmin ? <Empty icon="monitor" title="No devices yet" action={<Button variant="primary" icon="plus" onClick={() => setAdding(true)}>Add device</Button>}>Add a computer to reach it from anywhere.</Empty>
+            : <Empty icon="monitor" title="No devices yet">Ask an owner or admin to add you to a group of devices.</Empty>
+        ) : (
+          <div className="table-wrap">
+            <table className="cards" aria-busy={list.loading}>
+              <thead><tr><th>Device</th>{isAdmin && <th>Group</th>}<th>Status</th><th>Last seen</th><th className="actions"><span className="sr-only">Open</span></th></tr></thead>
+              <tbody>
+                {!list.items ? <SkeletonRows columns={columns} /> : list.items.map((d) => (
+                  <tr key={d.id}>
+                    <td>
+                      <div className="cell-main">
+                        <span className="tile"><Icon name={d.platform === "macos" ? "laptop" : "monitor"} /></span>
+                        <div className="grow">
+                          <Link to={`/devices/${d.id}`} className="link plain primary-text">{d.name}</Link>
+                          <div className="muted small">{platformNames[d.platform]}{d.os_version ? ` ${d.os_version}` : ""}</div>
+                        </div>
+                      </div>
+                    </td>
+                    {isAdmin && <td data-label="Group">{groupName.get(d.group_id) ?? ""}</td>}
+                    <td data-label="Status"><DeviceStatusBadge status={d.status} /></td>
+                    <td data-label="Last seen" className="num">{d.status === "OFFLINE" ? relativeTime(d.last_seen_at) : "Just now"}</td>
+                    <td className="actions"><Link to={`/devices/${d.id}`} className="button secondary compact">Details</Link></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <MoreRows list={list} />
+      </div>
+      {adding && <AddDevice onClose={() => { setAdding(false); list.reload(); }} />}
+    </>
+  );
+}
+
+/** Makes a one-time enrollment code. The person types it into the Remvanta app on the computer to add. */
+export function AddDevice({ onClose }: { onClose: () => void }) {
+  const groups = useLoad(() => api.all<Group>("/groups"), []);
+  const [group, setGroup] = useState("");
+  const [label, setLabel] = useState("");
+  const [made, setMade] = useState<Enrollment>();
+  const [now, setNow] = useState(Date.now());
+  const { busy, error, run } = useAction();
+  useEffect(() => {
+    if (!group && groups.data?.[0]) setGroup(groups.data[0].id);
+  }, [groups.data, group]);
+  useEffect(() => {
+    if (!made) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [made]);
+  const create = () => run(async () => {
+    setMade(await api.post<Enrollment>("/enrollments", { group_id: group, ...(label.trim() ? { label: label.trim() } : {}) }));
+    setNow(Date.now());
+  });
+
+  if (made) {
+    const left = Math.max(0, Math.round((new Date(made.expires_at).getTime() - now) / 1000));
+    const expired = left === 0;
+    return (
+      <Dialog title="Add device" onClose={onClose} footer={<Button variant="primary" onClick={onClose}>Done</Button>}>
+        {expired ? (
+          <>
+            <div className="banner warning" role="alert"><Icon name="clock" /><span>Code expired. It can no longer be used.</span></div>
+            <FormError error={error} />
+            <Button busy={busy} onClick={() => void create()}>Generate new code</Button>
+          </>
+        ) : (
+          <>
+            <p>On the computer you want to add, open the Remvanta app, choose to enroll this device, and type this code.</p>
+            <div className="secret"><span className="value grow" data-testid="enrollment-code">{made.code}</span><CopyButton value={made.code} label="Copy code" /></div>
+            <p className="muted" role="timer">Works once. Expires in <span className="num">{Math.floor(left / 60)}:{String(left % 60).padStart(2, "0")}</span>. It is shown only now.</p>
+          </>
+        )}
+      </Dialog>
+    );
+  }
+  return (
+    <Dialog title="Add device" onClose={onClose} onSubmit={() => void create()} footer={
+      <><Button onClick={onClose}>Cancel</Button><Button variant="primary" type="submit" busy={busy} disabled={!group}>Create enrollment code</Button></>
+    }>
+      <FormError error={error ?? groups.error} />
+      <Field label="Group" hint="The group decides who may connect and what they may do.">
+        <select className="select" value={group} onChange={(e) => setGroup(e.target.value)} required>
+          {(groups.data ?? []).map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
+        </select>
+      </Field>
+      <Field label="Note (optional)" hint="Only for the audit log, to remember what this code was for." error={error?.fields.label}>
+        <input className="input" value={label} onChange={(e) => setLabel(e.target.value)} maxLength={128} />
+      </Field>
+    </Dialog>
+  );
+}

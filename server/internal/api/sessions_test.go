@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -754,5 +755,112 @@ func TestSignalingNeedsADeviceToken(t *testing.T) {
 	case <-e.closed:
 	case <-time.After(5 * time.Second):
 		t.Fatal("an oversized message was accepted")
+	}
+}
+
+func TestOverviewAndStatusFilter(t *testing.T) {
+	w := newWorld(t)
+	w.hn.s.relayUp = func(context.Context) bool { return true }
+	w.beat(w.ctrl, []string{"view"})
+	offline := w.hn.enroll(w.owner, w.group) // enrolled, never seen
+	denied := w.hn.connect(w.srv, w.hn.enroll(w.owner, w.group))
+	c := w.hn.client()
+	c.bearer = denied.token
+	c.do("POST", "/agent/heartbeat", map[string]any{"agent_version": "0.1.0", "capabilities": []string{"view"}, "unattended_enabled": false,
+		"readiness": map[string]any{"screen": "denied", "control": "unknown", "audio": "unknown"}}, 200)
+	id := w.connected()
+
+	o := w.owner.do("GET", "/overview", nil, 200).body
+	if fmt.Sprint(o["devices"]) != "map[busy:1 needs_permission:1 offline:1 online:1]" {
+		t.Fatalf("devices: %v", o["devices"])
+	}
+	if fmt.Sprint(o["sessions"]) != "map[active:1 direct:1 relay:0 waiting:0]" || fmt.Sprint(o["health"]) != "map[database:ok relay:ok]" {
+		t.Fatalf("overview: %v", o)
+	}
+	// The filter and the status each device reports are worked out in two places. They must agree.
+	want := map[string]string{"ONLINE": w.ctrl.dev.id, "BUSY": w.host.dev.id, "OFFLINE": offline.id, "NEEDS_PERMISSION": denied.dev.id}
+	for status, device := range want {
+		items := w.owner.do("GET", "/devices?status="+status, nil, 200).body["items"].([]any)
+		if len(items) != 1 || items[0].(map[string]any)["id"] != device || items[0].(map[string]any)["status"] != status {
+			t.Fatalf("filter %s gave %v", status, items)
+		}
+	}
+	w.owner.do("GET", "/devices?status=nope", nil, 400)
+
+	// A technician counts only the devices of their groups and their own sessions, and gets no health.
+	o = w.tech.do("GET", "/overview", nil, 200).body
+	if fmt.Sprint(o["devices"]) != "map[busy:1 needs_permission:1 offline:1 online:0]" || o["health"] != nil {
+		t.Fatalf("technician overview: %v", o)
+	}
+	other, _ := w.hn.member(w.owner, "nobody", "viewer")
+	o = other.do("GET", "/overview", nil, 200).body
+	if fmt.Sprint(o["devices"]) != "map[busy:0 needs_permission:0 offline:0 online:0]" || fmt.Sprint(o["sessions"]) != "map[active:0 direct:0 relay:0 waiting:0]" {
+		t.Fatalf("a user with no group sees %v", o)
+	}
+	auditor, _ := w.hn.member(w.owner, "books", "auditor")
+	if o = auditor.do("GET", "/overview", nil, 200).body; fmt.Sprint(o["devices"]) != "map[busy:1 needs_permission:1 offline:1 online:1]" || o["health"] != nil {
+		t.Fatalf("auditor overview: %v", o)
+	}
+
+	// Everything goes offline when heartbeats stop; the session's host too.
+	w.owner.do("POST", "/sessions/"+id+"/end", nil, 200)
+	w.hn.advance(offlineAfter + time.Second)
+	if o = w.owner.do("GET", "/overview", nil, 200).body; fmt.Sprint(o["devices"]) != "map[busy:0 needs_permission:0 offline:4 online:0]" {
+		t.Fatalf("after silence: %v", o["devices"])
+	}
+}
+
+func TestConsoleFiles(t *testing.T) {
+	hn := newHarness(t)
+	hn.s.console = fstest.MapFS{
+		"index.html":        {Data: []byte("<!doctype html><title>console</title>")},
+		"assets/app-abc.js": {Data: []byte("console.log(1)")},
+		"favicon.svg":       {Data: []byte("<svg/>")},
+	}
+	get := func(method, path string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		hn.h.ServeHTTP(rec, httptest.NewRequest(method, path, nil))
+		return rec
+	}
+	// The console does its own routing, so any page address gets index.html, never cached.
+	for _, p := range []string{"/", "/devices", "/devices/0190-abc", "/sign-in"} {
+		rec := get("GET", p)
+		if rec.Code != 200 || !strings.Contains(rec.Body.String(), "<title>console</title>") || rec.Header().Get("Cache-Control") != "no-store" ||
+			!strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") || !strings.Contains(rec.Header().Get("Content-Security-Policy"), "default-src 'self'") ||
+			rec.Header().Get("X-Frame-Options") != "DENY" {
+			t.Fatalf("%s: %d %v", p, rec.Code, rec.Header())
+		}
+	}
+	rec := get("GET", "/assets/app-abc.js")
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "text/javascript; charset=utf-8" || !strings.Contains(rec.Header().Get("Cache-Control"), "immutable") ||
+		rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("asset: %d %v", rec.Code, rec.Header())
+	}
+	if rec = get("GET", "/favicon.svg"); rec.Header().Get("Content-Type") != "image/svg+xml" {
+		t.Fatalf("favicon: %v", rec.Header())
+	}
+	// A missing file is a 404, not the page; the API keeps its own JSON errors.
+	for _, p := range []string{"/assets/gone.js", "/missing.png", "/etc/passwd.txt"} {
+		if rec = get("GET", p); rec.Code != 404 {
+			t.Fatalf("%s: %d", p, rec.Code)
+		}
+	}
+	// A path that tries to climb out is cleaned by the router before it reaches the files.
+	if rec = get("GET", "/../../etc/passwd.txt"); rec.Code != 307 || rec.Header().Get("Location") != "/etc/passwd.txt" {
+		t.Fatalf("climbing path: %d %v", rec.Code, rec.Header())
+	}
+	if rec = get("GET", "/api/v1/nope"); rec.Code != 404 || !strings.Contains(rec.Body.String(), `"code":"NOT_FOUND"`) {
+		t.Fatalf("api 404: %d %s", rec.Code, rec.Body)
+	}
+	if rec = get("POST", "/devices"); rec.Code != 405 {
+		t.Fatalf("POST to a page: %d", rec.Code)
+	}
+	if rec = get("HEAD", "/"); rec.Code != 200 || rec.Body.Len() != 0 {
+		t.Fatalf("HEAD: %d %d", rec.Code, rec.Body.Len())
+	}
+	// A server built without the console says so.
+	hn.s.console = fstest.MapFS{}
+	if rec = get("GET", "/"); rec.Code != 200 || !strings.Contains(rec.Body.String(), "not part of this build") {
+		t.Fatalf("without the console: %d %s", rec.Code, rec.Body)
 	}
 }

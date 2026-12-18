@@ -72,7 +72,7 @@ type session struct {
 	controllerLease *time.Time
 	hostConnected   bool
 	ctrlConnected   bool
-	userDisplay     string
+	UserDisplayName string `json:"user_display_name,omitempty"`
 }
 
 const sessionColumns = `s.id, s.state, s.host_device_id, h.name, s.controller_device_id, c.name, s.user_id, u.username, u.display_name,
@@ -85,7 +85,7 @@ const sessionFrom = ` FROM sessions s JOIN devices h ON h.id = s.host_device_id 
 
 func scanSession(row pgx.Row) (*session, error) {
 	var s session
-	err := row.Scan(&s.ID, &s.State, &s.DeviceID, &s.DeviceName, &s.ControllerDeviceID, &s.ControllerDeviceName, &s.UserID, &s.UserName, &s.userDisplay,
+	err := row.Scan(&s.ID, &s.State, &s.DeviceID, &s.DeviceName, &s.ControllerDeviceID, &s.ControllerDeviceName, &s.UserID, &s.UserName, &s.UserDisplayName,
 		&s.RequestedCapabilities, &s.GrantedCapabilities, &s.Route, &s.EndReason, &s.CreatedAt, &s.AuthorizedAt, &s.ConnectedAt, &s.EndedAt,
 		&s.offered, &s.policyRevision, &s.maxSeconds, &s.version, &s.grantExpires, &s.hostLease, &s.controllerLease, &s.hostConnected, &s.ctrlConnected)
 	return &s, err
@@ -224,7 +224,7 @@ func (s *Server) authorizedPayload(ctx context.Context, db querier, sess *sessio
 	if err := db.QueryRow(ctx, `SELECT name, public_key, key_protection FROM devices WHERE id=$1`, peerID).Scan(&name, &key, &protection); err != nil {
 		return nil, err
 	}
-	user := sess.userDisplay
+	user := sess.UserDisplayName
 	if user == "" {
 		user = sess.UserName
 	}
@@ -373,7 +373,7 @@ func (s *Server) requestSession(q *request) error {
 // requestedPayload is what the host shows the person at the computer: who is asking, from
 // which device, and for what.
 func (s *Server) requestedPayload(sess *session, deadline time.Time) map[string]any {
-	user := sess.userDisplay
+	user := sess.UserDisplayName
 	if user == "" {
 		user = sess.UserName
 	}

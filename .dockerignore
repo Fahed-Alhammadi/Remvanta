@@ -1,3 +1,12 @@
 *
 !server/
 !docker/
+!apps/
+apps/*
+!apps/console/
+apps/console/node_modules
+apps/console/dist
+apps/console/test-results
+apps/console/e2e
+server/internal/console/web/*
+!server/internal/console/web/.gitkeep

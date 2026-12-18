@@ -1,0 +1,162 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { ReactNode } from "react";
+import { ApiError, api, onUnauthenticated, setCsrfToken } from "./api";
+import type { AuthState, ServerInfo } from "./api";
+import { initials } from "./format";
+import { Icon, Mark } from "./icons";
+import { Account } from "./pages/account";
+import { Audit } from "./pages/audit";
+import { DeviceDetail } from "./pages/device";
+import { Devices } from "./pages/devices";
+import { Groups } from "./pages/groups";
+import { OverviewPage } from "./pages/overview";
+import { Policies } from "./pages/policies";
+import { Sessions } from "./pages/sessions";
+import { Settings } from "./pages/settings";
+import { AcceptInvitation, FirstTotpSetup, SignIn, VerifyIdentity } from "./pages/signin";
+import { Users } from "./pages/users";
+import { match, useLocation, useTitle } from "./router";
+import { Session, displayName, navItems, roleNames } from "./session";
+import type { SessionContext } from "./session";
+import { Button, Empty, IconButton, Link, Toasts } from "./ui";
+
+export function App() {
+  const { path } = useLocation();
+  const [info, setInfo] = useState<ServerInfo>();
+  const [auth, setAuth] = useState<AuthState | "signed-out">();
+  const [failed, setFailed] = useState<ApiError>();
+
+  const accept = useCallback((state: AuthState) => {
+    setCsrfToken(state.csrf_token);
+    setAuth(state);
+  }, []);
+
+  const load = useCallback(async () => {
+    setFailed(undefined);
+    try {
+      setInfo(await api.get<ServerInfo>("/server/info"));
+      try {
+        accept(await api.get<AuthState>("/me"));
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 401) setAuth("signed-out");
+        else throw e;
+      }
+    } catch (e) {
+      setFailed(e instanceof ApiError ? e : new ApiError(0, "ERROR", "Something went wrong."));
+    }
+  }, [accept]);
+
+  useEffect(() => {
+    onUnauthenticated(() => { setCsrfToken(undefined); setAuth("signed-out"); });
+    void load();
+  }, [load]);
+
+  const signOut = useCallback(async () => {
+    try {
+      await api.post("/auth/logout");
+    } catch {
+      // Signed out on this side either way; the server ends the session when it can be reached.
+    }
+    setCsrfToken(undefined);
+    setAuth("signed-out");
+  }, []);
+
+  if (path === "/invite") return <AcceptInvitation info={info} />;
+  if (failed) {
+    return (
+      <main className="auth">
+        <div className="panel">
+          <Empty icon="alert" title="Cannot reach your server" action={<Button icon="refresh" onClick={() => void load()}>Try again</Button>}>{failed.message}</Empty>
+        </div>
+      </main>
+    );
+  }
+  if (!info || !auth) return <main className="auth" aria-busy="true"><span className="sr-only">Loading</span></main>;
+  if (auth === "signed-out") return <SignIn info={info} onState={accept} />;
+  if (auth.status === "mfa_required") return <VerifyIdentity info={info} onState={accept} onCancel={() => void signOut()} />;
+  if (auth.status === "mfa_setup_required") return <FirstTotpSetup info={info} onDone={() => void load()} onCancel={() => void signOut()} />;
+  if (!auth.user) return null;
+  return <Signed info={info} auth={auth} signOut={signOut} refresh={load} />;
+}
+
+function Signed({ info, auth, signOut, refresh }: { info: ServerInfo; auth: AuthState; signOut: () => Promise<void>; refresh: () => Promise<void> }) {
+  const user = auth.user!;
+  const context = useMemo<SessionContext>(
+    () => ({ user, info, isAdmin: user.role === "owner" || user.role === "admin", signOut, refresh }),
+    [user, info, signOut, refresh],
+  );
+  return (
+    <Session.Provider value={context}>
+      <Toasts><Shell context={context} /></Toasts>
+    </Session.Provider>
+  );
+}
+
+function Shell({ context }: { context: SessionContext }) {
+  const { path } = useLocation();
+  const [navOpen, setNavOpen] = useState(false);
+  const { user, info } = context;
+  const items = navItems.filter((i) => i.roles.includes(user.role));
+  const section = "/" + (path.split("/")[1] ?? "");
+  const allowed = (to: string) => items.some((i) => i.to === to);
+
+  let page: ReactNode;
+  let title = "Page not found";
+  const device = match("/devices/:id", path);
+  const routes: [string, string, () => ReactNode][] = [
+    ["/", "Overview", () => <OverviewPage />],
+    ["/devices", "Devices", () => <Devices />],
+    ["/groups", "Groups", () => <Groups />],
+    ["/sessions", "Sessions", () => <Sessions />],
+    ["/users", "Users", () => <Users />],
+    ["/policies", "Policies", () => <Policies />],
+    ["/audit", "Audit log", () => <Audit />],
+    ["/settings", "Settings", () => <Settings />],
+  ];
+  const found = routes.find(([to]) => to === path);
+  if (found) {
+    title = found[1];
+    page = allowed(found[0]) ? found[2]() : <NoAccess />;
+  } else if (device) {
+    title = "Device";
+    page = allowed("/devices") ? <DeviceDetail id={device.id!} /> : <NoAccess />;
+  } else if (path === "/account") {
+    title = "Account";
+    page = <Account />;
+  } else {
+    page = <Empty icon="info" title="Page not found" action={<Link to="/" className="button secondary">Go to Overview</Link>}>There is nothing at this address.</Empty>;
+  }
+  useTitle(title);
+
+  return (
+    <div className={`shell${navOpen ? " nav-open" : ""}`}>
+      <button type="button" className="scrim" aria-label="Close menu" onClick={() => setNavOpen(false)} />
+      <aside className="sidebar">
+        <Link to="/" className="brand" onNavigate={() => setNavOpen(false)}><Mark />Remvanta</Link>
+        <nav className="nav" aria-label="Main">
+          {items.map((i) => (
+            <Link key={i.to} to={i.to} current={section === i.to} onNavigate={() => setNavOpen(false)}><Icon name={i.icon} size={20} />{i.label}</Link>
+          ))}
+        </nav>
+        <Link to="/account" className="account-link" current={path === "/account"} onNavigate={() => setNavOpen(false)}>
+          <span className="avatar" aria-hidden="true">{initials(displayName(user))}</span>
+          <span className="grow">
+            <span className="account-name" title={displayName(user)}>{displayName(user)}</span>
+            <span className="muted small">{roleNames[user.role]}</span>
+          </span>
+        </Link>
+      </aside>
+      <div className="main">
+        <header className="topbar">
+          <IconButton icon="menu" label="Open menu" className="menu-button" onClick={() => setNavOpen(true)} />
+          <span>{info.organization}</span><span aria-hidden="true">/</span><span>{title}</span>
+        </header>
+        <main className="content" key={path}>{page}</main>
+      </div>
+    </div>
+  );
+}
+
+function NoAccess() {
+  return <Empty icon="lock" title="You do not have access" action={<Link to="/" className="button secondary">Back to Overview</Link>}>Your role does not include this page.</Empty>;
+}
