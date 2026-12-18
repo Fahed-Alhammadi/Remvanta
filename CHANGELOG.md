@@ -4,6 +4,27 @@ Newest first. Remvanta has no release yet.
 
 ## Unreleased
 
+**Phase 1, part D: settings, passkeys, app sign-in, backup and restore.**
+
+- Settings can now be changed in the console and apply without a restart: organization name, session
+  lengths, sign-in limits, the relay address, how long history is kept, and backups.
+- Old audit entries and ended sessions are removed after the time set in Settings (one year by default).
+- Risky changes (revoking a device, changing a role, changing settings, adding a passkey, allowing an app)
+  ask for your code again when the last proof is older than ten minutes.
+- Added passkeys: add them under Account, then sign in with no password and no code. HTTPS only.
+- Added sign-in for desktop apps through the browser (authorization code with PKCE). Apps get short-lived
+  access tokens and refresh tokens that work once; a reused refresh token ends that sign-in. Account lists the
+  apps signed in as you.
+- Added `Idempotency-Key` on calls that create something, so a repeated call does not create it twice.
+- Added backups: one every day (the newest seven are kept), on demand from Settings, or with
+  `docker exec remvanta remvanta backup - > file.tar`.
+- Added restore: `docker exec -i remvanta remvanta restore - < file.tar`, then restart the container.
+  It replaces everything on the server. A backup that cannot be loaded leaves the data as it was.
+- A shorter session time in Settings now also ends sessions that were already open.
+- `REMVANTA_ORGANIZATION` and `REMVANTA_RELAY_HOST` still work. They are the starting values until you save
+  something else in Settings.
+- Not yet: a desktop app that uses the new sign-in.
+
 **Phase 1, part C: the web console.**
 
 - Added the web console. It is built into the server and opens on port 8080: sign-in, two-step setup,
@@ -15,7 +36,6 @@ Newest first. Remvanta has no release yet.
   (`scripts/e2e-console.sh`), with simulated devices (`server/cmd/remvanta-sim`, a development tool that is not
   in the image).
 - The console cannot start a session. That needs the desktop apps.
-- Not yet: passkeys, editable settings, retention, backup and restore (part D).
 
 **Phase 1, part B: sessions, signaling and relay credentials.**
 

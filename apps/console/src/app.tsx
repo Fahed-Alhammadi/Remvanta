@@ -6,6 +6,7 @@ import { initials } from "./format";
 import { Icon, Mark } from "./icons";
 import { Account } from "./pages/account";
 import { Audit } from "./pages/audit";
+import { AuthorizeApp } from "./pages/authorize";
 import { DeviceDetail } from "./pages/device";
 import { Devices } from "./pages/devices";
 import { Groups } from "./pages/groups";
@@ -18,6 +19,7 @@ import { Users } from "./pages/users";
 import { match, useLocation, useTitle } from "./router";
 import { Session, displayName, navItems, roleNames } from "./session";
 import type { SessionContext } from "./session";
+import { StepUp } from "./stepup";
 import { Button, Empty, IconButton, Link, Toasts } from "./ui";
 
 export function App() {
@@ -81,13 +83,15 @@ export function App() {
 
 function Signed({ info, auth, signOut, refresh }: { info: ServerInfo; auth: AuthState; signOut: () => Promise<void>; refresh: () => Promise<void> }) {
   const user = auth.user!;
+  const { path } = useLocation();
   const context = useMemo<SessionContext>(
     () => ({ user, info, isAdmin: user.role === "owner" || user.role === "admin", signOut, refresh }),
     [user, info, signOut, refresh],
   );
   return (
     <Session.Provider value={context}>
-      <Toasts><Shell context={context} /></Toasts>
+      <Toasts>{path === "/authorize" ? <AuthorizeApp /> : <Shell context={context} />}</Toasts>
+      <StepUp />
     </Session.Provider>
   );
 }

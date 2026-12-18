@@ -84,7 +84,6 @@ Phase 1, part A, the server's foundation:
   [`contracts/openapi.yaml`](contracts/openapi.yaml), and a smoke test of the image with the hardened flags
   ([`scripts/smoke.sh`](scripts/smoke.sh)). Both ran on one Mac. CI has not run, because the repository is not
   on GitHub yet.
-- Not built yet: passkeys, settings, retention and restore (part D).
 
 Phase 1, part B, sessions:
 
@@ -105,7 +104,7 @@ Phase 1, part C, the web console:
 
 - Done and tested: sign-in, forced two-step setup with a QR code and recovery codes, accepting an invitation,
   Overview, Devices with search and filters, device details, Groups and members, Sessions (active and
-  history, ending a session), Users, Policies, the audit log with filters and CSV export, read-only Settings,
+  history, ending a session), Users, Policies, the audit log with filters and CSV export, Settings,
   Account, light and dark appearance, and a phone-sized layout. What each role sees follows the server's rules.
 - How it was tested: 11 unit tests, and one end-to-end test that drives a headless Chromium through the whole
   journey against the built image with the hardened flags ([`scripts/e2e-console.sh`](scripts/e2e-console.sh)).
@@ -116,6 +115,22 @@ Phase 1, part C, the web console:
 - The console cannot start a session. That needs the desktop apps (Phase 2).
 - Not tested: Safari and Firefox, a screen reader, a reverse proxy in front, and lists long enough to need
   more than one page in the browser.
+
+Phase 1, part D, the rest of the server:
+
+- Done and tested: settings that are edited in the console and take effect at once (sign-in limits, session
+  lengths, the relay address, how long history is kept, backups); automatic removal of old history; a fresh
+  proof of identity before risky changes; passkeys; sign-in for desktop apps through the browser (authorization
+  code with PKCE, rotating refresh tokens); idempotency keys; a daily backup, a backup on demand, and restore.
+- How it was tested: the server suite is now 43 tests, with a software passkey and a backup that is restored
+  into the test database. The smoke test makes a backup in the hardened image, restores it into a second
+  server with other data, and signs in. The browser test edits settings, makes a backup, adds a passkey with
+  Chromium's virtual authenticator, signs in with it, and plays a desktop app signing in. 15 console unit
+  tests.
+- Not tested: a passkey on a real device (Touch ID, Windows Hello, a phone or a security key), passkeys in
+  Safari and Firefox, a restore from an older version of Remvanta (there is only one version so far), and a
+  backup of a large database.
+- No desktop app uses the app sign-in yet. The test plays the app's part.
 
 No independent security review has been done.
 
@@ -182,13 +197,22 @@ rest. Everything else has a default.
 |---|---|
 | `PUID`, `PGID` | The user and group the server runs as and that own its data. Not 0. |
 | `REMVANTA_ADMIN_USERNAME`, `REMVANTA_ADMIN_PASSWORD` | The first owner account. At least 12 characters. |
-| `REMVANTA_ORGANIZATION` | Optional. The name people see. Read on first start only. |
+| `REMVANTA_ORGANIZATION` | Optional. The name people see. Read on first start only; change it later in Settings. |
 | `REMVANTA_PUBLIC_URL` | Optional. The https address people use, when behind a reverse proxy. |
 | `REMVANTA_TRUSTED_PROXIES` | Optional. Your proxy's address ranges, so the real client address is used. |
 | `REMVANTA_EXTERNAL_IP` | Optional. The server's public address for the relay, when it is behind NAT. |
-| `REMVANTA_RELAY_HOST` | Optional. The name apps use for the relay, when it differs from the server's. |
+| `REMVANTA_RELAY_HOST` | Optional. The name apps use for the relay, when it differs from the server's. Used until a relay address is saved in Settings. |
 
 The container creates its own keys on first start, in the data volume. You never supply them.
+
+How the server behaves is set in the console, under Settings, and applies without a restart: the organization
+name, how long a browser stays signed in, how many wrong sign-in tries are allowed, how soon a risky change asks
+for your code again, the relay address, how long the audit log and ended sessions are kept, and backups.
+
+Passkeys need HTTPS. Browsers offer them only on an `https://` address (or on `localhost`), so put Remvanta
+behind a reverse proxy with a certificate and set `REMVANTA_PUBLIC_URL`. A passkey is tied to that address:
+if the address changes, passkeys made for the old one stop working and people sign in with their password and
+code instead.
 
 ## Docker secrets
 
@@ -210,9 +234,34 @@ secrets:
 
 ## Backup
 
-Everything is in the `remvanta-data` volume: the database and the generated keys. Stop the container, copy the
-volume, start it again. A backup without the keys cannot read the stored two-step secrets. A built-in backup and
-a tested restore come later in Phase 1; until then, treat this as a development build.
+A backup is one `.tar` file with the database and the server's keys. Without the keys a backup cannot read the
+stored two-step secrets, so they travel together. **Keep the file as safe as a password.**
+
+The server makes one every day and keeps the newest seven, in the `backups` folder of the data volume. Both
+numbers are in Settings, where an owner can also make one at any time. Those files sit on the same disk as the
+data, so they do not protect against losing the disk. Copy one out regularly:
+
+```bash
+docker exec remvanta remvanta backup - > remvanta-backup.tar
+```
+
+To restore, on the same server or on a new one that is already running:
+
+```bash
+docker exec -i remvanta remvanta restore - < remvanta-backup.tar
+```
+
+```bash
+docker restart remvanta
+```
+
+The first command only checks the file and sets it aside. The restart applies it: **everything on that server
+is replaced by the backup**, including users, devices and settings. If the backup cannot be loaded, the server
+starts with the data it had and the log says why. The keys that were replaced are kept in the data volume in a
+`secrets.before-restore-…` folder. A backup from a newer Remvanta is refused; update the server first.
+
+Everyone has to sign in again after a restore only if their session was made after the backup. Devices
+enrolled after the backup have to be enrolled again.
 
 ## Ports
 
@@ -237,6 +286,7 @@ exist yet.
 | ![The Devices page with five computers and their status](screenshots/web/03-devices.png) | ![One device: its identity, permissions and recent sessions](screenshots/web/05-device.png) |
 | ![The Sessions page with one connected session](screenshots/web/06-sessions.png) | ![The audit log](screenshots/web/08-audit.png) |
 | ![Creating a policy](screenshots/web/07-policy.png) | ![The Devices page in dark appearance](screenshots/web/09-devices-dark.png) |
+| ![Settings: daily backups and the list of backup files](screenshots/web/11-settings.png) | ![The page that asks before a desktop app is signed in](screenshots/web/12-app-sign-in.png) |
 
 ## Tech stack
 
@@ -298,7 +348,10 @@ your own computer only.
 ## Known limitations
 
 - Nothing is released. There is no published image and no desktop app yet.
-- The console's settings page only shows values. Passkeys are not built yet.
+- Passkeys work only over HTTPS, and have been tested only with a browser's built-in test authenticator.
+- A passkey is an extra way to sign in. Owners and admins still set up an authenticator app first.
+- Backups are not encrypted. Protect the file yourself.
+- Restore replaces everything. There is no way to restore a single user or device.
 - The server does not send email. An invitation is a link that you pass on yourself.
 - The image is about 455 MB.
 - The relay in the image is coturn 4.6.1 from Debian, with Debian's security fixes, not the newest upstream.
@@ -333,7 +386,8 @@ change, so effort is not wasted. Decisions are recorded in [`docs/adr/`](docs/ad
 Remvanta is released under the [MIT License](LICENSE).
 
 The server image contains PostgreSQL (PostgreSQL License), coturn (BSD 3-Clause) and tini (MIT). The server
-uses pgx (MIT), google/uuid (BSD 3-Clause), golang.org/x/crypto (BSD 3-Clause) and coder/websocket (ISC).
+uses pgx (MIT), google/uuid (BSD 3-Clause), golang.org/x/crypto (BSD 3-Clause), coder/websocket (ISC) and
+go-webauthn (BSD 3-Clause).
 The web console uses React (MIT), qrcode-generator (MIT) and the Inter typeface (SIL Open Font License).
 
 It builds on libwebrtc (BSD 3-Clause) through the LiveKit `libwebrtc` crate (Apache 2.0). The Linux app will use

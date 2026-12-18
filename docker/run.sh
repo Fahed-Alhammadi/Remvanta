@@ -71,6 +71,11 @@ if [ "$(psql -h "$RUN_DIR" -U remvanta -d postgres -Atc "SELECT 1 FROM pg_databa
     createdb -h "$RUN_DIR" -U remvanta remvanta
 fi
 
+# ---- a restore staged with "remvanta restore" is applied here, before anything reads the data
+if [ -d "$DATA_DIR/restore/pending" ]; then
+    remvanta restore-apply || echo "remvanta: starting with the data as it was before the restore" >&2
+fi
+
 # ---- coturn (relay for sessions that cannot connect directly)
 # The relay accepts only short-lived credentials derived from this secret. It is created
 # here on first start; nobody has to supply it.

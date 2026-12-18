@@ -230,6 +230,13 @@ func (hn *harness) owner() (*client, string, []string) {
 	return c, secret, codes
 }
 
+// stepUp proves the owner's identity again with a fresh code.
+func (hn *harness) stepUp(c *client, secret string) {
+	hn.t.Helper()
+	hn.advance(31 * time.Second)
+	c.do("POST", "/auth/step-up", map[string]any{"code": hn.totp(secret)}, 200)
+}
+
 // member invites a user, accepts the invitation and signs in.
 func (hn *harness) member(admin *client, name, role string) (*client, string) {
 	hn.t.Helper()
@@ -402,7 +409,7 @@ func TestLoginFailuresLookAlikeAndAreLimited(t *testing.T) {
 	if a.code() != b.code() || a.body["error"].(map[string]any)["message"] != b.body["error"].(map[string]any)["message"] {
 		t.Fatal("a wrong password and an unknown user give different answers")
 	}
-	for range limitFailures - 1 {
+	for range hn.s.set().Security.SignInAttempts - 1 {
 		hn.client().do("POST", "/auth/login", map[string]any{"identifier": "owner", "password": "wrong-password-1"}, 401)
 	}
 	res := hn.client().do("POST", "/auth/login", map[string]any{"identifier": "owner", "password": ownerPassword}, 429)
@@ -413,7 +420,7 @@ func TestLoginFailuresLookAlikeAndAreLimited(t *testing.T) {
 	other := hn.client()
 	other.ip = "198.51.100.99"
 	other.do("POST", "/auth/login", map[string]any{"identifier": "owner", "password": ownerPassword}, 429)
-	hn.advance(limitWindow + time.Second)
+	hn.advance(15*time.Minute + time.Second)
 	other.do("POST", "/auth/login", map[string]any{"identifier": "owner", "password": ownerPassword}, 200)
 }
 
@@ -459,11 +466,11 @@ func TestSecureCookieFollowsTheConnection(t *testing.T) {
 func TestSessionExpires(t *testing.T) {
 	hn := newHarness(t)
 	c, _, _ := hn.owner()
-	hn.advance(sessionIdle - time.Hour)
+	hn.advance(hn.s.set().sessionIdle() - time.Hour)
 	c.do("GET", "/me", nil, 200) // activity slides the idle timeout
-	hn.advance(sessionIdle - time.Hour)
+	hn.advance(hn.s.set().sessionIdle() - time.Hour)
 	c.do("GET", "/me", nil, 200)
-	hn.advance(sessionIdle + time.Minute)
+	hn.advance(hn.s.set().sessionIdle() + time.Minute)
 	c.do("GET", "/me", nil, 401)
 }
 
@@ -671,7 +678,7 @@ func TestEnrollmentProof(t *testing.T) {
 
 func TestDeviceAuthHeartbeatAndRevoke(t *testing.T) {
 	hn := newHarness(t)
-	owner, _, _ := hn.owner()
+	owner, secret, _ := hn.owner()
 	d := hn.enroll(owner, hn.defaultGroup(owner))
 
 	// A signature from another key, or for another device, gets no token.
@@ -718,6 +725,7 @@ func TestDeviceAuthHeartbeatAndRevoke(t *testing.T) {
 
 	// Revoking ends the token and the key at once.
 	owner.do("PATCH", "/devices/"+d.id, map[string]any{"name": "Studio Mac"}, 200)
+	hn.stepUp(owner, secret)
 	owner.do("DELETE", "/devices/"+d.id, nil, 204)
 	agent.do("POST", "/agent/heartbeat", heartbeat, 401)
 	id, nonce = hn.challenge()

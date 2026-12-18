@@ -1,29 +1,202 @@
-import { api } from "../api";
-import type { Overview } from "../api";
+import { useState } from "react";
+import type { FormEvent, ReactNode } from "react";
+import { ApiError, api } from "../api";
+import type { BackupList, Overview, Settings as AllSettings } from "../api";
+import { dateTime, fileSize } from "../format";
 import { useLoad } from "../hooks";
 import { useSession } from "../session";
-import { Badge, PageHead } from "../ui";
+import { Badge, Button, Check, Empty, Field, FormError, LoadError, PageHead, useAction, useToast } from "../ui";
 
-/** What this server is. These values are set where the server is installed, so they are read-only here. */
+type Section = keyof AllSettings;
+
+/** How this server behaves. A change is in force as soon as it is saved; nothing restarts. */
 export function Settings() {
-  const { info } = useSession();
+  const { info, refresh } = useSession();
+  const settings = useLoad(() => api.get<AllSettings>("/settings"), []);
   const overview = useLoad(() => api.get<Overview>("/overview"), []);
   const relay = overview.data?.health?.relay;
+  const data = settings.data;
   return (
     <>
-      <PageHead title="Settings" sub="How this server is set up." />
-      <section className="panel" aria-labelledby="general">
-        <div className="panel-head"><h2 id="general">General</h2></div>
-        <dl className="facts">
-          <dt>Organization</dt><dd>{info.organization}<span className="muted small">Set with REMVANTA_ORGANIZATION in the server's .env file.</span></dd>
-          <dt>Address</dt><dd className="mono">{window.location.origin}</dd>
-          <dt>Server version</dt><dd className="num">{info.version}</dd>
-          <dt>Protocol</dt><dd className="num">Version {info.protocol}. Apps need version {info.min_supported_protocol} or newer.</dd>
-          <dt>Two-step sign-in</dt><dd>Required for owners and admins.</dd>
-          <dt>Relay</dt><dd>{relay === "ok" ? <Badge tone="success" icon="check">Working</Badge> : relay ? <Badge tone="danger" icon="failed">Not reachable</Badge> : <span className="muted">Checking</span>}
-            <span className="muted small">Carries sessions that cannot connect directly. It never sees their content.</span></dd>
-        </dl>
-      </section>
+      <PageHead title="Settings" sub="How this server behaves. A change takes effect as soon as you save it." />
+      {settings.error && !data && <div className="panel"><LoadError error={settings.error} retry={settings.reload} /></div>}
+      {data && (
+        <>
+          <SectionForm name="general" title="General" value={data.general} onSaved={() => { settings.reload(); void refresh(); }}>
+            {(v, set, errors) => (
+              <>
+                <Field label="Organization name" hint="Shown on the sign-in page and in the apps." error={errors.organization_name}>
+                  <input className="input" value={v.organization_name} maxLength={80} onChange={(e) => set({ organization_name: e.target.value })} />
+                </Field>
+                <dl className="facts flush">
+                  <dt>Address</dt><dd className="mono">{window.location.origin}</dd>
+                  <dt>Server version</dt><dd className="num">{info.version}</dd>
+                  <dt>Protocol</dt><dd className="num">Version {info.protocol}. Apps need version {info.min_supported_protocol} or newer.</dd>
+                </dl>
+              </>
+            )}
+          </SectionForm>
+
+          <SectionForm name="security" title="Sign-in and sessions" value={data.security} onSaved={settings.reload}>
+            {(v, set, errors) => (
+              <>
+                <p className="muted">Two-step sign-in is always required for owners and admins.</p>
+                <div className="form-grid">
+                  <NumberField label="Sign out after no use for" unit="minutes" min={5} max={1440} value={v.session_idle_minutes} error={errors.session_idle_minutes} onChange={(n) => set({ session_idle_minutes: n })} />
+                  <NumberField label="Longest time signed in" unit="days" min={1} max={90} value={v.session_max_days} error={errors.session_max_days} onChange={(n) => set({ session_max_days: n })} />
+                  <NumberField label="Wrong sign-in tries allowed" unit="tries" min={3} max={50} value={v.sign_in_attempts} error={errors.sign_in_attempts} onChange={(n) => set({ sign_in_attempts: n })} />
+                  <NumberField label="Counted over" unit="minutes" min={1} max={120} value={v.sign_in_window_minutes} error={errors.sign_in_window_minutes} onChange={(n) => set({ sign_in_window_minutes: n })} />
+                  <NumberField label="Ask again before a risky change after" unit="minutes" min={1} max={60} value={v.step_up_minutes} error={errors.step_up_minutes} onChange={(n) => set({ step_up_minutes: n })} />
+                </div>
+                <p className="muted small">Tries are counted for each address and for each account. Risky changes are things like revoking a device, changing a role or changing these settings.</p>
+              </>
+            )}
+          </SectionForm>
+
+          <SectionForm name="relay" title="Relay" value={data.relay} onSaved={settings.reload}
+            status={relay === "ok" ? <Badge tone="success" icon="check">Working</Badge> : relay ? <Badge tone="danger" icon="failed">Not reachable</Badge> : undefined}>
+            {(v, set, errors) => (
+              <>
+                <p className="muted">The relay carries sessions that cannot connect directly. It never sees their content.</p>
+                <Field label="Relay address" hint="The name or address the apps use to reach the relay. Leave empty to use the address they reach this server at." error={errors.host}>
+                  <input className="input narrow" value={v.host} maxLength={253} spellCheck={false} autoCapitalize="none" placeholder={window.location.hostname} onChange={(e) => set({ host: e.target.value.trim() })} />
+                </Field>
+              </>
+            )}
+          </SectionForm>
+
+          <SectionForm name="retention" title="History" value={data.retention} onSaved={settings.reload}>
+            {(v, set, errors) => (
+              <>
+                <p className="muted">Older entries are removed for good, once an hour.</p>
+                <Keep label="Audit log" unit="days" min={30} value={v.audit_days} error={errors.audit_days} onChange={(n) => set({ audit_days: n })} />
+                <Keep label="Ended sessions" unit="days" min={7} value={v.session_days} error={errors.session_days} onChange={(n) => set({ session_days: n })} />
+              </>
+            )}
+          </SectionForm>
+
+          <SectionForm name="backup" title="Backups" value={data.backup} onSaved={settings.reload} after={<Backups />}>
+            {(v, set, errors) => (
+              <>
+                <Check label="Make a backup every day" hint="Kept in the server's data volume, next to the data itself." checked={v.automatic} onChange={(automatic) => set({ automatic })} />
+                <NumberField label="Daily backups to keep" unit="backups" min={1} max={60} value={v.keep} error={errors.keep} onChange={(n) => set({ keep: n })} />
+              </>
+            )}
+          </SectionForm>
+        </>
+      )}
     </>
+  );
+}
+
+/** One section of the settings: its own form, its own Save, its own revision. */
+function SectionForm<K extends Section>({ name, title, value, status, after, onSaved, children }: {
+  name: K; title: string; value: AllSettings[K]; status?: ReactNode; after?: ReactNode; onSaved: () => void;
+  children: (draft: AllSettings[K], set: (changes: Partial<AllSettings[K]>) => void, errors: Record<string, string>) => ReactNode;
+}) {
+  const [draft, setDraft] = useState(value);
+  const [revision, setRevision] = useState(value.revision);
+  const { busy, error, run } = useAction();
+  const toast = useToast();
+  // Someone else's save arrives with a newer revision: show theirs.
+  if (value.revision !== revision) {
+    setRevision(value.revision);
+    setDraft(value);
+  }
+  const changed = JSON.stringify(draft) !== JSON.stringify(value);
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    const { revision: _, ...body } = draft;
+    if (await run(async () => { await api.put(`/settings/${name}`, body, { "If-Match": String(value.revision) }); })) {
+      toast(`${title} saved`);
+      onSaved();
+    }
+  };
+  const conflict = error?.code === "REVISION_CONFLICT";
+  return (
+    <section className="panel" aria-labelledby={`settings-${name}`}>
+      <div className="panel-head"><h2 id={`settings-${name}`} className="grow">{title}</h2>{status}</div>
+      <form className="panel-body stack" onSubmit={(e) => void save(e)} noValidate>
+        {conflict
+          ? <div className="banner warning" role="alert"><span className="grow">Someone else changed these settings while you were editing.</span><button type="button" className="link" onClick={onSaved}>Show theirs</button></div>
+          : <FormError error={error && Object.keys(error.fields).length === 0 ? error : undefined} />}
+        {children(draft, (changes) => setDraft({ ...draft, ...changes }), error?.fields ?? {})}
+        <div className="row">
+          <Button variant="primary" type="submit" busy={busy} disabled={!changed}>Save</Button>
+          {changed && <Button variant="tertiary" onClick={() => setDraft(value)}>Discard changes</Button>}
+        </div>
+      </form>
+      {after}
+    </section>
+  );
+}
+
+function NumberField({ label, unit, value, min, max, error, onChange }:
+  { label: string; unit: string; value: number; min: number; max: number; error?: string; onChange: (n: number) => void }) {
+  return (
+    <Field label={label} hint={`${min} to ${max} ${unit}.`} error={error}>
+      <input className="input number" type="number" inputMode="numeric" min={min} max={max} value={Number.isNaN(value) ? "" : value}
+        onChange={(e) => onChange(e.target.value === "" ? NaN : Math.trunc(Number(e.target.value)))} />
+    </Field>
+  );
+}
+
+/** A number of days, or for ever (which the server stores as 0). */
+function Keep({ label, unit, min, value, error, onChange }: { label: string; unit: string; min: number; value: number; error?: string; onChange: (n: number) => void }) {
+  const [last, setLast] = useState(value || 365);
+  return (
+    <fieldset className="keep">
+      <legend className="label">{label}</legend>
+      <Check label="Keep for ever" checked={value === 0} onChange={(forever) => onChange(forever ? 0 : last)} />
+      {value !== 0 && <NumberField label={`Keep the ${label.toLowerCase()} for`} unit={unit} min={min} max={3650} value={value} error={error} onChange={(n) => { setLast(n || last); onChange(n); }} />}
+    </fieldset>
+  );
+}
+
+function Backups() {
+  const { user } = useSession();
+  const toast = useToast();
+  const list = useLoad(() => api.get<BackupList>("/backups"), []);
+  const { busy, error, run } = useAction();
+  const create = async () => {
+    if (await run(async () => { await api.post("/backups"); })) {
+      toast("Backup made");
+      list.reload();
+    }
+  };
+  const data = list.data;
+  return (
+    <div className="panel-part">
+      <div className="row">
+        <h3 className="grow">Backups on this server</h3>
+        {user.role === "owner" && data?.available !== false && <Button icon="download" busy={busy} onClick={() => void create()}>Back up now</Button>}
+      </div>
+      <FormError error={error} />
+      {list.error && !data && <LoadError error={list.error as ApiError} retry={list.reload} />}
+      {data && !data.available && <div className="banner warning" role="status"><span>This server was started without the database tools, so it cannot make backups. The published image has them.</span></div>}
+      {data && data.items.length === 0 && data.available && <Empty icon="download" title="No backups yet">The first daily backup is made within a day of turning it on.</Empty>}
+      {data && data.items.length > 0 && (
+        <div className="table-wrap">
+          <table className="table">
+            <thead><tr><th scope="col">File</th><th scope="col">Made</th><th scope="col">Kind</th><th scope="col" className="num">Size</th></tr></thead>
+            <tbody>
+              {data.items.map((b) => (
+                <tr key={b.name}>
+                  <td className="mono">{b.name}</td>
+                  <td className="num">{dateTime(b.created_at)}</td>
+                  <td>{b.kind === "auto" ? "Daily" : "By hand"}</td>
+                  <td className="num">{fileSize(b.size_bytes)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <p className="muted small">
+        A backup holds the database and this server's keys, so keep it as safe as a password. The files are in the <span className="mono">{data?.folder ?? "backups"}</span> folder
+        of the data volume. A backup that only lives on the same disk does not protect against losing that disk: copy it somewhere else.
+        The README explains how to copy one out and how to restore it.
+      </p>
+    </div>
   );
 }

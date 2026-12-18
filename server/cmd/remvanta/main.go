@@ -3,6 +3,9 @@
 //	remvanta serve        run the server
 //	remvanta healthcheck  exit 0 if a running server answers on its own port
 //	remvanta relay-credentials  print a one-minute relay user name and password
+//	remvanta backup [-]   write a backup into the data folder, or to standard output with "-"
+//	remvanta restore <file|->  check a backup and stage it; it is applied at the next start
+//	remvanta restore-apply  used by the start script: apply a staged restore
 //	remvanta version
 package main
 
@@ -10,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -50,12 +54,105 @@ func main() {
 		user, password := api.RelayCredentials([]byte(strings.TrimSpace(string(secret))), time.Minute)
 		fmt.Println(user)
 		fmt.Println(password)
+	case "backup", "restore", "restore-apply":
+		if err := backupCommand(command, os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "remvanta:", err)
+			os.Exit(1)
+		}
 	case "version":
 		fmt.Println(api.Version)
 	default:
-		fmt.Fprintln(os.Stderr, "usage: remvanta serve | healthcheck | relay-credentials | version")
+		fmt.Fprintln(os.Stderr, "usage: remvanta serve | healthcheck | relay-credentials | backup [-] | restore <file|-> | version")
 		os.Exit(64)
 	}
+}
+
+// asDataOwner makes a command started as root (docker exec's default) continue as the user
+// that owns the data folder, which is the user the server runs as. Root in the container
+// has no right to read that folder, and files it wrote there would be unreadable to the
+// server.
+func asDataOwner(dir string) error {
+	if os.Geteuid() != 0 {
+		return nil
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	owner, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || owner.Uid == 0 {
+		return nil
+	}
+	if err := syscall.Setgroups([]int{int(owner.Gid)}); err != nil {
+		return fmt.Errorf("cannot switch to the data folder's user: %w", err)
+	}
+	if err := syscall.Setgid(int(owner.Gid)); err != nil {
+		return fmt.Errorf("cannot switch to the data folder's user: %w", err)
+	}
+	if err := syscall.Setuid(int(owner.Uid)); err != nil {
+		return fmt.Errorf("cannot switch to the data folder's user: %w", err)
+	}
+	return nil
+}
+
+func backupCommand(command string, args []string) error {
+	dir := os.Getenv("REMVANTA_DATA_DIR")
+	if dir == "" {
+		dir = "/data"
+	}
+	dbURL := os.Getenv("REMVANTA_DATABASE_URL")
+	if dbURL == "" {
+		return errors.New("REMVANTA_DATABASE_URL is not set")
+	}
+	if err := asDataOwner(dir); err != nil {
+		return err
+	}
+	syscall.Umask(0o077)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	switch command {
+	case "backup":
+		if len(args) == 1 && args[0] == "-" {
+			return api.WriteBackup(ctx, dbURL, dir, api.SchemaVersion(), time.Now(), os.Stdout)
+		} else if len(args) != 0 {
+			return errors.New(`usage: remvanta backup [-]`)
+		}
+		name, err := api.SaveBackup(ctx, dbURL, dir, "manual", time.Now())
+		if err != nil {
+			return err
+		}
+		fmt.Println("backups/" + name)
+		return nil
+	case "restore":
+		if len(args) != 1 {
+			return errors.New(`usage: remvanta restore <file|->`)
+		}
+		var in io.Reader = os.Stdin
+		if args[0] != "-" {
+			file, err := os.Open(args[0])
+			if err != nil {
+				return err
+			}
+			defer file.Close()
+			in = file
+		}
+		manifest, err := api.StageRestore(in, dir)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("The backup of %s (Remvanta %s) is ready. Restart the container to apply it.\n", manifest.CreatedAt.Format("2006-01-02 15:04 MST"), manifest.Version)
+		fmt.Println("Everything now on this server will be replaced by the backup.")
+		return nil
+	}
+	if !api.RestorePending(dir) {
+		return nil
+	}
+	fmt.Println("remvanta: applying the staged restore")
+	if err := api.ApplyRestore(ctx, dbURL, dir); err != nil {
+		return fmt.Errorf("the restore failed and the existing data was left as it was: %w", err)
+	}
+	fmt.Println("remvanta: the restore is done")
+	return nil
 }
 
 func serve() error {

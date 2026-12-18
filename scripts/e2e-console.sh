@@ -74,5 +74,6 @@ until curl -fsS "http://127.0.0.1:$PORT/readyz" >/dev/null 2>&1; do
 done
 
 cd "$ROOT/apps/console"
-REMVANTA_E2E_URL="http://127.0.0.1:$PORT" REMVANTA_E2E_PASSWORD="$E2E_PASSWORD" REMVANTA_E2E_SIM="$WORK/remvanta-sim" \
+# localhost, not 127.0.0.1: browsers offer passkeys on localhost and on HTTPS only.
+REMVANTA_E2E_URL="http://localhost:$PORT" REMVANTA_E2E_PASSWORD="$E2E_PASSWORD" REMVANTA_E2E_SIM="$WORK/remvanta-sim" \
     REMVANTA_E2E_WORK="$WORK/sim" pnpm exec playwright test --trace off "$@"

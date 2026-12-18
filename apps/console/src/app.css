@@ -244,3 +244,17 @@ dialog[open] { display: flex; flex-direction: column; }
 .fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .fieldset legend { padding: 0; margin-bottom: 8px; }
 .narrow { max-width: 420px; }
+
+/* settings and account lists (part D) */
+.form-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); align-items: start; }
+.input.number { max-width: 140px; }
+.input.narrow { max-width: 420px; }
+.facts.flush { margin: 0 -20px; border-top: 1px solid var(--line); }
+.keep { border: 0; padding: 0; margin: 0; display: grid; gap: 10px; min-width: 0; }
+.keep legend { padding: 0; margin-bottom: 8px; }
+.panel-part { border-top: 1px solid var(--line); padding: 20px; display: grid; gap: 16px; }
+.panel-part h3 { font-size: 15px; line-height: 22px; }
+.panel-part .table-wrap { border: 1px solid var(--line); border-radius: var(--radius-control); }
+.rows { list-style: none; margin: 0; padding: 0; }
+.rows li { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-top: 1px solid var(--line); }
+.rows li .grow { display: grid; gap: 2px; }

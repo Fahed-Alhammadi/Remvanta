@@ -144,7 +144,7 @@ func (s *Server) signaling(q *request) error {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(q.ctx()))
 	defer cancel()
 
-	host := s.cfg.RelayHost
+	host := s.set().Relay.Host
 	if host == "" {
 		if h, _, err := net.SplitHostPort(q.r.Host); err == nil {
 			host = h

@@ -169,4 +169,46 @@ expect_refused "the example password" 1 -e REMVANTA_ADMIN_USERNAME=admin -e REMV
 CAPS="--security-opt no-new-privileges:true --cap-drop ALL --cap-add CHOWN --cap-add SETGID"
 expect_refused "a missing capability" 1 -e REMVANTA_ADMIN_USERNAME=admin -e REMVANTA_ADMIN_PASSWORD="$PASSWORD"
 
+# ---- 4. backup, then restore into a server that has other data
+# shellcheck disable=SC2086
+docker run -d --name "$NAME" $HARDENED -p "127.0.0.1:$PORT:8080" -v "$NAME-data:/data" \
+    -e PUID=1234 -e PGID=1234 -e REMVANTA_ADMIN_USERNAME=admin -e REMVANTA_ADMIN_PASSWORD="$PASSWORD" "$IMAGE" >/dev/null
+wait_ready
+# docker exec runs as root, which may not read the data folder: the command must step down by itself.
+file=$(docker exec "$NAME" remvanta backup) || fail "remvanta backup failed"
+owner=$(docker exec --user 1234:1234 "$NAME" stat -c '%u:%g %a' "/data/$file")
+[ "$owner" = "1234:1234 600" ] || fail "the backup file is '$owner', expected 1234:1234 600"
+docker exec "$NAME" remvanta backup - >"$TMP/backup.tar" || fail "remvanta backup - failed"
+tar -tf "$TMP/backup.tar" >"$TMP/list" || fail "the backup is not a tar file"
+for part in manifest.json database.dump master.key signing.key turn.secret; do
+    grep -q "$part" "$TMP/list" || fail "the backup has no $part"
+done
+pass "a backup is written as the data's owner (mode 600) and can be streamed out"
+docker rm -fv "$NAME" >/dev/null
+docker volume rm "$NAME-data" >/dev/null
+
+# shellcheck disable=SC2086
+docker run -d --name "$NAME" $HARDENED -p "127.0.0.1:$PORT:8080" -v "$NAME-data:/data" \
+    -e PUID=1234 -e PGID=1234 -e REMVANTA_ADMIN_USERNAME=someone -e REMVANTA_ADMIN_PASSWORD=a-different-password-99 "$IMAGE" >/dev/null
+wait_ready
+[ "$(login admin "$PASSWORD")" = "401" ] || fail "the new server already knows the old owner"
+if docker exec -i "$NAME" remvanta restore - <"$TMP/headers" >/dev/null 2>&1; then
+    fail "a file that is not a backup was accepted for restore"
+fi
+docker exec -i "$NAME" remvanta restore - <"$TMP/backup.tar" >/dev/null || fail "remvanta restore failed"
+[ "$(login someone a-different-password-99)" = "200" ] || fail "staging a restore changed the running server"
+docker restart "$NAME" >/dev/null
+sleep 2
+wait_ready
+[ "$(login admin "$PASSWORD")" = "200" ] || fail "the restored owner cannot sign in: $(cat "$TMP/body")"
+[ "$(login someone a-different-password-99)" = "401" ] || fail "the data from before the restore is still there"
+docker logs "$NAME" 2>&1 | grep -q "the restore is done" || fail "the log does not say the restore was applied"
+docker restart "$NAME" >/dev/null
+sleep 2
+wait_ready
+[ "$(login admin "$PASSWORD")" = "200" ] || fail "the restored owner cannot sign in after another restart"
+pass "a backup restores into another server at its next start, and replaces what was there"
+docker rm -fv "$NAME" >/dev/null
+docker volume rm "$NAME-data" >/dev/null
+
 echo "smoke test passed"

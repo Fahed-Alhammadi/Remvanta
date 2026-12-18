@@ -1,0 +1,304 @@
+package api
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+)
+
+// A backup is one tar file: the database (pg_dump's custom format) and the server's keys.
+// With both, a new container becomes the old server. The file is as sensitive as the data
+// volume itself and is written for the server's user only.
+//
+// Backups are made by the running server (on a timer, or from the console) and by
+// "remvanta backup". Restoring is "remvanta restore", which only stages the file; the
+// start script applies it before the server starts, so nothing reads a half-restored
+// database.
+
+const (
+	backupFormat   = 1
+	backupDatabase = "database.dump"
+	backupManifest = "manifest.json"
+)
+
+var secretFiles = []string{"master.key", "signing.key", "turn.secret"}
+
+// BackupManifest describes a backup file.
+type BackupManifest struct {
+	Format    int       `json:"format"`
+	Version   string    `json:"version"`
+	Schema    int       `json:"schema"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type backupInfo struct {
+	Name      string    `json:"name"`
+	Kind      string    `json:"kind"`
+	SizeBytes int64     `json:"size_bytes"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+var backupName = regexp.MustCompile(`^remvanta-(auto|manual)-\d{8}-\d{6}\.tar$`)
+
+// ErrNoBackupTool means pg_dump or pg_restore is not installed. The image has both.
+var ErrNoBackupTool = errors.New("the PostgreSQL client tools are not installed")
+
+// WriteBackup writes a backup of the database at dbURL and the keys under dataDir to w.
+func WriteBackup(ctx context.Context, dbURL, dataDir string, schema int, now time.Time, w io.Writer) error {
+	tool, err := exec.LookPath("pg_dump")
+	if err != nil {
+		return ErrNoBackupTool
+	}
+	dump, err := os.CreateTemp(dataDir, ".dump-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(dump.Name())
+	defer dump.Close()
+	var stderr bytes.Buffer
+	cmd := exec.CommandContext(ctx, tool, "--format=custom", "--no-owner", "--no-privileges", "--dbname="+dbURL)
+	cmd.Stdout, cmd.Stderr = dump, &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("pg_dump: %w: %s", err, strings.TrimSpace(stderr.String()))
+	}
+	info, err := dump.Stat()
+	if err != nil {
+		return err
+	}
+	size := info.Size()
+	if _, err := dump.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+
+	tw := tar.NewWriter(w)
+	add := func(name string, data []byte) error {
+		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Size: int64(len(data)), ModTime: now}); err != nil {
+			return err
+		}
+		_, err := tw.Write(data)
+		return err
+	}
+	manifest, _ := json.Marshal(BackupManifest{Format: backupFormat, Version: Version, Schema: schema, CreatedAt: now.UTC()})
+	if err := add(backupManifest, manifest); err != nil {
+		return err
+	}
+	for _, name := range secretFiles {
+		data, err := os.ReadFile(filepath.Join(dataDir, "secrets", name))
+		if err != nil {
+			return err
+		}
+		if err := add("secrets/"+name, data); err != nil {
+			return err
+		}
+	}
+	if err := tw.WriteHeader(&tar.Header{Name: backupDatabase, Mode: 0o600, Size: size, ModTime: now}); err != nil {
+		return err
+	}
+	if _, err := io.Copy(tw, dump); err != nil {
+		return err
+	}
+	return tw.Close()
+}
+
+// ReadBackup checks a backup and unpacks it into dir (which must exist and be private).
+// It refuses anything that is not exactly the files a backup holds.
+func ReadBackup(r io.Reader, dir string) (BackupManifest, error) {
+	var manifest BackupManifest
+	seen := map[string]bool{}
+	allowed := map[string]int64{backupManifest: 64 << 10, backupDatabase: 1 << 40}
+	for _, name := range secretFiles {
+		allowed["secrets/"+name] = 4 << 10
+	}
+	tr := tar.NewReader(r)
+	for {
+		header, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return manifest, fmt.Errorf("not a Remvanta backup: %w", err)
+		}
+		limit, ok := allowed[header.Name]
+		if !ok || header.Typeflag != tar.TypeReg || seen[header.Name] || header.Size > limit {
+			return manifest, fmt.Errorf("not a Remvanta backup: unexpected entry %q", header.Name)
+		}
+		seen[header.Name] = true
+		out, err := os.OpenFile(filepath.Join(dir, filepath.Base(header.Name)), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		if err != nil {
+			return manifest, err
+		}
+		_, err = io.Copy(out, io.LimitReader(tr, limit))
+		if cerr := out.Close(); err == nil {
+			err = cerr
+		}
+		if err != nil {
+			return manifest, err
+		}
+	}
+	for name := range allowed {
+		if !seen[name] {
+			return manifest, fmt.Errorf("not a Remvanta backup: %s is missing", name)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, backupManifest))
+	if err != nil {
+		return manifest, err
+	}
+	if err := json.Unmarshal(raw, &manifest); err != nil || manifest.Format != backupFormat {
+		return manifest, errors.New("not a Remvanta backup: unknown format")
+	}
+	return manifest, nil
+}
+
+// SchemaVersion is the number of the newest migration this server knows.
+func SchemaVersion() int {
+	entries, _ := migrationFiles.ReadDir("migrations")
+	newest := 0
+	for _, e := range entries {
+		var n int
+		fmt.Sscanf(e.Name(), "%d_", &n) //nolint:errcheck
+		newest = max(newest, n)
+	}
+	return newest
+}
+
+func backupDir(dataDir string) string { return filepath.Join(dataDir, "backups") }
+
+// SaveBackup writes a backup file into the data folder and returns its name.
+func SaveBackup(ctx context.Context, dbURL, dataDir, kind string, now time.Time) (string, error) {
+	dir := backupDir(dataDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	name := "remvanta-" + kind + "-" + now.UTC().Format("20060102-150405") + ".tar"
+	tmp, err := os.CreateTemp(dir, ".partial-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(tmp.Name())
+	err = WriteBackup(ctx, dbURL, dataDir, SchemaVersion(), now, tmp)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return "", err
+	}
+	return name, os.Rename(tmp.Name(), filepath.Join(dir, name))
+}
+
+func listBackupFiles(dataDir string) ([]backupInfo, error) {
+	entries, err := os.ReadDir(backupDir(dataDir))
+	if errors.Is(err, fs.ErrNotExist) {
+		return []backupInfo{}, nil
+	} else if err != nil {
+		return nil, err
+	}
+	out := []backupInfo{}
+	for _, e := range entries {
+		m := backupName.FindStringSubmatch(e.Name())
+		info, err := e.Info()
+		if m == nil || err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		created, err := time.Parse("20060102-150405", e.Name()[len("remvanta-"+m[1]+"-"):len(e.Name())-len(".tar")])
+		if err != nil {
+			continue
+		}
+		out = append(out, backupInfo{Name: e.Name(), Kind: m[1], SizeBytes: info.Size(), CreatedAt: created})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out, nil
+}
+
+func (s *Server) listBackups(q *request) error {
+	items, err := listBackupFiles(s.cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	_, toolErr := exec.LookPath("pg_dump")
+	return q.json(http.StatusOK, map[string]any{"items": items, "next_cursor": nil, "available": toolErr == nil, "folder": "backups"})
+}
+
+func (s *Server) createBackup(q *request) error {
+	if err := q.requireRecent(); err != nil {
+		return err
+	}
+	s.backupMu.Lock()
+	defer s.backupMu.Unlock()
+	now := s.now()
+	name, err := SaveBackup(q.ctx(), s.cfg.DatabaseURL, s.cfg.DataDir, "manual", now)
+	if errors.Is(err, ErrNoBackupTool) {
+		return &apiError{Status: http.StatusServiceUnavailable, Code: "BACKUP_UNAVAILABLE", Message: "This server cannot make backups: the PostgreSQL tools are missing."}
+	} else if err != nil {
+		return err
+	}
+	if err := s.audit(q.ctx(), s.db, q.auditAs(auditEntry{Event: "backup.created", Metadata: map[string]string{"file": name, "kind": "manual"}})); err != nil {
+		return err
+	}
+	items, err := listBackupFiles(s.cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		if item.Name == name {
+			return q.json(http.StatusCreated, item)
+		}
+	}
+	return errors.New("the backup was written but cannot be found")
+}
+
+// automaticBackup makes the daily backup when it is due and removes automatic backups
+// beyond the number to keep. Backups made by hand are never removed.
+func (s *Server) automaticBackup(ctx context.Context) error {
+	st := s.set()
+	if !st.Backup.Automatic {
+		return nil
+	}
+	if _, err := exec.LookPath("pg_dump"); err != nil {
+		return nil
+	}
+	s.backupMu.Lock()
+	defer s.backupMu.Unlock()
+	items, err := listBackupFiles(s.cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	now := s.now()
+	var automatic []backupInfo
+	for _, item := range items {
+		if item.Kind == "auto" {
+			automatic = append(automatic, item)
+		}
+	}
+	if len(automatic) == 0 || now.Sub(automatic[0].CreatedAt) >= 24*time.Hour {
+		name, err := SaveBackup(ctx, s.cfg.DatabaseURL, s.cfg.DataDir, "auto", now)
+		if err != nil {
+			if aerr := s.audit(ctx, s.db, auditEntry{Event: "backup.created", Outcome: "failure", ActorName: "server", Metadata: map[string]string{"kind": "auto"}}); aerr != nil {
+				return aerr
+			}
+			return err
+		}
+		if err := s.audit(ctx, s.db, auditEntry{Event: "backup.created", Outcome: "success", ActorName: "server", Metadata: map[string]string{"file": name, "kind": "auto"}}); err != nil {
+			return err
+		}
+		automatic = append([]backupInfo{{Name: name}}, automatic...)
+	}
+	for _, old := range automatic[min(len(automatic), st.Backup.Keep):] {
+		if err := os.Remove(filepath.Join(backupDir(s.cfg.DataDir), old.Name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}

@@ -216,6 +216,9 @@ func (s *Server) revokeDevice(q *request) error {
 	if err != nil {
 		return err
 	}
+	if err := q.requireRecent(); err != nil {
+		return err
+	}
 	if err := s.inTx(q.ctx(), func(tx pgx.Tx, out *outbox) error {
 		var name string
 		err := tx.QueryRow(q.ctx(), `UPDATE devices SET revoked_at=$3 WHERE id=$1 AND tenant_id=$2 AND revoked_at IS NULL RETURNING name`,

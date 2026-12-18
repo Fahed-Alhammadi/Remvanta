@@ -5,7 +5,11 @@ info:
   description: >
     The Remvanta server API. This file is the source of truth: the server's tests validate every
     request and response against it, and the console's types are generated from it.
-    It covers sign-in, users, groups, policies, devices, enrollment, sessions and audit.
+    It covers sign-in, users, groups, policies, devices, enrollment, sessions, audit, settings
+    and backups.
+
+    A browser uses the session cookie. A desktop app signs in through the browser
+    (/apps/authorize, then /apps/token) and sends its access token in X-Remvanta-Access-Token.
 
     Signaling is a WebSocket at /ws/v1 (not under /api/v1), opened by an enrolled app with its
     device token in the Authorization header. Every message is a SignalEnvelope. The payload of
@@ -30,6 +34,7 @@ tags:
   - name: agent
   - name: sessions
   - name: audit
+  - name: settings
 
 paths:
   /server/info:
@@ -124,6 +129,180 @@ paths:
         "204": { description: "Accepted. The user can now sign in." }
         default: { $ref: "#/components/responses/Error" }
 
+  /auth/step-up:
+    post:
+      tags: [auth]
+      operationId: stepUp
+      summary: >
+        Prove again who is signed in, before an action that is hard to undo. Such actions answer
+        403 STEP_UP_REQUIRED until this succeeds. An account with two-step sign-in sends a code or
+        a recovery code; an account without it sends its password.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/StepUpRequest" } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/StepUpResult" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /auth/passkey/options:
+    post:
+      tags: [auth]
+      operationId: beginPasskeySignIn
+      summary: Start a sign-in with a passkey. No username is sent; the passkey says whose it is.
+      security: []
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/PasskeyOptions" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /auth/passkey:
+    post:
+      tags: [auth]
+      operationId: finishPasskeySignIn
+      summary: Finish a sign-in with a passkey. It counts as two-step sign-in.
+      security: []
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/PasskeyResult" } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/AuthState" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /account/passkeys:
+    get:
+      tags: [account]
+      operationId: listPasskeys
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/PasskeyList" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [account]
+      operationId: addPasskey
+      summary: Finish adding a passkey. Needs a recent step-up.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/PasskeyAddRequest" } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Passkey" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /account/passkeys/options:
+    post:
+      tags: [account]
+      operationId: beginAddPasskey
+      summary: Start adding a passkey. Needs a recent step-up.
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/PasskeyOptions" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /account/passkeys/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    delete:
+      tags: [account]
+      operationId: removePasskey
+      responses:
+        "204": { description: Removed }
+        default: { $ref: "#/components/responses/Error" }
+  /account/apps:
+    get:
+      tags: [account]
+      operationId: listApps
+      summary: Desktop apps this user is signed in with.
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/AppSignInList" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /account/apps/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string, maxLength: 36 }, description: "A sign-in's id, or \"current\" when an app signs itself out." }
+    delete:
+      tags: [account]
+      operationId: signOutApp
+      security: [{ browserSession: [] }, { appToken: [] }]
+      responses:
+        "204": { description: Signed out }
+        default: { $ref: "#/components/responses/Error" }
+  /apps/authorize:
+    post:
+      tags: [auth]
+      operationId: authorizeApp
+      summary: >
+        Allow a desktop app to sign in as the signed-in user (authorization code with PKCE). The
+        console calls this from its /authorize page, which the app opens in the system browser.
+        Needs a recent step-up. The answer is the loopback address to send the browser to.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/AppAuthorizeRequest" } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/AppAuthorized" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /apps/token:
+    post:
+      tags: [auth]
+      operationId: appToken
+      summary: >
+        Trade an authorization code, or a refresh token, for an access token and a new refresh
+        token. A refresh token works once; using one twice ends that sign-in.
+      security: []
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/AppTokenRequest" } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/AppTokens" } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /settings:
+    get:
+      tags: [settings]
+      operationId: getSettings
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Settings" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /settings/{section}:
+    parameters:
+      - { name: section, in: path, required: true, schema: { type: string, enum: [general, security, relay, retention, backup] } }
+    put:
+      tags: [settings]
+      operationId: updateSettings
+      summary: >
+        Replace one section. If-Match must carry the section's revision. Needs a recent step-up.
+        The change takes effect at once.
+      parameters:
+        - { name: If-Match, in: header, required: true, schema: { type: string, maxLength: 32 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - { $ref: "#/components/schemas/GeneralSettingsInput" }
+                - { $ref: "#/components/schemas/SecuritySettingsInput" }
+                - { $ref: "#/components/schemas/RelaySettingsInput" }
+                - { $ref: "#/components/schemas/RetentionSettingsInput" }
+                - { $ref: "#/components/schemas/BackupSettingsInput" }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: "#/components/schemas/GeneralSettings" }
+                  - { $ref: "#/components/schemas/SecuritySettings" }
+                  - { $ref: "#/components/schemas/RelaySettings" }
+                  - { $ref: "#/components/schemas/RetentionSettings" }
+                  - { $ref: "#/components/schemas/BackupSettings" }
+        default: { $ref: "#/components/responses/Error" }
+  /backups:
+    get:
+      tags: [settings]
+      operationId: listBackups
+      summary: Backup files in the server's data folder, newest first.
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/BackupList" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [settings]
+      operationId: createBackup
+      summary: Make a backup now. Owner only. Needs a recent step-up.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Backup" } } } }
+        default: { $ref: "#/components/responses/Error" }
+
   /users:
     get:
       tags: [users]
@@ -135,6 +314,7 @@ paths:
     post:
       tags: [users]
       operationId: inviteUser
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       summary: Create a user. The invitation token is returned once.
       requestBody:
         required: true
@@ -165,6 +345,7 @@ paths:
     post:
       tags: [policies]
       operationId: createPolicy
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
         content: { application/json: { schema: { $ref: "#/components/schemas/PolicyInput" } } }
@@ -197,6 +378,7 @@ paths:
     post:
       tags: [groups]
       operationId: createGroup
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       requestBody:
         required: true
         content: { application/json: { schema: { $ref: "#/components/schemas/GroupInput" } } }
@@ -282,6 +464,7 @@ paths:
     post:
       tags: [devices]
       operationId: createEnrollment
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       summary: Create a one-time enrollment code for a group. Shown once, valid ten minutes.
       requestBody:
         required: true
@@ -339,6 +522,7 @@ paths:
     post:
       tags: [sessions]
       operationId: requestSession
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       summary: Ask to connect to a device. The person at that device must approve.
       description: >
         Sent by an enrolled controller app: the cookie says who is asking, the device token
@@ -435,10 +619,25 @@ components:
       type: http
       scheme: bearer
       description: A short-lived token from /agent/auth.
+    appToken:
+      type: apiKey
+      in: header
+      name: X-Remvanta-Access-Token
+      description: >
+        A desktop app's access token from /apps/token. It stands in for the browser session on
+        every call a signed-in user may make, without X-CSRF-Token. It never passes a step-up.
 
   parameters:
     Id: { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/Uuid" } }
     Cursor: { name: cursor, in: query, schema: { type: string, maxLength: 64 } }
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      schema: { type: string, minLength: 1, maxLength: 128 }
+      description: >
+        Optional. A repeat of the call with the same key by the same user returns the first answer
+        again (with Idempotency-Replayed: true) for 24 hours, instead of creating a second object.
+        The same key with a different request is refused with 422.
     Limit: { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 25 } }
     AuditFrom: { name: from, in: query, schema: { type: string, format: date-time } }
     AuditTo: { name: to, in: query, schema: { type: string, format: date-time } }
@@ -519,6 +718,7 @@ components:
             mfa_required: send /auth/mfa next. mfa_setup_required: this role must set up TOTP
             before anything else is allowed.
         csrf_token: { type: string, description: "Send as X-CSRF-Token on requests that change something." }
+        verified_at: { type: string, format: date-time, description: "When the person last proved who they are in this session." }
         user: { $ref: "#/components/schemas/User" }
     TotpSetup:
       type: object
@@ -554,6 +754,216 @@ components:
         token: { type: string, minLength: 20, maxLength: 128 }
         password: { type: string, minLength: 12, maxLength: 1024 }
 
+    StepUpRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        code: { type: string, maxLength: 16 }
+        recovery_code: { type: string, maxLength: 64 }
+        password: { type: string, maxLength: 1024 }
+    StepUpResult:
+      type: object
+      additionalProperties: false
+      required: [verified_until]
+      properties:
+        verified_until: { type: string, format: date-time }
+    PasskeyOptions:
+      type: object
+      additionalProperties: false
+      required: [ceremony_id, options]
+      properties:
+        ceremony_id: { type: string, format: uuid, description: "Send it back with the result. It works once, for five minutes." }
+        options: { type: object, additionalProperties: true, description: "WebAuthn options for navigator.credentials, as JSON." }
+    PasskeyResult:
+      type: object
+      additionalProperties: false
+      required: [ceremony_id, credential]
+      properties:
+        ceremony_id: { type: string, maxLength: 36 }
+        credential: { type: object, additionalProperties: true, description: "The browser's PublicKeyCredential, as JSON." }
+    PasskeyAddRequest:
+      type: object
+      additionalProperties: false
+      required: [ceremony_id, name, credential]
+      properties:
+        ceremony_id: { type: string, maxLength: 36 }
+        name: { type: string, minLength: 1, maxLength: 60 }
+        credential: { type: object, additionalProperties: true }
+    Passkey:
+      type: object
+      additionalProperties: false
+      required: [id, name, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        created_at: { type: string, format: date-time }
+        last_used_at: { type: string, format: date-time }
+    PasskeyList:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Passkey" } }
+        next_cursor: { type: string, nullable: true }
+    AppSignIn:
+      type: object
+      additionalProperties: false
+      required: [id, app_name, created_at, last_used_at, expires_at]
+      properties:
+        id: { type: string, format: uuid }
+        app_name: { type: string }
+        created_at: { type: string, format: date-time }
+        last_used_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time }
+    AppSignInList:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/AppSignIn" } }
+        next_cursor: { type: string, nullable: true }
+    AppAuthorizeRequest:
+      type: object
+      additionalProperties: false
+      required: [client_id, redirect_uri, code_challenge, code_challenge_method, state]
+      properties:
+        client_id: { type: string, enum: [remvanta-desktop] }
+        redirect_uri: { type: string, maxLength: 512, description: "http on 127.0.0.1 or [::1], with a port." }
+        code_challenge: { type: string, minLength: 43, maxLength: 43 }
+        code_challenge_method: { type: string, enum: [S256] }
+        state: { type: string, minLength: 1, maxLength: 200 }
+        app_name: { type: string, maxLength: 60, description: "Shown to the person, for example the computer's name." }
+    AppAuthorized:
+      type: object
+      additionalProperties: false
+      required: [redirect_to]
+      properties:
+        redirect_to: { type: string }
+    AppTokenRequest:
+      type: object
+      additionalProperties: false
+      required: [grant_type]
+      properties:
+        grant_type: { type: string, enum: [authorization_code, refresh_token] }
+        client_id: { type: string, maxLength: 64 }
+        code: { type: string, maxLength: 128 }
+        code_verifier: { type: string, maxLength: 128 }
+        redirect_uri: { type: string, maxLength: 512 }
+        refresh_token: { type: string, maxLength: 128 }
+    AppTokens:
+      type: object
+      additionalProperties: false
+      required: [access_token, token_type, expires_in, refresh_token]
+      properties:
+        access_token: { type: string, description: "Send as X-Remvanta-Access-Token." }
+        token_type: { type: string, enum: [Bearer] }
+        expires_in: { type: integer, description: "Seconds." }
+        refresh_token: { type: string }
+    GeneralSettingsInput:
+      type: object
+      additionalProperties: false
+      required: [organization_name]
+      properties:
+        organization_name: { type: string, minLength: 1, maxLength: 80 }
+    GeneralSettings:
+      type: object
+      additionalProperties: false
+      required: [organization_name, revision]
+      properties:
+        organization_name: { type: string, minLength: 1, maxLength: 80 }
+        revision: { type: integer }
+    SecuritySettingsInput:
+      type: object
+      additionalProperties: false
+      required: [session_idle_minutes, session_max_days, sign_in_attempts, sign_in_window_minutes, step_up_minutes]
+      properties:
+        session_idle_minutes: { type: integer, minimum: 5, maximum: 1440, description: "A browser session ends after this long without use." }
+        session_max_days: { type: integer, minimum: 1, maximum: 90 }
+        sign_in_attempts: { type: integer, minimum: 3, maximum: 50, description: "Failures allowed per address and per account in the window." }
+        sign_in_window_minutes: { type: integer, minimum: 1, maximum: 120 }
+        step_up_minutes: { type: integer, minimum: 1, maximum: 60, description: "How long a proof of identity counts as recent." }
+    SecuritySettings:
+      type: object
+      additionalProperties: false
+      required: [session_idle_minutes, session_max_days, sign_in_attempts, sign_in_window_minutes, step_up_minutes, revision]
+      properties:
+        session_idle_minutes: { type: integer, minimum: 5, maximum: 1440, description: "A browser session ends after this long without use." }
+        session_max_days: { type: integer, minimum: 1, maximum: 90 }
+        sign_in_attempts: { type: integer, minimum: 3, maximum: 50, description: "Failures allowed per address and per account in the window." }
+        sign_in_window_minutes: { type: integer, minimum: 1, maximum: 120 }
+        step_up_minutes: { type: integer, minimum: 1, maximum: 60, description: "How long a proof of identity counts as recent." }
+        revision: { type: integer }
+    RelaySettingsInput:
+      type: object
+      additionalProperties: false
+      required: [host]
+      properties:
+        host: { type: string, maxLength: 253, description: "Name or address apps use to reach the relay. Empty: the address they reached the server at." }
+    RelaySettings:
+      type: object
+      additionalProperties: false
+      required: [host, revision]
+      properties:
+        host: { type: string, maxLength: 253, description: "Name or address apps use to reach the relay. Empty: the address they reached the server at." }
+        revision: { type: integer }
+    RetentionSettingsInput:
+      type: object
+      additionalProperties: false
+      required: [audit_days, session_days]
+      properties:
+        audit_days: { type: integer, minimum: 0, maximum: 3650, description: "0 keeps the audit log for ever. Otherwise 30 or more." }
+        session_days: { type: integer, minimum: 0, maximum: 3650, description: "0 keeps ended sessions for ever. Otherwise 7 or more." }
+    RetentionSettings:
+      type: object
+      additionalProperties: false
+      required: [audit_days, session_days, revision]
+      properties:
+        audit_days: { type: integer, minimum: 0, maximum: 3650, description: "0 keeps the audit log for ever. Otherwise 30 or more." }
+        session_days: { type: integer, minimum: 0, maximum: 3650, description: "0 keeps ended sessions for ever. Otherwise 7 or more." }
+        revision: { type: integer }
+    BackupSettingsInput:
+      type: object
+      additionalProperties: false
+      required: [automatic, keep]
+      properties:
+        automatic: { type: boolean, description: "Make a backup every day." }
+        keep: { type: integer, minimum: 1, maximum: 60, description: "How many automatic backups to keep." }
+    BackupSettings:
+      type: object
+      additionalProperties: false
+      required: [automatic, keep, revision]
+      properties:
+        automatic: { type: boolean, description: "Make a backup every day." }
+        keep: { type: integer, minimum: 1, maximum: 60, description: "How many automatic backups to keep." }
+        revision: { type: integer }
+    Settings:
+      type: object
+      additionalProperties: false
+      required: [general, security, relay, retention, backup]
+      properties:
+        general: { $ref: "#/components/schemas/GeneralSettings" }
+        security: { $ref: "#/components/schemas/SecuritySettings" }
+        relay: { $ref: "#/components/schemas/RelaySettings" }
+        retention: { $ref: "#/components/schemas/RetentionSettings" }
+        backup: { $ref: "#/components/schemas/BackupSettings" }
+    Backup:
+      type: object
+      additionalProperties: false
+      required: [name, kind, size_bytes, created_at]
+      properties:
+        name: { type: string }
+        kind: { type: string, enum: [auto, manual] }
+        size_bytes: { type: integer, format: int64 }
+        created_at: { type: string, format: date-time }
+    BackupList:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor, available, folder]
+      properties:
+        items: { type: array, items: { $ref: "#/components/schemas/Backup" } }
+        next_cursor: { type: string, nullable: true }
+        available: { type: boolean, description: "False when the server lacks the PostgreSQL tools (a development build outside the image)." }
+        folder: { type: string, description: "Folder inside the data volume that holds the files." }
     User:
       type: object
       additionalProperties: false

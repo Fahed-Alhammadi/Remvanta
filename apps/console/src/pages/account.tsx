@@ -1,9 +1,12 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
 import { api } from "../api";
-import { dateTime } from "../format";
+import type { AppSignIn, Passkey, PasskeyOptions } from "../api";
+import { dateTime, relativeTime } from "../format";
+import { useLoad } from "../hooks";
+import { createPasskey, passkeysAvailable } from "../passkey";
 import { displayName, roleNames, useSession } from "../session";
-import { Badge, Button, Dialog, Field, FormError, PageHead, Segmented, useAction, useToast } from "../ui";
+import { Badge, Button, Confirm, Dialog, Field, FormError, PageHead, Segmented, useAction, useToast } from "../ui";
 import { TotpSetup } from "./signin";
 
 type Appearance = "system" | "light" | "dark";
@@ -64,10 +67,12 @@ export function Account() {
           {user.mfa_enabled && <p className="muted small">Moving replaces the old authenticator and gives you new recovery codes.</p>}
         </div>
       </section>
+      <Passkeys />
       <section className="panel" aria-labelledby="password">
         <div className="panel-head"><h2 id="password">Password</h2></div>
         <div className="panel-body"><ChangePassword onChanged={() => toast("Password changed")} /></div>
       </section>
+      <Apps />
       {totp && (
         <Dialog title="Two-step sign-in" onClose={() => setTotp(false)}>
           <TotpSetup doneLabel="Done" onDone={() => { setTotp(false); void refresh(); toast("Two-step sign-in is on"); }} />
@@ -105,5 +110,100 @@ function ChangePassword({ onChanged }: { onChanged: () => void }) {
       <div><Button variant="primary" type="submit" busy={busy} disabled={!current || next.length < 12 || next !== again}>Change password</Button></div>
       <p className="muted small">Changing it signs you out on your other browsers.</p>
     </form>
+  );
+}
+
+function Passkeys() {
+  const toast = useToast();
+  const list = useLoad(() => api.get<{ items: Passkey[] }>("/account/passkeys"), []);
+  const [adding, setAdding] = useState(false);
+  const [removing, setRemoving] = useState<Passkey>();
+  const available = passkeysAvailable();
+  const items = list.data?.items ?? [];
+  return (
+    <section className="panel" aria-labelledby="passkeys">
+      <div className="panel-head">
+        <h2 id="passkeys" className="grow">Passkeys</h2>
+        {available && <Button icon="plus" onClick={() => setAdding(true)}>Add a passkey</Button>}
+      </div>
+      <div className="panel-body stack-sm">
+        <p>A passkey signs you in with this device's fingerprint, face or PIN, with no password and no code. It only works on this server's own address.</p>
+        {!available && <p className="muted small">Browsers allow passkeys only over HTTPS. Open the console at an https:// address to add or use one.</p>}
+      </div>
+      {items.length > 0 && (
+        <ul className="rows" aria-label="Your passkeys">
+          {items.map((p) => (
+            <li key={p.id}>
+              <span className="grow"><strong>{p.name}</strong><span className="muted small">Added {dateTime(p.created_at)}. {p.last_used_at ? `Last used ${relativeTime(p.last_used_at)}.` : "Not used yet."}</span></span>
+              <Button compact variant="danger-quiet" onClick={() => setRemoving(p)} aria-label={`Remove ${p.name}`}>Remove</Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {adding && <AddPasskey onClose={() => setAdding(false)} onAdded={() => { setAdding(false); list.reload(); toast("Passkey added"); }} />}
+      {removing && (
+        <Confirm title="Remove this passkey?" action="Remove passkey" danger onClose={() => setRemoving(undefined)}
+          onConfirm={async () => { await api.delete(`/account/passkeys/${removing.id}`); list.reload(); toast("Passkey removed"); }}>
+          You will no longer be able to sign in with <strong>{removing.name}</strong>. The device may still list it; you can delete it there too.
+        </Confirm>
+      )}
+    </section>
+  );
+}
+
+function AddPasskey({ onClose, onAdded }: { onClose: () => void; onAdded: () => void }) {
+  const [name, setName] = useState("");
+  const { busy, error, run } = useAction();
+  const add = async () => {
+    if (!name.trim()) return;
+    if (await run(async () => {
+      const start = await api.post<PasskeyOptions>("/account/passkeys/options");
+      const credential = await createPasskey(start.options);
+      await api.post("/account/passkeys", { ceremony_id: start.ceremony_id, name: name.trim(), credential });
+    })) onAdded();
+  };
+  return (
+    <Dialog title="Add a passkey" onClose={onClose} onSubmit={() => void add()} footer={
+      <>
+        <Button onClick={onClose}>Cancel</Button>
+        <Button variant="primary" type="submit" busy={busy} disabled={!name.trim()}>Continue</Button>
+      </>
+    }>
+      <FormError error={error} />
+      <Field label="Name for this passkey" hint="So you can tell your passkeys apart, for example the device it is on." error={error?.fields.name}>
+        <input className="input" value={name} maxLength={60} onChange={(e) => setName(e.target.value)} />
+      </Field>
+      <p className="muted small">Your browser asks where to keep it next.</p>
+    </Dialog>
+  );
+}
+
+function Apps() {
+  const toast = useToast();
+  const list = useLoad(() => api.get<{ items: AppSignIn[] }>("/account/apps"), []);
+  const [ending, setEnding] = useState<AppSignIn>();
+  const items = list.data?.items ?? [];
+  return (
+    <section className="panel" aria-labelledby="apps">
+      <div className="panel-head"><h2 id="apps">Signed-in apps</h2></div>
+      {items.length === 0 ? (
+        <div className="panel-body"><p className="muted">No Remvanta app is signed in as you. An app signs in through this browser and then appears here.</p></div>
+      ) : (
+        <ul className="rows" aria-label="Apps signed in as you">
+          {items.map((a) => (
+            <li key={a.id}>
+              <span className="grow"><strong>{a.app_name || "Remvanta app"}</strong><span className="muted small">Signed in {dateTime(a.created_at)}. Last used {relativeTime(a.last_used_at)}.</span></span>
+              <Button compact onClick={() => setEnding(a)} aria-label={`Sign out ${a.app_name || "Remvanta app"}`}>Sign out</Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {ending && (
+        <Confirm title="Sign this app out?" action="Sign out" onClose={() => setEnding(undefined)}
+          onConfirm={async () => { await api.delete(`/account/apps/${ending.id}`); list.reload(); toast("App signed out"); }}>
+          The app on <strong>{ending.app_name || "that computer"}</strong> will have to sign in again. Sessions it has open are not ended by this.
+        </Confirm>
+      )}
+    </section>
   );
 }

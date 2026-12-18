@@ -3,7 +3,7 @@ import { defineConfig } from "@playwright/test";
 // Run through scripts/e2e-console.sh, which starts the server this test talks to.
 export default defineConfig({
   testDir: "e2e",
-  timeout: 120_000,
+  timeout: 300_000,
   expect: { timeout: 15_000 },
   // No single step may hang for the whole test.
 

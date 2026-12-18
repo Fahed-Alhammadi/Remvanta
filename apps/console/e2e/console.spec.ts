@@ -1,10 +1,12 @@
 // One journey through the console on a real server: first sign-in, two-step setup, policy,
-// group, devices (simulated), an invited user, a live session, the audit log, dark mode and
-// a phone-sized window. The steps share one server, so they run in order in one test.
+// group, devices (simulated), an invited user, a live session, the audit log, dark mode, a
+// phone-sized window, then settings, a backup, a passkey and a desktop app's sign-in. The steps share one server, so they run in order in one test.
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import { spawn, spawnSync } from "node:child_process";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -330,6 +332,120 @@ test("the console, from first sign-in to a live session", async ({ page, browser
   await page.getByLabel("Code from your authenticator app").fill(totp(secret));
   await page.getByRole("button", { name: "Verify" }).click();
   await expect(page.getByRole("heading", { name: "Audit log", level: 1 })).toBeVisible();
+
+  // ---- settings are edited in the console and checked by the server
+  await page.getByRole("link", { name: "Settings" }).click();
+  const relaySection = page.getByRole("region", { name: "Relay" });
+  await expect(relaySection.getByText("Working")).toBeVisible();
+  await expect(relaySection.getByRole("button", { name: "Save" })).toBeDisabled();
+  await relaySection.getByLabel("Relay address").fill("not/a/host");
+  await relaySection.getByRole("button", { name: "Save" }).click();
+  await expect(relaySection.getByRole("alert")).toBeVisible();
+  await relaySection.getByRole("button", { name: "Discard changes" }).click();
+  const history = page.getByRole("region", { name: "History" });
+  await history.getByRole("group", { name: "Ended sessions" }).getByLabel("Keep for ever").check();
+  await history.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("status").getByText("History saved")).toBeVisible();
+  const general = page.getByRole("region", { name: "General" });
+  await general.getByLabel("Organization name").fill("Home Lab 2");
+  await general.getByRole("button", { name: "Save" }).click();
+  await expect(page.locator(".topbar")).toContainText("Home Lab 2");
+  await general.getByLabel("Organization name").fill("Home Lab");
+  await general.getByRole("button", { name: "Save" }).click();
+  await expect(page.locator(".topbar")).not.toContainText("Home Lab 2");
+
+  // ---- a backup made by hand appears in the list
+  const backups = page.getByRole("region", { name: "Backups" });
+  await backups.getByRole("button", { name: "Back up now" }).click();
+  await expect(backups.getByRole("row").filter({ hasText: "By hand" })).toHaveCount(1);
+  await expect(backups.getByRole("row").filter({ hasText: /remvanta-manual-\d{8}-\d{6}\.tar/ })).toBeVisible();
+  await shot(page, "11-settings");
+
+  // ---- a passkey, kept by a virtual authenticator that stands in for Touch ID or a phone
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true },
+  });
+  await page.getByRole("link", { name: /admin/ }).click();
+  const passkeys = page.getByRole("region", { name: "Passkeys" });
+  await passkeys.getByRole("button", { name: "Add a passkey" }).click();
+  dialog = page.getByRole("dialog", { name: "Add a passkey" });
+  await dialog.getByLabel("Name for this passkey").fill("Test key");
+  await dialog.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByRole("status").getByText("Passkey added")).toBeVisible();
+  await expect(passkeys.getByRole("listitem").filter({ hasText: "Test key" })).toContainText("Not used yet.");
+
+  // ---- a risky change after the proof of identity has gone stale asks for a code first.
+  // The shortest time that can be set is a minute, so the test waits a minute.
+  await page.getByRole("link", { name: "Settings" }).click();
+  const security = page.getByRole("region", { name: "Sign-in and sessions" });
+  await security.getByLabel("Ask again before a risky change after").fill("1");
+  await security.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("status").getByText("Sign-in and sessions saved")).toBeVisible();
+
+  // ---- a desktop app signs in through the browser (authorization code with PKCE). The
+  // test plays the app: it listens on this computer and trades the code for tokens.
+  const verifier = randomBytes(40).toString("base64url");
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
+  let callback: URL | undefined;
+  const app = createServer((req, res) => {
+    if (req.url?.startsWith("/callback")) callback = new URL(req.url, "http://127.0.0.1");
+    res.writeHead(200, { "Content-Type": "text/html" }).end("<!doctype html><title>Signed in</title><h1>You can close this tab</h1>");
+  });
+  await new Promise<void>((resolve) => app.listen(0, "127.0.0.1", resolve));
+  const redirect = `http://127.0.0.1:${(app.address() as AddressInfo).port}/callback`;
+  const ask = new URLSearchParams({ client_id: "remvanta-desktop", redirect_uri: redirect, code_challenge: challenge, code_challenge_method: "S256", state: "state-123", app_name: "Test Mac" });
+  await page.waitForTimeout(62_000);
+  await page.goto("/authorize?" + ask.toString());
+  await expect(page.getByRole("heading", { name: "Sign in to the Remvanta app?" })).toBeVisible();
+  await expect(page.getByRole("main")).toContainText("Test Mac");
+  await shot(page, "12-app-sign-in");
+  await page.getByRole("button", { name: "Allow" }).click();
+  dialog = page.getByRole("dialog", { name: "Confirm it is you" });
+  await dialog.getByLabel("Code from your authenticator app").fill("000000");
+  await dialog.getByRole("button", { name: "Confirm" }).click();
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  await dialog.getByLabel("Code from your authenticator app").fill(totp(secret));
+  await dialog.getByRole("button", { name: "Confirm" }).click();
+  await expect(page.getByRole("heading", { name: "You can close this tab" })).toBeVisible();
+  expect(callback?.searchParams.get("state")).toBe("state-123");
+  const exchange = (body: object) => fetch(baseURL + "/api/v1/apps/token", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const firstCode = callback!.searchParams.get("code")!;
+  expect((await exchange({ grant_type: "authorization_code", client_id: "remvanta-desktop", code: firstCode, code_verifier: "x".repeat(50), redirect_uri: redirect })).status).toBe(400);
+  // The wrong guess spent the code: the right verifier no longer gets anything for it.
+  expect((await exchange({ grant_type: "authorization_code", client_id: "remvanta-desktop", code: firstCode, code_verifier: verifier, redirect_uri: redirect })).status).toBe(400);
+  callback = undefined;
+  await page.goto("/authorize?" + ask.toString().replace("state-123", "state-456"));
+  await page.getByRole("button", { name: "Allow" }).click();
+  await expect(page.getByRole("heading", { name: "You can close this tab" })).toBeVisible();
+  app.close();
+  expect(callback!.searchParams.get("state")).toBe("state-456");
+  const granted = await exchange({ grant_type: "authorization_code", client_id: "remvanta-desktop", code: callback!.searchParams.get("code"), code_verifier: verifier, redirect_uri: redirect });
+  expect(granted.status).toBe(200);
+  const tokens = (await granted.json()) as { access_token: string };
+  const asApp = () => fetch(baseURL + "/api/v1/me", { headers: { "X-Remvanta-Access-Token": tokens.access_token } });
+  expect(((await (await asApp()).json()) as { user: { username: string } }).user.username).toBe("admin");
+
+  // ---- sign out, and back in with the passkey alone
+  await page.goto("/account");
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  await page.getByRole("button", { name: "Use a passkey" }).click();
+  await expect(page.getByRole("heading", { name: "Account", level: 1 })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Passkeys" }).getByRole("listitem").filter({ hasText: "Test key" })).toContainText("Last used");
+  const apps = page.getByRole("region", { name: "Signed-in apps" });
+  await expect(apps.getByRole("listitem")).toContainText("Test Mac");
+  await page.getByRole("region", { name: "Passkeys" }).scrollIntoViewIfNeeded();
+  await apps.scrollIntoViewIfNeeded();
+  await shot(page, "13-account");
+  await apps.getByRole("button", { name: "Sign out Test Mac" }).click();
+  await page.getByRole("dialog", { name: "Sign this app out?" }).getByRole("button", { name: "Sign out" }).click();
+  await expect(page.getByRole("status").getByText("App signed out")).toBeVisible();
+  expect((await asApp()).status).toBe(401);
+  await page.getByRole("button", { name: "Remove Test key" }).click();
+  await page.getByRole("dialog", { name: "Remove this passkey?" }).getByRole("button", { name: "Remove passkey" }).click();
+  await expect(page.getByRole("status").getByText("Passkey removed")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Passkeys" }).getByRole("listitem")).toHaveCount(0);
 
   await techContext.close();
   // The strict content policy must not have blocked anything, and nothing may have thrown.

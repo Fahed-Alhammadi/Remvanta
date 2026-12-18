@@ -165,6 +165,22 @@ func (s *Server) Handler() http.Handler {
 	route("POST /account/totp/confirm", mfaSetup, s.totpConfirm)
 	route("POST /account/password", signedIn, s.changePassword)
 	route("POST /invitations/accept", public, s.acceptInvitation)
+	route("POST /auth/step-up", signedIn, s.stepUp)
+	route("POST /auth/passkey/options", public, s.passkeySignInOptions)
+	route("POST /auth/passkey", public, s.passkeySignIn)
+	route("GET /account/passkeys", signedIn, s.listPasskeys)
+	route("POST /account/passkeys/options", signedIn, s.passkeyRegisterOptions)
+	route("POST /account/passkeys", signedIn, s.passkeyRegister)
+	route("DELETE /account/passkeys/{id}", signedIn, s.deletePasskey)
+	route("GET /account/apps", signedIn, s.listApps)
+	route("DELETE /account/apps/{id}", signedIn, s.revokeApp)
+	route("POST /apps/authorize", signedIn, s.appAuthorize)
+	route("POST /apps/token", public, s.appToken)
+
+	route("GET /settings", signedIn, s.getSettings, "owner", "admin")
+	route("PUT /settings/{section}", signedIn, s.updateSettings, "owner", "admin")
+	route("GET /backups", signedIn, s.listBackups, "owner", "admin")
+	route("POST /backups", signedIn, s.createBackup, "owner")
 
 	route("GET /users", signedIn, s.listUsers, "owner", "admin")
 	route("POST /users", signedIn, s.inviteUser, "owner", "admin")
@@ -215,6 +231,10 @@ func Routes() []string {
 	return []string{
 		"GET /server/info", "POST /auth/login", "POST /auth/mfa", "POST /auth/logout", "GET /me",
 		"POST /account/totp/setup", "POST /account/totp/confirm", "POST /account/password", "POST /invitations/accept",
+		"POST /auth/step-up", "POST /auth/passkey/options", "POST /auth/passkey",
+		"GET /account/passkeys", "POST /account/passkeys/options", "POST /account/passkeys", "DELETE /account/passkeys/{id}",
+		"GET /account/apps", "DELETE /account/apps/{id}", "POST /apps/authorize", "POST /apps/token",
+		"GET /settings", "PUT /settings/{section}", "GET /backups", "POST /backups",
 		"GET /users", "POST /users", "PATCH /users/{id}",
 		"GET /policies", "POST /policies", "PATCH /policies/{id}",
 		"GET /groups", "POST /groups", "PATCH /groups/{id}", "DELETE /groups/{id}",
@@ -262,6 +282,9 @@ func (s *Server) wrap(level access, roles []string, h handler) http.Handler {
 			}()
 			if err := s.authorize(q, level, roles); err != nil {
 				return err
+			}
+			if key := r.Header.Get("Idempotency-Key"); key != "" && level == signedIn && r.Method == http.MethodPost {
+				return s.idempotent(q, key, h)
 			}
 			return h(q)
 		}()
@@ -313,7 +336,9 @@ func (s *Server) authorize(q *request, level access, roles []string) error {
 		return err
 	}
 	q.sess = sess
-	if mutating && !secure.Equal([]byte(q.r.Header.Get("X-CSRF-Token")), []byte(sess.CSRF)) {
+	// An app's token is a header no other site can make a browser send, so it needs no
+	// CSRF token of its own.
+	if mutating && !sess.Native && !secure.Equal([]byte(q.r.Header.Get("X-CSRF-Token")), []byte(sess.CSRF)) {
 		return errCSRF
 	}
 	switch level {

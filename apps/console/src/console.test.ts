@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { ApiError, onUnauthenticated, query, request, setCsrfToken } from "./api";
-import { dateTime, duration, eventLabel, initials, rangeStart, relativeTime } from "./format";
+import { ApiError, onStepUp, onUnauthenticated, query, request, setCsrfToken } from "./api";
+import { dateTime, duration, eventLabel, fileSize, initials, rangeStart, relativeTime } from "./format";
+import { toBytes, toText } from "./passkey";
 import { match } from "./router";
 import { navItems } from "./session";
 
@@ -102,5 +103,48 @@ describe("routing", () => {
     expect(pages("technician")).toEqual(["Overview", "Devices", "Sessions"]);
     expect(pages("viewer")).toEqual(["Overview", "Devices", "Sessions"]);
     expect(pages("auditor")).toEqual(["Overview", "Sessions", "Audit log"]);
+  });
+});
+
+describe("proving identity again", () => {
+  const refusal = { error: { code: "STEP_UP_REQUIRED", message: "Confirm it is you first.", request_id: "r" } };
+  it("asks once, then sends the same change again", async () => {
+    let asked = 0;
+    onStepUp(async () => { asked++; return true; });
+    const bodies: unknown[] = [];
+    const server: typeof fetch = async (_url, init) => {
+      bodies.push(init!.body);
+      return bodies.length === 1 ? new Response(JSON.stringify(refusal), { status: 403 }) : new Response('{"ok":true}', { status: 200 });
+    };
+    expect(await request("PUT", "/settings/relay", { host: "" }, { "If-Match": "1" }, server)).toEqual({ ok: true });
+    expect(asked).toBe(1);
+    expect(bodies).toEqual(['{"host":""}', '{"host":""}']);
+  });
+  it("gives up when the person cancels, and never asks twice for one change", async () => {
+    onStepUp(async () => false);
+    let err = await failure(request("DELETE", "/devices/1", undefined, {}, answer(403, refusal)));
+    expect(err.code).toBe("STEP_UP_REQUIRED");
+    let asked = 0;
+    onStepUp(async () => { asked++; return true; });
+    err = await failure(request("DELETE", "/devices/1", undefined, {}, answer(403, refusal)));
+    expect(err.code).toBe("STEP_UP_REQUIRED");
+    expect(asked).toBe(1);
+    onStepUp(async () => false);
+  });
+});
+
+describe("small helpers of part D", () => {
+  it("moves passkey bytes to URL-safe text and back", () => {
+    const bytes = new Uint8Array([251, 255, 0, 62, 63, 1]);
+    const text = toText(bytes.buffer)!;
+    expect(text).toBe("-_8APj8B");
+    expect([...toBytes(text)]).toEqual([...bytes]);
+    expect(toText(null)).toBeUndefined();
+  });
+  it("writes file sizes the way people read them", () => {
+    expect(fileSize(512)).toBe("512 B");
+    expect(fileSize(31_400)).toBe("31.4 kB");
+    expect(fileSize(1_420_000)).toBe("1.4 MB");
+    expect(fileSize(250_000_000)).toBe("250 MB");
   });
 });

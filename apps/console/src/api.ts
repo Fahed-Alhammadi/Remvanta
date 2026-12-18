@@ -11,7 +11,7 @@ export interface User {
   id: string; username: string; email?: string; display_name?: string; role: Role;
   status: "active" | "invited" | "disabled"; mfa_enabled: boolean; created_at: string; last_active_at?: string;
 }
-export interface AuthState { status: "authenticated" | "mfa_required" | "mfa_setup_required"; csrf_token?: string; user?: User }
+export interface AuthState { status: "authenticated" | "mfa_required" | "mfa_setup_required"; csrf_token?: string; verified_at?: string; user?: User }
 export interface ServerInfo { name: string; version: string; organization: string; protocol: number; min_supported_protocol: number; setup_complete: boolean }
 export interface Policy {
   id: string; name: string; revision: number; allowed_capabilities: Capability[]; unattended_allowed: boolean;
@@ -41,6 +41,18 @@ export interface Overview {
   sessions: { active: number; waiting: number; direct: number; relay: number };
   health?: { database: "ok"; relay: "ok" | "unavailable" };
 }
+export interface Passkey { id: string; name: string; created_at: string; last_used_at?: string }
+export interface PasskeyOptions { ceremony_id: string; options: Record<string, unknown> }
+export interface AppSignIn { id: string; app_name: string; created_at: string; last_used_at: string; expires_at: string }
+export interface Settings {
+  general: { organization_name: string; revision: number };
+  security: { session_idle_minutes: number; session_max_days: number; sign_in_attempts: number; sign_in_window_minutes: number; step_up_minutes: number; revision: number };
+  relay: { host: string; revision: number };
+  retention: { audit_days: number; session_days: number; revision: number };
+  backup: { automatic: boolean; keep: number; revision: number };
+}
+export interface Backup { name: string; kind: "auto" | "manual"; size_bytes: number; created_at: string }
+export interface BackupList { items: Backup[]; available: boolean; folder: string }
 export interface Page<T> { items: T[]; next_cursor?: string }
 
 export class ApiError extends Error {
@@ -61,9 +73,16 @@ export function setCsrfToken(token: string | undefined) { csrfToken = token ?? "
 /** Called when the server says the session is gone, so the app can show sign-in. */
 export function onUnauthenticated(handler: () => void) { onSignedOut = handler; }
 
+let askAgain: () => Promise<boolean> = async () => false;
+/**
+ * Called when the server wants the person to prove again who they are before a change.
+ * The handler asks, and says whether that worked; the change is then sent once more.
+ */
+export function onStepUp(handler: () => Promise<boolean>) { askAgain = handler; }
+
 type Fetch = typeof fetch;
 
-export async function request<T>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}, doFetch: Fetch = fetch): Promise<T> {
+export async function request<T>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}, doFetch: Fetch = fetch, again = false): Promise<T> {
   const init: RequestInit = { method, credentials: "same-origin", headers: { Accept: "application/json", ...headers } };
   if (method !== "GET") {
     (init.headers as Record<string, string>)["X-CSRF-Token"] = csrfToken;
@@ -89,6 +108,7 @@ export async function request<T>(method: string, path: string, body?: unknown, h
     const e = (data as { error?: { code?: string; message?: string; fields?: Record<string, string> } }).error ?? {};
     const err = new ApiError(res.status, e.code ?? "ERROR", e.message ?? "Something went wrong.", e.fields ?? {});
     if (err.code === "UNAUTHENTICATED") onSignedOut();
+    if (err.code === "STEP_UP_REQUIRED" && !again && (await askAgain())) return request(method, path, body, headers, doFetch, true);
     throw err;
   }
   return data as T;
@@ -108,7 +128,7 @@ export const api = {
   get: <T>(path: string) => request<T>("GET", path),
   post: <T>(path: string, body?: unknown) => request<T>("POST", path, body ?? {}),
   patch: <T>(path: string, body: unknown, headers?: Record<string, string>) => request<T>("PATCH", path, body, headers),
-  put: <T>(path: string, body: unknown) => request<T>("PUT", path, body),
+  put: <T>(path: string, body: unknown, headers?: Record<string, string>) => request<T>("PUT", path, body, headers),
   delete: <T>(path: string) => request<T>("DELETE", path),
   /** Follows next_cursor until everything is loaded. For short lists such as groups and policies. */
   async all<T>(path: string): Promise<T[]> {

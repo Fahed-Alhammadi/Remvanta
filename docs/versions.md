@@ -17,6 +17,8 @@ Looked up at the source on 2026-12-18. Check again before pinning anything new; 
 | golang.org/x/crypto | 0.62.0 | Server |
 | google/uuid | 1.6.0 | Server |
 | coder/websocket | 1.8.17 | Server signaling |
+| go-webauthn/webauthn | 0.18.2 | Server, passkeys |
+| fxamacker/cbor | 2.9.4 | Server tests (comes with go-webauthn) |
 | kin-openapi | 0.154.0 | Server tests |
 | govulncheck | 1.11.0 | CI |
 | Node.js | 26.15.1 LTS | Console build |

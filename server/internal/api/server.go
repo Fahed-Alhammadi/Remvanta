@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -36,8 +37,6 @@ const (
 	protocolVersion    = 1
 	minProtocolVersion = 1
 
-	sessionIdle       = 12 * time.Hour
-	sessionMax        = 30 * 24 * time.Hour
 	mfaPendingTTL     = 10 * time.Minute
 	enrollmentTTL     = 10 * time.Minute
 	invitationTTL     = 24 * time.Hour
@@ -110,6 +109,11 @@ type Server struct {
 	hub      *hub
 	console  fs.FS
 	relayUp  func(context.Context) bool
+	// settings is the copy of the console's settings in force now. backupMu keeps two
+	// backups from running at once.
+	settings atomic.Pointer[settings]
+	backupMu sync.Mutex
+	lastKeep time.Time
 	// signingKey signs session grants. turnSecret is shared with coturn to make relay credentials.
 	signingKey ed25519.PrivateKey
 	turnSecret []byte
@@ -125,8 +129,14 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("database: %w", err)
 	}
-	s := &Server{cfg: cfg, db: pool, log: log, limiter: newLimiter(), hub: newHub(), now: time.Now,
+	s := &Server{cfg: cfg, db: pool, log: log, hub: newHub(), now: time.Now,
 		console: console.Files(), relayUp: (&relayProbe{}).check}
+	defaults := s.defaultSettings()
+	s.settings.Store(&defaults)
+	s.limiter = newLimiter(func() (int, time.Duration) {
+		st := s.set()
+		return st.Security.SignInAttempts, time.Duration(st.Security.SignInWindowMinutes) * time.Minute
+	})
 	if err := s.migrate(ctx); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("migrations: %w", err)
@@ -156,6 +166,10 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*Server, error) {
 	if err := s.bootstrap(ctx); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("first start: %w", err)
+	}
+	if err := s.loadSettings(ctx, s.db); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("settings: %w", err)
 	}
 	return s, nil
 }
@@ -351,6 +365,7 @@ func (s *Server) tx(ctx context.Context, fn func(pgx.Tx) error) error {
 type limiter struct {
 	mu      sync.Mutex
 	entries map[string]*limitEntry
+	limits  func() (failures int, window time.Duration) // from the security settings
 }
 
 type limitEntry struct {
@@ -358,12 +373,9 @@ type limitEntry struct {
 	resetAt  time.Time
 }
 
-const (
-	limitWindow   = 15 * time.Minute
-	limitFailures = 10
-)
-
-func newLimiter() *limiter { return &limiter{entries: map[string]*limitEntry{}} }
+func newLimiter(limits func() (int, time.Duration)) *limiter {
+	return &limiter{entries: map[string]*limitEntry{}, limits: limits}
+}
 
 // blocked reports whether key has used up its failures, and for how long.
 func (l *limiter) blocked(key string, now time.Time) (time.Duration, bool) {
@@ -374,7 +386,7 @@ func (l *limiter) blocked(key string, now time.Time) (time.Duration, bool) {
 		delete(l.entries, key)
 		return 0, false
 	}
-	if e.failures >= limitFailures {
+	if failures, _ := l.limits(); e.failures >= failures {
 		return e.resetAt.Sub(now), true
 	}
 	return 0, false
@@ -385,7 +397,8 @@ func (l *limiter) fail(key string, now time.Time) {
 	defer l.mu.Unlock()
 	e := l.entries[key]
 	if e == nil || now.After(e.resetAt) {
-		e = &limitEntry{resetAt: now.Add(limitWindow)}
+		_, window := l.limits()
+		e = &limitEntry{resetAt: now.Add(window)}
 		l.entries[key] = e
 	}
 	e.failures++

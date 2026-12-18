@@ -862,6 +862,15 @@ func (s *Server) Run(ctx context.Context) {
 			if err := s.sweep(ctx); err != nil && ctx.Err() == nil {
 				s.log.Error("session timers failed", "error", err.Error())
 			}
+			// Upkeep once an hour, the first time a minute after start.
+			if now := s.now(); s.lastKeep.IsZero() {
+				s.lastKeep = now.Add(time.Minute - time.Hour)
+			} else if now.Sub(s.lastKeep) >= time.Hour {
+				s.lastKeep = now
+				if err := s.maintain(ctx); err != nil && ctx.Err() == nil {
+					s.log.Error("upkeep failed", "error", err.Error())
+				}
+			}
 		}
 	}
 }

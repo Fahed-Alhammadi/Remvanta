@@ -5,6 +5,8 @@ import { api } from "../api";
 import type { AuthState, ServerInfo } from "../api";
 import { Mark } from "../icons";
 import { navigate, useTitle } from "../router";
+import { passkeysAvailable, getPasskey } from "../passkey";
+import type { PasskeyOptions } from "../api";
 import { Button, Check, CopyButton, Field, FormError, useAction } from "../ui";
 
 function AuthCard({ info, title, children, wide }: { info?: ServerInfo; title: string; children: ReactNode; wide?: boolean }) {
@@ -27,9 +29,19 @@ export function SignIn({ info, onState }: { info: ServerInfo; onState: (s: AuthS
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const { busy, error, run } = useAction();
+  const [withPasskey, setWithPasskey] = useState(false);
   const submit = (e: FormEvent) => {
     e.preventDefault();
     void run(async () => onState(await api.post<AuthState>("/auth/login", { identifier, password })));
+  };
+  const passkey = async () => {
+    setWithPasskey(true);
+    await run(async () => {
+      const start = await api.post<PasskeyOptions>("/auth/passkey/options");
+      const credential = await getPasskey(start.options);
+      onState(await api.post<AuthState>("/auth/passkey", { ceremony_id: start.ceremony_id, credential }));
+    });
+    setWithPasskey(false);
   };
   return (
     <AuthCard info={info} title="Sign in">
@@ -41,7 +53,8 @@ export function SignIn({ info, onState }: { info: ServerInfo; onState: (s: AuthS
         <Field label="Password">
           <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
         </Field>
-        <Button variant="primary" type="submit" busy={busy} disabled={!identifier || !password}>Sign in</Button>
+        <Button variant="primary" type="submit" busy={busy && !withPasskey} disabled={!identifier || !password || busy}>Sign in</Button>
+        {passkeysAvailable() && <Button icon="lock" busy={withPasskey} disabled={busy} onClick={() => void passkey()}>Use a passkey</Button>}
       </form>
       <p className="auth-foot">Forgot your password? Ask an owner of this server to invite you again.</p>
     </AuthCard>
