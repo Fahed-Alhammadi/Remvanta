@@ -86,10 +86,14 @@ final class AppModel {
         engine?.send(["cmd": "devices"])
     }
 
-    func connect(to device: Device, control: Bool, unattended: Bool = false) {
-        engine?.send(["cmd": "connect", "device_id": device.id.uuidString.lowercased(), "capabilities": control ? ["view", "control"] : ["view"],
-                      "unattended": unattended])
+    func connect(to device: Device, control: Bool, clipboard: Bool = false, unattended: Bool = false) {
+        let capabilities = ["view"] + (control ? ["control"] : []) + (clipboard ? ["clipboard"] : [])
+        engine?.send(["cmd": "connect", "device_id": device.id.uuidString.lowercased(), "capabilities": capabilities, "unattended": unattended])
     }
+
+    /// Clipboard text moves only when the person chooses one of these.
+    func clipboardSend(_ session: UUID) { engine?.send(["cmd": "clipboard_send", "session_id": session.uuidString.lowercased()]) }
+    func clipboardFetch(_ session: UUID) { engine?.send(["cmd": "clipboard_fetch", "session_id": session.uuidString.lowercased()]) }
 
     func decide(_ request: SessionRequest, approve: Bool, capabilities: [String]) {
         engine?.send(["cmd": "decide", "session_id": request.id.uuidString.lowercased(), "approve": approve, "capabilities": capabilities])
@@ -170,6 +174,13 @@ final class AppModel {
             }
             if known == nil && info.role == "controller" && info.state != "ended" { onControllerSession?(id) }
             if info.isHost || wasHost { onHostSessionsChanged?() }
+        case "clipboard":
+            guard let id = (event["session_id"] as? String).flatMap(UUID.init(uuidString:)), var info = sessions[id] else { return }
+            info.clipboardNote = ClipboardNote.text(direction: event["direction"] as? String ?? "", error: event["error"] as? String ?? "", peer: info.peerName)
+            sessions[id] = info
+            NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                                 userInfo: [.announcement: info.clipboardNote, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+            if info.isHost { onHostSessionsChanged?() }
         case "error":
             let code = event["code"] as? String ?? "ERROR"
             signingIn = false

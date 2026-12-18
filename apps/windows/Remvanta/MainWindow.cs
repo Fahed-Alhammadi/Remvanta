@@ -99,7 +99,7 @@ public sealed class MainWindow : Window
         string now = string.Join('\u001f', page, core.Failed, core.Loaded, core.Server, core.Organization, core.Enrolled, core.DeviceName,
             core.VerificationCode, core.SignedIn, core.Online, core.Hosting, core.Unattended, core.UserName, core.UserLogin, core.UserEmail, core.UserRole,
             core.SigningIn, core.Enrolling, core.NeedsEnrollmentCode, core.DevicesLoaded,
-            string.Join('|', core.Devices.Select(d => $"{d.Id}:{d.Name}:{d.Status}:{d.UnattendedEnabled}")));
+            string.Join('|', core.Devices.Select(d => $"{d.Id}:{d.Name}:{d.Status}:{d.UnattendedEnabled}:{d.OffersClipboard}")));
         if (now != shown)
         {
             shown = now;

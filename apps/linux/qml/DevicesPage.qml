@@ -109,6 +109,12 @@ Item {
                     : qsTr("Someone at that computer has to allow it. They can let you watch only.")
             }
             CheckBox { id: askControl; text: qsTr("Also ask to use its mouse and keyboard"); checked: true }
+            CheckBox {
+                id: askClipboard
+                visible: (connectDialog.device.capabilities || []).indexOf("clipboard") >= 0
+                text: qsTr("Also ask to use the clipboard")
+                Accessible.description: qsTr("Text moves only when you choose Send or Get in the session. Nothing is copied by itself.")
+            }
             // Offered only when someone at that computer turned it on there.
             CheckBox {
                 id: unattended
@@ -120,7 +126,7 @@ Item {
             Button { text: qsTr("Cancel"); DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }
             Button { text: unattended.checked ? qsTr("Connect") : qsTr("Ask to connect"); highlighted: true; DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole }
         }
-        onAboutToShow: unattended.checked = false
-        onAccepted: core.connectTo(device.id, askControl.checked, unattended.visible && unattended.checked)
+        onAboutToShow: { unattended.checked = false; askClipboard.checked = false }
+        onAccepted: core.connectTo(device.id, askControl.checked, unattended.visible && unattended.checked, askClipboard.visible && askClipboard.checked)
     }
 }

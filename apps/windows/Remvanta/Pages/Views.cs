@@ -126,6 +126,9 @@ internal static class Views
         var body = new StackPanel { Spacing = 12 };
         body.Children.Add(Ui.Text("Someone at that computer has to allow it. They can let you watch only."));
         body.Children.Add(control);
+        var clipboard = new CheckBox { Content = "Also ask to use the clipboard", IsChecked = false };
+        AutomationProperties.SetHelpText(clipboard, "Text moves only when you choose Send or Get in the session. Nothing is copied by itself.");
+        if (device.OffersClipboard) body.Children.Add(clipboard);
         // Offered only when someone at that computer turned it on there.
         var unattended = new CheckBox { Content = "Connect without asking (unattended)", IsChecked = false };
         if (device.UnattendedEnabled)
@@ -142,7 +145,8 @@ internal static class Views
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary,
         };
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary) core.Connect(device.Id, control.IsChecked == true, device.UnattendedEnabled && unattended.IsChecked == true);
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary) core.Connect(device.Id, control.IsChecked == true, device.UnattendedEnabled && unattended.IsChecked == true,
+                device.OffersClipboard && clipboard.IsChecked == true);
     }
 
     // ------------------------------------------------------------ this PC

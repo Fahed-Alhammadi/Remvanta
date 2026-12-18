@@ -657,6 +657,46 @@ func TestUnattendedSession(t *testing.T) {
 	}
 }
 
+// What a host reports about the clipboard goes to the audit log, without the text, and only
+// for a session that was allowed to use it.
+func TestActivityIsAudited(t *testing.T) {
+	w := newWorld(t)
+	w.beat(w.host, []string{"view", "control", "clipboard"})
+	connect := func(caps ...string) string {
+		id, _, _ := w.authorized(caps...)
+		w.ctrl.send("rtc.hello", id, map[string]any{"nonce": secure.Encode(secure.RandomBytes(32))})
+		w.host.expect("rtc.hello")
+		w.host.send("rtc.state", id, map[string]any{"state": "connected", "route": "direct"})
+		w.ctrl.send("rtc.state", id, map[string]any{"state": "connected", "route": "direct"})
+		w.host.expectState("CONNECTED")
+		w.ctrl.expectState("CONNECTED")
+		return id
+	}
+	id := connect("view", "clipboard")
+	w.host.send("session.activity", id, map[string]any{"kind": "clipboard_to_host", "bytes": 12})
+	w.host.send("session.activity", id, map[string]any{"kind": "clipboard_from_host", "bytes": 3})
+	// Only the host reports, and only things that exist.
+	w.ctrl.refused("NOT_FOUND", "session.activity", id, map[string]any{"kind": "clipboard_to_host", "bytes": 1})
+	w.host.refused("INVALID", "session.activity", id, map[string]any{"kind": "screenshot", "bytes": 1})
+	w.host.refused("INVALID", "session.activity", id, map[string]any{"kind": "clipboard_to_host", "bytes": -1})
+	items := w.owner.do("GET", "/audit?event=session.clipboard", nil, 200).body["items"].([]any)
+	if len(items) != 2 {
+		t.Fatalf("%d clipboard uses were logged, want 2", len(items))
+	}
+	first := items[1].(map[string]any)
+	meta := first["metadata"].(map[string]any)
+	if meta["direction"] != "to_host" || meta["bytes"] != "12" || first["actor_name"] != "tech" || first["session_id"] != id {
+		t.Fatalf("audit line: %v", first)
+	}
+	w.host.send("session.end", id, map[string]any{})
+	w.ended(id, "ENDED", "ended_by_host")
+	w.host.refused("INVALID_STATE", "session.activity", id, map[string]any{"kind": "clipboard_to_host", "bytes": 1})
+
+	// A session that was not allowed the clipboard cannot be reported as using it.
+	id = connect("view")
+	w.host.refused("NOT_GRANTED", "session.activity", id, map[string]any{"kind": "clipboard_to_host", "bytes": 1})
+}
+
 func TestDeclineAndCancel(t *testing.T) {
 	w := newWorld(t)
 	id := w.request("view")

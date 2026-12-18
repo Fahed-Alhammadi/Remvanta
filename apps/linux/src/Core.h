@@ -64,8 +64,11 @@ public:
     Q_INVOKABLE void enroll(const QString &code, const QString &name);
     Q_INVOKABLE void removeThisComputer();
     Q_INVOKABLE void refreshDevices();
-    Q_INVOKABLE void connectTo(const QString &deviceId, bool control, bool unattended = false);
-    Q_INVOKABLE void decide(const QString &sessionId, bool approve, bool control);
+    Q_INVOKABLE void connectTo(const QString &deviceId, bool control, bool unattended = false, bool clipboard = false);
+    Q_INVOKABLE void decide(const QString &sessionId, bool approve, bool control, bool clipboard = false);
+    // Clipboard text moves only when the person chooses one of these.
+    Q_INVOKABLE void clipboardSend(const QString &sessionId);
+    Q_INVOKABLE void clipboardFetch(const QString &sessionId);
     Q_INVOKABLE void end(const QString &sessionId);
     Q_INVOKABLE void endAllHostSessions();
     Q_INVOKABLE void verifyPeer(const QString &deviceId);

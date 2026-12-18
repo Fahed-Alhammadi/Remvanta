@@ -134,7 +134,7 @@ func main() {
 	username := flag.String("username", "admin", "the bootstrap owner's name, for setup")
 	flag.Parse()
 	if *file == "" || flag.NArg() == 0 {
-		fail(errors.New("usage: remvanta-testowner -state FILE [setup|code|allow CAPABILITY...|unattended on|off|approve URL|revoke DEVICE_ID]"))
+		fail(errors.New("usage: remvanta-testowner -state FILE [setup|code|allow CAPABILITY...|unattended on|off|audit EVENT|approve URL|revoke DEVICE_ID]"))
 	}
 	if raw, err := os.ReadFile(*file); err == nil {
 		_ = json.Unmarshal(raw, &st)
@@ -165,6 +165,12 @@ func main() {
 			"unattended_allowed": flag.Arg(1) == "on", "browser_unattended_allowed": false,
 			"max_session_seconds": policy["max_session_seconds"], "approval_timeout_seconds": policy["approval_timeout_seconds"]}, 200)
 		ifMatch = ""
+	case "audit":
+		// Prints "direction bytes" for each audit line of this event that has them.
+		for _, item := range must("GET", "/audit?event="+url.QueryEscape(flag.Arg(1)), nil, 200)["items"].([]any) {
+			meta, _ := item.(map[string]any)["metadata"].(map[string]any)
+			fmt.Println(meta["direction"], meta["bytes"])
+		}
 	case "approve":
 		asked, err := url.Parse(flag.Arg(1))
 		if err != nil || asked.Path != "/authorize" {

@@ -199,6 +199,7 @@ private struct ConnectSheet: View {
     let device: Device
     @State private var control = false
     @State private var unattended = false
+    @State private var clipboard = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -216,6 +217,12 @@ private struct ConnectSheet: View {
             if !device.capabilities.contains("control") {
                 Text("\(device.name) does not offer control right now.").font(.callout).foregroundStyle(.secondary)
             }
+            if device.capabilities.contains("clipboard") {
+                Toggle(isOn: $clipboard) {
+                    Text("Also ask to use the clipboard")
+                    Text("Text moves only when you choose Send or Get in the session. Nothing is copied by itself.").font(.callout).foregroundStyle(.secondary)
+                }
+            }
             // Offered only when someone at that computer turned it on there.
             if device.unattendedEnabled == true {
                 Toggle("Connect without asking (unattended)", isOn: $unattended)
@@ -224,7 +231,7 @@ private struct ConnectSheet: View {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(unattended ? "Connect" : "Ask to connect") {
-                    model.connect(to: device, control: control, unattended: unattended)
+                    model.connect(to: device, control: control, clipboard: clipboard, unattended: unattended)
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)

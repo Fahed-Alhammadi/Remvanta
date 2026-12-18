@@ -11,6 +11,7 @@ rust-version = "1.99"
 
 [workspace.dependencies]
 anyhow = "1.0.105"
+arboard = { version = "3.7.0", default-features = false }
 base64 = "0.23.1"
 core-graphics = { version = "0.25.0", features = ["highsierra"] }
 x11rb = { version = "0.14.0", features = ["xtest"] }

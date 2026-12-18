@@ -7,11 +7,14 @@ struct ConsentView: View {
     let model: AppModel
     let request: SessionRequest
     @State private var allowControl = false
+    @State private var allowClipboard = false
     @State private var now = Date()
     @AccessibilityFocusState private var focusOnTitle: Bool
     private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     private var asksControl: Bool { request.capabilities.contains("control") }
+    private var asksClipboard: Bool { request.capabilities.contains("clipboard") }
+    private var allowed: [String] { ["view"] + (allowControl ? ["control"] : []) + (allowClipboard ? ["clipboard"] : []) }
     private var secondsLeft: Int { max(0, Int(request.expiresAt.timeIntervalSince(now).rounded(.up))) }
 
     var body: some View {
@@ -34,6 +37,13 @@ struct ConsentView: View {
                     }
                     .toggleStyle(.checkbox)
                 }
+                if asksClipboard {
+                    Toggle(isOn: $allowClipboard) {
+                        Text("Also let them use the clipboard")
+                        Text("They can put text on this Mac's clipboard and take the text that is on it, each time they choose to.").font(.callout).foregroundStyle(.secondary)
+                    }
+                    .toggleStyle(.checkbox)
+                }
             }
             Text("A banner stays on screen while they are connected, and you can stop at any time.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -43,7 +53,7 @@ struct ConsentView: View {
                 Spacer()
                 // Declining is the default: Return and Escape both decline.
                 Button("Decline") { model.decide(request, approve: false, capabilities: []) }.keyboardShortcut(.defaultAction)
-                Button("Allow") { model.decide(request, approve: true, capabilities: allowControl ? ["view", "control"] : ["view"]) }
+                Button("Allow") { model.decide(request, approve: true, capabilities: allowed) }
                     .disabled(secondsLeft == 0)
             }
         }
@@ -90,7 +100,9 @@ struct HostBanner: View {
 
     private func detail(_ sessions: [SessionInfo]) -> String {
         guard let first = sessions.first else { return "" }
-        return [first.unattended ? "Unattended: nobody here was asked" : "", first.trustText, first.routeText].filter { !$0.isEmpty }.joined(separator: ", ")
+        if !first.clipboardNote.isEmpty { return first.clipboardNote }
+        return [first.unattended ? "Unattended: nobody here was asked" : "", first.trustText, first.routeText, first.canUseClipboard ? "Clipboard allowed" : ""]
+            .filter { !$0.isEmpty }.joined(separator: ", ")
     }
 }
 

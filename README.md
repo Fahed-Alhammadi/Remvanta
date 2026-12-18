@@ -67,7 +67,7 @@ the networks allow it and through your own relay when they do not.
 | 1 | Server and web console | Done, not released |
 | 2 | Shared core and the macOS app | Built and tested on one Mac, not released |
 | 3 | Linux app, then Windows app | Linux: built and tested in containers. Windows: written, never built or run |
-| 4 | Monitors, clipboard, files, audio, unattended access, browser viewer | Unattended access: built, tested in the server and the core, not yet driven in the apps. The rest: not started |
+| 4 | Monitors, clipboard, files, audio, unattended access, browser viewer | Unattended access and clipboard text: built, tested in the server and the core, not yet driven in the apps. The rest: not started |
 | 5 | Hardening and first release | Not started |
 
 What has actually been run so far: a test program ([`core/proof`](core/proof/)) captured a Mac's screen with
@@ -442,8 +442,8 @@ your own computer only.
 - Nothing is released. There is no published image and no download of any app.
 - The Windows app has never been built or run. The Linux app has only run in containers.
 - On Linux, a host in a Wayland session is watch only, and Wayland is untested.
-- The apps show one display, have no clipboard, file transfer or sound yet, and the remote picture is at
-  most 1920 wide.
+- The apps show one display, pass clipboard text only (no pictures or files), have no file transfer or sound
+  yet, and the remote picture is at most 1920 wide.
 - The device key is kept in a file, not in secure hardware.
 - Passkeys work only over HTTPS, and have been tested only with a browser's built-in test authenticator.
 - A passkey is an extra way to sign in. Owners and admins still set up an authenticator app first.

@@ -104,7 +104,7 @@ internal sealed class HostingWindows
             "reconnecting" => $"{who} is reconnecting",
             _ => $"{who} is connecting",
         };
-        string detail = string.Join(", ", new[] { session.Unattended ? "Unattended: nobody here was asked" : "", session.TrustText, session.RouteText }.Where(t => t.Length > 0));
+        string detail = session.ClipboardNote.Length > 0 ? session.ClipboardNote : string.Join(", ", new[] { session.Unattended ? "Unattended: nobody here was asked" : "", session.TrustText, session.RouteText, session.CanUseClipboard ? "Clipboard allowed" : "" }.Where(t => t.Length > 0));
         if (banner is not null && bannerShows == title + detail) return;
         bannerShows = title + detail;
         banner ??= Topmost("Remvanta sharing banner", 520, 64, frame: false);
@@ -143,10 +143,12 @@ internal sealed class HostingWindows
 
     private Window Question(SessionRequest request)
     {
-        var window = Topmost("Connection request", 500, request.AsksControl ? 330 : 290, frame: true);
+        var window = Topmost("Connection request", 500, 290 + (request.AsksControl ? 40 : 0) + (request.AsksClipboard ? 40 : 0), frame: true);
         string who = request.UserName.Length > 0 ? request.UserName : "Someone";
         var control = new CheckBox { Content = "Also let them use the mouse and keyboard", IsChecked = false };
         AutomationProperties.SetHelpText(control, "Leave this off to let them watch only.");
+        var clipboard = new CheckBox { Content = "Also let them use the clipboard", IsChecked = false };
+        AutomationProperties.SetHelpText(clipboard, "They can put text on this PC's clipboard and take the text that is on it, each time they choose to.");
         var left = Ui.Text("", secondary: true);
         left.VerticalAlignment = VerticalAlignment.Center;
         var decline = new Button { Content = "Decline", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
@@ -156,7 +158,7 @@ internal sealed class HostingWindows
         {
             if (answered) return;
             answered = true;
-            core.Decide(request.SessionId, approve, approve && control.IsChecked == true);
+            core.Decide(request.SessionId, approve, approve && control.IsChecked == true, approve && request.AsksClipboard && clipboard.IsChecked == true);
         }
         decline.Click += (_, _) => Answer(false);
         allow.Click += (_, _) => Answer(true);
@@ -187,6 +189,7 @@ internal sealed class HostingWindows
         body.Children.Add(head);
         body.Children.Add(Ui.Text("They will see everything on this PC's screen."));
         if (request.AsksControl) body.Children.Add(control);
+        if (request.AsksClipboard) body.Children.Add(clipboard);
         body.Children.Add(Ui.Text("A banner stays on screen while they are connected, and you can stop at any time.", secondary: true));
         body.Children.Add(buttons);
         var escape = new Microsoft.UI.Xaml.Input.KeyboardAccelerator { Key = Windows.System.VirtualKey.Escape };

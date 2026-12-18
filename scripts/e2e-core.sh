@@ -105,7 +105,7 @@ done
 owner() { "$WORK/testowner" -state "$WORK/owner.json" "$@"; }
 owner -server "$URL" -password "$PASSWORD" setup
 # A new server's policy allows viewing only. The owner allows control, as in the console.
-owner allow view control
+owner allow view control clipboard
 
 for device in host controller; do
     "$AGENT" --state "$WORK/$device" server "$URL" >>"$WORK/$device.log" 2>&1 || fail "$device: the server was not accepted"
@@ -188,11 +188,7 @@ status=$(curl -sS -o /dev/null -w '%{http_code}' "$URL/readyz")
 [ ! -s "$WORK/input.log" ] || fail "a view-only session delivered input"
 pass "a second, view-only session works and carries no input"
 
-# Unattended access: nobody answers at the host. Three things must all say yes: the policy
-# (the owner), the host's own switch (someone at that computer), and the host must have
-# seen this controller before. From here on the host runs WITHOUT --approve.
-unattended() { "$AGENT" --state "$WORK/$1" connect "$HOST_ID" --unattended --frames 20 >"$WORK/unattended.log" 2>&1; }
-refused_with() { grep -q "$1" "$WORK/unattended.log" || fail "expected $1, got: $(tail -2 "$WORK/unattended.log")"; }
+# Starts the host again with other options. It runs until the test ends or the next call.
 start_host() {
     kill "$HOST_PID" 2>/dev/null || true
     wait "$HOST_PID" 2>/dev/null || true
@@ -201,6 +197,60 @@ start_host() {
     HOST_PID=$!
     sleep 3 # time to sign in to the server again
 }
+
+# The clipboard: text only, only when asked, at most 64 KiB. A file stands in for each
+# device's clipboard, so the real one is never touched.
+start_host --approve --clipboard-file "$WORK/host.clip"
+clip() { "$AGENT" --state "$WORK/controller" connect "$HOST_ID" --frames 5 --clipboard-file "$WORK/ctl.clip" "$@" >"$WORK/clip.log" 2>&1; }
+printf 'from the controller: caf\303\251 "quoted"\nline two' >"$WORK/ctl.clip"
+sent_bytes=$(($(wc -c <"$WORK/ctl.clip")))
+i=0
+until clip --clipboard-send; do
+    i=$((i + 1))
+    [ "$i" -le 10 ] || fail "the clipboard was not sent: $(tail -2 "$WORK/clip.log")"
+    grep -q 'OFFLINE\|CLIPBOARD_NOT_ALLOWED' "$WORK/clip.log" || fail "sending the clipboard failed: $(tail -2 "$WORK/clip.log")"
+    sleep 1
+done
+cmp -s "$WORK/ctl.clip" "$WORK/host.clip" || fail "the host's clipboard is not the text that was sent"
+printf 'from the host' >"$WORK/host.clip"
+clip --clipboard-fetch || fail "the clipboard was not fetched: $(tail -2 "$WORK/clip.log")"
+[ "$(cat "$WORK/ctl.clip")" = "from the host" ] || fail "the controller's clipboard is not the host's text"
+pass "clipboard text goes to the host and comes from the host, each only when asked"
+
+[ "$(owner audit session.clipboard | sort | tr '\n' ' ')" = "from_host 13 to_host $sent_bytes " ] || fail "the audit log does not have the two transfers: $(owner audit session.clipboard | tr '\n' ' ')"
+if grep -rq 'from the host\|line two' "$WORK/server.log" 2>/dev/null; then fail "clipboard text reached the server log"; fi
+pass "both transfers are in the audit log, with direction and size and without the text"
+
+head -c 70000 /dev/zero | tr '\0' a >"$WORK/ctl.clip"
+printf 'kept' >"$WORK/host.clip"
+if clip --clipboard-send; then fail "70000 bytes of clipboard text were sent"; fi
+grep -q 'CLIPBOARD_TOO_LARGE' "$WORK/clip.log" || fail "expected CLIPBOARD_TOO_LARGE: $(tail -2 "$WORK/clip.log")"
+: >"$WORK/host.clip"
+if clip --clipboard-fetch; then fail "an empty clipboard was fetched"; fi
+grep -q 'CLIPBOARD_NOT_TEXT' "$WORK/clip.log" || fail "expected CLIPBOARD_NOT_TEXT: $(tail -2 "$WORK/clip.log")"
+pass "text over 64 KiB is refused, and an empty clipboard gives nothing"
+
+# A host that does not offer its clipboard: asking for it changes nothing.
+start_host --approve
+printf 'must not arrive' >"$WORK/ctl.clip"
+printf 'kept' >"$WORK/host.clip"
+i=0
+while :; do
+    if clip --clipboard-send; then fail "the clipboard went to a host that does not offer it"; fi
+    grep -q 'OFFLINE' "$WORK/clip.log" || break
+    i=$((i + 1))
+    [ "$i" -le 10 ] || fail "the host did not come back"
+    sleep 1
+done
+grep -q 'CLIPBOARD_NOT_ALLOWED' "$WORK/clip.log" || fail "expected CLIPBOARD_NOT_ALLOWED: $(tail -2 "$WORK/clip.log")"
+[ "$(cat "$WORK/host.clip")" = "kept" ] || fail "the host's clipboard changed"
+pass "a session without the clipboard capability cannot pass the clipboard"
+
+# Unattended access: nobody answers at the host. Three things must all say yes: the policy
+# (the owner), the host's own switch (someone at that computer), and the host must have
+# seen this controller before. From here on the host runs WITHOUT --approve.
+unattended() { "$AGENT" --state "$WORK/$1" connect "$HOST_ID" --unattended --frames 20 >"$WORK/unattended.log" 2>&1; }
+refused_with() { grep -q "$1" "$WORK/unattended.log" || fail "expected $1, got: $(tail -2 "$WORK/unattended.log")"; }
 if unattended controller; then fail "an unattended session started although the policy does not allow it"; fi
 refused_with UNATTENDED_NOT_ALLOWED
 owner unattended on

@@ -22,6 +22,8 @@ pub enum RtcEvent {
     State(PeerConnectionState),
     /// A message on one of the input channels.
     Message(Vec<u8>),
+    /// A message on the clipboard channel.
+    Clipboard(Vec<u8>),
     /// The controller decoded its first frame.
     FirstFrame(u32, u32),
     /// The host's capture gave its first frame (true) or was refused (false).
@@ -34,6 +36,8 @@ pub struct Peer {
     pub pc: PeerConnection,
     pub control: Option<DataChannel>,
     pub pointer: Option<DataChannel>,
+    /// Exists only in a session that was granted the clipboard.
+    pub clipboard: Option<DataChannel>,
     source: Option<NativeVideoSource>,
     capture_stop: Arc<AtomicBool>,
     capturing: bool,
@@ -66,12 +70,17 @@ fn connection(factory: &PeerConnectionFactory, ice_servers: &[wire::IceServer], 
 
 fn listen(channel: &DataChannel, emit: &Emit) {
     let emit = emit.clone();
-    channel.on_message(Some(Box::new(move |message| emit(RtcEvent::Message(message.data.to_vec())))));
+    if channel.label() == "clipboard" {
+        channel.on_message(Some(Box::new(move |message| emit(RtcEvent::Clipboard(message.data.to_vec())))));
+    } else {
+        channel.on_message(Some(Box::new(move |message| emit(RtcEvent::Message(message.data.to_vec())))));
+    }
 }
 
 impl Peer {
-    /// The host's side: one video track for the screen, and the two input channels.
-    pub fn host(factory: &PeerConnectionFactory, ice_servers: &[wire::IceServer], emit: &Emit) -> Result<Self> {
+    /// The host's side: one video track for the screen, the two input channels, and the
+    /// clipboard channel if the session was granted the clipboard.
+    pub fn host(factory: &PeerConnectionFactory, ice_servers: &[wire::IceServer], emit: &Emit, clipboard: bool) -> Result<Self> {
         let pc = connection(factory, ice_servers, emit)?;
         let source = NativeVideoSource::new(VideoResolution { width: 1920, height: 1080 }, true);
         let track = factory.create_video_track("screen", source.clone());
@@ -106,10 +115,18 @@ impl Peer {
             .map_err(|e| anyhow!("data channel: {e:?}"))?;
         listen(&control, emit);
         listen(&pointer, emit);
+        let clipboard = if clipboard {
+            let channel = pc.create_data_channel("clipboard", DataChannelInit::default()).map_err(|e| anyhow!("data channel: {e:?}"))?;
+            listen(&channel, emit);
+            Some(channel)
+        } else {
+            None
+        };
         Ok(Peer {
             pc,
             control: Some(control),
             pointer: Some(pointer),
+            clipboard,
             source: Some(source),
             capture_stop: Arc::default(),
             capturing: false,
@@ -158,7 +175,16 @@ impl Peer {
                 }
             });
         })));
-        Ok(Peer { pc, control: None, pointer: None, source: None, capture_stop: Arc::default(), capturing: false, incoming })
+        Ok(Peer {
+            pc,
+            control: None,
+            pointer: None,
+            clipboard: None,
+            source: None,
+            capture_stop: Arc::default(),
+            capturing: false,
+            incoming,
+        })
     }
 
     /// Picks up the channels the host opened, once they have arrived.
@@ -167,6 +193,7 @@ impl Peer {
             match channel.label().as_str() {
                 "control" => self.control = Some(channel),
                 "pointer" => self.pointer = Some(channel),
+                "clipboard" => self.clipboard = Some(channel),
                 _ => channel.close(),
             }
         }
@@ -248,6 +275,10 @@ impl Peer {
     pub fn send(&self, droppable: bool, text: &str) -> bool {
         let channel = if droppable { self.pointer.as_ref().or(self.control.as_ref()) } else { self.control.as_ref() };
         channel.is_some_and(|c| c.send(text.as_bytes(), false).is_ok())
+    }
+
+    pub fn send_clipboard(&self, text: &str) -> bool {
+        self.clipboard.as_ref().is_some_and(|c| c.send(text.as_bytes(), false).is_ok())
     }
 
     pub fn close(&mut self) {

@@ -8,7 +8,7 @@ use std::{
 };
 
 use libwebrtc::native::yuv_helper;
-use remvanta_engine::{Config, Engine, FrameSink, InputMode, permissions};
+use remvanta_engine::{ClipboardMode, Config, Engine, FrameSink, InputMode, permissions};
 
 pub const ABI_VERSION: u32 = 1;
 
@@ -81,6 +81,8 @@ pub unsafe extern "C" fn remvanta_engine_start(
             computer_name: word("computer_name"),
             can_host: json["can_host"].as_bool().unwrap_or(false),
             input: if json["system_input"].as_bool().unwrap_or(false) { InputMode::System } else { InputMode::Off },
+            // An app passes the computer's own clipboard unless it says not to.
+            clipboard: if json["clipboard"].as_bool().unwrap_or(true) { ClipboardMode::System } else { ClipboardMode::Off },
             test_pattern: false,
         };
         let events = move |event| {

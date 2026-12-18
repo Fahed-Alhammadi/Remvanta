@@ -154,6 +154,8 @@ public sealed class SessionWindow : Window
     private readonly TextBlock trust = Ui.Text("", bold: true);
     private readonly TextBlock route = Ui.Text("", secondary: true);
     private readonly TextBlock mode = Ui.Text("", secondary: true);
+    private readonly TextBlock note = Ui.Text("", secondary: true);
+    private readonly DropDownButton clipboard = new() { Content = "Clipboard" };
     private readonly Button compare = new() { Content = "Compare codes…" };
     private readonly Button end = new() { Content = "End session" };
     private readonly TextBlock message = Ui.Text("");
@@ -170,9 +172,18 @@ public sealed class SessionWindow : Window
         var bar = new Grid { Padding = new Thickness(14, 8, 10, 8), ColumnSpacing = 14, Background = Ui.ThemeBrush("LayerFillColorDefaultBrush") };
         for (int i = 0; i < 3; i++) bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        UIElement[] items = { trust, route, mode, new Grid(), compare, end };
+        for (int i = 0; i < 3; i++) bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        // Text moves only when one of these two is chosen. At most 64 KB, text only.
+        var send = new MenuFlyoutItem { Text = "Send this PC's clipboard text" };
+        var fetch = new MenuFlyoutItem { Text = "Get the other computer's clipboard text" };
+        send.Click += (_, _) => core.ClipboardSend(sessionId);
+        fetch.Click += (_, _) => core.ClipboardFetch(sessionId);
+        var menu = new MenuFlyout();
+        menu.Items.Add(send);
+        menu.Items.Add(fetch);
+        clipboard.Flyout = menu;
+        note.TextTrimming = TextTrimming.CharacterEllipsis;
+        UIElement[] items = { trust, route, mode, note, clipboard, compare, end };
         for (int i = 0; i < items.Length; i++)
         {
             ((FrameworkElement)items[i]).VerticalAlignment = VerticalAlignment.Center;
@@ -229,6 +240,8 @@ public sealed class SessionWindow : Window
         trust.Text = session.TrustText;
         route.Text = session.RouteText;
         mode.Text = !session.IsLive ? "" : session.CanControl ? "View and control" : "View only";
+        note.Text = session.ClipboardNote;
+        clipboard.Visibility = session.State == "connected" && session.CanUseClipboard ? Visibility.Visible : Visibility.Collapsed;
         compare.Visibility = session.IsLive && session.Trust != "verified" ? Visibility.Visible : Visibility.Collapsed;
         end.Visibility = session.State != "ended" ? Visibility.Visible : Visibility.Collapsed;
         view.Control = session.CanControl && session.State == "connected";

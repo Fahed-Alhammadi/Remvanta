@@ -8,12 +8,17 @@
 //!   remvanta-agent --state DIR host [--approve] [--unattended] [--input-log FILE] [--test-pattern]
 //!   remvanta-agent --state DIR capture-check      what screen capture gives here, in 8 seconds
 //!   remvanta-agent --state DIR connect DEVICE_ID [--control] [--unattended] [--frames N] [--snapshot FILE.png]
+//!                                               [--clipboard-send | --clipboard-fetch]
 //!
 //! `--system-input` applies accepted input to this computer for real (its mouse and keyboard
 //! move). Use it only on a test machine.
 //!
 //! `--unattended` on `host` turns this computer's unattended switch on (without it, the
 //! switch is turned off); on `connect` it asks for a session nobody answers.
+//!
+//! `--clipboard-file FILE` makes FILE stand in for this device's clipboard (the real one is
+//! never touched by the agent). A host with it offers the clipboard; `connect` with it asks
+//! for the clipboard too, and `--clipboard-send` or `--clipboard-fetch` then passes text.
 //!
 //! `--test-pattern` sends a drawn picture instead of the real screen, so no permission is
 //! needed and nothing private is shown.
@@ -51,9 +56,11 @@ fn main() -> Result<()> {
     let input_log = take("--input-log");
     let frames_wanted: u64 = take("--frames").map(|v| v.parse()).transpose()?.unwrap_or(30);
     let snapshot = take("--snapshot");
+    let clipboard_file = take("--clipboard-file");
     let mut flag = |name: &str| args.iter().position(|a| a == name).map(|at| args.remove(at)).is_some();
     let (approve, control, test_pattern, system_input, unattended) =
         (flag("--approve"), flag("--control"), flag("--test-pattern"), flag("--system-input"), flag("--unattended"));
+    let (clipboard_send, clipboard_fetch) = (flag("--clipboard-send"), flag("--clipboard-fetch"));
     let action =
         args.first().cloned().context("an action is required: server, enroll, sign-in, devices, host, connect or capture-check")?;
     if action == "capture-check" {
@@ -77,6 +84,7 @@ fn main() -> Result<()> {
         computer_name: std::env::var("REMVANTA_AGENT_NAME").unwrap_or_else(|_| "Remvanta agent".into()),
         can_host: action == "host",
         input: if system_input { InputMode::System } else { input_log.map(|p| InputMode::Log(p.into())).unwrap_or_default() },
+        clipboard: clipboard_file.as_ref().map(|p| remvanta_engine::ClipboardMode::File(p.into())).unwrap_or_default(),
         test_pattern,
     };
 
@@ -192,6 +200,9 @@ fn main() -> Result<()> {
             if control {
                 capabilities.push("control".into());
             }
+            if clipboard_file.is_some() {
+                capabilities.push("clipboard".into());
+            }
             engine.send(Command::Connect { device_id, capabilities, unattended });
             let session: Arc<Mutex<Option<Uuid>>> = Arc::default();
             let found = session.clone();
@@ -221,6 +232,24 @@ fn main() -> Result<()> {
                     InputEvent::Move { x: 7.0, y: 0.5 }, // out of range: must never arrive
                 ] {
                     engine.send(Command::Input { session_id, input });
+                }
+            }
+            if clipboard_send || clipboard_fetch {
+                engine.send(if clipboard_send { Command::ClipboardSend { session_id } } else { Command::ClipboardFetch { session_id } });
+                let outcome = wait(
+                    "the clipboard answer",
+                    20,
+                    Box::new(|e| match e {
+                        Event::Clipboard { error, .. } if error.is_empty() => Some(Ok(())),
+                        Event::Clipboard { error, .. } => Some(Err(anyhow!("CLIPBOARD_{}", error.to_uppercase()))),
+                        _ => None,
+                    }),
+                );
+                if let Err(error) = outcome {
+                    engine.send(Command::End { session_id });
+                    std::thread::sleep(Duration::from_millis(300));
+                    engine.shutdown();
+                    return Err(error);
                 }
             }
             let started = Instant::now();

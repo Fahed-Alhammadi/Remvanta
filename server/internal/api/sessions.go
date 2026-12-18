@@ -453,6 +453,38 @@ func (s *Server) startUnattended(q *request, tx pgx.Tx, out *outbox, created **s
 		Metadata: map[string]string{"group": r.groupName, "controller": r.controller.Name, "capabilities": fmt.Sprint(r.offered)}}))
 }
 
+// activities are the things a host reports while a session runs, so that they are in the
+// audit log. The data itself goes from device to device and never reaches the server: only
+// what happened, in which direction, and how much.
+var activities = map[string]struct{ capability, event, direction string }{
+	"clipboard_to_host":   {"clipboard", "session.clipboard", "to_host"},
+	"clipboard_from_host": {"clipboard", "session.clipboard", "from_host"},
+}
+
+// reportActivity records one use of a granted capability. Only the host reports: it is the
+// side that applies the rule, and the side whose data is at stake.
+func (s *Server) reportActivity(ctx context.Context, device deviceAuth, id uuid.UUID, kind string, bytes int64) error {
+	activity, known := activities[kind]
+	if !known {
+		return errInvalid("Unknown activity.", nil)
+	}
+	return s.inTx(ctx, func(tx pgx.Tx, _ *outbox) error {
+		sess, err := s.lockSession(ctx, tx, id)
+		if err != nil || sess.roleOf(device.ID) != "host" {
+			return errNotYourSession
+		}
+		if sess.State != "CONNECTED" && sess.State != "RECONNECTING" {
+			return errConflict("INVALID_STATE", "This session is not connected.")
+		}
+		if !slices.Contains(sess.GrantedCapabilities, activity.capability) {
+			return errConflict("NOT_GRANTED", "This session was not allowed to do that.")
+		}
+		return s.audit(ctx, tx, auditEntry{Event: activity.event, Outcome: "success", DeviceID: &sess.DeviceID, DeviceName: sess.DeviceName, SessionID: &sess.ID,
+			ActorID: &sess.UserID, ActorName: sess.UserName,
+			Metadata: map[string]string{"direction": activity.direction, "bytes": strconv.FormatInt(bytes, 10), "controller": sess.ControllerDeviceName}})
+	})
+}
+
 // requestedPayload is what the host shows the person at the computer: who is asking, from
 // which device, and for what.
 func (s *Server) requestedPayload(sess *session, deadline time.Time) map[string]any {

@@ -43,8 +43,32 @@ a file or changes a setting: the channel carries the five kinds above and nothin
 The host lets go of every key and button it is holding when the controller sends `release`,
 when the connection is interrupted, and when the session ends for any reason.
 
+## The clipboard channel
+
+A third data channel, `clipboard`, reliable and ordered. The host creates it only when the
+session was granted the `clipboard` capability and the host passes its clipboard at all.
+Without the channel there is no way to reach the clipboard.
+
+It carries plain text only (UTF-8), at most 65,536 bytes, and only when the person at the
+controller asks. Nothing is synchronised by itself and nothing is kept. One message is at
+most 200,000 bytes of JSON.
+
+| From | Message | Meaning |
+| --- | --- | --- |
+| controller | `{"t":"set","text":"..."}` | Put this text on the host's clipboard. |
+| host | `{"t":"ok","bytes":N}` | Done. |
+| controller | `{"t":"get"}` | Send the text that is on the host's clipboard. |
+| host | `{"t":"text","text":"..."}` | The text. |
+| host | `{"t":"error","code":"..."}` | `not_text` (empty, or not text), `too_large`, `busy`, `failed`. |
+
+The host answers at most two requests a second (`busy` otherwise), and only while the session
+is connected and verified. After each transfer it sends the server `session.activity` with the
+direction and the size, which becomes the audit event `session.clipboard`. The text never goes
+to the server. A controller accepts `text` only as the answer to its own `get`; anything else
+from the host is dropped.
+
 ## Not in this version
 
 Text input by character (for keyboard layouts that differ between the two computers),
-clipboard, files and multiple screens are later work. They will be added as new `t` values
+clipboard pictures and files, file transfer and multiple screens are later work. They will be added as new `t` values
 or new channels; a host that does not know a value ignores the message.

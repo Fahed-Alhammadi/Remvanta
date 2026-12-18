@@ -13,7 +13,7 @@ using Microsoft.UI.Dispatching;
 
 namespace Remvanta.Core;
 
-public sealed record Device(string Id, string Name, string Status, bool UnattendedEnabled = false)
+public sealed record Device(string Id, string Name, string Status, bool UnattendedEnabled = false, bool OffersClipboard = false)
 {
     public bool IsOnline => Status == "ONLINE";
     public string StatusText => Status switch
@@ -26,7 +26,7 @@ public sealed record Device(string Id, string Name, string Status, bool Unattend
     };
 }
 
-public sealed record SessionRequest(string SessionId, string UserName, string ControllerName, bool AsksControl, DateTimeOffset ExpiresAt);
+public sealed record SessionRequest(string SessionId, string UserName, string ControllerName, bool AsksControl, DateTimeOffset ExpiresAt, bool AsksClipboard = false);
 
 public sealed class SessionInfo
 {
@@ -43,10 +43,13 @@ public sealed class SessionInfo
     public string Reason = "";
     /// Nobody at the host approved this session; its own switch allowed it.
     public bool Unattended;
+    /// What the last clipboard transfer did, in words. Never the text itself.
+    public string ClipboardNote = "";
 
     public bool IsHost => Role == "host";
     public bool IsLive => State is "connected" or "reconnecting";
     public bool CanControl => Capabilities.Contains("control");
+    public bool CanUseClipboard => Capabilities.Contains("clipboard");
 
     public string TrustText => !IsLive ? "Not connected" : Trust == "verified" ? "Encrypted · Verified" : "Encrypted · Not yet verified";
 
@@ -277,18 +280,24 @@ public sealed unsafe class CoreModel
     public void RemoveThisPc() => Send(new JsonObject { ["cmd"] = "unenroll" });
     public void RefreshDevices() => Send(new JsonObject { ["cmd"] = "devices" });
 
-    public void Connect(string deviceId, bool control, bool unattended = false)
+    public void Connect(string deviceId, bool control, bool unattended = false, bool clipboard = false)
     {
         var capabilities = new JsonArray("view");
         if (control) capabilities.Add("control");
+        if (clipboard) capabilities.Add("clipboard");
         Send(new JsonObject { ["cmd"] = "connect", ["device_id"] = deviceId, ["capabilities"] = capabilities, ["unattended"] = unattended });
     }
 
-    public void Decide(string sessionId, bool approve, bool control)
+    /// Clipboard text moves only when the person chooses one of these.
+    public void ClipboardSend(string sessionId) => Send(new JsonObject { ["cmd"] = "clipboard_send", ["session_id"] = sessionId });
+    public void ClipboardFetch(string sessionId) => Send(new JsonObject { ["cmd"] = "clipboard_fetch", ["session_id"] = sessionId });
+
+    public void Decide(string sessionId, bool approve, bool control, bool clipboard = false)
     {
         var capabilities = new JsonArray();
         if (approve) capabilities.Add("view");
         if (approve && control) capabilities.Add("control");
+        if (approve && clipboard) capabilities.Add("clipboard");
         Send(new JsonObject { ["cmd"] = "decide", ["session_id"] = sessionId, ["approve"] = approve, ["capabilities"] = capabilities });
         Requests.RemoveAll(r => r.SessionId == sessionId);
         Changed?.Invoke();
@@ -355,7 +364,8 @@ public sealed unsafe class CoreModel
             case "devices":
                 Devices = (e["items"] as JsonArray ?? new JsonArray())
                     .OfType<JsonObject>()
-                    .Select(d => new Device(Text(d, "id"), Text(d, "name"), Text(d, "status"), Flag(d, "unattended_enabled")))
+                    .Select(d => new Device(Text(d, "id"), Text(d, "name"), Text(d, "status"), Flag(d, "unattended_enabled"),
+                        (d["capabilities"] as JsonArray ?? new JsonArray()).Any(c => c?.ToString() == "clipboard")))
                     .OrderBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase)
                     .ToList();
                 DevicesLoaded = true;
@@ -366,7 +376,8 @@ public sealed unsafe class CoreModel
                 Requests.RemoveAll(r => r.SessionId == id);
                 bool control = (e["capabilities"] as JsonArray ?? new JsonArray()).Any(c => c?.ToString() == "control");
                 var expires = DateTimeOffset.TryParse(Text(e, "expires_at"), out var parsed) ? parsed : DateTimeOffset.UtcNow.AddSeconds(60);
-                Requests.Add(new SessionRequest(id, Text(e, "user_name"), Text(e, "controller_name"), control, expires));
+                bool clipboard = (e["capabilities"] as JsonArray ?? new JsonArray()).Any(c => c?.ToString() == "clipboard");
+                Requests.Add(new SessionRequest(id, Text(e, "user_name"), Text(e, "controller_name"), control, expires, clipboard));
                 break;
             }
             case "session":
@@ -398,6 +409,33 @@ public sealed unsafe class CoreModel
                     Sessions[id] = info;
                 }
                 if (!known && info.Role == "controller" && info.State != "ended") ControllerSessionOpened?.Invoke(id);
+                SessionChanged?.Invoke(id);
+                break;
+            }
+            case "clipboard":
+            {
+                // What the last clipboard transfer did, in words. The event never carries the text.
+                string id = Text(e, "session_id");
+                if (!Sessions.TryGetValue(id, out var info)) return;
+                string peer = info.PeerName.Length > 0 ? info.PeerName : "the other computer";
+                string direction = Text(e, "direction");
+                info.ClipboardNote = Text(e, "error") switch
+                {
+                    "" => direction switch
+                    {
+                        "sent" => $"Your clipboard text is now on {peer}.",
+                        "received" => $"The clipboard text of {peer} is now on this PC.",
+                        "written" => $"{peer} put text on this PC's clipboard.",
+                        "read" => $"{peer} took the text on this PC's clipboard.",
+                        _ => "",
+                    },
+                    "not_allowed" => "This session may not use the clipboard.",
+                    "empty" => "This PC's clipboard has no text.",
+                    "not_text" => $"The clipboard of {peer} has no text.",
+                    "too_large" => "The text is too long. 64 KB is the most.",
+                    "busy" => "Wait a moment and try again.",
+                    _ => "The clipboard text could not be passed.",
+                };
                 SessionChanged?.Invoke(id);
                 break;
             }

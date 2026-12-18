@@ -4,6 +4,21 @@ Newest first. Remvanta has no release yet.
 
 ## Unreleased
 
+**Phase 4, second part: clipboard text.**
+
+- A session can pass clipboard text between the two computers when the policy offers `clipboard`, the
+  controller asks for it and the person at the host ticks it. Text only, at most 64 KB, and only when the
+  person at the controller chooses "send" or "get". Nothing is copied by itself and nothing is kept
+  (`contracts/control.md`).
+- The host tells the server about each transfer: direction and size, never the text. New audit event
+  `session.clipboard`, new signaling message `session.activity`.
+- The core uses the `arboard` crate (MIT or Apache-2.0) for the system clipboard.
+- Tested with the server tests and the core end-to-end test, where a file stands in for each clipboard: text
+  goes both ways, 70,000 bytes are refused, an empty clipboard gives nothing, a session without the capability
+  cannot pass anything, and the audit log has both transfers. The real system clipboard was not tested on
+  any system. The Mac app builds with its new menu but was not driven. The Linux and Windows app code for it
+  was written while Docker was unavailable and has not been compiled.
+
 **Phase 4, first part: unattended access.**
 
 - A session can now start with nobody at the other computer answering, when four things all hold: the policy

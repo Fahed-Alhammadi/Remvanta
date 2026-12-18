@@ -10,6 +10,7 @@ ApplicationWindow {
     property var session: core.session(sessionId)
     readonly property bool live: session.state === "connected" || session.state === "reconnecting"
     readonly property bool canControl: (session.capabilities || []).indexOf("control") >= 0
+    readonly property bool canUseClipboard: (session.capabilities || []).indexOf("clipboard") >= 0
     width: 1100; height: 740
     visible: true
     title: session.peer_name || qsTr("Session")
@@ -28,7 +29,21 @@ ApplicationWindow {
             Label { text: core.trustText(window.session); font.bold: true }
             Label { text: core.routeText(window.session); visible: text !== ""; opacity: 0.75 }
             Label { visible: window.live; opacity: 0.75; text: window.canControl ? qsTr("View and control") : qsTr("View only") }
+            Label { visible: text !== ""; opacity: 0.75; text: window.session.clipboard_note || ""; elide: Text.ElideRight; Layout.fillWidth: true }
             Item { Layout.fillWidth: true }
+            // Text moves only when one of these is pressed. At most 64 KB, text only.
+            Button {
+                visible: window.session.state === "connected" && window.canUseClipboard
+                text: qsTr("Send clipboard")
+                Accessible.description: qsTr("Puts this computer's clipboard text on the other computer's clipboard.")
+                onClicked: core.clipboardSend(window.sessionId)
+            }
+            Button {
+                visible: window.session.state === "connected" && window.canUseClipboard
+                text: qsTr("Get clipboard")
+                Accessible.description: qsTr("Puts the other computer's clipboard text on this computer's clipboard.")
+                onClicked: core.clipboardFetch(window.sessionId)
+            }
             Button {
                 visible: window.live && window.session.trust !== "verified"
                 text: qsTr("Compare codes…")

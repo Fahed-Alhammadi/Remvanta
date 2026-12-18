@@ -133,16 +133,21 @@ void Core::enroll(const QString &code, const QString &name) {
 void Core::removeThisComputer() { send({{"cmd", "unenroll"}}); }
 void Core::refreshDevices() { send({{"cmd", "devices"}}); }
 
-void Core::connectTo(const QString &deviceId, bool control, bool unattended) {
+void Core::connectTo(const QString &deviceId, bool control, bool unattended, bool clipboard) {
     QJsonArray capabilities{"view"};
     if (control) capabilities.append("control");
+    if (clipboard) capabilities.append("clipboard");
     send({{"cmd", "connect"}, {"device_id", deviceId}, {"capabilities", capabilities}, {"unattended", unattended}});
 }
 
-void Core::decide(const QString &sessionId, bool approve, bool control) {
+void Core::clipboardSend(const QString &sessionId) { send({{"cmd", "clipboard_send"}, {"session_id", sessionId}}); }
+void Core::clipboardFetch(const QString &sessionId) { send({{"cmd", "clipboard_fetch"}, {"session_id", sessionId}}); }
+
+void Core::decide(const QString &sessionId, bool approve, bool control, bool clipboard) {
     QJsonArray capabilities;
     if (approve) capabilities.append("view");
     if (approve && control) capabilities.append("control");
+    if (approve && clipboard) capabilities.append("clipboard");
     send({{"cmd", "decide"}, {"session_id", sessionId}, {"approve", approve}, {"capabilities", capabilities}});
     m_requests.removeIf([&](const QVariant &r) { return r.toMap().value("session_id").toString() == sessionId; });
     emit requestsChanged();
@@ -259,6 +264,37 @@ void Core::handle(const QJsonObject &event) {
         if (!known && info.value("role") == "controller" && info.value("state") != "ended") emit controllerSessionOpened(id);
         emit sessionChanged(id);
         if (host || wasHost) emit sessionsChanged();
+    } else if (kind == "clipboard") {
+        // What the last clipboard transfer did, in words. The event never carries the text.
+        const QString id = event.value("session_id").toString();
+        if (!m_sessions.contains(id)) return;
+        QVariantMap info = m_sessions.value(id);
+        const QString peer = info.value("peer_name").toString().isEmpty() ? tr("the other computer") : info.value("peer_name").toString();
+        const QString direction = event.value("direction").toString();
+        const QString error = event.value("error").toString();
+        QString note;
+        if (error.isEmpty()) {
+            if (direction == "sent") note = tr("Your clipboard text is now on %1.").arg(peer);
+            else if (direction == "received") note = tr("The clipboard text of %1 is now on this computer.").arg(peer);
+            else if (direction == "written") note = tr("%1 put text on this computer's clipboard.").arg(peer);
+            else if (direction == "read") note = tr("%1 took the text on this computer's clipboard.").arg(peer);
+        } else if (error == "not_allowed") {
+            note = tr("This session may not use the clipboard.");
+        } else if (error == "empty") {
+            note = tr("This computer's clipboard has no text.");
+        } else if (error == "not_text") {
+            note = tr("The clipboard of %1 has no text.").arg(peer);
+        } else if (error == "too_large") {
+            note = tr("The text is too long. 64 KB is the most.");
+        } else if (error == "busy") {
+            note = tr("Wait a moment and try again.");
+        } else {
+            note = tr("The clipboard text could not be passed.");
+        }
+        info.insert("clipboard_note", note);
+        m_sessions.insert(id, info);
+        emit sessionChanged(id);
+        if (info.value("role") == "host") emit sessionsChanged();
     } else if (kind == "error") {
         const QString code = event.value("code").toString();
         m_signingIn = false;

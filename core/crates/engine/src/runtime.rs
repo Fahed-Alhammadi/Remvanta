@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 use crate::{
     api::{Api, ApiError, Auth},
+    clipboard::{self, ClipboardMode},
     input::{self, InputEvent, InputMode, InputSink},
     rtc::{Emit, Peer, RtcEvent},
     store::{Identity, Pin, Store},
@@ -61,6 +62,8 @@ pub struct Config {
     /// Whether this installation can share its screen.
     pub can_host: bool,
     pub input: InputMode,
+    /// Which clipboard this device passes when a person asks, if any.
+    pub clipboard: ClipboardMode,
     /// Send a drawn picture instead of the real screen. For tests and screenshots.
     pub test_pattern: bool,
 }
@@ -112,6 +115,16 @@ pub enum Command {
     Input {
         session_id: Uuid,
         input: InputEvent,
+    },
+    /// Controller: put this computer's clipboard text on the other computer's clipboard.
+    /// Answered with a `clipboard` event.
+    ClipboardSend {
+        session_id: Uuid,
+    },
+    /// Controller: take the other computer's clipboard text onto this computer's clipboard.
+    /// Answered with a `clipboard` event.
+    ClipboardFetch {
+        session_id: Uuid,
     },
     /// The person compared the verification code with the other device's.
     VerifyPeer {
@@ -185,6 +198,16 @@ pub enum Event {
         /// Nobody at the host approved this session: the host's own switch allowed it.
         #[serde(default)]
         unattended: bool,
+    },
+    /// One clipboard transfer finished or failed. Never carries the text.
+    /// `direction`: `sent` or `received` on the controller; `written` (text arrived on this
+    /// computer's clipboard) or `read` (this computer's text was taken) on the host.
+    /// `error` is empty, or `not_allowed`, `empty`, `not_text`, `too_large`, `busy`, `failed`.
+    Clipboard {
+        session_id: Uuid,
+        direction: String,
+        bytes: usize,
+        error: String,
     },
     Error {
         code: String,
@@ -277,6 +300,10 @@ struct Live {
     sink: Option<Box<dyn InputSink>>,
     /// Nobody at the host approved this session.
     unattended: bool,
+    /// Controller: the clipboard request that waits for the host's answer, with its size.
+    clip_wait: Option<(&'static str, usize)>,
+    /// Host: when the last clipboard request was served.
+    clip_served: Option<Instant>,
 }
 
 struct Tokens {
@@ -331,6 +358,9 @@ fn status_report(config: &Config, unattended: bool) -> Value {
         capabilities.push("view");
         if control == "granted" {
             capabilities.push("control");
+        }
+        if !matches!(config.clipboard, ClipboardMode::Off) {
+            capabilities.push("clipboard");
         }
     }
     json!({
@@ -704,6 +734,8 @@ impl Core {
                     rtc.send(input.droppable(), &text);
                 }
             }
+            Command::ClipboardSend { session_id } => self.clipboard_ask(session_id, "sent"),
+            Command::ClipboardFetch { session_id } => self.clipboard_ask(session_id, "received"),
             Command::VerifyPeer { device_id } => {
                 if let Some(pin) = self.pins.get_mut(&device_id) {
                     pin.verified = true;
@@ -1138,6 +1170,8 @@ impl Core {
                 size: (0, 0),
                 sink: None,
                 unattended,
+                clip_wait: None,
+                clip_served: None,
                 peer: authorized.peer,
             },
         );
@@ -1172,7 +1206,10 @@ impl Core {
         let Some(s) = self.sessions.get(&id) else {
             return Ok(());
         };
-        let peer = Peer::host(&self.factory, &s.ice_servers, &emit)?;
+        // The channel exists only if this session was granted the clipboard and this
+        // computer passes one at all.
+        let clipboard = s.grant.capabilities.iter().any(|c| c == "clipboard") && !matches!(self.config.clipboard, ClipboardMode::Off);
+        let peer = Peer::host(&self.factory, &s.ice_servers, &emit, clipboard)?;
         let sdp = peer.offer().await?;
         let binding = self.binding(s, Role::Offer, &sdp)?;
         self.send("rtc.offer", id, json!({"sdp": sdp, "binding": binding}));
@@ -1310,6 +1347,7 @@ impl Core {
                 self.send("session.end", id, json!({}));
                 self.close(id, "ended", "permission_missing");
             }
+            RtcEvent::Clipboard(data) => self.clipboard_message(id, &data),
             RtcEvent::Message(data) => {
                 // Input is accepted only by a host, only when connected, and only when the
                 // person approved control for this session.
@@ -1329,6 +1367,117 @@ impl Core {
                     }
                 }
             }
+        }
+    }
+
+    fn clipboard_event(&self, id: Uuid, direction: &str, bytes: usize, error: &str) {
+        self.emit(Event::Clipboard { session_id: id, direction: direction.to_owned(), bytes, error: error.to_owned() });
+    }
+
+    /// The controller's two requests. `direction` is how the answer will be reported.
+    fn clipboard_ask(&mut self, id: Uuid, direction: &'static str) {
+        let mode = self.config.clipboard.clone();
+        let Some(s) = self.sessions.get_mut(&id) else {
+            return;
+        };
+        let allowed = s.role == "controller" && s.state == "connected" && s.grant.capabilities.iter().any(|c| c == "clipboard");
+        let Some(rtc) = s.rtc.as_ref().filter(|rtc| allowed && rtc.clipboard.is_some() && !matches!(mode, ClipboardMode::Off)) else {
+            return self.clipboard_event(id, direction, 0, "not_allowed");
+        };
+        if s.clip_wait.is_some() {
+            return self.clipboard_event(id, direction, 0, "busy");
+        }
+        let (message, bytes) = if direction == "sent" {
+            match clipboard::read(&mode) {
+                Ok(Some(text)) => {
+                    let bytes = text.len();
+                    (clipboard::Message::Set { text }, bytes)
+                }
+                Ok(None) => return self.clipboard_event(id, direction, 0, "empty"),
+                Err(_) => return self.clipboard_event(id, direction, 0, "failed"),
+            }
+        } else {
+            (clipboard::Message::Get, 0)
+        };
+        match clipboard::encode(&message) {
+            Ok(json) if rtc.send_clipboard(&json) => s.clip_wait = Some((direction, bytes)),
+            Ok(_) => self.clipboard_event(id, direction, 0, "failed"),
+            Err(code) => self.clipboard_event(id, direction, bytes, code),
+        }
+    }
+
+    /// A message on the clipboard channel. The host serves `set` and `get`; the controller
+    /// takes only the answer to what it asked, so a host cannot push text onto it.
+    fn clipboard_message(&mut self, id: Uuid, data: &[u8]) {
+        let mode = self.config.clipboard.clone();
+        let Some(s) = self.sessions.get_mut(&id) else {
+            return;
+        };
+        if s.state != "connected" || !s.grant.capabilities.iter().any(|c| c == "clipboard") || matches!(mode, ClipboardMode::Off) {
+            return;
+        }
+        let Some(message) = clipboard::decode(data) else {
+            if s.role == "host"
+                && let Some(rtc) = &s.rtc
+                && let Ok(json) = clipboard::encode(&clipboard::Message::Error { code: "too_large".into() })
+            {
+                rtc.send_clipboard(&json);
+            }
+            return;
+        };
+        if s.role == "host" {
+            let reply = |s: &Live, message: clipboard::Message| {
+                if let (Some(rtc), Ok(json)) = (&s.rtc, clipboard::encode(&message)) {
+                    rtc.send_clipboard(&json);
+                }
+            };
+            // At most two a second: a person presses a button, a program does not loop.
+            if s.clip_served.is_some_and(|at| at.elapsed() < Duration::from_millis(500)) {
+                return reply(s, clipboard::Message::Error { code: "busy".into() });
+            }
+            s.clip_served = Some(Instant::now());
+            match message {
+                clipboard::Message::Set { text } => match clipboard::write(&mode, &text) {
+                    Ok(()) => {
+                        reply(s, clipboard::Message::Ok { bytes: text.len() });
+                        self.send("session.activity", id, json!({"kind": "clipboard_to_host", "bytes": text.len()}));
+                        self.clipboard_event(id, "written", text.len(), "");
+                    }
+                    Err(_) => reply(s, clipboard::Message::Error { code: "failed".into() }),
+                },
+                clipboard::Message::Get => match clipboard::read(&mode) {
+                    Ok(Some(text)) => match clipboard::encode(&clipboard::Message::Text { text: text.clone() }) {
+                        Ok(json) => {
+                            if let Some(rtc) = &s.rtc {
+                                rtc.send_clipboard(&json);
+                            }
+                            self.send("session.activity", id, json!({"kind": "clipboard_from_host", "bytes": text.len()}));
+                            self.clipboard_event(id, "read", text.len(), "");
+                        }
+                        Err(code) => reply(s, clipboard::Message::Error { code: code.into() }),
+                    },
+                    Ok(None) => reply(s, clipboard::Message::Error { code: "not_text".into() }),
+                    Err(_) => reply(s, clipboard::Message::Error { code: "failed".into() }),
+                },
+                _ => {}
+            }
+            return;
+        }
+        // The controller: only the answer to its own open request counts.
+        let Some((direction, bytes)) = s.clip_wait.take() else {
+            return;
+        };
+        match (direction, message) {
+            ("sent", clipboard::Message::Ok { .. }) => self.clipboard_event(id, "sent", bytes, ""),
+            ("received", clipboard::Message::Text { text }) => match clipboard::write(&mode, &text) {
+                Ok(()) => self.clipboard_event(id, "received", text.len(), ""),
+                Err(_) => self.clipboard_event(id, "received", 0, "failed"),
+            },
+            (_, clipboard::Message::Error { code }) => {
+                let known = ["not_text", "too_large", "busy", "failed"].into_iter().find(|k| *k == code).unwrap_or("failed");
+                self.clipboard_event(id, direction, 0, known);
+            }
+            _ => self.clipboard_event(id, direction, 0, "failed"),
         }
     }
 

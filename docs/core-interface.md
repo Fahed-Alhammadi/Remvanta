@@ -30,7 +30,7 @@ size_t remvanta_key_from_windows(uint16_t scan, int32_t extended, char *out, siz
 ```
 
 - `config_json`: `state_dir`, `platform`, `os_version`, `app_version`, `computer_name`, `can_host`,
-  `system_input`.
+  `system_input`, `clipboard` (false makes the core never touch the clipboard; default true).
 - `on_event` gets one JSON event at a time, on a core thread. Copy it and return; do not block.
 - `on_frame` gets the remote screen as BGRA rows with a stride and the session id. The memory is valid only
   during the call.
@@ -57,6 +57,8 @@ size_t remvanta_key_from_windows(uint16_t scan, int32_t extended, char *out, siz
 | `input` | `session_id`, `input` | Mouse and keyboard for the remote computer, see `contracts/control.md`. |
 | `verify_peer` | `device_id` | The person compared the codes and they match. |
 | `set_hosting` | `enabled` | Whether this computer accepts requests at all. |
+| `clipboard_send` | `session_id` | Controller: puts this computer's clipboard text on the other computer's clipboard. Answered with a `clipboard` event. |
+| `clipboard_fetch` | `session_id` | Controller: puts the other computer's clipboard text on this computer's clipboard. Answered with a `clipboard` event. |
 | `set_unattended` | `enabled` | Whether this computer may be reached while nobody answers. Off by default, stored on this computer. Turning it off ends unattended sessions. |
 | `state` | | Asks for a `state` event. |
 
@@ -71,6 +73,7 @@ size_t remvanta_key_from_windows(uint16_t scan, int32_t extended, char *out, siz
 | `devices` | `items` |
 | `session_requested` | `session_id`, `user_name`, `controller_name`, `capabilities`, `expires_at`: show the question |
 | `session` | `session_id`, `role`, `state`, `peer_device_id`, `peer_name`, `verification_code`, `trust`, `key_protection`, `capabilities`, `route`, `reason`, `width`, `height`, `unattended` |
+| `clipboard` | `session_id`, `direction`, `bytes`, `error` | One clipboard transfer finished or failed. `direction` is `sent` or `received` on the controller, `written` or `read` on the host. `error` is empty or one of `not_allowed`, `empty`, `not_text`, `too_large`, `busy`, `failed`. The text itself is never in an event. |
 | `error` | `code`, `message`, `session_id` |
 
 `state` of a session: `requested`, `connecting`, `connected`, `reconnecting`, `ended`.
@@ -86,6 +89,10 @@ read); the apps say so.
   is released when a session ends or stalls.
 - A device whose key differs from the pinned one is refused (`PEER_UNVERIFIED`).
 - The host creates the WebRTC offer. The controller never does.
+- Clipboard text moves only on a `clipboard_send` or `clipboard_fetch` command, never by itself. The host
+  serves the clipboard only in a connected session that was granted `clipboard`, and the channel for it does
+  not exist otherwise. A controller takes text only as the answer to its own request, so a host cannot push
+  text onto it. The host tells the server about each transfer (direction and size, not the text).
 - A host goes on with a session it did not approve itself only when its own unattended switch is on and it has
   pinned the controller's key before. Otherwise it ends the session (`UNATTENDED_REFUSED`). It does not trust
   the server's `unattended` field for this; that field only tells the controller what to show.

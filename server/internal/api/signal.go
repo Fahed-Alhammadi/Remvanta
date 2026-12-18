@@ -272,6 +272,16 @@ func (s *Server) handleSignal(ctx context.Context, conn *signalConn, data []byte
 			break
 		}
 		err = s.reportTransport(ctx, conn.device, id, p.State, p.Route)
+	case "session.activity":
+		var p struct {
+			Kind  string `json:"kind"`
+			Bytes int64  `json:"bytes"`
+		}
+		if json.Unmarshal(in.Payload, &p) != nil || p.Bytes < 0 {
+			err = errInvalid("An activity needs a kind and a size.", nil)
+			break
+		}
+		err = s.reportActivity(ctx, conn.device, id, p.Kind, p.Bytes)
 	case "lease.renew":
 		err = s.renewLease(ctx, conn.device, id)
 	case "relay.refresh":

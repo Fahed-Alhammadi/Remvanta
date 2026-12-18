@@ -7,6 +7,7 @@
 
 mod api;
 pub mod capture;
+pub mod clipboard;
 pub mod input;
 pub mod keys;
 #[cfg(target_os = "linux")]
@@ -21,5 +22,6 @@ mod store;
 mod windows;
 
 pub use api::ApiError;
+pub use clipboard::ClipboardMode;
 pub use input::{InputEvent, InputMode};
 pub use runtime::{Command, Config, Engine, Event, Frame, FrameSink};

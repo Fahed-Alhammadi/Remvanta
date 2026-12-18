@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 remvanta-protocol = { path = "../protocol" }
 anyhow.workspace = true
+arboard.workspace = true
 futures-util.workspace = true
 libwebrtc.workspace = true
 reqwest.workspace = true

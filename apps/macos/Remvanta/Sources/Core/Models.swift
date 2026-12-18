@@ -100,9 +100,12 @@ struct SessionInfo: Identifiable, Equatable, Sendable {
     var height = 0
     /// Nobody at the host approved this session; its own switch allowed it.
     var unattended = false
+    /// What the last clipboard transfer did, in words. Never the text itself.
+    var clipboardNote = ""
 
     var isHost: Bool { role == "host" }
     var canControl: Bool { capabilities.contains("control") }
+    var canUseClipboard: Bool { capabilities.contains("clipboard") }
 
     /// The three states the product shows, in words.
     var trustText: String {
@@ -145,6 +148,29 @@ struct CoreError: Identifiable, Equatable, Sendable {
     var code: String
     var message: String
     var sessionID: UUID?
+}
+
+enum ClipboardNote {
+    /// The core's `clipboard` event in words, for the side that sees it.
+    static func text(direction: String, error: String, peer: String) -> String {
+        let other = peer.isEmpty ? "the other computer" : peer
+        switch error {
+        case "":
+            switch direction {
+            case "sent": return "Your clipboard text is now on \(other)."
+            case "received": return "The clipboard text of \(other) is now on this Mac."
+            case "written": return "\(other) put text on this Mac's clipboard."
+            case "read": return "\(other) took the text on this Mac's clipboard."
+            default: return ""
+            }
+        case "not_allowed": return "This session may not use the clipboard."
+        case "empty": return "This Mac's clipboard has no text."
+        case "not_text": return "The clipboard of \(other) has no text."
+        case "too_large": return "The text is too long. 64 KB is the most."
+        case "busy": return "Wait a moment and try again."
+        default: return "The clipboard text could not be passed."
+        }
+    }
 }
 
 enum Capability {

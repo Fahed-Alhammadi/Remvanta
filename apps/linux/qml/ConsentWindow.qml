@@ -8,6 +8,7 @@ Window {
     id: window
     readonly property var request: core.requests.length > 0 ? core.requests[0] : ({})
     readonly property bool asksControl: (request.capabilities || []).indexOf("control") >= 0
+    readonly property bool asksClipboard: (request.capabilities || []).indexOf("clipboard") >= 0
     property int secondsLeft: 60
     visible: core.requests.length > 0
     width: 480; height: body.implicitHeight + 44
@@ -45,6 +46,12 @@ Window {
             text: qsTr("Also let them use the mouse and keyboard")
             Accessible.description: qsTr("Leave this off to let them watch only.")
         }
+        CheckBox {
+            id: allowClipboard
+            visible: window.asksClipboard
+            text: qsTr("Also let them use the clipboard")
+            Accessible.description: qsTr("They can put text on this computer's clipboard and take the text that is on it, each time they choose to.")
+        }
         Label {
             Layout.fillWidth: true; wrapMode: Text.WordWrap; opacity: 0.75
             text: qsTr("A banner stays on screen while they are connected, and you can stop at any time.")
@@ -53,7 +60,7 @@ Window {
             Label { text: window.secondsLeft > 0 ? qsTr("This request ends in %1 s").arg(window.secondsLeft) : qsTr("This request has ended"); opacity: 0.75; Layout.fillWidth: true }
             // Declining is the default: it has the focus, and Escape declines.
             Button { id: decline; text: qsTr("Decline"); highlighted: true; onClicked: core.decide(window.request.session_id, false, false) }
-            Button { text: qsTr("Allow"); enabled: window.secondsLeft > 0; onClicked: core.decide(window.request.session_id, true, allowControl.checked) }
+            Button { text: qsTr("Allow"); enabled: window.secondsLeft > 0; onClicked: core.decide(window.request.session_id, true, allowControl.checked, window.asksClipboard && allowClipboard.checked) }
         }
     }
     Shortcut { sequence: "Escape"; onActivated: core.decide(window.request.session_id, false, false) }

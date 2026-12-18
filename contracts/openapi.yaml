@@ -18,7 +18,8 @@ info:
     session.authorized, session.state, session.ended, session.revoked, lease.renewed,
     relay.credentials, error, and the peer's rtc.hello, rtc.offer, rtc.answer and rtc.ice.
     Messages from an app: session.decision, rtc.hello, rtc.offer, rtc.answer, rtc.ice,
-    rtc.state, lease.renew, relay.refresh, session.end. A message is at most 65536 bytes.
+    rtc.state, session.activity, lease.renew, relay.refresh, session.end. A message is at most
+    65536 bytes.
 servers:
   - url: /api/v1
 security:
@@ -1488,6 +1489,18 @@ components:
         candidate: { type: string }
         sdp_mid: { type: string }
         sdp_mline_index: { type: integer }
+    SignalActivity:
+      description: >
+        From the host, when a granted capability other than view and control was used, so that
+        it is in the audit log (event session.clipboard). The data itself goes from device to
+        device and is never sent to the server. Refused with NOT_GRANTED when the session was
+        not allowed to do that.
+      type: object
+      additionalProperties: false
+      required: [kind, bytes]
+      properties:
+        kind: { type: string, enum: [clipboard_to_host, clipboard_from_host] }
+        bytes: { type: integer, minimum: 0, description: "How much was passed. Never the content." }
     SignalRtcState:
       description: From an endpoint, about its media connection.
       type: object

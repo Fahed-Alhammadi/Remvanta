@@ -39,6 +39,7 @@ struct SessionView: View {
                             .foregroundStyle(session.trust == "verified" ? Color.green : Color.primary)
                         if !session.routeText.isEmpty { Text(session.routeText).foregroundStyle(.secondary) }
                         Text(session.canControl ? "View and control" : "View only").foregroundStyle(.secondary)
+                        if !session.clipboardNote.isEmpty { Text(session.clipboardNote).foregroundStyle(.secondary) }
                     }
                     .font(.callout)
                     .accessibilityElement(children: .combine)
@@ -47,6 +48,13 @@ struct SessionView: View {
             ToolbarItemGroup(placement: .primaryAction) {
                 if let session, session.state == "connected", session.trust != "verified" {
                     Button("Compare Codes…") { comparing = true }.help("Check that nobody is between the two computers")
+                }
+                if let session, session.state == "connected", session.canUseClipboard {
+                    Menu("Clipboard") {
+                        Button("Send This Mac's Clipboard Text") { model.clipboardSend(sessionID) }
+                        Button("Get the Clipboard Text of \(session.peerName.isEmpty ? "the Other Computer" : session.peerName)") { model.clipboardFetch(sessionID) }
+                    }
+                    .help("Text moves only when you choose it here. At most 64 KB, text only.")
                 }
                 if let session, session.state != "ended" {
                     Button("End Session") { model.end(sessionID) }.help("Stop this session")
