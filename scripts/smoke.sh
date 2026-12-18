@@ -14,7 +14,7 @@ PASSWORD=smoke-test-password-1234
 HARDENED="--security-opt no-new-privileges:true --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID"
 
 cleanup() {
-    docker rm -f "$NAME" >/dev/null 2>&1 || true
+    docker rm -fv "$NAME" >/dev/null 2>&1 || true
     docker volume rm "$NAME-data" "$NAME-secrets" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
@@ -98,7 +98,7 @@ pass "the owner's password is not passed to PostgreSQL or coturn"
 docker stop -t 30 "$NAME" >/dev/null
 code=$(docker inspect -f '{{.State.ExitCode}}' "$NAME")
 [ "$code" = "0" ] || fail "a normal stop exited with $code"
-docker rm "$NAME" >/dev/null
+docker rm -v "$NAME" >/dev/null
 # shellcheck disable=SC2086
 docker run -d --name "$NAME" $HARDENED -p "127.0.0.1:$PORT:8080" -v "$NAME-data:/data" \
     -e PUID=1234 -e PGID=1234 -e REMVANTA_ADMIN_USERNAME=admin -e REMVANTA_ADMIN_PASSWORD=another-password-5678 "$IMAGE" >/dev/null
@@ -106,11 +106,11 @@ wait_ready
 [ "$(login admin "$PASSWORD")" = "200" ] || fail "the owner cannot sign in after a restart"
 [ "$(login admin another-password-5678)" = "401" ] || fail "a restart with a new password in the environment changed the owner's password"
 pass "a clean stop exits 0, and a restart keeps the data and the owner's password"
-docker rm -f "$NAME" >/dev/null
+docker rm -fv "$NAME" >/dev/null
 docker volume rm "$NAME-data" >/dev/null
 
 # ---- 3. secrets from files
-docker run --rm -v "$NAME-secrets:/s" --entrypoint sh "$IMAGE" -c \
+docker run --rm -v "$NAME-secrets:/s" --tmpfs /data --entrypoint sh "$IMAGE" -c \
     "printf 'fileadmin\r\n' >/s/username; printf '%s\n' '$PASSWORD' >/s/password; : >/s/empty; chmod 600 /s/*" >/dev/null
 # shellcheck disable=SC2086
 docker run -d --name "$NAME" $HARDENED -p "127.0.0.1:$PORT:8080" -v "$NAME-data:/data" -v "$NAME-secrets:/run/secrets:ro" \
@@ -118,7 +118,7 @@ docker run -d --name "$NAME" $HARDENED -p "127.0.0.1:$PORT:8080" -v "$NAME-data:
 wait_ready
 [ "$(login fileadmin "$PASSWORD")" = "200" ] || fail "sign-in with credentials from root-only secret files failed: $(cat "$TMP/body")"
 pass "credentials are read from root-only secret files (line endings stripped)"
-docker rm -f "$NAME" >/dev/null
+docker rm -fv "$NAME" >/dev/null
 docker volume rm "$NAME-data" >/dev/null
 
 expect_refused() { # expect_refused <description> <exit code> <docker run arguments...>
@@ -130,7 +130,7 @@ expect_refused() { # expect_refused <description> <exit code> <docker run argume
     timeout 120 docker run --name "$NAME" ${CAPS:-$HARDENED} -v "$NAME-secrets:/run/secrets:ro" "$@" "$IMAGE" >"$TMP/out" 2>&1
     got=$?
     set -e
-    docker rm -f "$NAME" >/dev/null 2>&1 || true
+    docker rm -fv "$NAME" >/dev/null 2>&1 || true
     [ "$got" = "$want" ] || fail "$what: exit code $got, expected $want: $(cat "$TMP/out")"
     if grep -q "$PASSWORD" "$TMP/out"; then
         fail "$what: the password was printed"
