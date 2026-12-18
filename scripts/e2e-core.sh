@@ -10,6 +10,11 @@
 # the test it publishes the relay ports (3478 and 49160-49179/udp) on every address of this
 # computer, because a Docker virtual machine cannot bind the computer's own LAN address.
 #
+# Without Docker: give "-" as the image and a PostgreSQL the test may use. It then builds and
+# runs the server program itself on a database named remvanta_e2e_core that it makes and
+# drops. There is no relay in this form, so REMVANTA_E2E_RELAY cannot be used with it.
+#   REMVANTA_TEST_DATABASE_URL=postgres://postgres@127.0.0.1:55432/remvanta_test sh scripts/e2e-core.sh -
+#
 # It starts one container named remvanta-e2e-core on port 18082 and removes it afterwards.
 # The host captures this computer's real screen: on macOS the program that runs this script
 # needs the Screen Recording permission. With REMVANTA_E2E_PATTERN=1 the host sends a drawn
@@ -17,7 +22,14 @@
 # the computer.
 set -eu
 
-IMAGE="${1:?usage: scripts/e2e-core.sh <image>}"
+IMAGE="${1:?usage: scripts/e2e-core.sh <image>, or - with REMVANTA_TEST_DATABASE_URL set}"
+BASE_DB=""
+if [ "$IMAGE" = "-" ]; then
+    : "${REMVANTA_TEST_DATABASE_URL:?set it to a PostgreSQL the test may use}"
+    BASE_DB=${REMVANTA_TEST_DATABASE_URL%/*}
+    [ -z "${REMVANTA_E2E_RELAY:-}" ] || { echo "the relay test needs the image" >&2; exit 64; }
+fi
+SERVER_PID=""
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 NAME=remvanta-e2e-core
 PORT=18082
@@ -30,15 +42,20 @@ cleanup() {
     status=$?
     [ -n "$HOST_PID" ] && kill "$HOST_PID" 2>/dev/null || true
     [ -n "$SIGNIN_PID" ] && kill "$SIGNIN_PID" 2>/dev/null || true
+    [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null || true
     wait 2>/dev/null || true
     if [ "$status" -ne 0 ]; then
         for f in host.log controller.log; do
             [ -f "$WORK/$f" ] && { echo "---- $f" >&2; tail -30 "$WORK/$f" >&2; }
         done
         echo "---- server log" >&2
-        docker logs "$NAME" 2>&1 | tail -30 >&2 || true
+        if [ -n "$BASE_DB" ]; then tail -30 "$WORK/server.log" >&2 || true; else docker logs "$NAME" 2>&1 | tail -30 >&2 || true; fi
     fi
-    docker rm -fv "$NAME" >/dev/null 2>&1 || true
+    if [ -n "$BASE_DB" ]; then
+        (cd "$ROOT/server" && go run ./cmd/remvanta-e2edb drop "$BASE_DB" remvanta_e2e_core) || true
+    else
+        docker rm -fv "$NAME" >/dev/null 2>&1 || true
+    fi
     # REMVANTA_E2E_LOGS=<folder> keeps the two devices' logs, to look into a failure.
     if [ -n "${REMVANTA_E2E_LOGS:-}" ]; then
         mkdir -p "$REMVANTA_E2E_LOGS" && cp "$WORK"/*.log "$REMVANTA_E2E_LOGS"/ 2>/dev/null || true
@@ -47,7 +64,7 @@ cleanup() {
     exit "$status"
 }
 trap cleanup EXIT INT TERM
-docker rm -fv "$NAME" >/dev/null 2>&1 || true
+[ -n "$BASE_DB" ] || docker rm -fv "$NAME" >/dev/null 2>&1 || true
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "ok: $*"; }
@@ -58,7 +75,13 @@ echo "building the agent and the test owner"
 AGENT="$ROOT/core/target/debug/remvanta-agent"
 PASSWORD="e2e-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
 
-if [ -n "$RELAY" ]; then
+if [ -n "$BASE_DB" ]; then
+    mkdir -p "$WORK/data"
+    (cd "$ROOT/server" && go build -o "$WORK/remvanta" ./cmd/remvanta && go run ./cmd/remvanta-e2edb create "$BASE_DB" remvanta_e2e_core)
+    REMVANTA_LISTEN="127.0.0.1:$PORT" REMVANTA_DATABASE_URL="$BASE_DB/remvanta_e2e_core" REMVANTA_DATA_DIR="$WORK/data" \
+        REMVANTA_ADMIN_USERNAME=admin REMVANTA_ADMIN_PASSWORD="$PASSWORD" "$WORK/remvanta" serve >"$WORK/server.log" 2>&1 &
+    SERVER_PID=$!
+elif [ -n "$RELAY" ]; then
     # shellcheck disable=SC2086
     docker run -d --name "$NAME" -p "127.0.0.1:$PORT:8080" -p "3478:3478/udp" -p "3478:3478/tcp" \
         -p "49160-49179:49160-49179/udp" \

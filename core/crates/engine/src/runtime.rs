@@ -1384,8 +1384,13 @@ async fn connect_once(
         .await?;
     let token = token["token"].as_str().ok_or_else(|| anyhow!("no token"))?.to_owned();
     let auth = Auth { device_token: Some(token.clone()), access_token: None };
-    let report = |config: &Config| status_report(config, unattended.load(std::sync::atomic::Ordering::Relaxed));
-    api.post("/agent/heartbeat", report(config), &auth).await?;
+    // The unattended switch is said at once when it changes, not at the next heartbeat:
+    // turning it off must not leave a window in which the server still believes it is on.
+    // `said` is always the value the server was last told, so a change between two lines
+    // here cannot be missed.
+    let switch = || unattended.load(std::sync::atomic::Ordering::Relaxed);
+    let mut said = switch();
+    api.post("/agent/heartbeat", status_report(config, said), &auth).await?;
 
     let address = format!("ws{}/ws/v1", server.strip_prefix("http").ok_or_else(|| anyhow!("bad server address"))?);
     let mut request = address.into_client_request()?;
@@ -1400,19 +1405,18 @@ async fn connect_once(
     tokio::pin!(deadline);
     let mut beat = tokio::time::interval(HEARTBEAT);
     beat.tick().await;
-    // The unattended switch is said at once when it changes, not at the next heartbeat:
-    // turning it off must not leave a window in which the server still believes it is on.
-    let mut said = unattended.load(std::sync::atomic::Ordering::Relaxed);
     let mut watch = tokio::time::interval(Duration::from_secs(1));
     loop {
         tokio::select! {
             _ = &mut deadline => return Ok(()),
-            _ = beat.tick() => { api.post("/agent/heartbeat", report(config), &auth).await?; }
+            _ = beat.tick() => {
+                said = switch();
+                api.post("/agent/heartbeat", status_report(config, said), &auth).await?;
+            }
             _ = watch.tick() => {
-                let now = unattended.load(std::sync::atomic::Ordering::Relaxed);
-                if now != said {
-                    api.post("/agent/heartbeat", report(config), &auth).await?;
-                    said = now;
+                if switch() != said {
+                    said = switch();
+                    api.post("/agent/heartbeat", status_report(config, said), &auth).await?;
                 }
             }
             Some(envelope) = outgoing.recv() => write.send(Message::text(serde_json::to_string(&envelope)?)).await?,
