@@ -1,0 +1,1610 @@
+//! The engine's one loop: commands from the app, messages from the server, and events from
+//! the WebRTC connections all arrive here, one at a time.
+
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{Result, anyhow};
+use futures_util::{SinkExt, StreamExt};
+use libwebrtc::prelude::*;
+use remvanta_protocol::{
+    self as protocol, BindingCheck, DeviceKey, Grant, PeerBinding, Role, wire,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+    sync::mpsc,
+};
+use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+use uuid::Uuid;
+
+use crate::{
+    api::{Api, ApiError, Auth},
+    input::{self, InputEvent, InputMode, InputSink},
+    rtc::{Emit, Peer, RtcEvent},
+    store::{Identity, Pin, Store},
+};
+
+const APP_CLIENT_ID: &str = "remvanta-desktop";
+const HEARTBEAT: Duration = Duration::from_secs(15);
+/// A device token lasts ten minutes; come back with a new one before that.
+const TOKEN_LIFE: Duration = Duration::from_secs(8 * 60);
+
+/// One decoded picture, in I420. The slices are only valid during the call.
+pub struct Frame<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub y: &'a [u8],
+    pub u: &'a [u8],
+    pub v: &'a [u8],
+    pub stride_y: u32,
+    pub stride_u: u32,
+    pub stride_v: u32,
+}
+
+pub type FrameSink = Arc<dyn Fn(Uuid, &Frame) + Send + Sync>;
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    /// Where this installation keeps its identity. Only the user may read it.
+    pub state_dir: PathBuf,
+    /// "macos", "windows" or "linux".
+    pub platform: String,
+    pub os_version: String,
+    pub app_version: String,
+    /// What the computer is called, as a default device name and in the sign-in page.
+    pub computer_name: String,
+    /// Whether this installation can share its screen.
+    pub can_host: bool,
+    pub input: InputMode,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum Command {
+    /// Point the app at a server. Reads its name and pins its signing key.
+    SetServer {
+        url: String,
+    },
+    /// Enroll this installation with a one-time code.
+    Enroll {
+        code: String,
+        name: String,
+    },
+    /// Forget the enrollment on this computer.
+    Unenroll,
+    /// Start signing a person in through the browser. Answered with `sign_in_url`.
+    SignIn,
+    SignOut,
+    /// Ask for the devices the person may see. Answered with `devices`.
+    Devices,
+    /// Ask to connect to a device.
+    Connect {
+        device_id: Uuid,
+        capabilities: Vec<String>,
+    },
+    /// The person's answer to a `session_requested`.
+    Decide {
+        session_id: Uuid,
+        approve: bool,
+        #[serde(default)]
+        capabilities: Vec<String>,
+    },
+    End {
+        session_id: Uuid,
+    },
+    Input {
+        session_id: Uuid,
+        input: InputEvent,
+    },
+    /// The person compared the verification code with the other device's.
+    VerifyPeer {
+        device_id: Uuid,
+    },
+    /// Whether this computer accepts session requests at all.
+    SetHosting {
+        enabled: bool,
+    },
+    /// Send the current `state` again.
+    State,
+    Shutdown,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum Event {
+    State {
+        server: String,
+        organization: String,
+        enrolled: bool,
+        device_id: Option<Uuid>,
+        device_name: String,
+        /// This device's own verification code, to read out to someone.
+        verification_code: String,
+        signed_in: bool,
+        user: Value,
+        /// True while the connection to the server is up.
+        online: bool,
+        hosting: bool,
+    },
+    SignInUrl {
+        url: String,
+    },
+    Devices {
+        items: Value,
+    },
+    SessionRequested {
+        session_id: Uuid,
+        user_name: String,
+        controller_name: String,
+        capabilities: Vec<String>,
+        expires_at: String,
+    },
+    Session {
+        session_id: Uuid,
+        /// "host" or "controller".
+        role: String,
+        /// "requested", "connecting", "connected", "reconnecting" or "ended".
+        state: String,
+        peer_device_id: Option<Uuid>,
+        peer_name: String,
+        /// The other device's code, for the two people to compare.
+        verification_code: String,
+        /// "verified" or "unverified" (encrypted, key pinned, codes not compared yet).
+        trust: String,
+        key_protection: String,
+        capabilities: Vec<String>,
+        /// "direct", "relay" or "" before it is known.
+        route: String,
+        /// Why it ended, when it did.
+        reason: String,
+        width: u32,
+        height: u32,
+    },
+    Error {
+        code: String,
+        message: String,
+        session_id: Option<Uuid>,
+    },
+}
+
+/// A running engine. Dropping it shuts it down.
+pub struct Engine {
+    commands: mpsc::UnboundedSender<Command>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Engine {
+    /// Starts the engine on its own thread. `events` and `frames` are called from that
+    /// thread and its helpers, never from the caller's.
+    pub fn start(
+        config: Config,
+        events: impl Fn(Event) + Send + Sync + 'static,
+        frames: Option<FrameSink>,
+    ) -> Result<Engine> {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let store = Store::open(&config.state_dir)?;
+        let (commands, receiver) = mpsc::unbounded_channel();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .thread_name("remvanta-engine")
+            .build()?;
+        let thread = std::thread::Builder::new()
+            .name("remvanta-engine-main".into())
+            .spawn(move || {
+                runtime.block_on(Core::new(config, store, Arc::new(events), frames).run(receiver));
+            })?;
+        Ok(Engine {
+            commands,
+            thread: Some(thread),
+        })
+    }
+
+    pub fn send(&self, command: Command) {
+        let _ = self.commands.send(command);
+    }
+
+    /// A command as JSON, as the apps send it: `{"cmd":"connect","device_id":"…",…}`.
+    pub fn send_json(&self, command: &str) -> Result<()> {
+        self.send(serde_json::from_str(command)?);
+        Ok(())
+    }
+
+    /// Asks the engine to stop and waits until every session is closed.
+    pub fn shutdown(mut self) {
+        self.stop();
+    }
+
+    fn stop(&mut self) {
+        let _ = self.commands.send(Command::Shutdown);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+// ------------------------------------------------------------------ inside
+
+enum Internal {
+    /// The signaling connection came up (with the device token) or went down.
+    Online(Option<String>),
+    Signal(wire::Envelope),
+    Rtc(Uuid, RtcEvent),
+    SignedIn(Result<Value, ApiError>),
+    Tick,
+}
+
+struct Live {
+    role: &'static str,
+    grant: Grant,
+    peer: wire::Peer,
+    peer_key: Vec<u8>,
+    trust: protocol::Trust,
+    user_name: String,
+    ice_servers: Vec<wire::IceServer>,
+    own_nonce: [u8; 32],
+    peer_nonce: Option<[u8; 32]>,
+    rtc: Option<Peer>,
+    /// Candidates that arrived before the peer's description was applied.
+    early_ice: Vec<wire::RtcIce>,
+    /// True once the peer's offer or answer passed every check.
+    verified: bool,
+    state: &'static str,
+    route: &'static str,
+    lease_until: Instant,
+    renew_every: Duration,
+    renewed: Instant,
+    size: (u32, u32),
+    sink: Option<Box<dyn InputSink>>,
+}
+
+struct Tokens {
+    access: String,
+    access_until: Instant,
+}
+
+struct Core {
+    config: Config,
+    store: Store,
+    events: Arc<dyn Fn(Event) + Send + Sync>,
+    frames: Option<FrameSink>,
+    identity: Identity,
+    key: Option<DeviceKey>,
+    pins: HashMap<Uuid, Pin>,
+    api: Option<Api>,
+    tokens: Option<Tokens>,
+    user: Value,
+    device_token: Option<String>,
+    /// Messages to the server; None while offline.
+    outbox: Arc<Mutex<Option<mpsc::UnboundedSender<wire::Envelope>>>>,
+    connector: Option<tokio::task::JoinHandle<()>>,
+    internal: mpsc::UnboundedSender<Internal>,
+    internal_rx: Option<mpsc::UnboundedReceiver<Internal>>,
+    sessions: HashMap<Uuid, Live>,
+    /// Requests shown to the person and not answered yet.
+    pending: HashMap<Uuid, Vec<String>>,
+    hosting: bool,
+    factory: PeerConnectionFactory,
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn unix(timestamp: &str) -> Option<u64> {
+    time::OffsetDateTime::parse(timestamp, &time::format_description::well_known::Rfc3339)
+        .ok()
+        .map(|t| t.unix_timestamp().max(0) as u64)
+}
+
+fn until(timestamp: &str) -> Instant {
+    let left = unix(timestamp).unwrap_or(0).saturating_sub(now_unix());
+    Instant::now() + Duration::from_secs(left)
+}
+
+impl Core {
+    fn new(
+        config: Config,
+        store: Store,
+        events: Arc<dyn Fn(Event) + Send + Sync>,
+        frames: Option<FrameSink>,
+    ) -> Self {
+        let identity = store.identity();
+        let (internal, internal_rx) = mpsc::unbounded_channel();
+        Core {
+            api: (!identity.server.is_empty()).then(|| Api::new(&identity.server)),
+            key: store.key(),
+            pins: store.pins(),
+            hosting: config.can_host,
+            config,
+            store,
+            events,
+            frames,
+            identity,
+            tokens: None,
+            user: Value::Null,
+            device_token: None,
+            outbox: Arc::default(),
+            connector: None,
+            internal,
+            internal_rx: Some(internal_rx),
+            sessions: HashMap::new(),
+            pending: HashMap::new(),
+            factory: PeerConnectionFactory::default(),
+        }
+    }
+
+    fn emit(&self, event: Event) {
+        (self.events)(event);
+    }
+
+    fn error(&self, code: &str, message: &str, session_id: Option<Uuid>) {
+        self.emit(Event::Error {
+            code: code.to_owned(),
+            message: message.to_owned(),
+            session_id,
+        });
+    }
+
+    fn api_error(&self, error: &ApiError, session_id: Option<Uuid>) {
+        self.error(&error.code, &error.message, session_id);
+    }
+
+    fn enrolled(&self) -> bool {
+        self.key.is_some() && self.identity.device_id.is_some()
+    }
+
+    fn emit_state(&self) {
+        self.emit(Event::State {
+            server: self.identity.server.clone(),
+            organization: self.identity.organization.clone(),
+            enrolled: self.enrolled(),
+            device_id: self.identity.device_id,
+            device_name: self.identity.device_name.clone(),
+            verification_code: self
+                .key
+                .as_ref()
+                .map(|k| protocol::verification_code(&k.public_key()))
+                .unwrap_or_default(),
+            signed_in: self.store.refresh_token().is_some(),
+            user: self.user.clone(),
+            online: self.device_token.is_some(),
+            hosting: self.hosting,
+        });
+    }
+
+    fn emit_session(&self, id: Uuid, reason: &str) {
+        let Some(s) = self.sessions.get(&id) else {
+            return;
+        };
+        self.emit(Event::Session {
+            session_id: id,
+            role: s.role.to_owned(),
+            state: s.state.to_owned(),
+            peer_device_id: Some(s.peer.device_id),
+            peer_name: s.peer.name.clone(),
+            verification_code: s.peer.verification_code.clone(),
+            trust: if s.trust == protocol::Trust::Verified {
+                "verified"
+            } else {
+                "unverified"
+            }
+            .to_owned(),
+            key_protection: s.peer.key_protection.clone(),
+            capabilities: s.grant.capabilities.clone(),
+            route: s.route.to_owned(),
+            reason: reason.to_owned(),
+            width: s.size.0,
+            height: s.size.1,
+        });
+    }
+
+    fn send(&self, kind: &str, session_id: Uuid, payload: Value) {
+        if let Some(outbox) = self.outbox.lock().expect("outbox").as_ref() {
+            let _ = outbox.send(wire::Envelope::new(kind, Some(session_id), payload));
+        }
+    }
+
+    async fn run(mut self, mut commands: mpsc::UnboundedReceiver<Command>) {
+        let mut internal = self.internal_rx.take().expect("started once");
+        let ticker = self.internal.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(1));
+            while ticker.send(Internal::Tick).is_ok() {
+                interval.tick().await;
+            }
+        });
+        self.start_connector();
+        if self.store.refresh_token().is_some()
+            && let Ok(access) = self.access().await
+            && let Some(api) = &self.api
+        {
+            self.user = api
+                .get(
+                    "/me",
+                    &Auth {
+                        access_token: Some(access),
+                        ..Auth::default()
+                    },
+                )
+                .await
+                .map(|v| v["user"].clone())
+                .unwrap_or(Value::Null);
+        }
+        self.emit_state();
+        loop {
+            tokio::select! {
+                command = commands.recv() => match command {
+                    None | Some(Command::Shutdown) => break,
+                    Some(command) => self.command(command).await,
+                },
+                Some(event) = internal.recv() => self.internal(event).await,
+            }
+        }
+        let ids: Vec<Uuid> = self.sessions.keys().copied().collect();
+        for id in ids {
+            self.send("session.end", id, json!({}));
+            self.close(id, "ended", "app_closed");
+        }
+        // Give the last messages a moment to leave before the connection is dropped.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        if let Some(connector) = self.connector.take() {
+            connector.abort();
+        }
+    }
+
+    // -------------------------------------------------------------- server connection
+
+    /// Keeps this device signed in and connected for as long as it is enrolled.
+    fn start_connector(&mut self) {
+        if let Some(old) = self.connector.take() {
+            old.abort();
+        }
+        *self.outbox.lock().expect("outbox") = None;
+        self.device_token = None;
+        let (Some(api), Some(key), Some(device_id)) = (
+            self.api.clone(),
+            self.key.as_ref().map(|k| k.to_bytes()),
+            self.identity.device_id,
+        ) else {
+            return;
+        };
+        let (server, internal, outbox, config) = (
+            self.identity.server.clone(),
+            self.internal.clone(),
+            self.outbox.clone(),
+            self.config.clone(),
+        );
+        self.connector = Some(tokio::spawn(async move {
+            let Ok(key) = DeviceKey::from_bytes(&key) else {
+                return;
+            };
+            let mut wait = Duration::from_secs(1);
+            loop {
+                let started = Instant::now();
+                let _ =
+                    connect_once(&api, &server, &key, device_id, &config, &internal, &outbox).await;
+                *outbox.lock().expect("outbox") = None;
+                if internal.send(Internal::Online(None)).is_err() {
+                    return;
+                }
+                // A connection that lasted is not a failure: come straight back.
+                wait = if started.elapsed() > Duration::from_secs(60) {
+                    Duration::from_secs(1)
+                } else {
+                    (wait * 2).min(Duration::from_secs(30))
+                };
+                tokio::time::sleep(wait).await;
+            }
+        }));
+    }
+
+    /// A valid access token for the signed-in person, refreshed when it is about to end.
+    async fn access(&mut self) -> Result<String, ApiError> {
+        if let Some(tokens) = &self.tokens
+            && tokens.access_until > Instant::now() + Duration::from_secs(30)
+        {
+            return Ok(tokens.access.clone());
+        }
+        let signed_out = || ApiError {
+            status: 401,
+            code: "SIGNED_OUT".into(),
+            message: "Sign in first.".into(),
+        };
+        let api = self.api.clone().ok_or_else(signed_out)?;
+        let refresh = self.store.refresh_token().ok_or_else(signed_out)?;
+        match api
+            .post(
+                "/apps/token",
+                json!({"grant_type": "refresh_token", "refresh_token": refresh}),
+                &Auth::default(),
+            )
+            .await
+        {
+            Ok(tokens) => {
+                self.keep_tokens(&tokens);
+                Ok(self
+                    .tokens
+                    .as_ref()
+                    .map(|t| t.access.clone())
+                    .unwrap_or_default())
+            }
+            Err(error) if error.status == 400 || error.status == 401 => {
+                // The sign-in was ended on the server, or the token was used elsewhere.
+                let _ = self.store.save_refresh_token(None);
+                self.tokens = None;
+                self.user = Value::Null;
+                self.emit_state();
+                Err(signed_out())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn keep_tokens(&mut self, tokens: &Value) {
+        let life = tokens["expires_in"].as_u64().unwrap_or(60);
+        self.tokens = Some(Tokens {
+            access: tokens["access_token"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            access_until: Instant::now() + Duration::from_secs(life),
+        });
+        let _ = self
+            .store
+            .save_refresh_token(tokens["refresh_token"].as_str());
+    }
+
+    // -------------------------------------------------------------- commands
+
+    async fn command(&mut self, command: Command) {
+        match command {
+            Command::State => self.emit_state(),
+            Command::SetServer { url } => self.set_server(&url).await,
+            Command::Enroll { code, name } => {
+                if let Err(error) = self.enroll(&code, &name).await {
+                    self.api_error(&error, None);
+                }
+                self.emit_state();
+            }
+            Command::Unenroll => {
+                let ids: Vec<Uuid> = self.sessions.keys().copied().collect();
+                for id in ids {
+                    self.send("session.end", id, json!({}));
+                    self.close(id, "ended", "unenrolled");
+                }
+                let _ = self.store.forget_device();
+                self.identity = self.store.identity();
+                self.key = None;
+                self.pins.clear();
+                self.start_connector();
+                self.emit_state();
+            }
+            Command::SignIn => self.sign_in().await,
+            Command::SignOut => {
+                if let (Some(api), Ok(access)) = (self.api.clone(), self.access().await) {
+                    let _ = api
+                        .call(
+                            "DELETE",
+                            "/account/apps/current",
+                            None,
+                            &Auth {
+                                access_token: Some(access),
+                                ..Auth::default()
+                            },
+                        )
+                        .await;
+                }
+                let _ = self.store.save_refresh_token(None);
+                self.tokens = None;
+                self.user = Value::Null;
+                self.emit_state();
+            }
+            Command::Devices => match self.person_call("GET", "/devices?limit=100", None).await {
+                Ok(page) => self.emit(Event::Devices {
+                    items: page["items"].clone(),
+                }),
+                Err(error) => self.api_error(&error, None),
+            },
+            Command::Connect {
+                device_id,
+                capabilities,
+            } => {
+                match self
+                    .person_call(
+                        "POST",
+                        "/sessions",
+                        Some(json!({"device_id": device_id, "capabilities": capabilities})),
+                    )
+                    .await
+                {
+                    Ok(session) => {
+                        if let Some(id) =
+                            session["id"].as_str().and_then(|s| Uuid::parse_str(s).ok())
+                        {
+                            self.emit(Event::Session {
+                                session_id: id,
+                                role: "controller".into(),
+                                state: "requested".into(),
+                                peer_device_id: Some(device_id),
+                                peer_name: session["device_name"]
+                                    .as_str()
+                                    .unwrap_or_default()
+                                    .to_owned(),
+                                verification_code: String::new(),
+                                trust: String::new(),
+                                key_protection: String::new(),
+                                capabilities,
+                                route: String::new(),
+                                reason: String::new(),
+                                width: 0,
+                                height: 0,
+                            });
+                        }
+                    }
+                    Err(error) => self.api_error(&error, None),
+                }
+            }
+            Command::Decide {
+                session_id,
+                approve,
+                capabilities,
+            } => {
+                let Some(offered) = self.pending.remove(&session_id) else {
+                    return;
+                };
+                // The person may approve less than was asked, never more.
+                let granted: Vec<String> = capabilities
+                    .into_iter()
+                    .filter(|c| offered.contains(c))
+                    .collect();
+                self.send(
+                    "session.decision",
+                    session_id,
+                    json!({"approve": approve, "capabilities": granted}),
+                );
+            }
+            Command::End { session_id } => {
+                self.pending.remove(&session_id);
+                self.send("session.end", session_id, json!({}));
+                self.close(session_id, "ended", "ended_here");
+            }
+            Command::Input { session_id, input } => {
+                if let Some(s) = self.sessions.get(&session_id)
+                    && s.role == "controller"
+                    && s.state == "connected"
+                    && s.grant.capabilities.iter().any(|c| c == "control")
+                    && input.is_valid()
+                    && let (Some(rtc), Ok(text)) = (&s.rtc, serde_json::to_string(&input))
+                {
+                    rtc.send(input.droppable(), &text);
+                }
+            }
+            Command::VerifyPeer { device_id } => {
+                if let Some(pin) = self.pins.get_mut(&device_id) {
+                    pin.verified = true;
+                    let _ = self.store.save_pins(&self.pins);
+                }
+                let ids: Vec<Uuid> = self
+                    .sessions
+                    .iter()
+                    .filter(|(_, s)| s.peer.device_id == device_id)
+                    .map(|(id, _)| *id)
+                    .collect();
+                for id in ids {
+                    if let Some(s) = self.sessions.get_mut(&id) {
+                        s.trust = protocol::Trust::Verified;
+                    }
+                    self.emit_session(id, "");
+                }
+            }
+            Command::SetHosting { enabled } => {
+                self.hosting = enabled && self.config.can_host;
+                self.emit_state();
+            }
+            Command::Shutdown => {}
+        }
+    }
+
+    /// A call made as the signed-in person from this enrolled installation.
+    async fn person_call(
+        &mut self,
+        method: &str,
+        path: &str,
+        body: Option<Value>,
+    ) -> Result<Value, ApiError> {
+        let access = self.access().await?;
+        let api = self
+            .api
+            .clone()
+            .ok_or_else(|| ApiError::new("NO_SERVER", "Choose a server first."))?;
+        api.call(
+            method,
+            path,
+            body,
+            &Auth {
+                access_token: Some(access),
+                device_token: self.device_token.clone(),
+            },
+        )
+        .await
+    }
+
+    async fn set_server(&mut self, url: &str) {
+        let url = url.trim().trim_end_matches('/').to_owned();
+        let parsed = url::Url::parse(&url);
+        if !parsed
+            .as_ref()
+            .is_ok_and(|u| matches!(u.scheme(), "https" | "http") && u.host().is_some())
+        {
+            return self.error(
+                "BAD_ADDRESS",
+                "Enter the server's address, starting with https://",
+                None,
+            );
+        }
+        let api = Api::new(&url);
+        match api.get("/server/info", &Auth::default()).await {
+            Ok(info) if info["name"] == "Remvanta" => {
+                let signing_key = info["signing_key"].as_str().unwrap_or_default().to_owned();
+                if self.enrolled()
+                    && self.identity.server == url
+                    && self.identity.signing_key != signing_key
+                {
+                    return self.error(
+                        "SERVER_KEY_CHANGED",
+                        "This server's signing key is not the one this device enrolled with.",
+                        None,
+                    );
+                }
+                if self.identity.server != url {
+                    // Another server: nothing from the old one carries over.
+                    let _ = self.store.forget_device();
+                    let _ = self.store.save_refresh_token(None);
+                    self.key = None;
+                    self.pins.clear();
+                    self.tokens = None;
+                    self.user = Value::Null;
+                    self.identity = Identity::default();
+                }
+                self.identity.server = url;
+                self.identity.organization =
+                    info["organization"].as_str().unwrap_or_default().to_owned();
+                self.identity.signing_key = signing_key;
+                let _ = self.store.save_identity(&self.identity);
+                self.api = Some(api);
+                self.start_connector();
+            }
+            Ok(_) => self.error(
+                "NOT_REMVANTA",
+                "That address did not answer as a Remvanta server.",
+                None,
+            ),
+            Err(error) => self.api_error(&error, None),
+        }
+        self.emit_state();
+    }
+
+    async fn enroll(&mut self, code: &str, name: &str) -> Result<(), ApiError> {
+        let api = self
+            .api
+            .clone()
+            .ok_or_else(|| ApiError::new("NO_SERVER", "Choose a server first."))?;
+        let key = DeviceKey::generate()
+            .map_err(|_| ApiError::new("NO_KEY", "This computer could not make a device key."))?;
+        let public = key.public_key();
+        let challenge = api
+            .post("/agent/challenge", json!({}), &Auth::default())
+            .await?;
+        let nonce =
+            protocol::decode(challenge["nonce"].as_str().unwrap_or_default()).map_err(|_| {
+                ApiError::new(
+                    "BAD_RESPONSE",
+                    "The server sent an answer the app could not read.",
+                )
+            })?;
+        let name = if name.trim().is_empty() {
+            self.config.computer_name.clone()
+        } else {
+            name.trim().to_owned()
+        };
+        let enrolled = api
+            .post(
+                "/agent/enroll",
+                json!({
+                    "challenge_id": challenge["challenge_id"], "enrollment_code": code, "name": name, "platform": self.config.platform,
+                    "os_version": self.config.os_version, "agent_version": self.config.app_version, "public_key": protocol::encode(&public),
+                    "key_protection": "software", "proof": key.sign(&protocol::enroll_message(code, &nonce, &public)),
+                }),
+                &Auth::default(),
+            )
+            .await?;
+        let id = enrolled["device"]["id"]
+            .as_str()
+            .and_then(|s| Uuid::parse_str(s).ok())
+            .ok_or_else(|| {
+                ApiError::new(
+                    "BAD_RESPONSE",
+                    "The server sent an answer the app could not read.",
+                )
+            })?;
+        let save = |error: anyhow::Error| {
+            ApiError::new("STORE", &format!("Could not save the device key: {error}"))
+        };
+        self.store.save_key(&key).map_err(save)?;
+        self.identity.device_id = Some(id);
+        self.identity.device_name = name;
+        self.store.save_identity(&self.identity).map_err(save)?;
+        self.key = Some(key);
+        self.start_connector();
+        Ok(())
+    }
+
+    /// Sign-in through the browser: authorization code with PKCE, answered on a loopback
+    /// address that only this computer can reach.
+    async fn sign_in(&mut self) {
+        let Some(api) = self.api.clone() else {
+            return self.error("NO_SERVER", "Choose a server first.", None);
+        };
+        let Ok(listener) = TcpListener::bind(("127.0.0.1", 0)).await else {
+            return self.error(
+                "NO_LISTENER",
+                "Could not wait for the browser on this computer.",
+                None,
+            );
+        };
+        let Ok(port) = listener.local_addr().map(|a| a.port()) else {
+            return;
+        };
+        let (Ok(verifier), Ok(state)) = (protocol::random::<48>(), protocol::random::<24>()) else {
+            return;
+        };
+        let (verifier, state) = (protocol::encode(&verifier), protocol::encode(&state));
+        let redirect = format!("http://127.0.0.1:{port}/callback");
+        let mut url = url::Url::parse(&format!("{}/authorize", self.identity.server))
+            .expect("a checked address");
+        url.query_pairs_mut()
+            .append_pair("client_id", APP_CLIENT_ID)
+            .append_pair("redirect_uri", &redirect)
+            .append_pair(
+                "code_challenge",
+                &protocol::encode(&protocol::sha256(verifier.as_bytes())),
+            )
+            .append_pair("code_challenge_method", "S256")
+            .append_pair("state", &state)
+            .append_pair(
+                "app_name",
+                &self
+                    .config
+                    .computer_name
+                    .chars()
+                    .take(60)
+                    .collect::<String>(),
+            );
+        self.emit(Event::SignInUrl { url: url.into() });
+        let internal = self.internal.clone();
+        tokio::spawn(async move {
+            let result = async {
+                let code = tokio::time::timeout(Duration::from_secs(300), wait_for_code(listener, &state))
+                    .await
+                    .map_err(|_| ApiError::new("SIGN_IN_TIMEOUT", "Sign-in was not finished in the browser."))??;
+                api.post("/apps/token", json!({"grant_type": "authorization_code", "client_id": APP_CLIENT_ID, "code": code, "code_verifier": verifier, "redirect_uri": redirect}), &Auth::default()).await
+            }
+            .await;
+            let _ = internal.send(Internal::SignedIn(result));
+        });
+    }
+
+    // -------------------------------------------------------------- events
+
+    async fn internal(&mut self, event: Internal) {
+        match event {
+            Internal::Online(token) => {
+                let was = self.device_token.is_some();
+                self.device_token = token;
+                if was != self.device_token.is_some() {
+                    self.emit_state();
+                }
+            }
+            Internal::SignedIn(Ok(tokens)) => {
+                self.keep_tokens(&tokens);
+                if let Ok(me) = self.person_call("GET", "/me", None).await {
+                    self.user = me["user"].clone();
+                }
+                self.emit_state();
+            }
+            Internal::SignedIn(Err(error)) => self.api_error(&error, None),
+            Internal::Signal(envelope) => self.signal(envelope).await,
+            Internal::Rtc(id, event) => self.rtc(id, event).await,
+            Internal::Tick => self.tick(),
+        }
+    }
+
+    fn tick(&mut self) {
+        let now = Instant::now();
+        let mut expired = Vec::new();
+        let mut renew = Vec::new();
+        for (id, s) in &mut self.sessions {
+            if now >= s.lease_until {
+                expired.push(*id);
+            } else if now.duration_since(s.renewed) >= s.renew_every {
+                s.renewed = now;
+                renew.push(*id);
+            }
+        }
+        for id in renew {
+            self.send("lease.renew", id, json!({}));
+        }
+        for id in expired {
+            // No renewal reached us in time: stop on our own, whatever the peer does.
+            self.send("session.end", id, json!({}));
+            self.close(id, "ended", "lease_expired");
+        }
+    }
+
+    async fn signal(&mut self, envelope: wire::Envelope) {
+        let Some(id) = envelope.session_id else {
+            if envelope.kind == "error" {
+                self.error(
+                    envelope.payload["code"].as_str().unwrap_or("ERROR"),
+                    envelope.payload["message"].as_str().unwrap_or_default(),
+                    None,
+                );
+            }
+            return;
+        };
+        match envelope.kind.as_str() {
+            "session.requested" => {
+                let Ok(request) =
+                    serde_json::from_value::<wire::SessionRequested>(envelope.payload)
+                else {
+                    return;
+                };
+                if !self.hosting {
+                    return self.send("session.decision", id, json!({"approve": false}));
+                }
+                self.pending
+                    .insert(id, request.requested_capabilities.clone());
+                self.emit(Event::SessionRequested {
+                    session_id: id,
+                    user_name: request.user.name,
+                    controller_name: request.controller.name,
+                    capabilities: request.requested_capabilities,
+                    expires_at: request.expires_at,
+                });
+            }
+            "session.authorized" => {
+                let Ok(authorized) =
+                    serde_json::from_value::<wire::SessionAuthorized>(envelope.payload)
+                else {
+                    return;
+                };
+                self.pending.remove(&id);
+                if let Err(reason) = self.authorized(id, authorized) {
+                    self.send("session.end", id, json!({}));
+                    self.error(
+                        "PEER_UNVERIFIED",
+                        "Identity could not be verified. Connection stopped.",
+                        Some(id),
+                    );
+                    eprintln!("remvanta: session {id} refused: {reason}");
+                    self.emit(Event::Session {
+                        session_id: id,
+                        role: String::new(),
+                        state: "ended".into(),
+                        peer_device_id: None,
+                        peer_name: String::new(),
+                        verification_code: String::new(),
+                        trust: String::new(),
+                        key_protection: String::new(),
+                        capabilities: Vec::new(),
+                        route: String::new(),
+                        reason: "peer_unverified".into(),
+                        width: 0,
+                        height: 0,
+                    });
+                    return;
+                }
+                self.emit_session(id, "");
+                let nonce = self.sessions[&id].own_nonce;
+                self.send("rtc.hello", id, json!({"nonce": protocol::encode(&nonce)}));
+            }
+            "rtc.hello" => {
+                let nonce: Option<[u8; 32]> = envelope.payload["nonce"]
+                    .as_str()
+                    .and_then(|n| protocol::decode(n).ok())
+                    .and_then(|n| n.try_into().ok());
+                let Some(s) = self.sessions.get_mut(&id) else {
+                    return;
+                };
+                // The nonce is fixed for the session: a second hello cannot replace it.
+                if s.peer_nonce.is_some() {
+                    return;
+                }
+                let Some(nonce) = nonce else {
+                    return self.unverified(id, "bad hello");
+                };
+                s.peer_nonce = Some(nonce);
+                if s.role == "host"
+                    && let Err(error) = self.host_offer(id).await
+                {
+                    self.fail(id, &format!("{error:#}"));
+                }
+            }
+            "rtc.offer" | "rtc.answer" => {
+                let Ok(description) =
+                    serde_json::from_value::<wire::RtcDescription>(envelope.payload)
+                else {
+                    return self.unverified(id, "unreadable description");
+                };
+                if let Err(error) = self
+                    .description(id, envelope.kind == "rtc.offer", description)
+                    .await
+                {
+                    self.unverified(id, &format!("{error:#}"));
+                }
+            }
+            "rtc.ice" => {
+                let Ok(ice) = serde_json::from_value::<wire::RtcIce>(envelope.payload) else {
+                    return;
+                };
+                let Some(s) = self.sessions.get_mut(&id) else {
+                    return;
+                };
+                match (&s.rtc, s.verified) {
+                    (Some(rtc), true) => {
+                        let _ = rtc.add_candidate(&ice).await;
+                    }
+                    _ if s.early_ice.len() < 64 => s.early_ice.push(ice),
+                    _ => {}
+                }
+            }
+            "lease.renewed" => {
+                if let Some(s) = self.sessions.get_mut(&id)
+                    && let Some(until_text) = envelope.payload["lease_expires_at"].as_str()
+                {
+                    s.lease_until = until(until_text);
+                }
+            }
+            "relay.credentials" => {}
+            "session.ended" | "session.revoked" => {
+                self.pending.remove(&id);
+                let reason = envelope.payload["reason"]
+                    .as_str()
+                    .unwrap_or("ended")
+                    .to_owned();
+                if self.sessions.contains_key(&id) {
+                    self.close(id, "ended", &reason);
+                } else {
+                    self.emit(Event::Session {
+                        session_id: id,
+                        role: String::new(),
+                        state: "ended".into(),
+                        peer_device_id: None,
+                        peer_name: String::new(),
+                        verification_code: String::new(),
+                        trust: String::new(),
+                        key_protection: String::new(),
+                        capabilities: Vec::new(),
+                        route: String::new(),
+                        reason,
+                        width: 0,
+                        height: 0,
+                    });
+                }
+            }
+            "error" => self.error(
+                envelope.payload["code"].as_str().unwrap_or("ERROR"),
+                envelope.payload["message"].as_str().unwrap_or_default(),
+                Some(id),
+            ),
+            _ => {}
+        }
+    }
+
+    /// Checks the server's grant and the peer's key before anything else happens.
+    fn authorized(&mut self, id: Uuid, authorized: wire::SessionAuthorized) -> Result<()> {
+        let own = self
+            .identity
+            .device_id
+            .ok_or_else(|| anyhow!("not enrolled"))?;
+        let a = &authorized.authorization;
+        let grant = Grant {
+            session_id: a.session_id,
+            host_device_id: a.host_device_id,
+            controller_device_id: a.controller_device_id,
+            capabilities: a.capabilities.clone(),
+            policy_revision: a.policy_revision,
+            grant_expiry: unix(&a.grant_expires_at).ok_or_else(|| anyhow!("bad expiry"))?,
+        };
+        grant
+            .verify(&self.identity.signing_key, &a.signature)
+            .map_err(|_| anyhow!("the grant is not signed by this server"))?;
+        let (role, expected_peer) = match authorized.role.as_str() {
+            "host" if grant.host_device_id == own => ("host", grant.controller_device_id),
+            "controller" if grant.controller_device_id == own => {
+                ("controller", grant.host_device_id)
+            }
+            _ => return Err(anyhow!("the grant does not name this device in that role")),
+        };
+        if a.v != 1
+            || grant.session_id != id
+            || authorized.peer.device_id != expected_peer
+            || grant.grant_expiry <= now_unix()
+        {
+            return Err(anyhow!("the grant does not fit this session"));
+        }
+        if !grant.capabilities.iter().any(|c| c == "view") {
+            return Err(anyhow!("a grant without view"));
+        }
+        let peer_key =
+            protocol::decode(&authorized.peer.public_key).map_err(|_| anyhow!("bad peer key"))?;
+        protocol::parse_public_key(&peer_key).map_err(|_| anyhow!("bad peer key"))?;
+        // Pin on first use; afterwards the key must not change without a deliberate action.
+        let trust = match self.pins.get(&expected_peer) {
+            Some(pin) if pin.public_key == authorized.peer.public_key => {
+                if pin.verified {
+                    protocol::Trust::Verified
+                } else {
+                    protocol::Trust::Unverified
+                }
+            }
+            Some(_) => return Err(anyhow!("the key of {} has changed", authorized.peer.name)),
+            None => {
+                self.pins.insert(
+                    expected_peer,
+                    Pin {
+                        public_key: authorized.peer.public_key.clone(),
+                        name: authorized.peer.name.clone(),
+                        verified: false,
+                    },
+                );
+                self.store.save_pins(&self.pins)?;
+                protocol::Trust::Unverified
+            }
+        };
+        let now = Instant::now();
+        self.sessions.insert(
+            id,
+            Live {
+                role,
+                grant,
+                peer_key,
+                trust,
+                user_name: authorized.user.name.clone(),
+                ice_servers: authorized.ice_servers,
+                own_nonce: protocol::random().map_err(|_| anyhow!("no random numbers"))?,
+                peer_nonce: None,
+                rtc: None,
+                early_ice: Vec::new(),
+                verified: false,
+                state: "connecting",
+                route: "",
+                lease_until: until(&authorized.lease_expires_at),
+                renew_every: Duration::from_secs(authorized.lease_renew_seconds.clamp(2, 60)),
+                renewed: now,
+                size: (0, 0),
+                sink: None,
+                peer: authorized.peer,
+            },
+        );
+        Ok(())
+    }
+
+    fn rtc_emit(&self, id: Uuid) -> Emit {
+        let internal = self.internal.clone();
+        Arc::new(move |event| {
+            let _ = internal.send(Internal::Rtc(id, event));
+        })
+    }
+
+    fn binding(&self, s: &Live, role: Role, sdp: &str) -> Result<wire::Binding> {
+        let own = self
+            .identity
+            .device_id
+            .ok_or_else(|| anyhow!("not enrolled"))?;
+        let key = self.key.as_ref().ok_or_else(|| anyhow!("no device key"))?;
+        let message = PeerBinding {
+            role,
+            grant: &s.grant,
+            signer_device_id: own,
+            peer_device_id: s.peer.device_id,
+            dtls_fingerprint: protocol::sdp_fingerprint(sdp)?,
+            signer_nonce: s.own_nonce,
+            peer_nonce: s
+                .peer_nonce
+                .ok_or_else(|| anyhow!("no nonce from the peer yet"))?,
+        }
+        .message();
+        Ok(wire::Binding {
+            v: 1,
+            device_id: own,
+            nonce: protocol::encode(&s.own_nonce),
+            signature: key.sign(&message),
+        })
+    }
+
+    async fn host_offer(&mut self, id: Uuid) -> Result<()> {
+        let emit = self.rtc_emit(id);
+        let Some(s) = self.sessions.get(&id) else {
+            return Ok(());
+        };
+        let peer = Peer::host(&self.factory, &s.ice_servers, &emit)?;
+        let sdp = peer.offer().await?;
+        let binding = self.binding(s, Role::Offer, &sdp)?;
+        self.send("rtc.offer", id, json!({"sdp": sdp, "binding": binding}));
+        if let Some(s) = self.sessions.get_mut(&id) {
+            s.rtc = Some(peer);
+        }
+        Ok(())
+    }
+
+    /// The peer's offer or answer. Every check of the peer binding runs here, before the
+    /// description is given to WebRTC.
+    async fn description(
+        &mut self,
+        id: Uuid,
+        is_offer: bool,
+        description: wire::RtcDescription,
+    ) -> Result<()> {
+        let own = self
+            .identity
+            .device_id
+            .ok_or_else(|| anyhow!("not enrolled"))?;
+        let emit = self.rtc_emit(id);
+        let frames = self.frames.clone();
+        let Some(s) = self.sessions.get(&id) else {
+            return Ok(());
+        };
+        // The host offers and the controller answers. Anything else is not this protocol.
+        if s.verified || is_offer != (s.role == "controller") {
+            return Err(anyhow!(
+                "an unexpected {}",
+                if is_offer { "offer" } else { "answer" }
+            ));
+        }
+        BindingCheck {
+            grant: &s.grant,
+            role: if is_offer { Role::Offer } else { Role::Answer },
+            own_device_id: own,
+            peer_device_id: s.peer.device_id,
+            peer_public_key: &s.peer_key,
+            own_nonce: s.own_nonce,
+            peer_nonce: s
+                .peer_nonce
+                .ok_or_else(|| anyhow!("a description before hello"))?,
+            now: now_unix(),
+        }
+        .verify(&description.sdp, &description.binding)?;
+
+        if is_offer {
+            let peer = Peer::controller(&self.factory, &s.ice_servers, &emit, id, frames)?;
+            let sdp = peer.answer(&description.sdp).await?;
+            let binding = self.binding(s, Role::Answer, &sdp)?;
+            self.send("rtc.answer", id, json!({"sdp": sdp, "binding": binding}));
+            if let Some(s) = self.sessions.get_mut(&id) {
+                s.rtc = Some(peer);
+            }
+        } else if let Some(rtc) = &s.rtc {
+            rtc.accept_answer(&description.sdp).await?;
+        }
+        let Some(s) = self.sessions.get_mut(&id) else {
+            return Ok(());
+        };
+        s.verified = true;
+        let early = std::mem::take(&mut s.early_ice);
+        if let Some(rtc) = &s.rtc {
+            for ice in &early {
+                let _ = rtc.add_candidate(ice).await;
+            }
+        }
+        Ok(())
+    }
+
+    async fn rtc(&mut self, id: Uuid, event: RtcEvent) {
+        let emit = self.rtc_emit(id);
+        let input_mode = self.config.input.clone();
+        let Some(s) = self.sessions.get_mut(&id) else {
+            return;
+        };
+        match event {
+            RtcEvent::Ice(ice) => self.send(
+                "rtc.ice",
+                id,
+                serde_json::to_value(ice).unwrap_or(Value::Null),
+            ),
+            RtcEvent::State(PeerConnectionState::Connected) => {
+                if !s.verified {
+                    return;
+                }
+                let Some(rtc) = s.rtc.as_mut() else { return };
+                s.route = rtc.route().await;
+                if s.role == "host" {
+                    // Only now, verified and connected, does the screen leave this computer.
+                    rtc.start_capture(&emit);
+                    if s.grant.capabilities.iter().any(|c| c == "control") && s.sink.is_none() {
+                        s.sink = input::sink(&input_mode);
+                    }
+                    s.state = "connected";
+                    let route = s.route;
+                    self.send(
+                        "rtc.state",
+                        id,
+                        json!({"state": "connected", "route": route}),
+                    );
+                    self.emit_session(id, "");
+                } else {
+                    rtc.adopt_channels();
+                    if s.state == "reconnecting" {
+                        s.state = "connected";
+                        let route = s.route;
+                        self.send(
+                            "rtc.state",
+                            id,
+                            json!({"state": "connected", "route": route}),
+                        );
+                        self.emit_session(id, "");
+                    }
+                }
+            }
+            RtcEvent::State(PeerConnectionState::Disconnected) => {
+                if s.state == "connected" {
+                    s.state = "reconnecting";
+                    if let Some(sink) = s.sink.as_mut() {
+                        sink.release_all();
+                    }
+                    self.send("rtc.state", id, json!({"state": "reconnecting"}));
+                    self.emit_session(id, "");
+                }
+            }
+            RtcEvent::State(PeerConnectionState::Failed) => self.fail(id, "the connection failed"),
+            RtcEvent::State(_) => {}
+            RtcEvent::FirstFrame(width, height) => {
+                // The controller is "connected" only once it has really seen the screen.
+                s.size = (width, height);
+                if let Some(rtc) = s.rtc.as_mut() {
+                    rtc.adopt_channels();
+                    s.route = rtc.route().await;
+                }
+                s.state = "connected";
+                let route = s.route;
+                self.send(
+                    "rtc.state",
+                    id,
+                    json!({"state": "connected", "route": route}),
+                );
+                self.emit_session(id, "");
+            }
+            RtcEvent::Capture(true) => {}
+            RtcEvent::Capture(false) => {
+                self.error(
+                    "PERMISSION_MISSING",
+                    "The remote computer needs permission to share its screen.",
+                    Some(id),
+                );
+                self.send("session.end", id, json!({}));
+                self.close(id, "ended", "permission_missing");
+            }
+            RtcEvent::Message(data) => {
+                // Input is accepted only by a host, only when connected, and only when the
+                // person approved control for this session.
+                if s.role != "host"
+                    || s.state != "connected"
+                    || !s.grant.capabilities.iter().any(|c| c == "control")
+                    || data.len() > 512
+                {
+                    return;
+                }
+                let Ok(input) = serde_json::from_slice::<InputEvent>(&data) else {
+                    return;
+                };
+                if !input.is_valid() {
+                    return;
+                }
+                if let Some(sink) = s.sink.as_mut() {
+                    match input {
+                        InputEvent::Release => sink.release_all(),
+                        other => sink.apply(&other),
+                    }
+                }
+            }
+        }
+    }
+
+    fn unverified(&mut self, id: Uuid, why: &str) {
+        eprintln!("remvanta: session {id} stopped: {why}");
+        self.error(
+            "PEER_UNVERIFIED",
+            "Identity could not be verified. Connection stopped.",
+            Some(id),
+        );
+        self.send("session.end", id, json!({}));
+        self.close(id, "ended", "peer_unverified");
+    }
+
+    fn fail(&mut self, id: Uuid, why: &str) {
+        eprintln!("remvanta: session {id} failed: {why}");
+        self.error(
+            "RELAY_UNAVAILABLE",
+            "Could not establish a secure connection.",
+            Some(id),
+        );
+        self.send("session.end", id, json!({}));
+        self.close(id, "ended", "connection_failed");
+    }
+
+    /// Stops everything a session holds on this computer: capture, input, the connection.
+    fn close(&mut self, id: Uuid, state: &'static str, reason: &str) {
+        if let Some(s) = self.sessions.get_mut(&id) {
+            if let Some(sink) = s.sink.as_mut() {
+                sink.release_all();
+            }
+            s.sink = None;
+            if let Some(mut rtc) = s.rtc.take() {
+                rtc.close();
+            }
+            s.state = state;
+            let _ = &s.user_name;
+        }
+        self.emit_session(id, reason);
+        self.sessions.remove(&id);
+    }
+}
+
+/// Signs the device in, says what it can do, and carries signaling until the connection
+/// or the token ends.
+async fn connect_once(
+    api: &Api,
+    server: &str,
+    key: &DeviceKey,
+    device_id: Uuid,
+    config: &Config,
+    internal: &mpsc::UnboundedSender<Internal>,
+    outbox: &Arc<Mutex<Option<mpsc::UnboundedSender<wire::Envelope>>>>,
+) -> Result<()> {
+    let challenge = api
+        .post("/agent/challenge", json!({}), &Auth::default())
+        .await?;
+    let nonce = protocol::decode(challenge["nonce"].as_str().unwrap_or_default())?;
+    let token = api
+        .post("/agent/auth", json!({"challenge_id": challenge["challenge_id"], "device_id": device_id, "signature": key.sign(&protocol::device_auth_message(device_id, &nonce))}), &Auth::default())
+        .await?;
+    let token = token["token"]
+        .as_str()
+        .ok_or_else(|| anyhow!("no token"))?
+        .to_owned();
+    let auth = Auth {
+        device_token: Some(token.clone()),
+        access_token: None,
+    };
+    let mut capabilities = vec!["view"];
+    let control = match &config.input {
+        InputMode::Off => "unknown",
+        InputMode::Log(_) => "granted",
+        InputMode::System => {
+            if input::system_input_allowed() {
+                "granted"
+            } else {
+                "denied"
+            }
+        }
+    };
+    if config.can_host && control == "granted" {
+        capabilities.push("control");
+    }
+    let heartbeat = json!({
+        "agent_version": config.app_version, "os_version": config.os_version,
+        "capabilities": if config.can_host { capabilities } else { Vec::new() }, "unattended_enabled": false,
+        "readiness": {"screen": if config.can_host { "granted" } else { "unknown" }, "control": control, "audio": "unknown"},
+    });
+    api.post("/agent/heartbeat", heartbeat.clone(), &auth)
+        .await?;
+
+    let address = format!(
+        "ws{}/ws/v1",
+        server
+            .strip_prefix("http")
+            .ok_or_else(|| anyhow!("bad server address"))?
+    );
+    let mut request = address.into_client_request()?;
+    request
+        .headers_mut()
+        .insert("Authorization", format!("Bearer {token}").parse()?);
+    let (socket, _) = tokio_tungstenite::connect_async(request).await?;
+    let (mut write, mut read) = socket.split();
+    let (sender, mut outgoing) = mpsc::unbounded_channel::<wire::Envelope>();
+    *outbox.lock().expect("outbox") = Some(sender);
+    let _ = internal.send(Internal::Online(Some(token)));
+
+    let deadline = tokio::time::sleep(TOKEN_LIFE);
+    tokio::pin!(deadline);
+    let mut beat = tokio::time::interval(HEARTBEAT);
+    beat.tick().await;
+    loop {
+        tokio::select! {
+            _ = &mut deadline => return Ok(()),
+            _ = beat.tick() => { api.post("/agent/heartbeat", heartbeat.clone(), &auth).await?; }
+            Some(envelope) = outgoing.recv() => write.send(Message::text(serde_json::to_string(&envelope)?)).await?,
+            message = read.next() => match message {
+                Some(Ok(Message::Text(text))) => {
+                    if let Ok(envelope) = serde_json::from_str::<wire::Envelope>(text.as_str()) {
+                        let _ = internal.send(Internal::Signal(envelope));
+                    }
+                }
+                Some(Ok(Message::Close(_))) | None => return Ok(()),
+                Some(Ok(_)) => {}
+                Some(Err(error)) => return Err(error.into()),
+            },
+        }
+    }
+}
+
+/// Waits for the browser to come back to the loopback address with the code.
+async fn wait_for_code(listener: TcpListener, state: &str) -> Result<String, ApiError> {
+    let failed = || ApiError::new("SIGN_IN_FAILED", "Sign-in did not finish. Try again.");
+    loop {
+        let (mut stream, _) = listener.accept().await.map_err(|_| failed())?;
+        let mut buffer = vec![0u8; 4096];
+        let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buffer))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(0);
+        let head = String::from_utf8_lossy(&buffer[..read]).into_owned();
+        let target = head
+            .lines()
+            .next()
+            .and_then(|line| line.split(' ').nth(1))
+            .unwrap_or_default()
+            .to_owned();
+        let parsed = url::Url::parse(&format!("http://127.0.0.1{target}")).ok();
+        let query: HashMap<String, String> = parsed
+            .as_ref()
+            .map(|u| u.query_pairs().into_owned().collect())
+            .unwrap_or_default();
+        let ok = parsed.as_ref().is_some_and(|u| u.path() == "/callback")
+            && query.get("state").map(String::as_str) == Some(state)
+            && query.contains_key("code");
+        let (status, title, text) = if ok {
+            (
+                "200 OK",
+                "Signed in",
+                "Remvanta is signed in. You can close this tab and go back to the app.",
+            )
+        } else {
+            (
+                "400 Bad Request",
+                "Not signed in",
+                "This page did not come from a sign-in that the Remvanta app started.",
+            )
+        };
+        let body = format!(
+            "<!doctype html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{title}</title><body style=\"font:16px system-ui;margin:15vh auto;max-width:28rem;padding:0 1rem\"><h1 style=\"font-size:1.5rem\">{title}</h1><p>{text}</p>"
+        );
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(response.as_bytes()).await;
+        let _ = stream.shutdown().await;
+        if ok {
+            return Ok(query["code"].clone());
+        }
+    }
+}

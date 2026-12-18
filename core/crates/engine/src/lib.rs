@@ -1,0 +1,17 @@
+//! Remvanta's engine: everything an app needs except its windows.
+//!
+//! An app starts an [`Engine`], sends it [`Command`]s and receives [`Event`]s. Decoded
+//! video frames arrive through a [`FrameSink`]. The engine never shows anything and never
+//! decides for the person: a session request becomes an event, and nothing is shared until
+//! the app answers it.
+
+mod api;
+mod capture;
+pub mod input;
+mod rtc;
+mod runtime;
+mod store;
+
+pub use api::ApiError;
+pub use input::{InputEvent, InputMode};
+pub use runtime::{Command, Config, Engine, Event, Frame, FrameSink};

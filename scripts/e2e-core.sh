@@ -1,0 +1,172 @@
+#!/bin/sh
+# End-to-end test of the Rust core: a host and a controller, both on this computer, find
+# each other through a real server image, verify each other, and the controller receives
+# the host's screen and sends it input.
+#
+#   sh scripts/e2e-core.sh remvanta:test
+#   REMVANTA_E2E_RELAY=<this computer's LAN address> sh scripts/e2e-core.sh remvanta:test
+#
+# The second form forces all media through the image's relay (coturn). For the length of
+# the test it publishes the relay ports (3478 and 49160-49179/udp) on every address of this
+# computer, because a Docker virtual machine cannot bind the computer's own LAN address.
+#
+# It starts one container named remvanta-e2e-core on port 18082 and removes it afterwards.
+# The host captures this computer's real screen: on macOS the program that runs this script
+# needs the Screen Recording permission. Input goes to a log file, never to the computer.
+set -eu
+
+IMAGE="${1:?usage: scripts/e2e-core.sh <image>}"
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+NAME=remvanta-e2e-core
+PORT=18082
+RELAY=${REMVANTA_E2E_RELAY:-}
+WORK=$(mktemp -d)
+HOST_PID=""
+SIGNIN_PID=""
+
+cleanup() {
+    status=$?
+    [ -n "$HOST_PID" ] && kill "$HOST_PID" 2>/dev/null || true
+    [ -n "$SIGNIN_PID" ] && kill "$SIGNIN_PID" 2>/dev/null || true
+    wait 2>/dev/null || true
+    if [ "$status" -ne 0 ]; then
+        for f in host.log controller.log; do
+            [ -f "$WORK/$f" ] && { echo "---- $f" >&2; tail -30 "$WORK/$f" >&2; }
+        done
+        echo "---- server log" >&2
+        docker logs "$NAME" 2>&1 | tail -30 >&2 || true
+    fi
+    docker rm -fv "$NAME" >/dev/null 2>&1 || true
+    rm -rf "${WORK:?}"
+    exit "$status"
+}
+trap cleanup EXIT INT TERM
+docker rm -fv "$NAME" >/dev/null 2>&1 || true
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "ok: $*"; }
+
+echo "building the agent and the test owner"
+(cd "$ROOT/core" && cargo build --quiet -p remvanta-agent)
+(cd "$ROOT/server" && go build -o "$WORK/testowner" ./cmd/remvanta-testowner)
+AGENT="$ROOT/core/target/debug/remvanta-agent"
+PASSWORD="e2e-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
+
+if [ -n "$RELAY" ]; then
+    # shellcheck disable=SC2086
+    docker run -d --name "$NAME" -p "127.0.0.1:$PORT:8080" -p "3478:3478/udp" -p "3478:3478/tcp" \
+        -p "49160-49179:49160-49179/udp" \
+        --security-opt no-new-privileges:true --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
+        -e REMVANTA_RELAY_HOST="$RELAY" -e REMVANTA_EXTERNAL_IP="$RELAY" \
+        -e REMVANTA_ADMIN_USERNAME=admin -e REMVANTA_ADMIN_PASSWORD="$PASSWORD" "$IMAGE" >/dev/null
+    export REMVANTA_RELAY_ONLY=1
+else
+    docker run -d --name "$NAME" -p "127.0.0.1:$PORT:8080" \
+        --security-opt no-new-privileges:true --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
+        -e REMVANTA_ADMIN_USERNAME=admin -e REMVANTA_ADMIN_PASSWORD="$PASSWORD" "$IMAGE" >/dev/null
+fi
+URL="http://127.0.0.1:$PORT"
+i=0
+until curl -fsS "$URL/readyz" >/dev/null 2>&1; do
+    i=$((i + 1))
+    [ "$i" -le 120 ] || fail "the server did not become ready"
+    sleep 0.5
+done
+
+owner() { "$WORK/testowner" -state "$WORK/owner.json" "$@"; }
+owner -server "$URL" -password "$PASSWORD" setup
+# A new server's policy allows viewing only. The owner allows control, as in the console.
+owner allow view control
+
+for device in host controller; do
+    "$AGENT" --state "$WORK/$device" server "$URL" >>"$WORK/$device.log" 2>&1 || fail "$device: the server was not accepted"
+    "$AGENT" --state "$WORK/$device" enroll "$(owner code)" "Test $device" >>"$WORK/$device.log" 2>&1 || fail "$device: enrollment failed"
+    [ "$(stat -f '%Lp' "$WORK/$device/device.key" 2>/dev/null || stat -c '%a' "$WORK/$device/device.key")" = "600" ] || fail "$device: the device key is readable by others"
+done
+pass "both devices enrolled with a one-time code and keep their key private"
+
+# A second use of a code must fail.
+used=$(owner code)
+"$AGENT" --state "$WORK/spare" server "$URL" >/dev/null 2>&1
+"$AGENT" --state "$WORK/spare" enroll "$used" >/dev/null 2>&1 || fail "a fresh code was refused"
+"$AGENT" --state "$WORK/spare2" server "$URL" >/dev/null 2>&1
+if "$AGENT" --state "$WORK/spare2" enroll "$used" >/dev/null 2>&1; then fail "an enrollment code worked twice"; fi
+pass "an enrollment code works once"
+
+# The person signs in through the browser; here the test owner plays the browser.
+"$AGENT" --state "$WORK/controller" sign-in >"$WORK/signin.log" 2>&1 &
+SIGNIN_PID=$!
+i=0
+until grep -q '^OPEN ' "$WORK/signin.log" 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -le 100 ] || fail "the app did not ask to open the sign-in page"
+    sleep 0.2
+done
+owner approve "$(sed -n 's/^OPEN //p' "$WORK/signin.log")"
+wait "$SIGNIN_PID" || fail "sign-in did not finish: $(tail -3 "$WORK/signin.log")"
+SIGNIN_PID=""
+[ "$(stat -f '%Lp' "$WORK/controller/refresh.token" 2>/dev/null || stat -c '%a' "$WORK/controller/refresh.token")" = "600" ] || fail "the refresh token is readable by others"
+pass "the controller signed a person in with the authorization code flow"
+
+"$AGENT" --state "$WORK/host" host --approve --input-log "$WORK/input.log" >>"$WORK/host.log" 2>&1 &
+HOST_PID=$!
+HOST_ID=$(sed -n 's/.*"device_id": *"\([0-9a-f-]*\)".*/\1/p' "$WORK/host/identity.json")
+[ -n "$HOST_ID" ] || fail "the host has no device id"
+
+# Without a signed-in person a device cannot start a session.
+if "$AGENT" --state "$WORK/spare" connect "$HOST_ID" --frames 1 >"$WORK/spare.log" 2>&1; then fail "a device with nobody signed in started a session"; fi
+grep -q 'SIGNED_OUT' "$WORK/spare.log" || fail "unexpected refusal: $(tail -2 "$WORK/spare.log")"
+pass "a device with nobody signed in cannot start a session"
+
+"$AGENT" --state "$WORK/controller" connect "$HOST_ID" --control --frames 90 --snapshot "$WORK/frame.png" >>"$WORK/controller.log" 2>&1 \
+    || fail "the session did not work"
+result=$(grep '"result":"frames"' "$WORK/controller.log" | tail -1)
+echo "    $result"
+want_route=direct
+[ -z "$RELAY" ] || want_route=relay
+grep '"state":"connected"' "$WORK/controller.log" | grep -q "\"route\":\"$want_route\"" || fail "the controller's route is not $want_route"
+grep '"state":"connected"' "$WORK/host.log" | grep -q "\"route\":\"$want_route\"" || fail "the host's route is not $want_route"
+pass "the controller received 90 frames of the host's screen ($want_route)"
+
+colours=$(echo "$result" | sed -n 's/.*"distinct_colours":\([0-9]*\).*/\1/p')
+[ "${colours:-0}" -ge 8 ] || fail "the received picture is blank ($colours colours): screen capture was probably refused"
+pass "the picture is a real screen, not a blank one ($colours colour groups)"
+
+grep '"state":"connected"' "$WORK/controller.log" | grep -q '"trust":"unverified"' || fail "a first connection must be shown as not yet verified"
+code_seen=$(grep '"state":"connected"' "$WORK/controller.log" | tail -1 | sed -n 's/.*"verification_code":"\([A-Z2-7-]*\)".*/\1/p')
+code_own=$(grep '"event":"state"' "$WORK/host.log" | tail -1 | sed -n 's/.*"verification_code":"\([A-Z2-7-]*\)".*/\1/p')
+[ -n "$code_seen" ] && [ "$code_seen" = "$code_own" ] || fail "the code the controller shows ($code_seen) is not the host's own ($code_own)"
+pass "first connection is 'not yet verified' and both sides show the same code"
+
+sleep 1
+for want in '"t":"move","x":0.25' '"t":"button","button":"left","down":true' '"t":"button","button":"left","down":false' '"t":"key","code":"KeyA","down":true' '"t":"key","code":"KeyA","down":false' '"t":"release_all"'; do
+    grep -q "$want" "$WORK/input.log" || fail "the host did not get input $want: $(cat "$WORK/input.log" 2>/dev/null)"
+done
+if grep -q '"x":7' "$WORK/input.log"; then fail "an out-of-range pointer position reached the host"; fi
+pass "approved input reached the host, in order, and everything was released at the end"
+
+grep -q '"state":"ended"' "$WORK/host.log" || fail "the host did not see the session end"
+status=$(curl -sS -o /dev/null -w '%{http_code}' "$URL/readyz")
+[ "$status" = 200 ] || fail "the server is not healthy after the session"
+
+# View only: the person did not ask for control, so input must not arrive.
+: >"$WORK/input.log"
+"$AGENT" --state "$WORK/controller" connect "$HOST_ID" --frames 20 >>"$WORK/controller.log" 2>&1 || fail "the second session did not work"
+[ ! -s "$WORK/input.log" ] || fail "a view-only session delivered input"
+pass "a second, view-only session works and carries no input"
+
+# A pinned key that changes must stop the connection before any media.
+python3 - "$WORK/controller/pins.json" <<'PY'
+import json, sys
+p = sys.argv[1]
+pins = json.load(open(p))
+for pin in pins.values():
+    k = pin["public_key"]
+    pin["public_key"] = k[:-2] + ("AA" if not k.endswith("AA") else "BB")
+json.dump(pins, open(p, "w"))
+PY
+if "$AGENT" --state "$WORK/controller" connect "$HOST_ID" --frames 1 >"$WORK/changed.log" 2>&1; then fail "a changed device key was accepted"; fi
+grep -q 'PEER_UNVERIFIED' "$WORK/changed.log" || fail "a changed key gave another error: $(tail -2 "$WORK/changed.log")"
+pass "a device whose key changed is refused (PEER_UNVERIFIED)"
+
+echo "all checks passed"

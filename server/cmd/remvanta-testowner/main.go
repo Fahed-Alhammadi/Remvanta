@@ -1,0 +1,189 @@
+// remvanta-testowner plays the owner of a fresh test server from the command line, so that
+// end-to-end tests of the apps need no browser. It is a development tool and is not part
+// of the image.
+//
+//	remvanta-testowner -state FILE -server URL -password P setup      signs in, sets up two-step sign-in
+//	remvanta-testowner -state FILE code                               prints a new enrollment code
+//	remvanta-testowner -state FILE allow view control                 sets what the default policy allows
+//	remvanta-testowner -state FILE approve 'URL'                      allows an app's sign-in request
+//	remvanta-testowner -state FILE revoke DEVICE_ID                   revokes a device
+//
+// The state file holds the owner's session and two-step secret for that test server. Keep
+// it in a temporary folder and delete it with the server.
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"time"
+
+	"github.com/Fahed-Alhammadi/Remvanta/server/internal/secure"
+)
+
+type state struct {
+	Server   string `json:"server"`
+	Cookie   string `json:"cookie"`
+	CSRF     string `json:"csrf"`
+	Secret   string `json:"secret"`
+	LastStep int64  `json:"last_step"`
+}
+
+var st state
+
+// ifMatch is sent as the If-Match header when set.
+var ifMatch string
+
+func call(method, path string, body any) (int, map[string]any, error) {
+	var payload io.Reader
+	if body != nil {
+		raw, _ := json.Marshal(body)
+		payload = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequest(method, st.Server+"/api/v1"+path, payload)
+	if err != nil {
+		return 0, nil, err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Origin", st.Server)
+	if st.Cookie != "" {
+		req.AddCookie(&http.Cookie{Name: "rv_session", Value: st.Cookie})
+	}
+	if st.CSRF != "" {
+		req.Header.Set("X-CSRF-Token", st.CSRF)
+	}
+	if ifMatch != "" {
+		req.Header.Set("If-Match", ifMatch)
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer res.Body.Close()
+	for _, c := range res.Cookies() {
+		if c.Name == "rv_session" && c.Value != "" {
+			st.Cookie = c.Value
+		}
+	}
+	out := map[string]any{}
+	raw, _ := io.ReadAll(res.Body)
+	_ = json.Unmarshal(raw, &out)
+	if token, ok := out["csrf_token"].(string); ok {
+		st.CSRF = token
+	}
+	return res.StatusCode, out, nil
+}
+
+func must(method, path string, body any, want int) map[string]any {
+	status, out, err := call(method, path, body)
+	if err != nil {
+		fail(err)
+	}
+	if status != want {
+		fail(fmt.Errorf("%s %s: status %d, want %d: %v", method, path, status, want, out["error"]))
+	}
+	return out
+}
+
+// freshCode waits for a two-step code the server has not seen yet: each code works once.
+func freshCode() string {
+	for time.Now().Unix()/30 <= st.LastStep {
+		time.Sleep(time.Second)
+	}
+	st.LastStep = time.Now().Unix() / 30
+	code, err := secure.TOTPCode(st.Secret, time.Now())
+	if err != nil {
+		fail(err)
+	}
+	return code
+}
+
+// recent repeats a call after proving the owner's identity again, when the server asks.
+func recent(method, path string, body any, want int) map[string]any {
+	status, out, err := call(method, path, body)
+	if err != nil {
+		fail(err)
+	}
+	if status == http.StatusForbidden {
+		must("POST", "/auth/step-up", map[string]any{"code": freshCode()}, 200)
+		return must(method, path, body, want)
+	}
+	if status != want {
+		fail(fmt.Errorf("%s %s: status %d, want %d: %v", method, path, status, want, out["error"]))
+	}
+	return out
+}
+
+func fail(err error) {
+	fmt.Fprintln(os.Stderr, "remvanta-testowner:", err)
+	os.Exit(1)
+}
+
+func main() {
+	file := flag.String("state", "", "file for the owner's test session (required)")
+	server := flag.String("server", "", "server address, for setup")
+	password := flag.String("password", "", "the bootstrap owner's password, for setup")
+	username := flag.String("username", "admin", "the bootstrap owner's name, for setup")
+	flag.Parse()
+	if *file == "" || flag.NArg() == 0 {
+		fail(errors.New("usage: remvanta-testowner -state FILE [setup|code|allow CAPABILITY...|approve URL|revoke DEVICE_ID]"))
+	}
+	if raw, err := os.ReadFile(*file); err == nil {
+		_ = json.Unmarshal(raw, &st)
+	}
+	switch flag.Arg(0) {
+	case "setup":
+		st = state{Server: *server}
+		must("POST", "/auth/login", map[string]any{"identifier": *username, "password": *password}, 200)
+		st.Secret = must("POST", "/account/totp/setup", nil, 200)["secret"].(string)
+		must("POST", "/account/totp/confirm", map[string]any{"code": freshCode()}, 200)
+	case "code":
+		groups := must("GET", "/groups", nil, 200)["items"].([]any)
+		code := must("POST", "/enrollments", map[string]any{"group_id": groups[0].(map[string]any)["id"]}, 201)["code"]
+		fmt.Println(code)
+	case "allow":
+		// Lets the default policy offer more than viewing, as an owner would in the console.
+		policy := must("GET", "/policies", nil, 200)["items"].([]any)[0].(map[string]any)
+		ifMatch = fmt.Sprint(policy["revision"])
+		recent("PATCH", "/policies/"+policy["id"].(string), map[string]any{"name": policy["name"], "allowed_capabilities": flag.Args()[1:],
+			"unattended_allowed": false, "browser_unattended_allowed": false,
+			"max_session_seconds": policy["max_session_seconds"], "approval_timeout_seconds": policy["approval_timeout_seconds"]}, 200)
+		ifMatch = ""
+	case "approve":
+		asked, err := url.Parse(flag.Arg(1))
+		if err != nil || asked.Path != "/authorize" {
+			fail(errors.New("approve needs the address the app asked to open"))
+		}
+		q := asked.Query()
+		body := map[string]any{}
+		for _, k := range []string{"client_id", "redirect_uri", "code_challenge", "code_challenge_method", "state", "app_name"} {
+			body[k] = q.Get(k)
+		}
+		to := recent("POST", "/apps/authorize", body, 200)["redirect_to"].(string)
+		// The browser would now go to the app's loopback address with the code.
+		res, err := http.Get(to)
+		if err != nil {
+			fail(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != 200 {
+			fail(fmt.Errorf("the app refused the code: %s", res.Status))
+		}
+	case "revoke":
+		recent("POST", "/devices/"+flag.Arg(1)+"/revoke", map[string]any{}, 200)
+	default:
+		fail(errors.New("unknown action"))
+	}
+	raw, _ := json.Marshal(st)
+	if err := os.WriteFile(*file, raw, 0o600); err != nil {
+		fail(err)
+	}
+}

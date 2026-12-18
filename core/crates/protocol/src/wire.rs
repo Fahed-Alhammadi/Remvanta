@@ -1,0 +1,127 @@
+//! Messages on the signaling WebSocket and on the session's control channel. The signaling
+//! shapes follow `contracts/openapi.yaml`; the control channel's follow `contracts/control.md`.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Envelope {
+    pub v: u8,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_version: Option<u64>,
+    pub message_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_reply_to: Option<Uuid>,
+    #[serde(default)]
+    pub payload: Value,
+}
+
+impl Envelope {
+    pub fn new(kind: &str, session_id: Option<Uuid>, payload: impl Serialize) -> Self {
+        Envelope {
+            v: 1,
+            kind: kind.to_owned(),
+            session_id,
+            event_version: None,
+            message_id: Uuid::new_v4(),
+            in_reply_to: None,
+            payload: serde_json::to_value(payload).unwrap_or(Value::Null),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Person {
+    pub id: Uuid,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NamedDevice {
+    pub device_id: Uuid,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionRequested {
+    pub user: Person,
+    pub controller: NamedDevice,
+    pub requested_capabilities: Vec<String>,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Authorization {
+    pub v: u8,
+    pub session_id: Uuid,
+    pub host_device_id: Uuid,
+    pub controller_device_id: Uuid,
+    pub capabilities: Vec<String>,
+    pub policy_revision: u64,
+    pub grant_expires_at: String,
+    pub signature: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Peer {
+    pub device_id: Uuid,
+    pub name: String,
+    pub public_key: String,
+    pub key_fingerprint: String,
+    pub verification_code: String,
+    pub key_protection: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IceServer {
+    pub urls: Vec<String>,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub credential: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionAuthorized {
+    pub role: String,
+    pub authorization: Authorization,
+    pub peer: Peer,
+    pub user: Person,
+    pub lease_expires_at: String,
+    pub lease_renew_seconds: u64,
+    pub ice_servers: Vec<IceServer>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Binding {
+    pub v: u8,
+    pub device_id: Uuid,
+    pub nonce: String,
+    pub signature: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RtcDescription {
+    pub sdp: String,
+    pub binding: Binding,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RtcIce {
+    pub candidate: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sdp_mid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sdp_mline_index: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionEnded {
+    pub state: String,
+    pub reason: String,
+}
