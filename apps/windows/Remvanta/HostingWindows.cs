@@ -193,7 +193,8 @@ internal sealed class HostingWindows
         head.Children.Add(Ui.Logo(44));
         var titles = new StackPanel { Spacing = 3 };
         titles.Children.Add(Ui.Heading($"{who} wants to see this PC", 17));
-        titles.Children.Add(Ui.Text($"From the device “{request.ControllerName}”", secondary: true));
+        titles.Children.Add(Ui.Text(request.FromBrowser ? $"From a web browser, “{request.ControllerName}”. A browser can only watch."
+            : $"From the device “{request.ControllerName}”", secondary: true));
         head.Children.Add(titles);
 
         var buttons = new Grid { ColumnSpacing = 8 };

@@ -15,7 +15,9 @@ const permission: Record<string, ["success" | "warning" | "neutral", string, str
 };
 
 export function DeviceDetail({ id }: { id: string }) {
-  const { isAdmin } = useSession();
+  const { isAdmin, user } = useSession();
+  // An auditor reads the records and never connects. Whether anyone else may is decided by the server.
+  const canWatch = user.role !== "auditor" && typeof RTCPeerConnection !== "undefined" && window.isSecureContext;
   const toast = useToast();
   const device = useLoad(() => api.get<Device>(`/devices/${id}`), [id], 10000);
   const groups = useLoad(() => (isAdmin ? api.all<Group>("/groups") : Promise.resolve([] as Group[])), [isAdmin]);
@@ -45,6 +47,7 @@ export function DeviceDetail({ id }: { id: string }) {
     <>
       <nav className="crumbs" aria-label="Breadcrumb"><Link to="/devices">Devices</Link><span aria-hidden="true">/</span><span>{d.name}</span></nav>
       <PageHead title={d.name} sub={<span className="row"><DeviceStatusBadge status={d.status} /><span>{d.status === "OFFLINE" ? `Last seen ${relativeTime(d.last_seen_at).toLowerCase()}` : "Connected to this server"}</span></span>}>
+        {canWatch && d.status !== "OFFLINE" && <Link to={`/devices/${id}/watch`} className="button secondary">Watch</Link>}
         {isAdmin && <Button icon="edit" onClick={() => setEditing(true)}>Edit</Button>}
         {isAdmin && <Menu label="More actions" items={[{ label: "Revoke device", icon: "revoke", danger: true, onSelect: () => setRevoking(true) }]} />}
       </PageHead>

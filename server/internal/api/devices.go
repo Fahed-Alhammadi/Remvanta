@@ -90,7 +90,7 @@ func (s *Server) scanDevice(row pgx.Row) (device, error) {
 // devices of groups they are a member of.
 func seesAllDevices(role string) bool { return role == "owner" || role == "admin" }
 
-const deviceVisible = ` AND d.tenant_id=$1 AND d.revoked_at IS NULL
+const deviceVisible = ` AND d.tenant_id=$1 AND d.revoked_at IS NULL AND d.platform <> 'browser'
 	AND ($2 OR EXISTS (SELECT 1 FROM group_members m WHERE m.group_id = d.group_id AND m.user_id = $3))`
 
 func (s *Server) listDevices(q *request) error {
@@ -445,18 +445,46 @@ func (s *Server) agentAuth(q *request) error {
 }
 
 type deviceAuth struct {
-	ID   uuid.UUID
-	Name string
+	ID       uuid.UUID
+	Name     string
+	Platform string
+	// The person a browser viewer belongs to. Nil for an app.
+	Viewer *uuid.UUID
+}
+
+// A browser cannot put a header on a WebSocket request, so it sends the device token as a
+// subprotocol: "remvanta.v1" and "bearer.<token>". Nothing else may send it that way.
+const (
+	signalProtocol = "remvanta.v1"
+	bearerProtocol = "bearer."
+)
+
+func deviceTokenOf(r *http.Request) string {
+	if token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
+		return token
+	}
+	if r.URL.Path != "/ws/v1" {
+		return ""
+	}
+	for _, value := range r.Header.Values("Sec-WebSocket-Protocol") {
+		for _, name := range strings.Split(value, ",") {
+			if token, ok := strings.CutPrefix(strings.TrimSpace(name), bearerProtocol); ok {
+				return token
+			}
+		}
+	}
+	return ""
 }
 
 func (s *Server) loadDevice(q *request) (*deviceAuth, error) {
-	token, ok := strings.CutPrefix(q.r.Header.Get("Authorization"), "Bearer ")
-	if !ok || token == "" {
+	token := deviceTokenOf(q.r)
+	if token == "" {
 		return nil, errUnauthenticated
 	}
 	var d deviceAuth
-	err := s.db.QueryRow(q.ctx(), `SELECT d.id, d.name FROM device_tokens t JOIN devices d ON d.id = t.device_id
-		WHERE t.token_hash=$1 AND t.expires_at > $2 AND d.revoked_at IS NULL AND d.tenant_id=$3`, secure.HashToken(token), s.now(), s.tenantID).Scan(&d.ID, &d.Name)
+	err := s.db.QueryRow(q.ctx(), `SELECT d.id, d.name, d.platform, d.viewer_user_id FROM device_tokens t JOIN devices d ON d.id = t.device_id
+		WHERE t.token_hash=$1 AND t.expires_at > $2 AND d.revoked_at IS NULL AND d.tenant_id=$3`, secure.HashToken(token), s.now(), s.tenantID).
+		Scan(&d.ID, &d.Name, &d.Platform, &d.Viewer)
 	if isNoRows(err) {
 		return nil, errUnauthenticated
 	}
@@ -473,6 +501,10 @@ func (s *Server) agentHeartbeat(q *request) error {
 	}
 	if err := q.decode(&body); err != nil {
 		return err
+	}
+	// A browser viewer watches. It is never a host, so it has nothing to report.
+	if q.dev.Platform == "browser" {
+		return errForbidden
 	}
 	caps, ok := cleanCapabilities(body.Capabilities)
 	if !ok || body.Capabilities == nil || body.UnattendedEnabled == nil || !body.Readiness.valid() ||

@@ -26,7 +26,7 @@ public sealed record Device(string Id, string Name, string Status, bool Unattend
     };
 }
 
-public sealed record SessionRequest(string SessionId, string UserName, string ControllerName, bool AsksControl, DateTimeOffset ExpiresAt, bool AsksClipboard = false, bool AsksFiles = false);
+public sealed record SessionRequest(string SessionId, string UserName, string ControllerName, bool AsksControl, DateTimeOffset ExpiresAt, bool AsksClipboard = false, bool AsksFiles = false, bool FromBrowser = false);
 
 /// One file going to or coming from the other computer.
 public sealed class FileTransfer
@@ -469,7 +469,7 @@ public sealed unsafe class CoreModel
                 var expires = DateTimeOffset.TryParse(Text(e, "expires_at"), out var parsed) ? parsed : DateTimeOffset.UtcNow.AddSeconds(60);
                 bool clipboard = (e["capabilities"] as JsonArray ?? new JsonArray()).Any(c => c?.ToString() == "clipboard");
                 bool files = (e["capabilities"] as JsonArray ?? new JsonArray()).Any(c => c?.ToString() == "files");
-                Requests.Add(new SessionRequest(id, Text(e, "user_name"), Text(e, "controller_name"), control, expires, clipboard, files));
+                Requests.Add(new SessionRequest(id, Text(e, "user_name"), Text(e, "controller_name"), control, expires, clipboard, files, Text(e, "controller_platform") == "browser"));
                 break;
             }
             case "session":

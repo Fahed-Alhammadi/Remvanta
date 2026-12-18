@@ -258,3 +258,13 @@ dialog[open] { display: flex; flex-direction: column; }
 .rows { list-style: none; margin: 0; padding: 0; }
 .rows li { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-top: 1px solid var(--line); }
 .rows li .grow { display: grid; gap: 2px; }
+
+/* Watching a device: the stage keeps the picture's place while there is none. */
+.stage { position: relative; background: #0d1014; border-radius: 0 0 var(--radius-panel) var(--radius-panel); min-height: 320px; display: grid; place-items: center; overflow: hidden; }
+.stage video { display: block; width: 100%; max-height: max(240px, calc(100vh - 340px)); object-fit: contain; background: #0d1014; }
+.stage video.hidden { display: none; }
+.stage-note { display: grid; justify-items: center; gap: 8px; padding: 48px 24px; text-align: center; color: #c6ccd4; }
+.stage-note h2 { font-size: 18px; line-height: 26px; color: #ffffff; }
+.stage-note p { max-width: 52ch; }
+.stage-note .button { margin-top: 8px; }
+.verify-code { font-size: 18px; letter-spacing: 0.04em; }

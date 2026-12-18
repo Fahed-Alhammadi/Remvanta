@@ -14,6 +14,8 @@ const password = process.env.REMVANTA_E2E_PASSWORD!;
 const simBinary = process.env.REMVANTA_E2E_SIM!;
 const work = process.env.REMVANTA_E2E_WORK!;
 const baseURL = process.env.REMVANTA_E2E_URL!;
+// The real Remvanta agent, when the script built one. With it the test also watches a device from the browser.
+const agent = process.env.REMVANTA_E2E_AGENT ?? "";
 const shots = process.env.REMVANTA_SCREENSHOTS ? join(import.meta.dirname, "..", "..", "..", "screenshots", "web") : "";
 
 /** RFC 6238 code for a base32 secret. offset moves forward by whole 30-second steps. */
@@ -336,7 +338,8 @@ test("the console, from first sign-in to a live session", async ({ page, browser
   // ---- settings are edited in the console and checked by the server
   await page.getByRole("link", { name: "Settings" }).click();
   const relaySection = page.getByRole("region", { name: "Relay" });
-  await expect(relaySection.getByText("Working")).toBeVisible();
+  // The relay runs inside the image. Without the image there is none, and the console must say so.
+  await expect(relaySection.getByText(process.env.REMVANTA_E2E_IMAGE ? "Working" : "Not reachable")).toBeVisible();
   await expect(relaySection.getByRole("button", { name: "Save" })).toBeDisabled();
   await relaySection.getByLabel("Relay address").fill("not/a/host");
   await relaySection.getByRole("button", { name: "Save" }).click();
@@ -426,6 +429,70 @@ test("the console, from first sign-in to a live session", async ({ page, browser
   const tokens = (await granted.json()) as { access_token: string };
   const asApp = () => fetch(baseURL + "/api/v1/me", { headers: { "X-Remvanta-Access-Token": tokens.access_token } });
   expect(((await (await asApp()).json()) as { user: { username: string } }).user.username).toBe("admin");
+
+  // ---- watch a device from this browser (needs the real agent; it sends a drawn picture, not a screen)
+  if (agent) {
+    await page.goto("/devices");
+    const code = await enrollmentCode(page, "Workstations");
+    await page.getByRole("dialog", { name: "Add device" }).getByRole("button", { name: "Done" }).click();
+    const state = join(work, "pattern-host");
+    mkdirSync(state, { recursive: true });
+    const run = (...args: string[]) => {
+      const done = spawnSync(agent, ["--state", state, ...args], { encoding: "utf8" });
+      if (done.status !== 0) throw new Error(`agent ${args[0]}: ${done.stderr}`);
+    };
+    run("server", baseURL);
+    run("enroll", code, "Pattern host");
+    const host = spawn(agent, ["--state", state, "host", "--approve", "--test-pattern"], { stdio: "ignore" });
+    writeFileSync(join(state, "pid"), String(host.pid));
+
+    await page.getByRole("link", { name: "Pattern host" }).click();
+    await page.getByRole("link", { name: "Watch" }).click();
+    await expect(page.getByRole("heading", { name: "Watch Pattern host", level: 1 })).toBeVisible();
+    // Registering this browser asks for a fresh check, unless one was just given.
+    const confirm = page.getByRole("dialog", { name: "Confirm it is you" });
+    const label = page.getByText("Encrypted · Not yet verified");
+    await expect(confirm.or(label)).toBeVisible({ timeout: 30_000 });
+    if (await confirm.isVisible()) {
+      await confirm.getByLabel("Code from your authenticator app").fill(totp(secret));
+      await confirm.getByRole("button", { name: "Confirm" }).click();
+    }
+    await expect(label).toBeVisible({ timeout: 30_000 });
+    const screen = page.getByLabel("Screen of Pattern host");
+    await expect(screen).toBeVisible({ timeout: 30_000 });
+    // A real picture arrives and keeps arriving.
+    await expect.poll(() => screen.evaluate((v: HTMLVideoElement) => v.videoWidth), { timeout: 30_000 }).toBeGreaterThan(300);
+    const before = await screen.evaluate((v: HTMLVideoElement) => v.getVideoPlaybackQuality().totalVideoFrames);
+    await expect.poll(() => screen.evaluate((v: HTMLVideoElement) => v.getVideoPlaybackQuality().totalVideoFrames), { timeout: 30_000 }).toBeGreaterThan(before + 5);
+    await expect(page.getByRole("region", { name: "The device's screen" }).getByText(/^(Direct|Relay)$/)).toBeVisible();
+    await expect(page.locator(".verify-code")).toHaveText(/^[A-Z2-7]{4}(-[A-Z2-7]{4}){4}$/);
+    await shot(page, "14-watch");
+    await page.getByRole("button", { name: "The codes match" }).click();
+    await expect(page.getByText("Encrypted · Verified device")).toBeVisible();
+
+    // The server knows the session as a browser's, view only.
+    const live = (await (await page.request.get("/api/v1/sessions?state=CONNECTED")).json()) as { items: { controller_platform: string; granted_capabilities: string[] }[] };
+    expect(live.items.map((s) => [s.controller_platform, s.granted_capabilities])).toEqual([["browser", ["view"]]]);
+
+    await page.getByRole("button", { name: "Stop watching" }).click();
+    await expect(page.getByRole("heading", { name: "You stopped watching" })).toBeVisible();
+    // Asking again reuses the registration, and the verified label is remembered.
+    await page.getByRole("button", { name: "Ask again" }).click();
+    await expect(page.getByText("Encrypted · Verified device")).toBeVisible({ timeout: 30_000 });
+    await expect.poll(() => screen.evaluate((v: HTMLVideoElement) => v.videoWidth), { timeout: 30_000 }).toBeGreaterThan(300);
+
+    // Removing the browser from the account ends the session at once.
+    const account = await page.context().newPage();
+    await account.goto("/account");
+    const browsers = account.getByRole("region", { name: "Browsers that can watch" });
+    await expect(browsers.getByRole("listitem")).toHaveCount(1);
+    await browsers.getByRole("button", { name: /^Remove / }).click();
+    await account.getByRole("dialog", { name: "Remove this browser?" }).getByRole("button", { name: "Remove" }).click();
+    await expect(browsers.getByRole("listitem")).toHaveCount(0);
+    await account.close();
+    await expect(page.getByRole("heading", { name: "Access was removed" })).toBeVisible();
+    host.kill();
+  }
 
   // ---- sign out, and back in with the passkey alone
   await page.goto("/account");

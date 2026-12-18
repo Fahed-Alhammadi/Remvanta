@@ -162,6 +162,7 @@ final class AppModel {
             let expires = (event["expires_at"] as? String).flatMap { ISO8601DateFormatter().date(from: $0) } ?? Date().addingTimeInterval(60)
             requests.removeAll { $0.id == id }
             requests.append(SessionRequest(id: id, userName: event["user_name"] as? String ?? "", controllerName: event["controller_name"] as? String ?? "",
+                                           fromBrowser: event["controller_platform"] as? String == "browser",
                                            capabilities: event["capabilities"] as? [String] ?? [], expiresAt: expires))
             onRequestsChanged?()
         case "session":

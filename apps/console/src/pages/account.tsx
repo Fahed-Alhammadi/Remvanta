@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
 import { api } from "../api";
-import type { AppSignIn, Passkey, PasskeyOptions } from "../api";
+import type { AppSignIn, Passkey, PasskeyOptions, Viewer } from "../api";
 import { dateTime, relativeTime } from "../format";
 import { useLoad } from "../hooks";
 import { createPasskey, passkeysAvailable } from "../passkey";
@@ -68,6 +68,7 @@ export function Account() {
         </div>
       </section>
       <Passkeys />
+      <Browsers />
       <section className="panel" aria-labelledby="password">
         <div className="panel-head"><h2 id="password">Password</h2></div>
         <div className="panel-body"><ChangePassword onChanged={() => toast("Password changed")} /></div>
@@ -110,6 +111,37 @@ function ChangePassword({ onChanged }: { onChanged: () => void }) {
       <div><Button variant="primary" type="submit" busy={busy} disabled={!current || next.length < 12 || next !== again}>Change password</Button></div>
       <p className="muted small">Changing it signs you out on your other browsers.</p>
     </form>
+  );
+}
+
+/** The browsers this person registered to watch devices from. */
+function Browsers() {
+  const toast = useToast();
+  const list = useLoad(() => api.get<{ items: Viewer[] }>("/viewer/devices"), []);
+  const [removing, setRemoving] = useState<Viewer>();
+  const items = list.data?.items ?? [];
+  return (
+    <section className="panel" aria-labelledby="browsers">
+      <div className="panel-head"><h2 id="browsers">Browsers that can watch</h2></div>
+      {items.length === 0 ? (
+        <div className="panel-body"><p className="muted">No browser is registered. One is added the first time you choose Watch on a device. A browser can only watch, and somebody at the device is always asked.</p></div>
+      ) : (
+        <ul className="rows" aria-label="Browsers registered to you">
+          {items.map((v) => (
+            <li key={v.id}>
+              <span className="grow"><strong>{v.name}</strong><span className="muted small">Added {dateTime(v.created_at)}.{v.last_seen_at ? ` Last used ${relativeTime(v.last_seen_at).toLowerCase()}.` : ""}</span></span>
+              <Button compact onClick={() => setRemoving(v)} aria-label={`Remove ${v.name}`}>Remove</Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {removing && (
+        <Confirm title="Remove this browser?" action="Remove" danger onClose={() => setRemoving(undefined)}
+          onConfirm={async () => { await api.delete(`/viewer/devices/${removing.id}`); list.reload(); toast("Browser removed"); }}>
+          <strong>{removing.name}</strong> will no longer be able to watch devices, and a session it has open ends now. It can be registered again from that browser.
+        </Confirm>
+      )}
+    </section>
   );
 }
 

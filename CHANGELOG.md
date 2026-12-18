@@ -4,6 +4,23 @@ Newest first. Remvanta has no release yet.
 
 ## Unreleased
 
+**Phase 4, fourth part: watching from a browser.**
+
+- The console has a Watch button on a device. It shows the device's screen in the browser, view only, after
+  somebody at the device says yes. No keyboard, mouse, clipboard or files, and never unattended
+  (`docs/adr/0009-browser-viewer.md`).
+- The browser gets its own key that it cannot export, and does the same signed checks as the apps before it
+  shows anything. The page has the same label ("Encrypted · Not yet verified", then "Verified device" after
+  the codes are compared).
+- Registering a browser asks for a fresh two-step check. Your browsers are listed under Account, at most five,
+  and removing one ends its session at once.
+- The question on the host says when the request comes from a web browser.
+- New API: `GET`, `POST /viewer/devices`, `DELETE /viewer/devices/{id}`; `controller_platform` on sessions;
+  `platform` in the signaling messages. Database migration `0005`.
+- Tested with server tests, the shared signing vectors, and a real browser (headless Chromium) watching a real
+  agent on the same Mac with a drawn test picture. Not tested: Safari, Firefox, phones, the relay, a second
+  machine. The Mac app builds with the new wording; the Linux and Windows wording was not compiled.
+
 **Phase 4, third part: file transfer.**
 
 - A session can pass files when the policy offers `files`, the controller asks for it and the person at the

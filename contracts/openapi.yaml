@@ -12,7 +12,9 @@ info:
     (/apps/authorize, then /apps/token) and sends its access token in X-Remvanta-Access-Token.
 
     Signaling is a WebSocket at /ws/v1 (not under /api/v1), opened by an enrolled app with its
-    device token in the Authorization header. Every message is a SignalEnvelope. The payload of
+    device token in the Authorization header. A browser viewer cannot set that header: it
+    offers the subprotocols "remvanta.v1" and "bearer.<device token>", and the server picks
+    "remvanta.v1". Every message is a SignalEnvelope. The payload of
     each message type is one of the Signal schemas below; the server's tests check every
     message the server sends against them. Messages from the server: hello, session.requested,
     session.authorized, session.state, session.ended, session.revoked, lease.renewed,
@@ -32,6 +34,7 @@ tags:
   - name: groups
   - name: policies
   - name: devices
+  - name: viewer
   - name: agent
   - name: sessions
   - name: audit
@@ -474,6 +477,59 @@ paths:
         "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Enrollment" } } } }
         default: { $ref: "#/components/responses/Error" }
 
+  /viewer/devices:
+    get:
+      tags: [viewer]
+      operationId: listViewers
+      summary: The browsers the signed-in person registered to watch devices from.
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Viewer" } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [viewer]
+      operationId: registerViewer
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      summary: Register this browser as a viewer of the signed-in person.
+      description: >
+        Needs a recent step-up. The browser makes a P-256 key it cannot export and sends the
+        public half. It then gets device tokens with /agent/challenge and /agent/auth like an
+        app, and opens /ws/v1 with the token as a subprotocol. A browser viewer belongs to this
+        one person, may only ask for view, and can never connect unattended. One person keeps
+        at most five; one more retires the oldest.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, public_key]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 128 }
+                public_key: { type: string, description: "65-byte uncompressed P-256 point, base64url." }
+      responses:
+        "201": { description: Registered, content: { application/json: { schema: { $ref: "#/components/schemas/Viewer" } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /viewer/devices/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    delete:
+      tags: [viewer]
+      operationId: removeViewer
+      summary: Retire one of your own browsers. An owner or admin may retire anyone's. Its sessions end.
+      responses:
+        "204": { description: "Removed" }
+        default: { $ref: "#/components/responses/Error" }
+
   /agent/challenge:
     post:
       tags: [agent]
@@ -663,6 +719,19 @@ components:
       maxItems: 6
       items: { $ref: "#/components/schemas/Capability" }
     Platform: { type: string, enum: [macos, windows, linux] }
+    PeerPlatform:
+      description: What the other side of a session runs on. A browser can only view.
+      type: string
+      enum: [macos, windows, linux, browser]
+    Viewer:
+      type: object
+      additionalProperties: false
+      required: [id, name, created_at, last_seen_at]
+      properties:
+        id: { $ref: "#/components/schemas/Uuid" }
+        name: { type: string }
+        created_at: { type: string, format: date-time }
+        last_seen_at: { type: string, format: date-time, nullable: true }
 
     Error:
       type: object
@@ -1296,6 +1365,7 @@ components:
         device_name: { type: string }
         controller_device_id: { $ref: "#/components/schemas/Uuid" }
         controller_device_name: { type: string }
+        controller_platform: { $ref: "#/components/schemas/PeerPlatform" }
         user_id: { $ref: "#/components/schemas/Uuid" }
         user_name: { type: string, description: "The username." }
         user_display_name: { type: string, description: "The name to show, when the user has one." }
@@ -1360,6 +1430,7 @@ components:
           properties:
             device_id: { $ref: "#/components/schemas/Uuid" }
             name: { type: string }
+            platform: { $ref: "#/components/schemas/PeerPlatform" }
         requested_capabilities:
           allOf: [{ $ref: "#/components/schemas/Capabilities" }]
           description: What was asked for and is allowed by policy, membership and the host. The host may approve any part of it.
@@ -1416,6 +1487,7 @@ components:
             key_fingerprint: { type: string }
             verification_code: { type: string }
             key_protection: { type: string, enum: [hardware, software] }
+            platform: { $ref: "#/components/schemas/PeerPlatform" }
         user: { $ref: "#/components/schemas/SignalPerson" }
         unattended: { type: boolean, description: "True when no person at the host approved this session." }
         lease_expires_at: { $ref: "#/components/schemas/Timestamp" }

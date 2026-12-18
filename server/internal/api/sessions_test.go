@@ -40,12 +40,14 @@ type signalMessage struct {
 
 // endpoint is one enrolled app with its signaling connection.
 type endpoint struct {
-	hn     *harness
-	dev    *testDevice
-	token  string
-	ws     *websocket.Conn
-	inbox  chan signalMessage
-	closed chan struct{}
+	hn    *harness
+	dev   *testDevice
+	token string
+	// Connects the way a browser page has to.
+	browser bool
+	ws      *websocket.Conn
+	inbox   chan signalMessage
+	closed  chan struct{}
 }
 
 func (hn *harness) wsServer() *httptest.Server {
@@ -72,10 +74,17 @@ func (e *endpoint) dial(srv *httptest.Server) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/ws/v1",
-		&websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + e.token}}})
+	options := &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + e.token}}}
+	if e.browser {
+		// A browser cannot set a header: the token travels as a subprotocol, with the Origin a page sends.
+		options = &websocket.DialOptions{Subprotocols: []string{"remvanta.v1", "bearer." + e.token}, HTTPHeader: http.Header{"Origin": {srv.URL}}}
+	}
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/ws/v1", options)
 	if err != nil {
 		t.Fatalf("signaling connection: %v", err)
+	}
+	if e.browser && ws.Subprotocol() != "remvanta.v1" {
+		t.Fatalf("the server chose the subprotocol %q", ws.Subprotocol())
 	}
 	e.ws = ws
 	closed := make(chan struct{})
@@ -713,6 +722,103 @@ func TestActivityIsAudited(t *testing.T) {
 	// A session that was not allowed the clipboard cannot be reported as using it.
 	id = connect("view")
 	w.host.refused("NOT_GRANTED", "session.activity", id, map[string]any{"kind": "clipboard_to_host", "bytes": 1})
+}
+
+// A browser that watches is a device of its own kind: one person's, view only, always asked.
+func TestBrowserViewer(t *testing.T) {
+	w := newWorld(t)
+	hn := w.hn
+	key, pub := newKey(t)
+	body := map[string]any{"name": "Chrome on a laptop", "public_key": secure.Encode(pub)}
+	// Registering needs a fresh two-step proof.
+	hn.advance(20 * time.Minute)
+	if got := w.owner.do("POST", "/viewer/devices", body, 403).code(); got != "STEP_UP_REQUIRED" {
+		t.Fatalf("got %s", got)
+	}
+	hn.stepUp(w.owner, w.secret)
+	id := w.owner.do("POST", "/viewer/devices", body, 201).body["id"].(string)
+	if got := w.owner.do("POST", "/viewer/devices", body, 409).code(); got != "KEY_ALREADY_ENROLLED" {
+		t.Fatalf("got %s", got)
+	}
+	// It is in the person's own list and in nobody's device list.
+	if items := w.owner.do("GET", "/viewer/devices", nil, 200).body["items"].([]any); len(items) != 1 || items[0].(map[string]any)["id"] != id {
+		t.Fatalf("own viewers: %v", items)
+	}
+	if items := w.tech.do("GET", "/viewer/devices", nil, 200).body["items"].([]any); len(items) != 0 {
+		t.Fatalf("another person sees %v", items)
+	}
+	for _, item := range w.owner.do("GET", "/devices", nil, 200).body["items"].([]any) {
+		if item.(map[string]any)["id"] == id {
+			t.Fatal("a browser viewer is listed as a device")
+		}
+	}
+	w.owner.do("GET", "/devices/"+id, nil, 404)
+
+	// It proves its key like an app and connects with the token as a subprotocol.
+	browser := &endpoint{hn: hn, dev: &testDevice{id: id, key: key, pub: pub}, browser: true, inbox: make(chan signalMessage, 256), closed: make(chan struct{})}
+	browser.token = hn.deviceToken(browser.dev)
+	browser.dial(w.srv)
+	browser.expect("hello")
+	asDevice := hn.client()
+	asDevice.bearer = browser.token
+	asDevice.do("POST", "/agent/heartbeat", heartbeat, 403)
+
+	w.owner.bearer = browser.token
+	ask := func(c *client, status int, caps []string, unattended bool) response {
+		return c.do("POST", "/sessions", map[string]any{"device_id": w.host.dev.id, "capabilities": caps, "unattended": unattended}, status)
+	}
+	if got := ask(w.owner, 403, []string{"view", "control"}, false).code(); got != "BROWSER_VIEW_ONLY" {
+		t.Fatalf("got %s", got)
+	}
+	if got := ask(w.owner, 403, []string{"view"}, true).code(); got != "UNATTENDED_NOT_ALLOWED" {
+		t.Fatalf("got %s", got)
+	}
+	// Another person cannot use this browser's registration.
+	w.tech.bearer = browser.token
+	if got := ask(w.tech, 401, []string{"view"}, false).code(); got != "DEVICE_REQUIRED" {
+		t.Fatalf("got %s", got)
+	}
+	w.tech.bearer = w.ctrl.token
+
+	// Its own person may watch, and the host is told that a browser is asking.
+	sid := ask(w.owner, 201, []string{"view"}, false).body["id"].(string)
+	asked := w.host.expect("session.requested")
+	if controller := asked.Payload["controller"].(map[string]any); controller["platform"] != "browser" || controller["name"] != "Chrome on a laptop" {
+		t.Fatalf("the host was shown %v", controller)
+	}
+	w.host.send("session.decision", sid, map[string]any{"approve": true, "capabilities": []string{"view"}})
+	if peer := w.host.expect("session.authorized").Payload["peer"].(map[string]any); peer["platform"] != "browser" {
+		t.Fatalf("the host's grant names the peer as %v", peer)
+	}
+	browser.expect("session.authorized")
+	if got := w.owner.do("GET", "/sessions/"+sid, nil, 200).body["controller_platform"]; got != "browser" {
+		t.Fatalf("controller_platform is %v", got)
+	}
+
+	// Removing the browser ends its session and its access.
+	w.owner.do("DELETE", "/viewer/devices/"+id, nil, 204)
+	if m := w.host.expect("session.revoked"); m.SessionID != sid || m.Payload["reason"] != "device_revoked" {
+		t.Fatalf("the host got %v", m.Payload)
+	}
+	w.owner.do("DELETE", "/viewer/devices/"+id, nil, 404)
+	if got := ask(w.owner, 401, []string{"view"}, false).code(); got != "DEVICE_REQUIRED" {
+		t.Fatalf("got %s", got)
+	}
+
+	// One person keeps at most five browsers: a sixth retires the oldest.
+	hn.stepUp(w.owner, w.secret)
+	var first string
+	for i := 0; i < maxViewers+1; i++ {
+		_, pub := newKey(t)
+		made := w.owner.do("POST", "/viewer/devices", map[string]any{"name": fmt.Sprintf("Browser %d", i), "public_key": secure.Encode(pub)}, 201).body["id"].(string)
+		if i == 0 {
+			first = made
+		}
+	}
+	items := w.owner.do("GET", "/viewer/devices", nil, 200).body["items"].([]any)
+	if len(items) != maxViewers || items[0].(map[string]any)["id"] == first {
+		t.Fatalf("%d viewers kept, the oldest still there: %v", len(items), items[0].(map[string]any)["id"] == first)
+	}
 }
 
 func TestDeclineAndCancel(t *testing.T) {

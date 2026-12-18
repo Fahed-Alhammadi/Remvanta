@@ -29,7 +29,8 @@ struct ConsentView: View {
                     Text("\(request.userName) wants to see this Mac")
                         .font(.title3.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
                         .accessibilityFocused($focusOnTitle).accessibilityAddTraits(.isHeader)
-                    Text("From the device “\(request.controllerName)”").foregroundStyle(.secondary)
+                    Text(request.fromBrowser ? "From a web browser, “\(request.controllerName)”. A browser can only watch."
+                         : "From the device “\(request.controllerName)”").foregroundStyle(.secondary)
                 }
             }
             VStack(alignment: .leading, spacing: 8) {

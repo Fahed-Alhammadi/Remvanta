@@ -8,6 +8,7 @@ import { Account } from "./pages/account";
 import { Audit } from "./pages/audit";
 import { AuthorizeApp } from "./pages/authorize";
 import { DeviceDetail } from "./pages/device";
+import { WatchDevice } from "./pages/watch";
 import { Devices } from "./pages/devices";
 import { Groups } from "./pages/groups";
 import { OverviewPage } from "./pages/overview";
@@ -107,6 +108,7 @@ function Shell({ context }: { context: SessionContext }) {
   let page: ReactNode;
   let title = "Page not found";
   const device = match("/devices/:id", path);
+  const watching = match("/devices/:id/watch", path);
   const routes: [string, string, () => ReactNode][] = [
     ["/", "Overview", () => <OverviewPage />],
     ["/devices", "Devices", () => <Devices />],
@@ -121,6 +123,9 @@ function Shell({ context }: { context: SessionContext }) {
   if (found) {
     title = found[1];
     page = allowed(found[0]) ? found[2]() : <NoAccess />;
+  } else if (watching) {
+    title = "Watch";
+    page = allowed("/devices") ? <WatchDevice id={watching.id!} /> : <NoAccess />;
   } else if (device) {
     title = "Device";
     page = allowed("/devices") ? <DeviceDetail id={device.id!} /> : <NoAccess />;

@@ -136,7 +136,7 @@ func (h *hub) drop(device uuid.UUID) {
 // signaling upgrades an authenticated device's request to a WebSocket and serves it.
 func (s *Server) signaling(q *request) error {
 	// Apps send no Origin header. A browser page does, and must be this server's own.
-	ws, err := websocket.Accept(q.w, q.r, nil)
+	ws, err := websocket.Accept(q.w, q.r, &websocket.AcceptOptions{Subprotocols: []string{signalProtocol}})
 	if err != nil {
 		return nil // Accept has already answered
 	}

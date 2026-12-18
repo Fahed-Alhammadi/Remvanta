@@ -80,6 +80,8 @@ struct SessionRequest: Identifiable, Equatable, Sendable {
     var id: UUID
     var userName: String
     var controllerName: String
+    /// True when the request comes from a web browser, which can only watch.
+    var fromBrowser = false
     var capabilities: [String]
     var expiresAt: Date
 }

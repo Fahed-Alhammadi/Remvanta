@@ -60,7 +60,7 @@ export function initials(name: string): string {
   return (first + second).toUpperCase();
 }
 
-export const platformNames: Record<string, string> = { macos: "macOS", windows: "Windows", linux: "Linux" };
+export const platformNames: Record<string, string> = { macos: "macOS", windows: "Windows", linux: "Linux", browser: "Web browser" };
 
 export const capabilityNames: Record<string, string> = {
   view: "View screen", control: "Control keyboard and mouse", clipboard: "Clipboard text",

@@ -56,6 +56,7 @@ type session struct {
 	DeviceName            string     `json:"device_name"`
 	ControllerDeviceID    uuid.UUID  `json:"controller_device_id"`
 	ControllerDeviceName  string     `json:"controller_device_name"`
+	ControllerPlatform    string     `json:"controller_platform"`
 	UserID                uuid.UUID  `json:"user_id"`
 	UserName              string     `json:"user_name"`
 	RequestedCapabilities []string   `json:"requested_capabilities"`
@@ -84,7 +85,7 @@ type session struct {
 const sessionColumns = `s.id, s.state, s.host_device_id, h.name, s.controller_device_id, c.name, s.user_id, u.username, u.display_name,
 	s.requested_capabilities, s.granted_capabilities, s.route, s.end_reason, s.created_at, s.authorized_at, s.connected_at, s.ended_at,
 	s.offered_capabilities, s.policy_revision, s.max_session_seconds, s.event_version, s.grant_expires_at,
-	s.host_lease_expires_at, s.controller_lease_expires_at, s.host_connected, s.controller_connected, s.unattended`
+	s.host_lease_expires_at, s.controller_lease_expires_at, s.host_connected, s.controller_connected, s.unattended, c.platform`
 
 const sessionFrom = ` FROM sessions s JOIN devices h ON h.id = s.host_device_id JOIN devices c ON c.id = s.controller_device_id
 	JOIN users u ON u.id = s.user_id `
@@ -93,7 +94,7 @@ func scanSession(row pgx.Row) (*session, error) {
 	var s session
 	err := row.Scan(&s.ID, &s.State, &s.DeviceID, &s.DeviceName, &s.ControllerDeviceID, &s.ControllerDeviceName, &s.UserID, &s.UserName, &s.UserDisplayName,
 		&s.RequestedCapabilities, &s.GrantedCapabilities, &s.Route, &s.EndReason, &s.CreatedAt, &s.AuthorizedAt, &s.ConnectedAt, &s.EndedAt,
-		&s.offered, &s.policyRevision, &s.maxSeconds, &s.version, &s.grantExpires, &s.hostLease, &s.controllerLease, &s.hostConnected, &s.ctrlConnected, &s.Unattended)
+		&s.offered, &s.policyRevision, &s.maxSeconds, &s.version, &s.grantExpires, &s.hostLease, &s.controllerLease, &s.hostConnected, &s.ctrlConnected, &s.Unattended, &s.ControllerPlatform)
 	return &s, err
 }
 
@@ -227,7 +228,8 @@ func (s *Server) authorizedPayload(ctx context.Context, db querier, sess *sessio
 	}
 	var name, protection string
 	var key []byte
-	if err := db.QueryRow(ctx, `SELECT name, public_key, key_protection FROM devices WHERE id=$1`, peerID).Scan(&name, &key, &protection); err != nil {
+	var platform string
+	if err := db.QueryRow(ctx, `SELECT name, public_key, key_protection, platform FROM devices WHERE id=$1`, peerID).Scan(&name, &key, &protection, &platform); err != nil {
 		return nil, err
 	}
 	user := sess.UserDisplayName
@@ -238,7 +240,7 @@ func (s *Server) authorizedPayload(ctx context.Context, db querier, sess *sessio
 		"role":          role,
 		"authorization": s.authorization(sess),
 		"peer": map[string]any{"device_id": peerID, "name": name, "public_key": secure.Encode(key),
-			"key_fingerprint": secure.Fingerprint(key), "verification_code": secure.VerificationCode(key), "key_protection": protection},
+			"key_fingerprint": secure.Fingerprint(key), "verification_code": secure.VerificationCode(key), "key_protection": protection, "platform": platform},
 		"user":                map[string]any{"id": sess.UserID, "name": user},
 		"unattended":          sess.Unattended,
 		"lease_expires_at":    lease.UTC().Format(time.RFC3339),
@@ -301,6 +303,19 @@ func (s *Server) requestSession(q *request) error {
 		return errField("device_id", "A device cannot connect to itself.")
 	}
 	me := q.sess.User
+	// A browser viewer belongs to one person, only watches, and somebody at the host is
+	// always asked. These hold whatever the policy says.
+	if controller.Platform == "browser" {
+		if controller.Viewer == nil || *controller.Viewer != me.ID {
+			return &apiError{Status: http.StatusUnauthorized, Code: "DEVICE_REQUIRED", Message: "This browser is registered to another person."}
+		}
+		if len(requested) != 1 {
+			return &apiError{Status: http.StatusForbidden, Code: "BROWSER_VIEW_ONLY", Message: "A browser can watch a device. Control, clipboard and files need the Remvanta app."}
+		}
+		if body.Unattended {
+			return &apiError{Status: http.StatusForbidden, Code: "UNATTENDED_NOT_ALLOWED", Message: "A browser cannot connect without someone at the device answering."}
+		}
+	}
 
 	var created *session
 	err = s.inTx(q.ctx(), func(tx pgx.Tx, out *outbox) error {
@@ -496,7 +511,7 @@ func (s *Server) requestedPayload(sess *session, deadline time.Time) map[string]
 	}
 	return map[string]any{
 		"user":                   map[string]any{"id": sess.UserID, "name": user},
-		"controller":             map[string]any{"device_id": sess.ControllerDeviceID, "name": sess.ControllerDeviceName},
+		"controller":             map[string]any{"device_id": sess.ControllerDeviceID, "name": sess.ControllerDeviceName, "platform": sess.ControllerPlatform},
 		"requested_capabilities": sess.offered,
 		"expires_at":             deadline.UTC().Format(time.RFC3339),
 	}

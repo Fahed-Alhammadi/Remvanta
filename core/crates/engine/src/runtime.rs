@@ -190,6 +190,8 @@ pub enum Event {
         session_id: Uuid,
         user_name: String,
         controller_name: String,
+        /// "browser" when the request comes from a web browser, which can only watch.
+        controller_platform: String,
         capabilities: Vec<String>,
         expires_at: String,
     },
@@ -1037,6 +1039,7 @@ impl Core {
                     session_id: id,
                     user_name: request.user.name,
                     controller_name: request.controller.name,
+                    controller_platform: request.controller.platform,
                     capabilities: request.requested_capabilities,
                     expires_at: request.expires_at,
                 });
@@ -1194,6 +1197,16 @@ impl Core {
         let peer_key = protocol::decode(&authorized.peer.public_key).map_err(|_| anyhow!("bad peer key"))?;
         protocol::parse_public_key(&peer_key).map_err(|_| anyhow!("bad peer key"))?;
         let unattended = if role == "host" { !asked_here } else { authorized.unattended };
+        // A web browser watches and nothing else, and somebody here always answers it. The
+        // server keeps the same two rules; this computer does not take its word for it.
+        if role == "host" && authorized.peer.platform == "browser" {
+            if unattended {
+                return Err(anyhow!("{UNATTENDED_REFUSED}: a web browser cannot connect without someone here"));
+            }
+            if grant.capabilities.iter().any(|c| c != "view") {
+                return Err(anyhow!("a web browser was granted more than viewing"));
+            }
+        }
         if role == "host" && unattended {
             if !self.hosting || !self.unattended_on() {
                 return Err(anyhow!("{UNATTENDED_REFUSED}: the switch is off on this computer"));

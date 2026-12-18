@@ -28,7 +28,7 @@ export interface Device {
 }
 export interface Enrollment { id: string; code: string; expires_at: string }
 export interface Session {
-  id: string; state: SessionState; device_id: string; device_name: string; controller_device_id: string; controller_device_name: string;
+  id: string; state: SessionState; device_id: string; device_name: string; controller_device_id: string; controller_device_name: string; controller_platform?: string;
   user_id: string; user_name: string; user_display_name?: string; requested_capabilities: Capability[]; granted_capabilities: Capability[]; route?: "direct" | "relay";
   end_reason?: string; created_at: string; authorized_at?: string; connected_at?: string; ended_at?: string; unattended?: boolean;
 }
@@ -43,6 +43,7 @@ export interface Overview {
 }
 export interface Passkey { id: string; name: string; created_at: string; last_used_at?: string }
 export interface PasskeyOptions { ceremony_id: string; options: Record<string, unknown> }
+export interface Viewer { id: string; name: string; created_at: string; last_seen_at?: string | null }
 export interface AppSignIn { id: string; app_name: string; created_at: string; last_used_at: string; expires_at: string }
 export interface Settings {
   general: { organization_name: string; revision: number };

@@ -67,7 +67,7 @@ the networks allow it and through your own relay when they do not.
 | 1 | Server and web console | Done, not released |
 | 2 | Shared core and the macOS app | Built and tested on one Mac, not released |
 | 3 | Linux app, then Windows app | Linux: built and tested in containers. Windows: written, never built or run |
-| 4 | Monitors, clipboard, files, audio, unattended access, browser viewer | Unattended access, clipboard text and file transfer: built, tested in the server and the core, not yet driven in the apps. The rest: not started |
+| 4 | Monitors, clipboard, files, audio, unattended access, browser viewer | Unattended access, clipboard text and file transfer: built, tested in the server and the core, not yet driven in the apps. Browser viewer (watch only): built, tested with Chromium on one Mac. Monitors and audio: not started |
 | 5 | Hardening and first release | Not started |
 
 What has actually been run so far: a test program ([`core/proof`](core/proof/)) captured a Mac's screen with
@@ -96,7 +96,7 @@ Phase 1, part B, sessions:
   sends traffic through the relay with credentials the server issues, and checks a wrong password is refused.
 - What the simulated apps do not prove: no real WebRTC connection has gone through this server yet. That needs
   the apps (Phase 2). The server only passes the setup messages on.
-- Not built yet: unattended sessions and the browser viewer (Phase 4), relay over TLS on port 5349.
+- Not built yet: relay over TLS on port 5349.
 - Not tested: a reverse proxy in front (WebSocket through a proxy included), the relay from another network,
   upgrades between versions, and load.
 
@@ -186,7 +186,8 @@ For the first release:
 - View and control, multiple monitors, clipboard text, file transfer, system audio.
 - Direct connections where possible, relay as the fallback, and a relay-only option.
 - Passkeys, TOTP and recovery codes.
-- A browser viewer, for controlling a device without installing the app.
+- A browser viewer, for watching a device without installing the app. It is view only and somebody at the
+  device always has to say yes.
 
 Later: iOS and Android controllers, single sign-on, session recording with consent, Wake-on-LAN, Arabic.
 
@@ -328,6 +329,7 @@ exist yet.
 | ![The Sessions page with one connected session](screenshots/web/06-sessions.png) | ![The audit log](screenshots/web/08-audit.png) |
 | ![Creating a policy](screenshots/web/07-policy.png) | ![The Devices page in dark appearance](screenshots/web/09-devices-dark.png) |
 | ![Settings: daily backups and the list of backup files](screenshots/web/11-settings.png) | ![The page that asks before a desktop app is signed in](screenshots/web/12-app-sign-in.png) |
+| ![Watching a device from the browser. The picture is a drawn test pattern sent by a test agent, not a real screen](screenshots/web/14-watch.png) | ![The Account page with passkeys, browsers that can watch, and signed-in apps](screenshots/web/13-account.png) |
 
 The macOS app, a development build. The remote computer is simulated: it sends a drawn picture, not a real
 screen.

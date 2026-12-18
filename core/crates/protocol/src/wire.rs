@@ -45,6 +45,8 @@ pub struct Person {
 pub struct NamedDevice {
     pub device_id: Uuid,
     pub name: String,
+    #[serde(default)]
+    pub platform: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -75,6 +77,9 @@ pub struct Peer {
     pub key_fingerprint: String,
     pub verification_code: String,
     pub key_protection: String,
+    /// "macos", "windows", "linux" or "browser". Empty from a server older than the browser viewer.
+    #[serde(default)]
+    pub platform: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

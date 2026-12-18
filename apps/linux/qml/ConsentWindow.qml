@@ -37,7 +37,13 @@ Window {
                     text: qsTr("%1 wants to see this computer").arg(window.request.user_name || qsTr("Someone"))
                     Accessible.role: Accessible.Heading
                 }
-                Label { text: qsTr("From the device “%1”").arg(window.request.controller_name || ""); opacity: 0.75 }
+                Label {
+                    text: (window.request.controller_platform === "browser"
+                           ? qsTr("From a web browser, “%1”. A browser can only watch.") : qsTr("From the device “%1”")).arg(window.request.controller_name || "")
+                    opacity: 0.75
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                }
             }
         }
         Label { text: qsTr("They will see everything on this computer's screen."); Layout.fillWidth: true; wrapMode: Text.WordWrap }
