@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy: Remvanta</title>
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<style>
+  :root { --canvas:#F5F6F8; --text:#171B22; --muted:#4B5563; --line:#DCE0E5; --focus:#2563EB; }
+  @media (prefers-color-scheme: dark) { :root { --canvas:#14171C; --text:#F3F4F6; --muted:#B4BDC9; --line:#353C45; --focus:#82B1FF; } }
+  body { margin:0; background:var(--canvas); color:var(--text); font:16px/1.65 Inter, system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width:720px; margin:0 auto; padding:48px 24px 64px; }
+  a { color:inherit; } a:focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
+  h1 { font-size:34px; letter-spacing:-0.01em; margin:24px 0 8px; } h2 { font-size:20px; margin:32px 0 8px; }
+  p, li { color:var(--muted); } footer { border-top:1px solid var(--line); margin-top:48px; padding-top:24px; color:var(--muted); font-size:14px; }
+</style>
+</head>
+<body>
+<main>
+  <a href="./">← Remvanta</a>
+  <h1>Privacy</h1>
+  <p>Last updated 18 December 2026. Remvanta is not released yet. This page describes this website and how the software is designed to behave. It will be updated when the first release ships.</p>
+
+  <h2>This website</h2>
+  <p>The site is static and hosted on GitHub Pages. It sets no cookies and uses no analytics or tracking. GitHub, as the host, receives your IP address and browser details when you load a page, under GitHub's own privacy statement.</p>
+
+  <h2>The software</h2>
+  <p>Remvanta is self-hosted. The server and its data are run by whoever installs it, not by the developer. By design:</p>
+  <ul>
+    <li>The software sends nothing to the developer. There is no telemetry.</li>
+    <li>Screen content, keystrokes, clipboard text and files go between the two computers, encrypted. The server does not record them.</li>
+    <li>The server keeps accounts, enrolled devices, and an audit log of who connected to which device, when, for how long, and with which permissions.</li>
+    <li>Checking for updates contacts GitHub, which sees the IP address of the computer that checks.</li>
+  </ul>
+  <p>If you use a Remvanta server that someone else runs, that person or organization decides what is kept and for how long. Ask them.</p>
+
+  <h2>Contact</h2>
+  <p>Questions: <a href="https://github.com/Fahed-Alhammadi/Remvanta/issues">GitHub Issues</a>. Security reports: see the <a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/SECURITY.md">security policy</a>.</p>
+  <footer>© 2026 Fahed Alhammadi</footer>
+</main>
+</body>
+</html>

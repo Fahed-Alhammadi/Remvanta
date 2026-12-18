@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Remvanta proof</title>
+<style>
+  body { margin: 0; background: #14171C; color: #F3F4F6; font: 14px/22px system-ui, sans-serif; }
+  header { padding: 12px 16px; border-bottom: 1px solid #353C45; }
+  video { display: block; width: 100%; max-height: calc(100vh - 120px); background: #000; object-fit: contain; }
+  pre { margin: 0; padding: 12px 16px; white-space: pre-wrap; color: #B4BDC9; }
+</style>
+</head>
+<body>
+<header>Remvanta proof: screen of this Mac over WebRTC. Test program, loopback only.</header>
+<video id="video" autoplay muted playsinline></video>
+<pre id="status">connecting</pre>
+<script>
+const statusEl = document.getElementById('status');
+const video = document.getElementById('video');
+const ws = new WebSocket(`ws://${location.host}/ws`);
+let pc, channel, echoOk = false, wantCodec = '';
+
+const send = (message) => ws.send(JSON.stringify(message));
+
+ws.onmessage = async (event) => {
+  const message = JSON.parse(event.data);
+  if (message.type === 'config') {
+    wantCodec = message.codec;
+    pc = new RTCPeerConnection({
+      iceServers: message.iceServers,
+      iceTransportPolicy: message.relayOnly ? 'relay' : 'all',
+    });
+    pc.ontrack = (e) => { video.srcObject = e.streams[0] || new MediaStream([e.track]); };
+    pc.onicecandidate = (e) => {
+      if (e.candidate) send({ type: 'ice', candidate: e.candidate.candidate, sdpMid: e.candidate.sdpMid, sdpMLineIndex: e.candidate.sdpMLineIndex });
+    };
+    pc.ondatachannel = (e) => {
+      channel = e.channel;
+      channel.onopen = () => channel.send('ping');
+      channel.onmessage = (m) => { echoOk = m.data === 'ping'; };
+    };
+  } else if (message.type === 'offer') {
+    await pc.setRemoteDescription({ type: 'offer', sdp: message.sdp });
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    send({ type: 'answer', sdp: answer.sdp });
+  } else if (message.type === 'ice') {
+    await pc.addIceCandidate({ candidate: message.candidate, sdpMid: message.sdpMid, sdpMLineIndex: message.sdpMLineIndex });
+  }
+};
+
+// Report what the browser actually received, so the result does not rest on the
+// sender's own view of the connection.
+setInterval(async () => {
+  if (!pc) return;
+  const stats = await pc.getStats();
+  const byId = new Map();
+  stats.forEach((s) => byId.set(s.id, s));
+  let inbound, pair;
+  stats.forEach((s) => {
+    if (s.type === 'inbound-rtp' && s.kind === 'video') inbound = s;
+    if (s.type === 'transport' && s.selectedCandidatePairId) pair = byId.get(s.selectedCandidatePairId);
+  });
+  const codec = inbound && byId.get(inbound.codecId);
+  const local = pair && byId.get(pair.localCandidateId);
+  const remote = pair && byId.get(pair.remoteCandidateId);
+  const summary = {
+    state: pc.connectionState,
+    wanted: wantCodec,
+    codec: codec ? codec.mimeType : null,
+    decoder: inbound ? inbound.decoderImplementation : null,
+    framesDecoded: inbound ? inbound.framesDecoded : 0,
+    fps: inbound ? inbound.framesPerSecond || 0 : 0,
+    size: `${video.videoWidth}x${video.videoHeight}`,
+    localCandidate: local ? `${local.candidateType}/${local.protocol}${local.relayProtocol ? ' via ' + local.relayProtocol : ''}` : null,
+    remoteCandidate: remote ? `${remote.candidateType}/${remote.protocol}` : null,
+    dataChannelEcho: echoOk,
+  };
+  statusEl.textContent = JSON.stringify(summary, null, 1);
+  if (ws.readyState === 1) send({ type: 'stats', summary });
+}, 2000);
+</script>
+</body>
+</html>

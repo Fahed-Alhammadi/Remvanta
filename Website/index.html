@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Remvanta: self-hosted remote desktop that asks first</title>
+<meta name="description" content="Remvanta is a self-hosted, consent-based remote desktop system. You run the server, the host approves the session. In development.">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<style>
+  :root {
+    --canvas: #F5F6F8; --surface: #FFFFFF; --alt: #EFF1F4; --line: #DCE0E5;
+    --text: #171B22; --muted: #4B5563; --action: #171B22; --action-text: #FFFFFF;
+    --focus: #2563EB; --warning: #92400E; --warning-bg: #FFF4D9;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --canvas: #14171C; --surface: #1B1F26; --alt: #222831; --line: #353C45;
+      --text: #F3F4F6; --muted: #B4BDC9; --action: #F3F4F6; --action-text: #171B22;
+      --focus: #82B1FF; --warning: #FCD34D; --warning-bg: #42321B;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+  body {
+    margin: 0; background: var(--canvas); color: var(--text);
+    font: 16px/1.6 Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: inherit; }
+  a:focus-visible, .button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+  header.top { border-bottom: 1px solid var(--line); background: var(--surface); }
+  header.top .wrap { display: flex; align-items: center; gap: 24px; height: 64px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 18px; text-decoration: none; }
+  .brand img { width: 28px; height: 28px; border-radius: 7px; }
+  nav { margin-left: auto; display: flex; gap: 20px; font-size: 14px; }
+  nav a { text-decoration: none; color: var(--muted); }
+  nav a:hover { color: var(--text); }
+  .hero { padding: 72px 0 40px; }
+  .status {
+    display: inline-block; padding: 4px 12px; border-radius: 999px; font-size: 13px; font-weight: 500;
+    background: var(--warning-bg); color: var(--warning);
+  }
+  h1 { font-size: clamp(34px, 6vw, 56px); line-height: 1.08; letter-spacing: -0.02em; margin: 20px 0 16px; max-width: 15ch; }
+  .lead { font-size: 19px; color: var(--muted); max-width: 58ch; margin: 0 0 28px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 12px; }
+  .button {
+    display: inline-flex; align-items: center; height: 44px; padding: 0 18px; border-radius: 8px;
+    font-weight: 500; font-size: 15px; text-decoration: none; border: 1px solid var(--line);
+  }
+  .button.primary { background: var(--action); color: var(--action-text); border-color: var(--action); }
+  figure { margin: 48px 0 0; }
+  figure img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 12px; }
+  figcaption { font-size: 13px; color: var(--muted); margin-top: 10px; }
+  section { padding: 64px 0; border-top: 1px solid var(--line); }
+  h2 { font-size: 28px; line-height: 1.25; letter-spacing: -0.01em; margin: 0 0 8px; }
+  .sub { color: var(--muted); margin: 0 0 32px; max-width: 62ch; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
+  .card h3 { font-size: 17px; margin: 0 0 6px; }
+  .card p { margin: 0; color: var(--muted); font-size: 15px; }
+  ol.steps { counter-reset: step; list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
+  ol.steps li { counter-increment: step; display: grid; grid-template-columns: 36px 1fr; gap: 12px; align-items: start; }
+  ol.steps li::before {
+    content: counter(step); width: 28px; height: 28px; border-radius: 999px; background: var(--alt);
+    display: grid; place-items: center; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums;
+  }
+  .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 24px; align-items: start; }
+  table { width: 100%; border-collapse: collapse; font-size: 15px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  th, td { text-align: left; padding: 12px 16px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 13px; font-weight: 500; color: var(--muted); background: var(--alt); }
+  tr:last-child td { border-bottom: 0; }
+  .table-scroll { overflow-x: auto; }
+  footer { border-top: 1px solid var(--line); padding: 32px 0; color: var(--muted); font-size: 14px; }
+  footer .wrap { display: flex; flex-wrap: wrap; gap: 16px; justify-content: space-between; }
+  @media (max-width: 600px) { nav a.hide-small { display: none; } .hero { padding-top: 48px; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="./"><img src="favicon.svg" alt=""> Remvanta</a>
+    <nav aria-label="Main">
+      <a href="#how" class="hide-small">How it works</a>
+      <a href="#status">Status</a>
+      <a href="privacy.html" class="hide-small">Privacy</a>
+      <a href="https://github.com/Fahed-Alhammadi/Remvanta">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap hero">
+    <span class="status">In development. Nothing to install yet.</span>
+    <h1>Your devices. Anywhere.</h1>
+    <p class="lead">Remvanta is remote desktop you host yourself. You run the server. The person at the other computer sees who is asking and approves the session.</p>
+    <div class="actions">
+      <a class="button primary" href="https://github.com/Fahed-Alhammadi/Remvanta">Follow on GitHub</a>
+      <a class="button" href="#status">See what exists today</a>
+    </div>
+  </div>
+
+  <section>
+    <div class="wrap">
+      <h2>Built around consent</h2>
+      <p class="sub">Remote control is powerful. Remvanta is designed so it cannot happen quietly.</p>
+      <div class="grid">
+        <div class="card"><h3>You run it</h3><p>One Docker container on your own server. Nothing reports to a vendor.</p></div>
+        <div class="card"><h3>The host decides</h3><p>View, control, clipboard, files and audio are approved separately, at the host.</p></div>
+        <div class="card"><h3>Always visible</h3><p>An indicator and a Stop button stay on the host's screen for the whole session.</p></div>
+        <div class="card"><h3>No open desktop port</h3><p>Hosts connect outward only. There is no reusable remote-access password.</p></div>
+        <div class="card"><h3>Encrypted between the two computers</h3><p>The server introduces them. It never sees the screen.</p></div>
+        <div class="card"><h3>Honest labels</h3><p>"Device verified" appears only when a device was verified. "Relay" appears when a session is relayed.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="how">
+    <div class="wrap">
+      <div>
+        <h2>How it works</h2>
+        <p class="sub">The server is a meeting point, not a middleman.</p>
+        <ol class="steps">
+          <li><span>Both computers connect outward to your server and sign in.</span></li>
+          <li><span>You ask for a session. The host shows the request, and the person there approves it.</span></li>
+          <li><span>The server tells each computer how to reach the other.</span></li>
+          <li><span>They connect directly. If their networks block that, the encrypted traffic goes through the relay in your server.</span></li>
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <section id="status">
+    <div class="wrap">
+      <h2>Status</h2>
+      <p class="sub">Remvanta is being built in the open. This table is kept honest.</p>
+      <div class="table-scroll">
+      <table>
+        <thead><tr><th>Phase</th><th>Content</th><th>State</th></tr></thead>
+        <tbody>
+          <tr><td>0</td><td>Foundations, decisions, and a test that sends a Mac's screen to a browser over WebRTC</td><td>Done</td></tr>
+          <tr><td>1</td><td>Server and web console</td><td>Not started</td></tr>
+          <tr><td>2</td><td>Shared core and the macOS app</td><td>Not started</td></tr>
+          <tr><td>3</td><td>Windows app, then Linux app</td><td>Not started</td></tr>
+          <tr><td>4</td><td>Monitors, clipboard, files, audio, unattended access, browser viewer</td><td>Not started</td></tr>
+          <tr><td>5</td><td>Hardening and first release</td><td>Not started</td></tr>
+        </tbody>
+      </table>
+      </div>
+      <p class="sub" style="margin-top:24px">Phones and tablets come after the first release. No independent security review has been done yet.</p>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <h2>What it will not do</h2>
+      <p class="sub">No remote shell or scripts. No hidden monitoring. No keystroke logging. No credential capture. Use it only on computers you own or are authorized to manage.</p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>© 2026 Fahed Alhammadi</span>
+    <span><a href="privacy.html">Privacy</a> · <a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/SECURITY.md">Security</a> · <a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/LICENSE">MIT License</a></span>
+  </div>
+</footer>
+</body>
+</html>

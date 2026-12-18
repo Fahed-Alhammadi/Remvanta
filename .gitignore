@@ -1,0 +1,25 @@
+# Private notes and secrets: never committed
+CLAUDE.md
+Keys/
+.env
+*.pem
+*.key
+*.p12
+*.p8
+
+# Build output
+target/
+node_modules/
+dist/
+build/
+.build/
+DerivedData/
+*.xcuserstate
+
+# OS and editors
+.DS_Store
+.idea/
+.vscode/
+
+# The owner's private implementation kit: ideas and guidance, never published
+kit/
