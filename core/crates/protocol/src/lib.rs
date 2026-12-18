@@ -72,10 +72,7 @@ pub fn signed_fields(fields: &[&[u8]]) -> Vec<u8> {
 
 /// An enrollment code as the server compares it: upper case, without dashes or spaces.
 pub fn normalize_code(code: &str) -> String {
-    code.chars()
-        .filter(|c| !matches!(c, '-' | ' '))
-        .flat_map(char::to_uppercase)
-        .collect()
+    code.chars().filter(|c| !matches!(c, '-' | ' ')).flat_map(char::to_uppercase).collect()
 }
 
 pub fn enroll_message(enrollment_code: &str, nonce: &[u8], public_key: &[u8]) -> Vec<u8> {
@@ -121,18 +118,10 @@ impl Grant {
 
     /// Checks the server's Ed25519 signature over this grant.
     pub fn verify(&self, server_signing_key: &str, signature: &str) -> Result<(), Error> {
-        let key: [u8; 32] = decode(server_signing_key)?
-            .try_into()
-            .map_err(|_| Error::PublicKey)?;
+        let key: [u8; 32] = decode(server_signing_key)?.try_into().map_err(|_| Error::PublicKey)?;
         let key = ed25519_dalek::VerifyingKey::from_bytes(&key).map_err(|_| Error::PublicKey)?;
-        let signature: [u8; 64] = decode(signature)?
-            .try_into()
-            .map_err(|_| Error::Signature)?;
-        key.verify_strict(
-            &self.message(),
-            &ed25519_dalek::Signature::from_bytes(&signature),
-        )
-        .map_err(|_| Error::Signature)
+        let signature: [u8; 64] = decode(signature)?.try_into().map_err(|_| Error::Signature)?;
+        key.verify_strict(&self.message(), &ed25519_dalek::Signature::from_bytes(&signature)).map_err(|_| Error::Signature)
     }
 }
 
@@ -223,8 +212,7 @@ pub fn verify_signature(public_key: &[u8], message: &[u8], signature: &str) -> R
     let key = parse_public_key(public_key)?;
     let raw = decode(signature).map_err(|_| Error::Signature)?;
     let signature = Signature::from_slice(&raw).map_err(|_| Error::Signature)?;
-    key.verify(message, &signature)
-        .map_err(|_| Error::Signature)
+    key.verify(message, &signature).map_err(|_| Error::Signature)
 }
 
 /// A device's P-256 key held in memory. Where the bytes are kept between runs is the
@@ -242,9 +230,7 @@ impl DeviceKey {
     }
 
     pub fn from_bytes(private_key: &[u8]) -> Result<Self, Error> {
-        SigningKey::from_slice(private_key)
-            .map(Self)
-            .map_err(|_| Error::PrivateKey)
+        SigningKey::from_slice(private_key).map(Self).map_err(|_| Error::PrivateKey)
     }
 
     pub fn to_bytes(&self) -> [u8; 32] {
@@ -253,11 +239,7 @@ impl DeviceKey {
 
     /// The 65-byte uncompressed public point.
     pub fn public_key(&self) -> Vec<u8> {
-        self.0
-            .verifying_key()
-            .to_sec1_point(false)
-            .as_bytes()
-            .to_vec()
+        self.0.verifying_key().to_sec1_point(false).as_bytes().to_vec()
     }
 
     /// Signs SHA-256 of the message; returns r||s as base64url.
@@ -279,8 +261,7 @@ pub fn sdp_fingerprint(sdp: &str) -> Result<[u8; 32], Error> {
         if !algorithm.eq_ignore_ascii_case("sha-256") {
             return Err(Error::Fingerprint);
         }
-        let bytes =
-            hex::decode(hex_pairs.trim().replace(':', "")).map_err(|_| Error::Fingerprint)?;
+        let bytes = hex::decode(hex_pairs.trim().replace(':', "")).map_err(|_| Error::Fingerprint)?;
         let bytes: [u8; 32] = bytes.try_into().map_err(|_| Error::Fingerprint)?;
         match found {
             Some(earlier) if earlier != bytes => return Err(Error::Fingerprint),
@@ -327,18 +308,13 @@ impl BindingCheck<'_> {
             return Err(Error::Check("the grant has expired"));
         }
         let ids = [self.grant.host_device_id, self.grant.controller_device_id];
-        if !ids.contains(&self.own_device_id)
-            || !ids.contains(&self.peer_device_id)
-            || self.own_device_id == self.peer_device_id
-        {
+        if !ids.contains(&self.own_device_id) || !ids.contains(&self.peer_device_id) || self.own_device_id == self.peer_device_id {
             return Err(Error::Check("the grant does not name both devices"));
         }
         if binding.device_id != self.peer_device_id {
             return Err(Error::Check("the binding is from another device"));
         }
-        let signer_nonce: [u8; NONCE_SIZE] = decode(&binding.nonce)?
-            .try_into()
-            .map_err(|_| Error::Check("bad nonce"))?;
+        let signer_nonce: [u8; NONCE_SIZE] = decode(&binding.nonce)?.try_into().map_err(|_| Error::Check("bad nonce"))?;
         if signer_nonce != self.peer_nonce {
             return Err(Error::Check("the nonce is not the one from rtc.hello"));
         }

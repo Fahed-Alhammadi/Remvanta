@@ -12,3 +12,4 @@ the reason. Where a record and the kit disagree, the record wins.
 | [0004](0004-libwebrtc-source.md) | libwebrtc comes from the `libwebrtc` Rust crate for now |
 | [0005](0005-peer-binding.md) | How two devices verify each other |
 | [0006](0006-api-contract-gaps.md) | What the API contract still lacks, as the Phase 1 work list |
+| [0007](0007-core-as-a-c-library.md) | The apps link the Rust core as a C library and talk to it in JSON |

@@ -1,0 +1,110 @@
+# The core and how an app uses it
+
+The Rust core (`core/`) does everything that must behave the same on every platform: the device key,
+enrollment, sign-in, the connection to the server, session rules, peer verification, WebRTC, screen capture
+and input. A desktop app is the windows around it.
+
+| Crate | What it is |
+|---|---|
+| `crates/protocol` | Signed messages, codes and checks. No network. Tested against `contracts/vectors/`. |
+| `crates/engine` | The running core: one background task per installation. |
+| `crates/ffi` | The C interface an app links (`libremvanta_core`, header `include/remvanta_core.h`). |
+| `agent` | A command-line program over the same engine, for tests and development. |
+
+## The C interface
+
+Small on purpose. Everything else is JSON, so that three apps in three languages share one description.
+
+```c
+RemvantaEngine *remvanta_engine_start(const char *config_json, void *context,
+                                      remvanta_event_fn on_event, remvanta_frame_fn on_frame);
+int  remvanta_engine_send(RemvantaEngine *engine, const char *command_json);
+void remvanta_engine_stop(RemvantaEngine *engine);
+int  remvanta_permission_screen(void);   /* 1 allowed, 0 not, -1 not known */
+int  remvanta_permission_control(void);
+void remvanta_request_screen(void);      /* shows the system's own prompt */
+void remvanta_request_control(void);
+```
+
+- `config_json`: `state_dir`, `platform`, `os_version`, `app_version`, `computer_name`, `can_host`,
+  `system_input`.
+- `on_event` gets one JSON event at a time, on a core thread. Copy it and return; do not block.
+- `on_frame` gets the remote screen as BGRA rows with a stride and the session id. The memory is valid only
+  during the call.
+- A Rust panic never crosses into the app: the call returns an error instead.
+- `REMVANTA_ABI_VERSION` changes when a call changes. An app refuses a library with another number.
+
+## Commands (app to core)
+
+`{"cmd": "<name>", ...}`
+
+| Command | Fields | What it does |
+|---|---|---|
+| `set_server` | `url` | Checks the address and remembers the server and its signing key. |
+| `forget_server` | | Ends sessions, signs out, forgets the enrollment and the server. |
+| `enroll` | `code`, `name` | Adds this installation with a one-time code. Makes the device key. |
+| `add_this_device` | `name` | The same, as the signed-in person, without typing a code. Needs a role that may add devices. |
+| `unenroll` | | Forgets the device key and the pinned keys of other devices. |
+| `sign_in` | | Starts sign-in in the browser. Answered with `sign_in_url`. |
+| `sign_out` | | Ends this app's sign-in on the server. |
+| `devices` | | Asks for the device list. Answered with `devices`. |
+| `connect` | `device_id`, `capabilities` | Asks to see (and control) a device. |
+| `decide` | `session_id`, `approve`, `capabilities` | The host's answer to a request. May allow less than was asked. |
+| `end` | `session_id` | Ends a session, from either side. |
+| `input` | `session_id`, `input` | Mouse and keyboard for the remote computer, see `contracts/control.md`. |
+| `verify_peer` | `device_id` | The person compared the codes and they match. |
+| `set_hosting` | `enabled` | Whether this computer accepts requests at all. |
+| `state` | | Asks for a `state` event. |
+
+## Events (core to app)
+
+`{"event": "<name>", ...}`
+
+| Event | Fields |
+|---|---|
+| `state` | `server`, `organization`, `enrolled`, `device_id`, `device_name`, `verification_code`, `signed_in`, `user`, `online`, `hosting` |
+| `sign_in_url` | `url`: open it in the browser |
+| `devices` | `items` |
+| `session_requested` | `session_id`, `user_name`, `controller_name`, `capabilities`, `expires_at`: show the question |
+| `session` | `session_id`, `role`, `state`, `peer_device_id`, `peer_name`, `verification_code`, `trust`, `key_protection`, `capabilities`, `route`, `reason`, `width`, `height` |
+| `error` | `code`, `message`, `session_id` |
+
+`state` of a session: `requested`, `connecting`, `connected`, `reconnecting`, `ended`.
+`trust`: `unverified` (first time, shown as "Encrypted · Not yet verified"), `pinned`, `verified`.
+`route`: `direct` or `relay`. `key_protection`: `software` today on every platform (a file only the user can
+read); the apps say so.
+
+## Rules the core keeps, whatever the app does
+
+- The screen leaves the host only after the grant is checked, the other device's key is checked against the
+  connection itself, and the connection is up.
+- Input is applied only in a verified, connected session whose grant includes `control`. Everything held down
+  is released when a session ends or stalls.
+- A device whose key differs from the pinned one is refused (`PEER_UNVERIFIED`).
+- The host creates the WebRTC offer. The controller never does.
+
+## Files in the state folder
+
+`identity.json` (server, device id, name), `device.key`, `pins.json` (other devices' keys), `refresh.token`.
+The folder is mode 0700 and the files 0600.
+
+## Things found while building it
+
+- **A still screen sends no pictures.** libwebrtc reports "nothing new" while the screen does not change. The
+  first version took that for a refused permission and ended the session. Now the newest picture is sent again
+  four times a second, and only five seconds with no picture at all counts as a refusal.
+- **One screen capturer per process, kept for good.** Letting go of libwebrtc's capturer on macOS left screen
+  capture unusable for other programs built on libwebrtc until the process quit (seen 2026-12-19 with two
+  copies of the test agent; the system's own screenshot tool was not affected). The core now makes one
+  capturer at the first session and keeps it idle between sessions. Not checked: whether macOS keeps showing
+  its screen-recording indicator while the capturer is idle. A person has to look at that.
+- Hardware H.264 encoding and Retina-resolution capture are still unproven (the questions from Phase 0).
+
+## Tests
+
+- `cargo test` in `core/`: the signed messages against the shared vectors, replays and wrong keys.
+- `scripts/e2e-core.sh <image>`: two real cores and a real server in the image. Enrollment, sign-in, a real
+  WebRTC session with pictures, peer verification, input, a changed key. `REMVANTA_E2E_RELAY=<LAN address>`
+  forces everything through the relay. `REMVANTA_E2E_PATTERN=1` sends a drawn picture instead of the screen,
+  for machines with no screen permission.
+- `remvanta-agent --state DIR capture-check` says what screen capture gives on this computer.

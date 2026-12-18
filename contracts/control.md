@@ -21,7 +21,7 @@ listed here makes the whole message invalid.
 | --- | --- | --- |
 | `move` | `x`, `y` | The pointer moved. |
 | `button` | `button` (`left`, `right`, `middle`), `down`, `x`, `y` | A button went down or up at that place. |
-| `scroll` | `dx`, `dy` | Scroll, in lines, each between -100 and 100. Positive `dy` moves the content up. |
+| `scroll` | `dx`, `dy` | Scroll, in lines, each between -100 and 100. Positive `dy` goes towards the top of the document (a wheel turned away from you), positive `dx` towards its left edge. |
 | `key` | `code`, `down` | A physical key, named by its W3C UI Events `code` (`KeyA`, `Enter`, `ShiftLeft`): letters and digits only, at most 32 characters. |
 | `release` | none | Let go of every key and button. Sent when the viewer loses focus. |
 

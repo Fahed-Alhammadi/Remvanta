@@ -64,8 +64,8 @@ the networks allow it and through your own relay when they do not.
 | Phase | Content | State |
 |---|---|---|
 | 0 | Foundations, decisions, WebRTC proof | Done |
-| 1 | Server and web console | In progress: parts A, B and C of four are done |
-| 2 | Shared core and the macOS app | Not started |
+| 1 | Server and web console | Done, not released |
+| 2 | Shared core and the macOS app | Built and tested on one Mac, not released |
 | 3 | Windows app, then Linux app | Not started |
 | 4 | Monitors, clipboard, files, audio, unattended access, browser viewer | Not started |
 | 5 | Hardening and first release | Not started |
@@ -131,6 +131,29 @@ Phase 1, part D, the rest of the server:
   Safari and Firefox, a restore from an older version of Remvanta (there is only one version so far), and a
   backup of a large database.
 - No desktop app uses the app sign-in yet. The test plays the app's part.
+
+Phase 2, the shared core and the macOS app:
+
+- Done and tested: the Rust core (device key, enrollment, sign-in through the browser, the connection to the
+  server, the session rules, peer verification, WebRTC, screen capture, mouse and keyboard) and a native macOS
+  app on top of it: add this Mac, sign in, the device list, connect, the remote screen with mouse and keyboard,
+  comparing codes, the question on the host with "watch only", the banner with Stop, a menu bar item,
+  Settings and About.
+- How it was tested: the signed messages against shared test vectors (7 tests), and an end-to-end test with
+  two real cores and the server in its image ([`scripts/e2e-core.sh`](scripts/e2e-core.sh)): enrollment,
+  sign-in, a real WebRTC session at about 30 pictures a second, direct and through the relay, the first-time
+  code on both sides, input arriving in order and released at the end, a view-only session with no input, and
+  a device with a changed key being refused. The app itself was run as a development build on the same Mac:
+  as the controller against a simulated host, and as the host (view only) against the test controller.
+- Everything ran on **one Mac**. Both ends of every session were on the same computer.
+- Not tested: two different computers, a real network between them, the app moving a real mouse and keyboard
+  (the automated test writes input to a log instead), the Screen Recording and Accessibility prompts on a
+  fresh install, updates (there is no release to update from), a signed and notarized build, an Intel Mac,
+  VoiceOver, and more than one display.
+- Not known: whether video is encoded in hardware, and whether macOS keeps its recording indicator on between
+  sessions (see [the core notes](docs/core-interface.md)).
+- The device key is a file that only your user account can read, not a key in the Secure Enclave. The app
+  says so when you compare codes.
 
 No independent security review has been done.
 
@@ -288,6 +311,18 @@ exist yet.
 | ![Creating a policy](screenshots/web/07-policy.png) | ![The Devices page in dark appearance](screenshots/web/09-devices-dark.png) |
 | ![Settings: daily backups and the list of backup files](screenshots/web/11-settings.png) | ![The page that asks before a desktop app is signed in](screenshots/web/12-app-sign-in.png) |
 
+The macOS app, a development build. The remote computer is simulated: it sends a drawn picture, not a real
+screen.
+
+| | |
+|---|---|
+| ![The device list in the macOS app](screenshots/desktop/macos/01-devices.png) | ![A session window showing the remote screen, with the connection labels](screenshots/desktop/macos/02-session.png) |
+| ![The question a Mac shows before anyone can see it](screenshots/desktop/macos/03-consent.png) | ![This Mac: its verification code, the sharing switch and the two permissions](screenshots/desktop/macos/05-this-mac.png) |
+
+While someone is connected, this stays on screen:
+
+![The banner that says who is viewing this Mac, with a Stop button](screenshots/desktop/macos/04-banner.png)
+
 ## Tech stack
 
 | Part | Technology |
@@ -295,19 +330,20 @@ exist yet.
 | Server | Go, PostgreSQL 17, coturn |
 | Web console | React, TypeScript, Vite. No interface framework; the console is compiled into the server |
 | Shared core | Rust, libwebrtc |
-| macOS | SwiftUI and AppKit, ScreenCaptureKit, VideoToolbox, Metal |
+| macOS | SwiftUI and AppKit over the core; capture and video through libwebrtc; Sparkle for updates |
 | Windows | WinUI 3 (C#), Windows Graphics Capture, Media Foundation, Direct3D 11 |
 | Linux | Qt 6 and QML (C++), PipeWire and the desktop portals, X11 |
 
 ## Project structure
 
 ```
-apps/        console (the web console); macos, windows, linux (empty until their phase)
+apps/        console (the web console); macos (the Mac app); windows, linux (empty until their phase)
 contracts/   openapi.yaml (API and signaling messages) and vectors/ (signed-message test vectors)
-core/        Rust core; core/proof is the Phase 0 test program
+core/        Rust core: crates/protocol, crates/engine, crates/ffi (the C library the apps link), agent
+             (a command-line device for tests); core/proof is the Phase 0 test program
 server/      Go server: cmd/remvanta, internal/api, internal/secure, internal/console (the built console)
 docker/      entrypoint and start script of the image
-scripts/     link check, the image smoke test and the console end-to-end test
+scripts/     link check, the image smoke test, the console and the core end-to-end tests
 docs/adr/    recorded decisions
 docs/security/  security designs
 docs/versions.md  dependency versions in use
@@ -336,7 +372,27 @@ a built image:
 REMVANTA_E2E_IMAGE=remvanta:test sh scripts/e2e-console.sh
 ```
 
-The screen-capture test program needs a Mac and Rust.
+The core needs Rust. Its end-to-end test needs Docker, a built image, Go, and on macOS the Screen Recording
+permission for the terminal (or `REMVANTA_E2E_PATTERN=1` to send a drawn picture instead):
+
+```bash
+cd core && cargo test
+```
+
+```bash
+sh scripts/e2e-core.sh remvanta:test
+```
+
+The macOS app needs Xcode 27, Rust, [XcodeGen](https://github.com/yonaskolb/XcodeGen) and `cargo-about`. This
+builds a development copy with its own name ("Remvanta Dev"), its own data folder and no updater:
+
+```bash
+apps/macos/build.sh
+```
+
+How the app and the core talk is in [docs/core-interface.md](docs/core-interface.md).
+
+The Phase 0 screen-capture test program needs a Mac and Rust.
 
 ```bash
 cd core/proof && cargo run -- --codec h264
@@ -347,7 +403,11 @@ your own computer only.
 
 ## Known limitations
 
-- Nothing is released. There is no published image and no desktop app yet.
+- Nothing is released. There is no published image and no download of the Mac app. Windows and Linux apps
+  are not built yet.
+- The Mac app shows one display, has no clipboard, file transfer or sound yet, and the remote picture is at
+  most 1920 wide.
+- The device key is kept in a file, not in secure hardware.
 - Passkeys work only over HTTPS, and have been tested only with a browser's built-in test authenticator.
 - A passkey is an extra way to sign in. Owners and admins still set up an authenticator app first.
 - Backups are not encrypted. Protect the file yourself.
@@ -362,7 +422,7 @@ your own computer only.
   not built yet.
 - The Windows installer will not be code signed, so Windows will show a warning when it is installed.
 - Hardware video encoding, Retina-resolution capture, Safari and Firefox, and real networks between two machines
-  are untested.
+  are untested. Every session so far had both ends on one Mac.
 - The peer verification design has not had an outside review.
 
 ## Security

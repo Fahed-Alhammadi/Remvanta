@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/protocol", "crates/engine", "agent"]
+members = ["crates/protocol", "crates/engine", "crates/ffi", "agent"]
 exclude = ["proof"]
 
 [workspace.package]
@@ -12,6 +12,7 @@ rust-version = "1.99"
 [workspace.dependencies]
 anyhow = "1.0.105"
 base64 = "0.23.1"
+core-graphics = { version = "0.25.0", features = ["highsierra"] }
 ed25519-dalek = "3.0.0"
 futures-util = "0.3.34"
 getrandom = "0.4.4"

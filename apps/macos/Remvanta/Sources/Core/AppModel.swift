@@ -1,0 +1,184 @@
+import AppKit
+import Observation
+
+/// Everything the windows show. Lives on the main actor; the core's events arrive here.
+@MainActor
+@Observable
+final class AppModel {
+    static let shared = AppModel()
+
+    private(set) var state = CoreState()
+    private(set) var loaded = false
+    private(set) var devices: [Device] = []
+    private(set) var devicesLoaded = false
+    private(set) var requests: [SessionRequest] = []
+    private(set) var sessions: [UUID: SessionInfo] = [:]
+    /// The last thing that went wrong, shown where the person is looking.
+    var error: CoreError?
+    /// True between "Sign in" and the browser coming back.
+    private(set) var signingIn = false
+    /// True while a one-click "Add this Mac" or a code is being checked.
+    private(set) var enrolling = false
+    /// Set when the server says only an admin can add a device without a code.
+    private(set) var needsEnrollmentCode = false
+    private(set) var coreFailed = false
+
+    /// Called when a session this Mac controls gets its first state, to open its window.
+    var onControllerSession: ((UUID) -> Void)?
+    var onRequestsChanged: (() -> Void)?
+    var onHostSessionsChanged: (() -> Void)?
+
+    @ObservationIgnored private var engine: Engine?
+
+    var hostSessions: [SessionInfo] { sessions.values.filter { $0.isHost && $0.state != "ended" }.sorted { $0.id.uuidString < $1.id.uuidString } }
+    var otherDevices: [Device] { devices.filter { $0.id != state.deviceID } }
+
+    func start() {
+        guard engine == nil else { return }
+        engine = Engine { event in
+            // JSON objects are not Sendable; they are only read after the hop.
+            nonisolated(unsafe) let event = event
+            DispatchQueue.main.async { MainActor.assumeIsolated { AppModel.shared.handle(event) } }
+        }
+        coreFailed = engine == nil
+    }
+
+    func stop() {
+        engine?.stop()
+        engine = nil
+    }
+
+    // ---------------------------------------------------------------- commands
+
+    func setServer(_ url: String) { engine?.send(["cmd": "set_server", "url": url]) }
+
+    func signIn() {
+        signingIn = true
+        engine?.send(["cmd": "sign_in"])
+    }
+
+    func signOut() {
+        devices = []
+        devicesLoaded = false
+        engine?.send(["cmd": "sign_out"])
+    }
+
+    func addThisMac(name: String) {
+        enrolling = true
+        engine?.send(["cmd": "add_this_device", "name": name])
+    }
+
+    func enroll(code: String, name: String) {
+        enrolling = true
+        engine?.send(["cmd": "enroll", "code": code, "name": name])
+    }
+
+    func forgetServer() {
+        devices = []
+        devicesLoaded = false
+        engine?.send(["cmd": "forget_server"])
+    }
+
+    func removeThisMac() { engine?.send(["cmd": "unenroll"]) }
+
+    func refreshDevices() {
+        guard state.signedIn, state.enrolled else { return }
+        engine?.send(["cmd": "devices"])
+    }
+
+    func connect(to device: Device, control: Bool) {
+        engine?.send(["cmd": "connect", "device_id": device.id.uuidString.lowercased(), "capabilities": control ? ["view", "control"] : ["view"]])
+    }
+
+    func decide(_ request: SessionRequest, approve: Bool, capabilities: [String]) {
+        engine?.send(["cmd": "decide", "session_id": request.id.uuidString.lowercased(), "approve": approve, "capabilities": capabilities])
+        requests.removeAll { $0.id == request.id }
+        onRequestsChanged?()
+    }
+
+    func end(_ session: UUID) { engine?.send(["cmd": "end", "session_id": session.uuidString.lowercased()]) }
+
+    func endAllHostSessions() { hostSessions.forEach { end($0.id) } }
+
+    func verify(_ device: UUID) { engine?.send(["cmd": "verify_peer", "device_id": device.uuidString.lowercased()]) }
+
+    func setHosting(_ enabled: Bool) { engine?.send(["cmd": "set_hosting", "enabled": enabled]) }
+
+    func input(_ session: UUID, _ event: [String: Any]) {
+        engine?.send(["cmd": "input", "session_id": session.uuidString.lowercased(), "input": event])
+    }
+
+    func forget(_ session: UUID) { sessions.removeValue(forKey: session) }
+
+    // ---------------------------------------------------------------- events
+
+    private func decode<T: Decodable>(_ type: T.Type, _ object: Any) -> T? {
+        guard let data = try? JSONSerialization.data(withJSONObject: object) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+
+    private func handle(_ event: [String: Any]) {
+        switch event["event"] as? String {
+        case "state":
+            guard let new = decode(CoreState.self, event) else { return }
+            let wasReady = state.signedIn && state.enrolled && state.online
+            if new.enrolled { enrolling = false; needsEnrollmentCode = false }
+            if new.signedIn && new.user != nil { signingIn = false }
+            state = new
+            loaded = true
+            if !wasReady && new.signedIn && new.enrolled && new.online { refreshDevices() }
+        case "sign_in_url":
+            if let text = event["url"] as? String, let url = URL(string: text) { NSWorkspace.shared.open(url) }
+        case "devices":
+            devices = (decode([Device].self, event["items"] ?? []) ?? []).sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+            devicesLoaded = true
+        case "session_requested":
+            guard let id = (event["session_id"] as? String).flatMap(UUID.init(uuidString:)) else { return }
+            let expires = (event["expires_at"] as? String).flatMap { ISO8601DateFormatter().date(from: $0) } ?? Date().addingTimeInterval(60)
+            requests.removeAll { $0.id == id }
+            requests.append(SessionRequest(id: id, userName: event["user_name"] as? String ?? "", controllerName: event["controller_name"] as? String ?? "",
+                                           capabilities: event["capabilities"] as? [String] ?? [], expiresAt: expires))
+            onRequestsChanged?()
+        case "session":
+            guard let id = (event["session_id"] as? String).flatMap(UUID.init(uuidString:)) else { return }
+            let known = sessions[id]
+            var info = known ?? SessionInfo(id: id)
+            // An "ended" event for a session that never got as far as roles has empty fields.
+            if let role = event["role"] as? String, !role.isEmpty { info.role = role }
+            info.state = event["state"] as? String ?? info.state
+            if let peer = (event["peer_device_id"] as? String).flatMap(UUID.init(uuidString:)) { info.peerDeviceID = peer }
+            if let name = event["peer_name"] as? String, !name.isEmpty { info.peerName = name }
+            if let code = event["verification_code"] as? String, !code.isEmpty { info.verificationCode = code }
+            if let trust = event["trust"] as? String, !trust.isEmpty { info.trust = trust }
+            if let protection = event["key_protection"] as? String, !protection.isEmpty { info.keyProtection = protection }
+            if let capabilities = event["capabilities"] as? [String], !capabilities.isEmpty { info.capabilities = capabilities }
+            info.route = event["route"] as? String ?? info.route
+            info.reason = event["reason"] as? String ?? ""
+            if let width = event["width"] as? Int, width > 0 { info.width = width; info.height = event["height"] as? Int ?? 0 }
+            let wasHost = known?.isHost == true
+            if info.state == "ended" {
+                requests.removeAll { $0.id == id }
+                onRequestsChanged?()
+                // A host has no window for the session: nothing is left to show.
+                if info.isHost || info.role.isEmpty && known == nil { sessions.removeValue(forKey: id) } else { sessions[id] = info }
+            } else {
+                sessions[id] = info
+            }
+            if known == nil && info.role == "controller" && info.state != "ended" { onControllerSession?(id) }
+            if info.isHost || wasHost { onHostSessionsChanged?() }
+        case "error":
+            let code = event["code"] as? String ?? "ERROR"
+            signingIn = false
+            if enrolling {
+                enrolling = false
+                // Only an owner or admin may add a device without a code.
+                if code == "FORBIDDEN" || code == "ACCESS_DENIED" { needsEnrollmentCode = true; return }
+            }
+            if code == "SIGNED_OUT" { return }
+            error = CoreError(code: code, message: event["message"] as? String ?? "Something went wrong.",
+                              sessionID: (event["session_id"] as? String).flatMap(UUID.init(uuidString:)))
+        default:
+            break
+        }
+    }
+}

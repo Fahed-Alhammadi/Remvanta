@@ -53,9 +53,7 @@ impl Store {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
         }
-        Ok(Store {
-            dir: dir.to_owned(),
-        })
+        Ok(Store { dir: dir.to_owned() })
     }
 
     fn read(&self, name: &str) -> Option<Vec<u8>> {
@@ -86,9 +84,7 @@ impl Store {
     }
 
     pub fn identity(&self) -> Identity {
-        self.read("identity.json")
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        self.read("identity.json").and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
 
     pub fn save_identity(&self, identity: &Identity) -> Result<()> {
@@ -104,9 +100,7 @@ impl Store {
     }
 
     pub fn pins(&self) -> HashMap<Uuid, Pin> {
-        self.read("pins.json")
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        self.read("pins.json").and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
 
     pub fn save_pins(&self, pins: &HashMap<Uuid, Pin>) -> Result<()> {
@@ -114,10 +108,7 @@ impl Store {
     }
 
     pub fn refresh_token(&self) -> Option<String> {
-        String::from_utf8(self.read("refresh.token")?)
-            .ok()
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
+        String::from_utf8(self.read("refresh.token")?).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty())
     }
 
     pub fn save_refresh_token(&self, token: Option<&str>) -> Result<()> {

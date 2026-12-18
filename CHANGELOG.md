@@ -4,6 +4,23 @@ Newest first. Remvanta has no release yet.
 
 ## Unreleased
 
+**Phase 2: the shared core and the macOS app.**
+
+- Added the Rust core that every desktop app will share: device key, enrollment, sign-in through the browser,
+  the connection to the server, session rules, peer verification, WebRTC, screen capture and input.
+- Added the macOS app (SwiftUI): add this Mac, sign in, see your devices, connect, see and control the remote
+  screen, compare verification codes, answer a request with "watch only" or with control, a banner with Stop
+  while someone is connected, a menu bar item, Settings and About.
+- Added the control channel description (`contracts/control.md`) and the core's interface
+  (`docs/core-interface.md`).
+- Added an end-to-end test with two real cores and the server image, direct and through the relay
+  (`scripts/e2e-core.sh`).
+- Fixed while testing: a screen that does not change no longer ends the session as "permission missing"; the
+  host no longer leaves screen capture unusable for other programs after a session; a connection that drops is
+  reported as lost, not as "could not establish".
+- Not yet: a downloadable build, updates, Windows and Linux apps, more than one display, clipboard, files,
+  sound, unattended access.
+
 **Phase 1, part D: settings, passkeys, app sign-in, backup and restore.**
 
 - Settings can now be changed in the console and apply without a restart: organization name, session
@@ -23,7 +40,6 @@ Newest first. Remvanta has no release yet.
 - A shorter session time in Settings now also ends sessions that were already open.
 - `REMVANTA_ORGANIZATION` and `REMVANTA_RELAY_HOST` still work. They are the starting values until you save
   something else in Settings.
-- Not yet: a desktop app that uses the new sign-in.
 
 **Phase 1, part C: the web console.**
 

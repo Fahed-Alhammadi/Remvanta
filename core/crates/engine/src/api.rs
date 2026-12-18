@@ -22,11 +22,7 @@ impl std::error::Error for ApiError {}
 
 impl ApiError {
     pub fn new(code: &str, message: &str) -> Self {
-        ApiError {
-            status: 0,
-            code: code.to_owned(),
-            message: message.to_owned(),
-        }
+        ApiError { status: 0, code: code.to_owned(), message: message.to_owned() }
     }
 }
 
@@ -51,21 +47,11 @@ impl Api {
             .user_agent(concat!("Remvanta/", env!("CARGO_PKG_VERSION")))
             .build()
             .expect("the HTTP client");
-        Api {
-            http,
-            base: format!("{}/api/v1", server.trim_end_matches('/')),
-        }
+        Api { http, base: format!("{}/api/v1", server.trim_end_matches('/')) }
     }
 
-    pub async fn call(
-        &self,
-        method: &str,
-        path: &str,
-        body: Option<Value>,
-        auth: &Auth,
-    ) -> Result<Value, ApiError> {
-        let method = reqwest::Method::from_bytes(method.as_bytes())
-            .map_err(|_| ApiError::new("BAD_METHOD", "bad method"))?;
+    pub async fn call(&self, method: &str, path: &str, body: Option<Value>, auth: &Auth) -> Result<Value, ApiError> {
+        let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| ApiError::new("BAD_METHOD", "bad method"))?;
         let mut request = self.http.request(method, format!("{}{}", self.base, path));
         if let Some(token) = &auth.device_token {
             request = request.bearer_auth(token);
@@ -76,22 +62,13 @@ impl Api {
         if let Some(body) = body {
             request = request.json(&body);
         }
-        let response = request.send().await.map_err(|_| {
-            ApiError::new(
-                "UNREACHABLE",
-                "Cannot reach your server. Check the connection and try again.",
-            )
-        })?;
-        let status = response.status().as_u16();
-        let bytes = response
-            .bytes()
+        let response = request
+            .send()
             .await
-            .map_err(|_| ApiError::new("UNREACHABLE", "The connection to your server was lost."))?;
-        let value: Value = if bytes.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-        };
+            .map_err(|_| ApiError::new("UNREACHABLE", "Cannot reach your server. Check the connection and try again."))?;
+        let status = response.status().as_u16();
+        let bytes = response.bytes().await.map_err(|_| ApiError::new("UNREACHABLE", "The connection to your server was lost."))?;
+        let value: Value = if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).unwrap_or(Value::Null) };
         if (200..300).contains(&status) {
             return Ok(value);
         }
@@ -99,10 +76,7 @@ impl Api {
         Err(ApiError {
             status,
             code: error["code"].as_str().unwrap_or("ERROR").to_owned(),
-            message: error["message"]
-                .as_str()
-                .unwrap_or("Something went wrong.")
-                .to_owned(),
+            message: error["message"].as_str().unwrap_or("Something went wrong.").to_owned(),
         })
     }
 

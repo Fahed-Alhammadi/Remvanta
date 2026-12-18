@@ -2,15 +2,28 @@
 # Merging an update only runs CI; nothing is released by it.
 version: 2
 updates:
-  # Rust: the Phase 0 proof (the core crates are added here as they appear)
+  # Rust: the Phase 0 proof
   - package-ecosystem: cargo
     directory: /core/proof
+    schedule: { interval: weekly, day: monday }
+    open-pull-requests-limit: 5
+    commit-message: { prefix: "Proof deps" }
+    groups:
+      cargo-minor:
+        update-types: [minor, patch]
+
+  # Rust: the core
+  - package-ecosystem: cargo
+    directory: /core
     schedule: { interval: weekly, day: monday }
     open-pull-requests-limit: 5
     commit-message: { prefix: "Core deps" }
     groups:
       cargo-minor:
         update-types: [minor, patch]
+
+  # Swift packages of the macOS app are listed in apps/macos/project.yml (XcodeGen), which Dependabot cannot
+  # read. Check Sparkle by hand before a release.
 
   # Go: the server
   - package-ecosystem: gomod

@@ -5,8 +5,12 @@
 //!   remvanta-agent --state DIR enroll CODE [NAME]
 //!   remvanta-agent --state DIR sign-in            prints "OPEN <url>" and waits
 //!   remvanta-agent --state DIR devices
-//!   remvanta-agent --state DIR host [--approve] [--input-log FILE]
+//!   remvanta-agent --state DIR host [--approve] [--input-log FILE] [--test-pattern]
+//!   remvanta-agent --state DIR capture-check      what screen capture gives here, in 8 seconds
 //!   remvanta-agent --state DIR connect DEVICE_ID [--control] [--frames N] [--snapshot FILE.png]
+//!
+//! `--test-pattern` sends a drawn picture instead of the real screen, so no permission is
+//! needed and nothing private is shown.
 //!
 //! Every event is printed as one line of JSON. `host` runs until it is stopped. `connect`
 //! ends the session after N frames and exits 0, or exits 1 if the session fails.
@@ -39,34 +43,34 @@ fn main() -> Result<()> {
     };
     let state = PathBuf::from(take("--state").context("--state DIR is required")?);
     let input_log = take("--input-log");
-    let frames_wanted: u64 = take("--frames")
-        .map(|v| v.parse())
-        .transpose()?
-        .unwrap_or(30);
+    let frames_wanted: u64 = take("--frames").map(|v| v.parse()).transpose()?.unwrap_or(30);
     let snapshot = take("--snapshot");
-    let mut flag = |name: &str| {
-        args.iter()
-            .position(|a| a == name)
-            .map(|at| args.remove(at))
-            .is_some()
-    };
-    let (approve, control) = (flag("--approve"), flag("--control"));
-    let action = args
-        .first()
-        .cloned()
-        .context("an action is required: server, enroll, sign-in, devices, host or connect")?;
+    let mut flag = |name: &str| args.iter().position(|a| a == name).map(|at| args.remove(at)).is_some();
+    let (approve, control, test_pattern) = (flag("--approve"), flag("--control"), flag("--test-pattern"));
+    let action =
+        args.first().cloned().context("an action is required: server, enroll, sign-in, devices, host, connect or capture-check")?;
+    if action == "capture-check" {
+        // Says what screen capture gives on this computer, without any server.
+        let seen = remvanta_engine::capture::check(8).context("screen capture is not available here")?;
+        let permissions = remvanta_engine::permissions::current();
+        println!(
+            "{}",
+            serde_json::json!({"sources": seen.sources, "first_frame_ms": seen.first_frame_after.map(|d| d.as_millis() as u64), "frames": seen.frames,
+                "temporary_errors": seen.temporary_errors, "permanent_errors": seen.permanent_errors, "width": seen.width, "height": seen.height,
+                "system_says_screen": permissions.screen, "system_says_control": permissions.control})
+        );
+        return Ok(());
+    }
 
     let config = Config {
         state_dir: state,
         platform: std::env::consts::OS.to_owned(),
         os_version: String::new(),
         app_version: concat!(env!("CARGO_PKG_VERSION"), "-agent").to_owned(),
-        computer_name: std::env::var("REMVANTA_AGENT_NAME")
-            .unwrap_or_else(|_| "Remvanta agent".into()),
+        computer_name: std::env::var("REMVANTA_AGENT_NAME").unwrap_or_else(|_| "Remvanta agent".into()),
         can_host: action == "host",
-        input: input_log
-            .map(|p| InputMode::Log(p.into()))
-            .unwrap_or_default(),
+        input: input_log.map(|p| InputMode::Log(p.into())).unwrap_or_default(),
+        test_pattern,
     };
 
     let (events_tx, events) = mpsc::channel::<Event>();
@@ -109,12 +113,8 @@ fn main() -> Result<()> {
     let wait = |what: &str, seconds: u64, mut pick: Pick| -> Result<()> {
         let deadline = Instant::now() + Duration::from_secs(seconds);
         loop {
-            let left = deadline
-                .checked_duration_since(Instant::now())
-                .ok_or_else(|| anyhow!("timed out waiting for {what}"))?;
-            let event = events
-                .recv_timeout(left)
-                .map_err(|_| anyhow!("timed out waiting for {what}"))?;
+            let left = deadline.checked_duration_since(Instant::now()).ok_or_else(|| anyhow!("timed out waiting for {what}"))?;
+            let event = events.recv_timeout(left).map_err(|_| anyhow!("timed out waiting for {what}"))?;
             if let Event::Error { code, message, .. } = &event {
                 bail!("{code}: {message}");
             }
@@ -133,10 +133,7 @@ fn main() -> Result<()> {
             wait(
                 "the server",
                 30,
-                Box::new(move |e| {
-                    matches!(e, Event::State { server, .. } if *server == url.trim_end_matches('/'))
-                        .then_some(Ok(()))
-                }),
+                Box::new(move |e| matches!(e, Event::State { server, .. } if *server == url.trim_end_matches('/')).then_some(Ok(()))),
             )
         }
         "enroll" => {
@@ -144,11 +141,7 @@ fn main() -> Result<()> {
                 code: args.get(1).context("enroll CODE")?.clone(),
                 name: args.get(2).cloned().unwrap_or_default(),
             });
-            wait(
-                "enrollment",
-                30,
-                Box::new(|e| matches!(e, Event::State { enrolled: true, .. }).then_some(Ok(()))),
-            )
+            wait("enrollment", 30, Box::new(|e| matches!(e, Event::State { enrolled: true, .. }).then_some(Ok(()))))
         }
         "sign-in" => {
             engine.send(Command::SignIn);
@@ -161,11 +154,7 @@ fn main() -> Result<()> {
                         let _ = std::io::stdout().flush();
                         None
                     }
-                    Event::State {
-                        signed_in: true,
-                        user,
-                        ..
-                    } if !user.is_null() => Some(Ok(())),
+                    Event::State { signed_in: true, user, .. } if !user.is_null() => Some(Ok(())),
                     _ => None,
                 }),
             )
@@ -173,26 +162,16 @@ fn main() -> Result<()> {
         "devices" => {
             wait("the server connection", 30, Box::new(online))?;
             engine.send(Command::Devices);
-            wait(
-                "the device list",
-                30,
-                Box::new(|e| matches!(e, Event::Devices { .. }).then_some(Ok(()))),
-            )
+            wait("the device list", 30, Box::new(|e| matches!(e, Event::Devices { .. }).then_some(Ok(()))))
         }
         "host" => {
             // Runs until it is stopped from outside. With --approve it says yes to
             // everything, which only a test may do.
             loop {
                 match events.recv() {
-                    Ok(Event::SessionRequested {
-                        session_id,
-                        capabilities,
-                        ..
-                    }) if approve => engine.send(Command::Decide {
-                        session_id,
-                        approve: true,
-                        capabilities,
-                    }),
+                    Ok(Event::SessionRequested { session_id, capabilities, .. }) if approve => {
+                        engine.send(Command::Decide { session_id, approve: true, capabilities })
+                    }
                     Ok(_) => {}
                     Err(_) => break Ok(()),
                 }
@@ -205,22 +184,14 @@ fn main() -> Result<()> {
             if control {
                 capabilities.push("control".into());
             }
-            engine.send(Command::Connect {
-                device_id,
-                capabilities,
-            });
+            engine.send(Command::Connect { device_id, capabilities });
             let session: Arc<Mutex<Option<Uuid>>> = Arc::default();
             let found = session.clone();
             wait(
                 "the session to connect",
                 90,
                 Box::new(move |e| match e {
-                    Event::Session {
-                        session_id,
-                        state,
-                        reason,
-                        ..
-                    } => {
+                    Event::Session { session_id, state, reason, .. } => {
                         *found.lock().expect("session") = Some(*session_id);
                         match state.as_str() {
                             "connected" => Some(Ok(())),
@@ -235,26 +206,10 @@ fn main() -> Result<()> {
             if control {
                 for input in [
                     InputEvent::Move { x: 0.25, y: 0.75 },
-                    InputEvent::Button {
-                        button: remvanta_engine::input::Button::Left,
-                        down: true,
-                        x: 0.25,
-                        y: 0.75,
-                    },
-                    InputEvent::Button {
-                        button: remvanta_engine::input::Button::Left,
-                        down: false,
-                        x: 0.25,
-                        y: 0.75,
-                    },
-                    InputEvent::Key {
-                        code: "KeyA".into(),
-                        down: true,
-                    },
-                    InputEvent::Key {
-                        code: "KeyA".into(),
-                        down: false,
-                    },
+                    InputEvent::Button { button: remvanta_engine::input::Button::Left, down: true, x: 0.25, y: 0.75 },
+                    InputEvent::Button { button: remvanta_engine::input::Button::Left, down: false, x: 0.25, y: 0.75 },
+                    InputEvent::Key { code: "KeyA".into(), down: true },
+                    InputEvent::Key { code: "KeyA".into(), down: false },
                     InputEvent::Move { x: 7.0, y: 0.5 }, // out of range: must never arrive
                 ] {
                     engine.send(Command::Input { session_id, input });
@@ -263,13 +218,9 @@ fn main() -> Result<()> {
             let started = Instant::now();
             while frame_count.load(Ordering::Relaxed) < frames_wanted {
                 if started.elapsed() > Duration::from_secs(60) {
-                    bail!(
-                        "only {} of {frames_wanted} frames arrived in a minute",
-                        frame_count.load(Ordering::Relaxed)
-                    );
+                    bail!("only {} of {frames_wanted} frames arrived in a minute", frame_count.load(Ordering::Relaxed));
                 }
-                if let Ok(Event::Session { state, reason, .. }) =
-                    events.recv_timeout(Duration::from_millis(100))
+                if let Ok(Event::Session { state, reason, .. }) = events.recv_timeout(Duration::from_millis(100))
                     && state == "ended"
                 {
                     bail!("the session ended early: {reason}");
@@ -277,20 +228,14 @@ fn main() -> Result<()> {
             }
             let seconds = started.elapsed().as_secs_f64();
             let mut distinct = 0;
-            if let (Some(path), Some((width, height, rgba))) =
-                (&snapshot, last_frame.lock().expect("frame").take())
-            {
+            if let (Some(path), Some((width, height, rgba))) = (&snapshot, last_frame.lock().expect("frame").take()) {
                 // A blank picture would mean capture was refused silently: count colours.
                 let mut seen = std::collections::HashSet::new();
                 for pixel in rgba.as_chunks::<4>().0.iter().step_by(97) {
                     seen.insert([pixel[0] >> 3, pixel[1] >> 3, pixel[2] >> 3]);
                 }
                 distinct = seen.len();
-                let mut encoder = png::Encoder::new(
-                    std::io::BufWriter::new(std::fs::File::create(path)?),
-                    width,
-                    height,
-                );
+                let mut encoder = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(path)?), width, height);
                 encoder.set_color(png::ColorType::Rgba);
                 encoder.set_depth(png::BitDepth::Eight);
                 encoder.write_header()?.write_image_data(&rgba)?;

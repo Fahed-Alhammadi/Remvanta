@@ -11,9 +11,7 @@ use std::{
 use anyhow::{Result, anyhow};
 use futures_util::{SinkExt, StreamExt};
 use libwebrtc::prelude::*;
-use remvanta_protocol::{
-    self as protocol, BindingCheck, DeviceKey, Grant, PeerBinding, Role, wire,
-};
+use remvanta_protocol::{self as protocol, BindingCheck, DeviceKey, Grant, PeerBinding, Role, wire};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{
@@ -63,6 +61,8 @@ pub struct Config {
     /// Whether this installation can share its screen.
     pub can_host: bool,
     pub input: InputMode,
+    /// Send a drawn picture instead of the real screen. For tests and screenshots.
+    pub test_pattern: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -72,9 +72,16 @@ pub enum Command {
     SetServer {
         url: String,
     },
+    /// Leave the server: signs out, forgets the enrollment and the server's address.
+    ForgetServer,
     /// Enroll this installation with a one-time code.
     Enroll {
         code: String,
+        name: String,
+    },
+    /// Enroll this installation as the signed-in person, without a typed code. Only an
+    /// owner or admin may: the server refuses anyone else, and the app then asks for a code.
+    AddThisDevice {
         name: String,
     },
     /// Forget the enrollment on this computer.
@@ -183,28 +190,15 @@ pub struct Engine {
 impl Engine {
     /// Starts the engine on its own thread. `events` and `frames` are called from that
     /// thread and its helpers, never from the caller's.
-    pub fn start(
-        config: Config,
-        events: impl Fn(Event) + Send + Sync + 'static,
-        frames: Option<FrameSink>,
-    ) -> Result<Engine> {
+    pub fn start(config: Config, events: impl Fn(Event) + Send + Sync + 'static, frames: Option<FrameSink>) -> Result<Engine> {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let store = Store::open(&config.state_dir)?;
         let (commands, receiver) = mpsc::unbounded_channel();
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .thread_name("remvanta-engine")
-            .build()?;
-        let thread = std::thread::Builder::new()
-            .name("remvanta-engine-main".into())
-            .spawn(move || {
-                runtime.block_on(Core::new(config, store, Arc::new(events), frames).run(receiver));
-            })?;
-        Ok(Engine {
-            commands,
-            thread: Some(thread),
-        })
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().thread_name("remvanta-engine").build()?;
+        let thread = std::thread::Builder::new().name("remvanta-engine-main".into()).spawn(move || {
+            runtime.block_on(Core::new(config, store, Arc::new(events), frames).run(receiver));
+        })?;
+        Ok(Engine { commands, thread: Some(thread) })
     }
 
     pub fn send(&self, command: Command) {
@@ -301,16 +295,11 @@ struct Core {
 }
 
 fn now_unix() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 fn unix(timestamp: &str) -> Option<u64> {
-    time::OffsetDateTime::parse(timestamp, &time::format_description::well_known::Rfc3339)
-        .ok()
-        .map(|t| t.unix_timestamp().max(0) as u64)
+    time::OffsetDateTime::parse(timestamp, &time::format_description::well_known::Rfc3339).ok().map(|t| t.unix_timestamp().max(0) as u64)
 }
 
 fn until(timestamp: &str) -> Instant {
@@ -319,12 +308,7 @@ fn until(timestamp: &str) -> Instant {
 }
 
 impl Core {
-    fn new(
-        config: Config,
-        store: Store,
-        events: Arc<dyn Fn(Event) + Send + Sync>,
-        frames: Option<FrameSink>,
-    ) -> Self {
+    fn new(config: Config, store: Store, events: Arc<dyn Fn(Event) + Send + Sync>, frames: Option<FrameSink>) -> Self {
         let identity = store.identity();
         let (internal, internal_rx) = mpsc::unbounded_channel();
         Core {
@@ -355,11 +339,7 @@ impl Core {
     }
 
     fn error(&self, code: &str, message: &str, session_id: Option<Uuid>) {
-        self.emit(Event::Error {
-            code: code.to_owned(),
-            message: message.to_owned(),
-            session_id,
-        });
+        self.emit(Event::Error { code: code.to_owned(), message: message.to_owned(), session_id });
     }
 
     fn api_error(&self, error: &ApiError, session_id: Option<Uuid>) {
@@ -377,11 +357,7 @@ impl Core {
             enrolled: self.enrolled(),
             device_id: self.identity.device_id,
             device_name: self.identity.device_name.clone(),
-            verification_code: self
-                .key
-                .as_ref()
-                .map(|k| protocol::verification_code(&k.public_key()))
-                .unwrap_or_default(),
+            verification_code: self.key.as_ref().map(|k| protocol::verification_code(&k.public_key())).unwrap_or_default(),
             signed_in: self.store.refresh_token().is_some(),
             user: self.user.clone(),
             online: self.device_token.is_some(),
@@ -400,12 +376,7 @@ impl Core {
             peer_device_id: Some(s.peer.device_id),
             peer_name: s.peer.name.clone(),
             verification_code: s.peer.verification_code.clone(),
-            trust: if s.trust == protocol::Trust::Verified {
-                "verified"
-            } else {
-                "unverified"
-            }
-            .to_owned(),
+            trust: if s.trust == protocol::Trust::Verified { "verified" } else { "unverified" }.to_owned(),
             key_protection: s.peer.key_protection.clone(),
             capabilities: s.grant.capabilities.clone(),
             route: s.route.to_owned(),
@@ -436,13 +407,7 @@ impl Core {
             && let Some(api) = &self.api
         {
             self.user = api
-                .get(
-                    "/me",
-                    &Auth {
-                        access_token: Some(access),
-                        ..Auth::default()
-                    },
-                )
+                .get("/me", &Auth { access_token: Some(access), ..Auth::default() })
                 .await
                 .map(|v| v["user"].clone())
                 .unwrap_or(Value::Null);
@@ -478,19 +443,12 @@ impl Core {
         }
         *self.outbox.lock().expect("outbox") = None;
         self.device_token = None;
-        let (Some(api), Some(key), Some(device_id)) = (
-            self.api.clone(),
-            self.key.as_ref().map(|k| k.to_bytes()),
-            self.identity.device_id,
-        ) else {
+        let (Some(api), Some(key), Some(device_id)) = (self.api.clone(), self.key.as_ref().map(|k| k.to_bytes()), self.identity.device_id)
+        else {
             return;
         };
-        let (server, internal, outbox, config) = (
-            self.identity.server.clone(),
-            self.internal.clone(),
-            self.outbox.clone(),
-            self.config.clone(),
-        );
+        let (server, internal, outbox, config) =
+            (self.identity.server.clone(), self.internal.clone(), self.outbox.clone(), self.config.clone());
         self.connector = Some(tokio::spawn(async move {
             let Ok(key) = DeviceKey::from_bytes(&key) else {
                 return;
@@ -498,8 +456,7 @@ impl Core {
             let mut wait = Duration::from_secs(1);
             loop {
                 let started = Instant::now();
-                let _ =
-                    connect_once(&api, &server, &key, device_id, &config, &internal, &outbox).await;
+                let _ = connect_once(&api, &server, &key, device_id, &config, &internal, &outbox).await;
                 *outbox.lock().expect("outbox") = None;
                 if internal.send(Internal::Online(None)).is_err() {
                     return;
@@ -522,28 +479,13 @@ impl Core {
         {
             return Ok(tokens.access.clone());
         }
-        let signed_out = || ApiError {
-            status: 401,
-            code: "SIGNED_OUT".into(),
-            message: "Sign in first.".into(),
-        };
+        let signed_out = || ApiError { status: 401, code: "SIGNED_OUT".into(), message: "Sign in first.".into() };
         let api = self.api.clone().ok_or_else(signed_out)?;
         let refresh = self.store.refresh_token().ok_or_else(signed_out)?;
-        match api
-            .post(
-                "/apps/token",
-                json!({"grant_type": "refresh_token", "refresh_token": refresh}),
-                &Auth::default(),
-            )
-            .await
-        {
+        match api.post("/apps/token", json!({"grant_type": "refresh_token", "refresh_token": refresh}), &Auth::default()).await {
             Ok(tokens) => {
                 self.keep_tokens(&tokens);
-                Ok(self
-                    .tokens
-                    .as_ref()
-                    .map(|t| t.access.clone())
-                    .unwrap_or_default())
+                Ok(self.tokens.as_ref().map(|t| t.access.clone()).unwrap_or_default())
             }
             Err(error) if error.status == 400 || error.status == 401 => {
                 // The sign-in was ended on the server, or the token was used elsewhere.
@@ -560,15 +502,10 @@ impl Core {
     fn keep_tokens(&mut self, tokens: &Value) {
         let life = tokens["expires_in"].as_u64().unwrap_or(60);
         self.tokens = Some(Tokens {
-            access: tokens["access_token"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
+            access: tokens["access_token"].as_str().unwrap_or_default().to_owned(),
             access_until: Instant::now() + Duration::from_secs(life),
         });
-        let _ = self
-            .store
-            .save_refresh_token(tokens["refresh_token"].as_str());
+        let _ = self.store.save_refresh_token(tokens["refresh_token"].as_str());
     }
 
     // -------------------------------------------------------------- commands
@@ -579,6 +516,45 @@ impl Core {
             Command::SetServer { url } => self.set_server(&url).await,
             Command::Enroll { code, name } => {
                 if let Err(error) = self.enroll(&code, &name).await {
+                    self.api_error(&error, None);
+                }
+                self.emit_state();
+            }
+            Command::ForgetServer => {
+                let ids: Vec<Uuid> = self.sessions.keys().copied().collect();
+                for id in ids {
+                    self.send("session.end", id, json!({}));
+                    self.close(id, "ended", "unenrolled");
+                }
+                if let (Some(api), Ok(access)) = (self.api.clone(), self.access().await) {
+                    let _ =
+                        api.call("DELETE", "/account/apps/current", None, &Auth { access_token: Some(access), ..Auth::default() }).await;
+                }
+                let _ = self.store.forget_device();
+                let _ = self.store.save_refresh_token(None);
+                self.identity = Identity::default();
+                let _ = self.store.save_identity(&self.identity);
+                self.key = None;
+                self.pins.clear();
+                self.tokens = None;
+                self.user = Value::Null;
+                self.api = None;
+                self.start_connector();
+                self.emit_state();
+            }
+            Command::AddThisDevice { name } => {
+                let code = async {
+                    let groups = self.person_call("GET", "/groups", None).await?;
+                    let group = groups["items"][0]["id"].clone();
+                    let made = self.person_call("POST", "/enrollments", Some(json!({"group_id": group}))).await?;
+                    Ok::<_, ApiError>(made["code"].as_str().unwrap_or_default().to_owned())
+                }
+                .await;
+                let result = match code {
+                    Ok(code) => self.enroll(&code, &name).await,
+                    Err(error) => Err(error),
+                };
+                if let Err(error) = result {
                     self.api_error(&error, None);
                 }
                 self.emit_state();
@@ -599,17 +575,8 @@ impl Core {
             Command::SignIn => self.sign_in().await,
             Command::SignOut => {
                 if let (Some(api), Ok(access)) = (self.api.clone(), self.access().await) {
-                    let _ = api
-                        .call(
-                            "DELETE",
-                            "/account/apps/current",
-                            None,
-                            &Auth {
-                                access_token: Some(access),
-                                ..Auth::default()
-                            },
-                        )
-                        .await;
+                    let _ =
+                        api.call("DELETE", "/account/apps/current", None, &Auth { access_token: Some(access), ..Auth::default() }).await;
                 }
                 let _ = self.store.save_refresh_token(None);
                 self.tokens = None;
@@ -617,36 +584,19 @@ impl Core {
                 self.emit_state();
             }
             Command::Devices => match self.person_call("GET", "/devices?limit=100", None).await {
-                Ok(page) => self.emit(Event::Devices {
-                    items: page["items"].clone(),
-                }),
+                Ok(page) => self.emit(Event::Devices { items: page["items"].clone() }),
                 Err(error) => self.api_error(&error, None),
             },
-            Command::Connect {
-                device_id,
-                capabilities,
-            } => {
-                match self
-                    .person_call(
-                        "POST",
-                        "/sessions",
-                        Some(json!({"device_id": device_id, "capabilities": capabilities})),
-                    )
-                    .await
-                {
+            Command::Connect { device_id, capabilities } => {
+                match self.person_call("POST", "/sessions", Some(json!({"device_id": device_id, "capabilities": capabilities}))).await {
                     Ok(session) => {
-                        if let Some(id) =
-                            session["id"].as_str().and_then(|s| Uuid::parse_str(s).ok())
-                        {
+                        if let Some(id) = session["id"].as_str().and_then(|s| Uuid::parse_str(s).ok()) {
                             self.emit(Event::Session {
                                 session_id: id,
                                 role: "controller".into(),
                                 state: "requested".into(),
                                 peer_device_id: Some(device_id),
-                                peer_name: session["device_name"]
-                                    .as_str()
-                                    .unwrap_or_default()
-                                    .to_owned(),
+                                peer_name: session["device_name"].as_str().unwrap_or_default().to_owned(),
                                 verification_code: String::new(),
                                 trust: String::new(),
                                 key_protection: String::new(),
@@ -661,24 +611,13 @@ impl Core {
                     Err(error) => self.api_error(&error, None),
                 }
             }
-            Command::Decide {
-                session_id,
-                approve,
-                capabilities,
-            } => {
+            Command::Decide { session_id, approve, capabilities } => {
                 let Some(offered) = self.pending.remove(&session_id) else {
                     return;
                 };
                 // The person may approve less than was asked, never more.
-                let granted: Vec<String> = capabilities
-                    .into_iter()
-                    .filter(|c| offered.contains(c))
-                    .collect();
-                self.send(
-                    "session.decision",
-                    session_id,
-                    json!({"approve": approve, "capabilities": granted}),
-                );
+                let granted: Vec<String> = capabilities.into_iter().filter(|c| offered.contains(c)).collect();
+                self.send("session.decision", session_id, json!({"approve": approve, "capabilities": granted}));
             }
             Command::End { session_id } => {
                 self.pending.remove(&session_id);
@@ -701,12 +640,7 @@ impl Core {
                     pin.verified = true;
                     let _ = self.store.save_pins(&self.pins);
                 }
-                let ids: Vec<Uuid> = self
-                    .sessions
-                    .iter()
-                    .filter(|(_, s)| s.peer.device_id == device_id)
-                    .map(|(id, _)| *id)
-                    .collect();
+                let ids: Vec<Uuid> = self.sessions.iter().filter(|(_, s)| s.peer.device_id == device_id).map(|(id, _)| *id).collect();
                 for id in ids {
                     if let Some(s) = self.sessions.get_mut(&id) {
                         s.trust = protocol::Trust::Verified;
@@ -723,55 +657,24 @@ impl Core {
     }
 
     /// A call made as the signed-in person from this enrolled installation.
-    async fn person_call(
-        &mut self,
-        method: &str,
-        path: &str,
-        body: Option<Value>,
-    ) -> Result<Value, ApiError> {
+    async fn person_call(&mut self, method: &str, path: &str, body: Option<Value>) -> Result<Value, ApiError> {
         let access = self.access().await?;
-        let api = self
-            .api
-            .clone()
-            .ok_or_else(|| ApiError::new("NO_SERVER", "Choose a server first."))?;
-        api.call(
-            method,
-            path,
-            body,
-            &Auth {
-                access_token: Some(access),
-                device_token: self.device_token.clone(),
-            },
-        )
-        .await
+        let api = self.api.clone().ok_or_else(|| ApiError::new("NO_SERVER", "Choose a server first."))?;
+        api.call(method, path, body, &Auth { access_token: Some(access), device_token: self.device_token.clone() }).await
     }
 
     async fn set_server(&mut self, url: &str) {
         let url = url.trim().trim_end_matches('/').to_owned();
         let parsed = url::Url::parse(&url);
-        if !parsed
-            .as_ref()
-            .is_ok_and(|u| matches!(u.scheme(), "https" | "http") && u.host().is_some())
-        {
-            return self.error(
-                "BAD_ADDRESS",
-                "Enter the server's address, starting with https://",
-                None,
-            );
+        if !parsed.as_ref().is_ok_and(|u| matches!(u.scheme(), "https" | "http") && u.host().is_some()) {
+            return self.error("BAD_ADDRESS", "Enter the server's address, starting with https://", None);
         }
         let api = Api::new(&url);
         match api.get("/server/info", &Auth::default()).await {
             Ok(info) if info["name"] == "Remvanta" => {
                 let signing_key = info["signing_key"].as_str().unwrap_or_default().to_owned();
-                if self.enrolled()
-                    && self.identity.server == url
-                    && self.identity.signing_key != signing_key
-                {
-                    return self.error(
-                        "SERVER_KEY_CHANGED",
-                        "This server's signing key is not the one this device enrolled with.",
-                        None,
-                    );
+                if self.enrolled() && self.identity.server == url && self.identity.signing_key != signing_key {
+                    return self.error("SERVER_KEY_CHANGED", "This server's signing key is not the one this device enrolled with.", None);
                 }
                 if self.identity.server != url {
                     // Another server: nothing from the old one carries over.
@@ -784,46 +687,26 @@ impl Core {
                     self.identity = Identity::default();
                 }
                 self.identity.server = url;
-                self.identity.organization =
-                    info["organization"].as_str().unwrap_or_default().to_owned();
+                self.identity.organization = info["organization"].as_str().unwrap_or_default().to_owned();
                 self.identity.signing_key = signing_key;
                 let _ = self.store.save_identity(&self.identity);
                 self.api = Some(api);
                 self.start_connector();
             }
-            Ok(_) => self.error(
-                "NOT_REMVANTA",
-                "That address did not answer as a Remvanta server.",
-                None,
-            ),
+            Ok(_) => self.error("NOT_REMVANTA", "That address did not answer as a Remvanta server.", None),
             Err(error) => self.api_error(&error, None),
         }
         self.emit_state();
     }
 
     async fn enroll(&mut self, code: &str, name: &str) -> Result<(), ApiError> {
-        let api = self
-            .api
-            .clone()
-            .ok_or_else(|| ApiError::new("NO_SERVER", "Choose a server first."))?;
-        let key = DeviceKey::generate()
-            .map_err(|_| ApiError::new("NO_KEY", "This computer could not make a device key."))?;
+        let api = self.api.clone().ok_or_else(|| ApiError::new("NO_SERVER", "Choose a server first."))?;
+        let key = DeviceKey::generate().map_err(|_| ApiError::new("NO_KEY", "This computer could not make a device key."))?;
         let public = key.public_key();
-        let challenge = api
-            .post("/agent/challenge", json!({}), &Auth::default())
-            .await?;
-        let nonce =
-            protocol::decode(challenge["nonce"].as_str().unwrap_or_default()).map_err(|_| {
-                ApiError::new(
-                    "BAD_RESPONSE",
-                    "The server sent an answer the app could not read.",
-                )
-            })?;
-        let name = if name.trim().is_empty() {
-            self.config.computer_name.clone()
-        } else {
-            name.trim().to_owned()
-        };
+        let challenge = api.post("/agent/challenge", json!({}), &Auth::default()).await?;
+        let nonce = protocol::decode(challenge["nonce"].as_str().unwrap_or_default())
+            .map_err(|_| ApiError::new("BAD_RESPONSE", "The server sent an answer the app could not read."))?;
+        let name = if name.trim().is_empty() { self.config.computer_name.clone() } else { name.trim().to_owned() };
         let enrolled = api
             .post(
                 "/agent/enroll",
@@ -838,15 +721,8 @@ impl Core {
         let id = enrolled["device"]["id"]
             .as_str()
             .and_then(|s| Uuid::parse_str(s).ok())
-            .ok_or_else(|| {
-                ApiError::new(
-                    "BAD_RESPONSE",
-                    "The server sent an answer the app could not read.",
-                )
-            })?;
-        let save = |error: anyhow::Error| {
-            ApiError::new("STORE", &format!("Could not save the device key: {error}"))
-        };
+            .ok_or_else(|| ApiError::new("BAD_RESPONSE", "The server sent an answer the app could not read."))?;
+        let save = |error: anyhow::Error| ApiError::new("STORE", &format!("Could not save the device key: {error}"));
         self.store.save_key(&key).map_err(save)?;
         self.identity.device_id = Some(id);
         self.identity.device_name = name;
@@ -863,11 +739,7 @@ impl Core {
             return self.error("NO_SERVER", "Choose a server first.", None);
         };
         let Ok(listener) = TcpListener::bind(("127.0.0.1", 0)).await else {
-            return self.error(
-                "NO_LISTENER",
-                "Could not wait for the browser on this computer.",
-                None,
-            );
+            return self.error("NO_LISTENER", "Could not wait for the browser on this computer.", None);
         };
         let Ok(port) = listener.local_addr().map(|a| a.port()) else {
             return;
@@ -877,26 +749,14 @@ impl Core {
         };
         let (verifier, state) = (protocol::encode(&verifier), protocol::encode(&state));
         let redirect = format!("http://127.0.0.1:{port}/callback");
-        let mut url = url::Url::parse(&format!("{}/authorize", self.identity.server))
-            .expect("a checked address");
+        let mut url = url::Url::parse(&format!("{}/authorize", self.identity.server)).expect("a checked address");
         url.query_pairs_mut()
             .append_pair("client_id", APP_CLIENT_ID)
             .append_pair("redirect_uri", &redirect)
-            .append_pair(
-                "code_challenge",
-                &protocol::encode(&protocol::sha256(verifier.as_bytes())),
-            )
+            .append_pair("code_challenge", &protocol::encode(&protocol::sha256(verifier.as_bytes())))
             .append_pair("code_challenge_method", "S256")
             .append_pair("state", &state)
-            .append_pair(
-                "app_name",
-                &self
-                    .config
-                    .computer_name
-                    .chars()
-                    .take(60)
-                    .collect::<String>(),
-            );
+            .append_pair("app_name", &self.config.computer_name.chars().take(60).collect::<String>());
         self.emit(Event::SignInUrl { url: url.into() });
         let internal = self.internal.clone();
         tokio::spawn(async move {
@@ -971,16 +831,13 @@ impl Core {
         };
         match envelope.kind.as_str() {
             "session.requested" => {
-                let Ok(request) =
-                    serde_json::from_value::<wire::SessionRequested>(envelope.payload)
-                else {
+                let Ok(request) = serde_json::from_value::<wire::SessionRequested>(envelope.payload) else {
                     return;
                 };
                 if !self.hosting {
                     return self.send("session.decision", id, json!({"approve": false}));
                 }
-                self.pending
-                    .insert(id, request.requested_capabilities.clone());
+                self.pending.insert(id, request.requested_capabilities.clone());
                 self.emit(Event::SessionRequested {
                     session_id: id,
                     user_name: request.user.name,
@@ -990,19 +847,13 @@ impl Core {
                 });
             }
             "session.authorized" => {
-                let Ok(authorized) =
-                    serde_json::from_value::<wire::SessionAuthorized>(envelope.payload)
-                else {
+                let Ok(authorized) = serde_json::from_value::<wire::SessionAuthorized>(envelope.payload) else {
                     return;
                 };
                 self.pending.remove(&id);
                 if let Err(reason) = self.authorized(id, authorized) {
                     self.send("session.end", id, json!({}));
-                    self.error(
-                        "PEER_UNVERIFIED",
-                        "Identity could not be verified. Connection stopped.",
-                        Some(id),
-                    );
+                    self.error("PEER_UNVERIFIED", "Identity could not be verified. Connection stopped.", Some(id));
                     eprintln!("remvanta: session {id} refused: {reason}");
                     self.emit(Event::Session {
                         session_id: id,
@@ -1026,10 +877,8 @@ impl Core {
                 self.send("rtc.hello", id, json!({"nonce": protocol::encode(&nonce)}));
             }
             "rtc.hello" => {
-                let nonce: Option<[u8; 32]> = envelope.payload["nonce"]
-                    .as_str()
-                    .and_then(|n| protocol::decode(n).ok())
-                    .and_then(|n| n.try_into().ok());
+                let nonce: Option<[u8; 32]> =
+                    envelope.payload["nonce"].as_str().and_then(|n| protocol::decode(n).ok()).and_then(|n| n.try_into().ok());
                 let Some(s) = self.sessions.get_mut(&id) else {
                     return;
                 };
@@ -1048,15 +897,10 @@ impl Core {
                 }
             }
             "rtc.offer" | "rtc.answer" => {
-                let Ok(description) =
-                    serde_json::from_value::<wire::RtcDescription>(envelope.payload)
-                else {
+                let Ok(description) = serde_json::from_value::<wire::RtcDescription>(envelope.payload) else {
                     return self.unverified(id, "unreadable description");
                 };
-                if let Err(error) = self
-                    .description(id, envelope.kind == "rtc.offer", description)
-                    .await
-                {
+                if let Err(error) = self.description(id, envelope.kind == "rtc.offer", description).await {
                     self.unverified(id, &format!("{error:#}"));
                 }
             }
@@ -1085,10 +929,7 @@ impl Core {
             "relay.credentials" => {}
             "session.ended" | "session.revoked" => {
                 self.pending.remove(&id);
-                let reason = envelope.payload["reason"]
-                    .as_str()
-                    .unwrap_or("ended")
-                    .to_owned();
+                let reason = envelope.payload["reason"].as_str().unwrap_or("ended").to_owned();
                 if self.sessions.contains_key(&id) {
                     self.close(id, "ended", &reason);
                 } else {
@@ -1120,10 +961,7 @@ impl Core {
 
     /// Checks the server's grant and the peer's key before anything else happens.
     fn authorized(&mut self, id: Uuid, authorized: wire::SessionAuthorized) -> Result<()> {
-        let own = self
-            .identity
-            .device_id
-            .ok_or_else(|| anyhow!("not enrolled"))?;
+        let own = self.identity.device_id.ok_or_else(|| anyhow!("not enrolled"))?;
         let a = &authorized.authorization;
         let grant = Grant {
             session_id: a.session_id,
@@ -1133,28 +971,19 @@ impl Core {
             policy_revision: a.policy_revision,
             grant_expiry: unix(&a.grant_expires_at).ok_or_else(|| anyhow!("bad expiry"))?,
         };
-        grant
-            .verify(&self.identity.signing_key, &a.signature)
-            .map_err(|_| anyhow!("the grant is not signed by this server"))?;
+        grant.verify(&self.identity.signing_key, &a.signature).map_err(|_| anyhow!("the grant is not signed by this server"))?;
         let (role, expected_peer) = match authorized.role.as_str() {
             "host" if grant.host_device_id == own => ("host", grant.controller_device_id),
-            "controller" if grant.controller_device_id == own => {
-                ("controller", grant.host_device_id)
-            }
+            "controller" if grant.controller_device_id == own => ("controller", grant.host_device_id),
             _ => return Err(anyhow!("the grant does not name this device in that role")),
         };
-        if a.v != 1
-            || grant.session_id != id
-            || authorized.peer.device_id != expected_peer
-            || grant.grant_expiry <= now_unix()
-        {
+        if a.v != 1 || grant.session_id != id || authorized.peer.device_id != expected_peer || grant.grant_expiry <= now_unix() {
             return Err(anyhow!("the grant does not fit this session"));
         }
         if !grant.capabilities.iter().any(|c| c == "view") {
             return Err(anyhow!("a grant without view"));
         }
-        let peer_key =
-            protocol::decode(&authorized.peer.public_key).map_err(|_| anyhow!("bad peer key"))?;
+        let peer_key = protocol::decode(&authorized.peer.public_key).map_err(|_| anyhow!("bad peer key"))?;
         protocol::parse_public_key(&peer_key).map_err(|_| anyhow!("bad peer key"))?;
         // Pin on first use; afterwards the key must not change without a deliberate action.
         let trust = match self.pins.get(&expected_peer) {
@@ -1169,11 +998,7 @@ impl Core {
             None => {
                 self.pins.insert(
                     expected_peer,
-                    Pin {
-                        public_key: authorized.peer.public_key.clone(),
-                        name: authorized.peer.name.clone(),
-                        verified: false,
-                    },
+                    Pin { public_key: authorized.peer.public_key.clone(), name: authorized.peer.name.clone(), verified: false },
                 );
                 self.store.save_pins(&self.pins)?;
                 protocol::Trust::Unverified
@@ -1215,10 +1040,7 @@ impl Core {
     }
 
     fn binding(&self, s: &Live, role: Role, sdp: &str) -> Result<wire::Binding> {
-        let own = self
-            .identity
-            .device_id
-            .ok_or_else(|| anyhow!("not enrolled"))?;
+        let own = self.identity.device_id.ok_or_else(|| anyhow!("not enrolled"))?;
         let key = self.key.as_ref().ok_or_else(|| anyhow!("no device key"))?;
         let message = PeerBinding {
             role,
@@ -1227,17 +1049,10 @@ impl Core {
             peer_device_id: s.peer.device_id,
             dtls_fingerprint: protocol::sdp_fingerprint(sdp)?,
             signer_nonce: s.own_nonce,
-            peer_nonce: s
-                .peer_nonce
-                .ok_or_else(|| anyhow!("no nonce from the peer yet"))?,
+            peer_nonce: s.peer_nonce.ok_or_else(|| anyhow!("no nonce from the peer yet"))?,
         }
         .message();
-        Ok(wire::Binding {
-            v: 1,
-            device_id: own,
-            nonce: protocol::encode(&s.own_nonce),
-            signature: key.sign(&message),
-        })
+        Ok(wire::Binding { v: 1, device_id: own, nonce: protocol::encode(&s.own_nonce), signature: key.sign(&message) })
     }
 
     async fn host_offer(&mut self, id: Uuid) -> Result<()> {
@@ -1257,16 +1072,8 @@ impl Core {
 
     /// The peer's offer or answer. Every check of the peer binding runs here, before the
     /// description is given to WebRTC.
-    async fn description(
-        &mut self,
-        id: Uuid,
-        is_offer: bool,
-        description: wire::RtcDescription,
-    ) -> Result<()> {
-        let own = self
-            .identity
-            .device_id
-            .ok_or_else(|| anyhow!("not enrolled"))?;
+    async fn description(&mut self, id: Uuid, is_offer: bool, description: wire::RtcDescription) -> Result<()> {
+        let own = self.identity.device_id.ok_or_else(|| anyhow!("not enrolled"))?;
         let emit = self.rtc_emit(id);
         let frames = self.frames.clone();
         let Some(s) = self.sessions.get(&id) else {
@@ -1274,10 +1081,7 @@ impl Core {
         };
         // The host offers and the controller answers. Anything else is not this protocol.
         if s.verified || is_offer != (s.role == "controller") {
-            return Err(anyhow!(
-                "an unexpected {}",
-                if is_offer { "offer" } else { "answer" }
-            ));
+            return Err(anyhow!("an unexpected {}", if is_offer { "offer" } else { "answer" }));
         }
         BindingCheck {
             grant: &s.grant,
@@ -1286,9 +1090,7 @@ impl Core {
             peer_device_id: s.peer.device_id,
             peer_public_key: &s.peer_key,
             own_nonce: s.own_nonce,
-            peer_nonce: s
-                .peer_nonce
-                .ok_or_else(|| anyhow!("a description before hello"))?,
+            peer_nonce: s.peer_nonce.ok_or_else(|| anyhow!("a description before hello"))?,
             now: now_unix(),
         }
         .verify(&description.sdp, &description.binding)?;
@@ -1320,15 +1122,12 @@ impl Core {
     async fn rtc(&mut self, id: Uuid, event: RtcEvent) {
         let emit = self.rtc_emit(id);
         let input_mode = self.config.input.clone();
+        let test_pattern = self.config.test_pattern;
         let Some(s) = self.sessions.get_mut(&id) else {
             return;
         };
         match event {
-            RtcEvent::Ice(ice) => self.send(
-                "rtc.ice",
-                id,
-                serde_json::to_value(ice).unwrap_or(Value::Null),
-            ),
+            RtcEvent::Ice(ice) => self.send("rtc.ice", id, serde_json::to_value(ice).unwrap_or(Value::Null)),
             RtcEvent::State(PeerConnectionState::Connected) => {
                 if !s.verified {
                     return;
@@ -1337,28 +1136,25 @@ impl Core {
                 s.route = rtc.route().await;
                 if s.role == "host" {
                     // Only now, verified and connected, does the screen leave this computer.
-                    rtc.start_capture(&emit);
+                    if !test_pattern && crate::permissions::current().screen == "denied" {
+                        // Known before trying: say so at once instead of sending nothing.
+                        emit(RtcEvent::Capture(false));
+                        return;
+                    }
+                    rtc.start_capture(&emit, test_pattern);
                     if s.grant.capabilities.iter().any(|c| c == "control") && s.sink.is_none() {
                         s.sink = input::sink(&input_mode);
                     }
                     s.state = "connected";
                     let route = s.route;
-                    self.send(
-                        "rtc.state",
-                        id,
-                        json!({"state": "connected", "route": route}),
-                    );
+                    self.send("rtc.state", id, json!({"state": "connected", "route": route}));
                     self.emit_session(id, "");
                 } else {
                     rtc.adopt_channels();
                     if s.state == "reconnecting" {
                         s.state = "connected";
                         let route = s.route;
-                        self.send(
-                            "rtc.state",
-                            id,
-                            json!({"state": "connected", "route": route}),
-                        );
+                        self.send("rtc.state", id, json!({"state": "connected", "route": route}));
                         self.emit_session(id, "");
                     }
                 }
@@ -1373,7 +1169,16 @@ impl Core {
                     self.emit_session(id, "");
                 }
             }
-            RtcEvent::State(PeerConnectionState::Failed) => self.fail(id, "the connection failed"),
+            RtcEvent::State(PeerConnectionState::Failed) => {
+                // "connected" or "reconnecting" means the two sides did reach each other.
+                if matches!(s.state, "connected" | "reconnecting") {
+                    self.error("CONNECTION_LOST", "The connection was lost.", Some(id));
+                    self.send("session.end", id, json!({}));
+                    self.close(id, "ended", "connection_lost");
+                } else {
+                    self.fail(id, "the connection failed");
+                }
+            }
             RtcEvent::State(_) => {}
             RtcEvent::FirstFrame(width, height) => {
                 // The controller is "connected" only once it has really seen the screen.
@@ -1384,31 +1189,19 @@ impl Core {
                 }
                 s.state = "connected";
                 let route = s.route;
-                self.send(
-                    "rtc.state",
-                    id,
-                    json!({"state": "connected", "route": route}),
-                );
+                self.send("rtc.state", id, json!({"state": "connected", "route": route}));
                 self.emit_session(id, "");
             }
             RtcEvent::Capture(true) => {}
             RtcEvent::Capture(false) => {
-                self.error(
-                    "PERMISSION_MISSING",
-                    "The remote computer needs permission to share its screen.",
-                    Some(id),
-                );
+                self.error("PERMISSION_MISSING", "The remote computer needs permission to share its screen.", Some(id));
                 self.send("session.end", id, json!({}));
                 self.close(id, "ended", "permission_missing");
             }
             RtcEvent::Message(data) => {
                 // Input is accepted only by a host, only when connected, and only when the
                 // person approved control for this session.
-                if s.role != "host"
-                    || s.state != "connected"
-                    || !s.grant.capabilities.iter().any(|c| c == "control")
-                    || data.len() > 512
-                {
+                if s.role != "host" || s.state != "connected" || !s.grant.capabilities.iter().any(|c| c == "control") || data.len() > 512 {
                     return;
                 }
                 let Ok(input) = serde_json::from_slice::<InputEvent>(&data) else {
@@ -1429,22 +1222,14 @@ impl Core {
 
     fn unverified(&mut self, id: Uuid, why: &str) {
         eprintln!("remvanta: session {id} stopped: {why}");
-        self.error(
-            "PEER_UNVERIFIED",
-            "Identity could not be verified. Connection stopped.",
-            Some(id),
-        );
+        self.error("PEER_UNVERIFIED", "Identity could not be verified. Connection stopped.", Some(id));
         self.send("session.end", id, json!({}));
         self.close(id, "ended", "peer_unverified");
     }
 
     fn fail(&mut self, id: Uuid, why: &str) {
         eprintln!("remvanta: session {id} failed: {why}");
-        self.error(
-            "RELAY_UNAVAILABLE",
-            "Could not establish a secure connection.",
-            Some(id),
-        );
+        self.error("RELAY_UNAVAILABLE", "Could not establish a secure connection.", Some(id));
         self.send("session.end", id, json!({}));
         self.close(id, "ended", "connection_failed");
     }
@@ -1478,54 +1263,41 @@ async fn connect_once(
     internal: &mpsc::UnboundedSender<Internal>,
     outbox: &Arc<Mutex<Option<mpsc::UnboundedSender<wire::Envelope>>>>,
 ) -> Result<()> {
-    let challenge = api
-        .post("/agent/challenge", json!({}), &Auth::default())
-        .await?;
+    let challenge = api.post("/agent/challenge", json!({}), &Auth::default()).await?;
     let nonce = protocol::decode(challenge["nonce"].as_str().unwrap_or_default())?;
     let token = api
         .post("/agent/auth", json!({"challenge_id": challenge["challenge_id"], "device_id": device_id, "signature": key.sign(&protocol::device_auth_message(device_id, &nonce))}), &Auth::default())
         .await?;
-    let token = token["token"]
-        .as_str()
-        .ok_or_else(|| anyhow!("no token"))?
-        .to_owned();
-    let auth = Auth {
-        device_token: Some(token.clone()),
-        access_token: None,
-    };
-    let mut capabilities = vec!["view"];
-    let control = match &config.input {
-        InputMode::Off => "unknown",
-        InputMode::Log(_) => "granted",
-        InputMode::System => {
-            if input::system_input_allowed() {
-                "granted"
-            } else {
-                "denied"
+    let token = token["token"].as_str().ok_or_else(|| anyhow!("no token"))?.to_owned();
+    let auth = Auth { device_token: Some(token.clone()), access_token: None };
+    // Said again with every heartbeat, because a person can change a permission while
+    // the app runs.
+    let report = |config: &Config| {
+        let system = crate::permissions::current();
+        let control = match &config.input {
+            InputMode::Off => "unknown",
+            InputMode::Log(_) => "granted",
+            InputMode::System => system.control,
+        };
+        // A device that sends a drawn picture needs no permission to share it.
+        let screen = if config.test_pattern { "granted" } else { system.screen };
+        let mut capabilities = Vec::new();
+        if config.can_host && screen != "denied" {
+            capabilities.push("view");
+            if control == "granted" {
+                capabilities.push("control");
             }
         }
+        json!({
+            "agent_version": config.app_version, "os_version": config.os_version, "capabilities": capabilities, "unattended_enabled": false,
+            "readiness": {"screen": if config.can_host { screen } else { "unknown" }, "control": control, "audio": "unknown"},
+        })
     };
-    if config.can_host && control == "granted" {
-        capabilities.push("control");
-    }
-    let heartbeat = json!({
-        "agent_version": config.app_version, "os_version": config.os_version,
-        "capabilities": if config.can_host { capabilities } else { Vec::new() }, "unattended_enabled": false,
-        "readiness": {"screen": if config.can_host { "granted" } else { "unknown" }, "control": control, "audio": "unknown"},
-    });
-    api.post("/agent/heartbeat", heartbeat.clone(), &auth)
-        .await?;
+    api.post("/agent/heartbeat", report(config), &auth).await?;
 
-    let address = format!(
-        "ws{}/ws/v1",
-        server
-            .strip_prefix("http")
-            .ok_or_else(|| anyhow!("bad server address"))?
-    );
+    let address = format!("ws{}/ws/v1", server.strip_prefix("http").ok_or_else(|| anyhow!("bad server address"))?);
     let mut request = address.into_client_request()?;
-    request
-        .headers_mut()
-        .insert("Authorization", format!("Bearer {token}").parse()?);
+    request.headers_mut().insert("Authorization", format!("Bearer {token}").parse()?);
     let (socket, _) = tokio_tungstenite::connect_async(request).await?;
     let (mut write, mut read) = socket.split();
     let (sender, mut outgoing) = mpsc::unbounded_channel::<wire::Envelope>();
@@ -1539,7 +1311,7 @@ async fn connect_once(
     loop {
         tokio::select! {
             _ = &mut deadline => return Ok(()),
-            _ = beat.tick() => { api.post("/agent/heartbeat", heartbeat.clone(), &auth).await?; }
+            _ = beat.tick() => { api.post("/agent/heartbeat", report(config), &auth).await?; }
             Some(envelope) = outgoing.recv() => write.send(Message::text(serde_json::to_string(&envelope)?)).await?,
             message = read.next() => match message {
                 Some(Ok(Message::Text(text))) => {
@@ -1561,38 +1333,18 @@ async fn wait_for_code(listener: TcpListener, state: &str) -> Result<String, Api
     loop {
         let (mut stream, _) = listener.accept().await.map_err(|_| failed())?;
         let mut buffer = vec![0u8; 4096];
-        let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buffer))
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or(0);
+        let read = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut buffer)).await.ok().and_then(Result::ok).unwrap_or(0);
         let head = String::from_utf8_lossy(&buffer[..read]).into_owned();
-        let target = head
-            .lines()
-            .next()
-            .and_then(|line| line.split(' ').nth(1))
-            .unwrap_or_default()
-            .to_owned();
+        let target = head.lines().next().and_then(|line| line.split(' ').nth(1)).unwrap_or_default().to_owned();
         let parsed = url::Url::parse(&format!("http://127.0.0.1{target}")).ok();
-        let query: HashMap<String, String> = parsed
-            .as_ref()
-            .map(|u| u.query_pairs().into_owned().collect())
-            .unwrap_or_default();
+        let query: HashMap<String, String> = parsed.as_ref().map(|u| u.query_pairs().into_owned().collect()).unwrap_or_default();
         let ok = parsed.as_ref().is_some_and(|u| u.path() == "/callback")
             && query.get("state").map(String::as_str) == Some(state)
             && query.contains_key("code");
         let (status, title, text) = if ok {
-            (
-                "200 OK",
-                "Signed in",
-                "Remvanta is signed in. You can close this tab and go back to the app.",
-            )
+            ("200 OK", "Signed in", "Remvanta is signed in. You can close this tab and go back to the app.")
         } else {
-            (
-                "400 Bad Request",
-                "Not signed in",
-                "This page did not come from a sign-in that the Remvanta app started.",
-            )
+            ("400 Bad Request", "Not signed in", "This page did not come from a sign-in that the Remvanta app started.")
         };
         let body = format!(
             "<!doctype html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>{title}</title><body style=\"font:16px system-ui;margin:15vh auto;max-width:28rem;padding:0 1rem\"><h1 style=\"font-size:1.5rem\">{title}</h1><p>{text}</p>"

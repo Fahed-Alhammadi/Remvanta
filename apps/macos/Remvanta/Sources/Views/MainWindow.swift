@@ -1,0 +1,354 @@
+import Combine
+import SwiftUI
+
+enum Pane: String, Hashable, CaseIterable {
+    case devices, thisMac, settings
+
+    var title: String {
+        switch self {
+        case .devices: "Devices"
+        case .thisMac: "This Mac"
+        case .settings: "Settings"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .devices: "rectangle.on.rectangle"
+        case .thisMac: "desktopcomputer"
+        case .settings: "gearshape"
+        }
+    }
+}
+
+struct MainWindow: View {
+    @Bindable var model: AppModel
+    @State private var pane: Pane? = .devices
+
+    var body: some View {
+        Group {
+            if model.coreFailed {
+                ContentUnavailableView("Remvanta could not start", systemImage: "exclamationmark.triangle",
+                                       description: Text("A part of the app is missing or does not match this version. Install Remvanta again."))
+            } else if !model.loaded {
+                ProgressView().controlSize(.large)
+            } else if model.state.server.isEmpty {
+                ServerSetup(model: model)
+            } else {
+                NavigationSplitView {
+                    List(Pane.allCases, id: \.self, selection: $pane) { item in
+                        Label(item.title, systemImage: item.symbol)
+                    }
+                    .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 240)
+                    .safeAreaInset(edge: .bottom) { ConnectionFooter(model: model) }
+                } detail: {
+                    switch pane ?? .devices {
+                    case .devices: DevicesPane(model: model, pane: $pane)
+                    case .thisMac: ThisMacPane(model: model)
+                    case .settings: SettingsPane(model: model)
+                    }
+                }
+            }
+        }
+        .frame(minWidth: 760, minHeight: 480)
+        #if DEBUG
+        .onAppear { if let start = ProcessInfo.processInfo.environment["REMVANTA_OPEN_PANE"].flatMap(Pane.init(rawValue:)) { pane = start } }
+        #endif
+    }
+}
+
+/// Says, at the bottom of the sidebar, which server this is and whether it is reachable.
+private struct ConnectionFooter: View {
+    let model: AppModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(model.state.organization.isEmpty ? "Remvanta" : model.state.organization).font(.callout.weight(.medium)).lineLimit(1)
+            if model.state.enrolled {
+                StatusLabel(text: model.state.online ? "Connected to your server" : "Server not reachable", kind: model.state.online ? .good : .bad)
+                    .font(.caption)
+            } else {
+                Text(URL(string: model.state.server)?.host() ?? model.state.server).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+}
+
+/// First run: which server does this app belong to?
+struct ServerSetup: View {
+    @Bindable var model: AppModel
+    @State private var address = ""
+    @State private var checking = false
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(spacing: 18) {
+            Image("Mark").resizable().frame(width: 72, height: 72).accessibilityHidden(true)
+            VStack(spacing: 6) {
+                Text("Connect to your Remvanta server").font(.title2.weight(.semibold))
+                Text("Remvanta works with a server that you or your organization runs. Enter its address to begin.")
+                    .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 420)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Server address").font(.callout.weight(.medium))
+                TextField("https://remote.example.com", text: $address)
+                    .textFieldStyle(.roundedBorder).focused($focused).onSubmit(submit)
+                    .textContentType(.URL).autocorrectionDisabled()
+                    .accessibilityLabel("Server address")
+            }
+            .frame(maxWidth: 420)
+            ErrorBanner(model: model).frame(maxWidth: 420)
+            Button(action: submit) {
+                if checking { ProgressView().controlSize(.small) } else { Text("Continue") }
+            }
+            .buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.defaultAction)
+            .disabled(address.trimmingCharacters(in: .whitespaces).isEmpty || checking)
+        }
+        .padding(40)
+        .onAppear { focused = true }
+        .onChange(of: model.error) { checking = false }
+    }
+
+    private func submit() {
+        var text = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        if !text.contains("://") { text = "https://" + text }
+        model.error = nil
+        checking = true
+        model.setServer(text)
+    }
+}
+
+// ------------------------------------------------------------------ devices
+
+struct DevicesPane: View {
+    @Bindable var model: AppModel
+    @Binding var pane: Pane?
+    @State private var chosen: Device?
+    private let refresh = Timer.publish(every: 10, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ErrorBanner(model: model).padding([.horizontal, .top], 16)
+            content
+        }
+        .navigationTitle("Devices")
+        .toolbar {
+            ToolbarItem {
+                Button { model.refreshDevices() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                    .disabled(!(model.state.signedIn && model.state.enrolled))
+                    .help("Refresh the list")
+            }
+        }
+        .onAppear { model.refreshDevices() }
+        .onReceive(refresh) { _ in model.refreshDevices() }
+        .sheet(item: $chosen) { device in ConnectSheet(model: model, device: device) }
+    }
+
+    @ViewBuilder private var content: some View {
+        if !model.state.signedIn {
+            ContentUnavailableView {
+                Label("Sign in to see your devices", systemImage: "person.crop.circle")
+            } description: {
+                Text("Sign-in happens in your browser, on your server's own page.")
+            } actions: {
+                Button(model.signingIn ? "Waiting for your browser…" : "Sign in") { model.signIn() }
+                    .buttonStyle(.borderedProminent).disabled(model.signingIn)
+                if model.signingIn { Button("Open the page again") { model.signIn() }.buttonStyle(.link) }
+            }
+        } else if !model.state.enrolled {
+            ContentUnavailableView {
+                Label("Add this Mac first", systemImage: "desktopcomputer")
+            } description: {
+                Text("Sessions start from an enrolled app, so your server knows which computer is asking.")
+            } actions: {
+                Button("Add this Mac") { pane = .thisMac }.buttonStyle(.borderedProminent)
+            }
+        } else if !model.devicesLoaded {
+            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if model.otherDevices.isEmpty {
+            ContentUnavailableView("No other devices yet", systemImage: "rectangle.on.rectangle",
+                                   description: Text("Install Remvanta on another computer and add it to your server. It will appear here."))
+        } else {
+            List(model.otherDevices) { device in
+                HStack(spacing: 12) {
+                    Image(systemName: device.symbol).font(.title2).frame(width: 34).foregroundStyle(.secondary).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(device.name).font(.body.weight(.medium))
+                        StatusLabel(text: device.statusText, kind: device.isOnline ? .good : (device.status == "OFFLINE" ? .off : .waiting))
+                    }
+                    Spacer()
+                    Button("Connect") { chosen = device }
+                        .disabled(!device.isOnline)
+                        .help(device.isOnline ? "Ask to connect to \(device.name)" : "\(device.name) is not available right now")
+                }
+                .padding(.vertical, 6)
+                .accessibilityElement(children: .combine)
+                .accessibilityAction(named: "Connect") { if device.isOnline { chosen = device } }
+            }
+        }
+    }
+}
+
+/// What to ask for. The person at the other computer sees exactly this and may allow less.
+private struct ConnectSheet: View {
+    let model: AppModel
+    let device: Device
+    @State private var control = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Connect to \(device.name)").font(.title3.weight(.semibold))
+            Text("The person at \(device.name) is asked first. Nothing is shared until they allow it.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Picker("Ask to", selection: $control) {
+                Text("See the screen").tag(false)
+                if device.capabilities.contains("control") { Text("See the screen and use the mouse and keyboard").tag(true) }
+            }
+            .pickerStyle(.radioGroup).labelsHidden()
+            if !device.capabilities.contains("control") {
+                Text("\(device.name) does not offer control right now.").font(.callout).foregroundStyle(.secondary)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Ask to connect") {
+                    model.connect(to: device, control: control)
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(22)
+        .frame(width: 430)
+    }
+}
+
+// ------------------------------------------------------------------ this Mac
+
+struct ThisMacPane: View {
+    @Bindable var model: AppModel
+    @State private var name = Host.current().localizedName ?? "Mac"
+    @State private var code = ""
+    @State private var confirmRemove = false
+    @State private var screenAllowed = remvanta_permission_screen() == 1
+    @State private var controlAllowed = remvanta_permission_control() == 1
+    @State private var copied = false
+    private let poll = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        Form {
+            if let error = model.error, error.sessionID == nil {
+                Section { ErrorBanner(model: model) }
+            }
+            if model.state.enrolled { enrolled } else { notEnrolled }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("This Mac")
+        .onReceive(poll) { _ in
+            screenAllowed = remvanta_permission_screen() == 1
+            controlAllowed = remvanta_permission_control() == 1
+        }
+        .confirmationDialog("Remove this Mac from your server?", isPresented: $confirmRemove) {
+            Button("Remove this Mac", role: .destructive) { model.removeThisMac() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This Mac forgets its device key. To use it again, add it again. An admin can also revoke it in the web console.")
+        }
+    }
+
+    @ViewBuilder private var notEnrolled: some View {
+        Section {
+            TextField("Name of this Mac", text: $name)
+            if !model.state.signedIn {
+                LabeledContent("Sign in to add this Mac yourself, or use a code from an admin.") {
+                    Button(model.signingIn ? "Waiting for your browser…" : "Sign in") { model.signIn() }.disabled(model.signingIn)
+                }
+            } else if !model.needsEnrollmentCode && model.state.user?.isAdmin == true {
+                LabeledContent("You are an admin of this server, so you can add this Mac now.") {
+                    Button(model.enrolling ? "Adding…" : "Add this Mac") { model.addThisMac(name: name) }
+                        .buttonStyle(.borderedProminent).disabled(model.enrolling || name.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+        } header: {
+            Text("Add this Mac to \(model.state.organization.isEmpty ? "your server" : model.state.organization)")
+        } footer: {
+            Text("Adding this Mac creates a device key that stays on this Mac. Your server uses it to recognise this computer.")
+        }
+        Section {
+            TextField("Enrollment code", text: $code, prompt: Text("XXXX-XXXX-XXXX-XXXX-XXXX"))
+                .font(.body.monospaced()).autocorrectionDisabled()
+            LabeledContent("An admin creates a code in the web console under Devices. It works once.") {
+                Button(model.enrolling ? "Adding…" : "Add with this code") { model.enroll(code: code, name: name) }
+                    .disabled(model.enrolling || code.trimmingCharacters(in: .whitespaces).count < 20)
+            }
+        } header: {
+            Text("Or use an enrollment code")
+        }
+    }
+
+    @ViewBuilder private var enrolled: some View {
+        Section {
+            LabeledContent("Name", value: model.state.deviceName)
+            LabeledContent("Server") { StatusLabel(text: model.state.online ? "Connected" : "Not reachable", kind: model.state.online ? .good : .bad) }
+            LabeledContent("Verification code") {
+                HStack(spacing: 8) {
+                    Text(model.state.verificationCode).font(.body.monospaced()).textSelection(.enabled).fixedSize()
+                    Button(copied ? "Copied" : "Copy") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(model.state.verificationCode, forType: .string)
+                        copied = true
+                        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                                             userInfo: [.announcement: "Verification code copied", .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+                    }
+                    .buttonStyle(.link)
+                }
+            }
+        } footer: {
+            Text("When someone connects to this Mac for the first time, they see this code. If you both see the same code, nobody is in between.")
+        }
+        Section {
+            Toggle("Allow requests to connect to this Mac", isOn: Binding(get: { model.state.hosting }, set: { on in
+                model.setHosting(on)
+                // Asked here, when the person turns sharing on, and nowhere else.
+                if on && !screenAllowed { _ = remvanta_request_screen() }
+            }))
+            if model.state.hosting {
+                permission("Screen Recording", allowed: screenAllowed, need: "Needed to share this Mac's screen.",
+                           pane: "Privacy_ScreenCapture") { _ = remvanta_request_screen() }
+                permission("Accessibility", allowed: controlAllowed, need: "Needed only if you let someone use the mouse and keyboard.",
+                           pane: "Privacy_Accessibility") { _ = remvanta_request_control() }
+            }
+        } header: {
+            Text("Sharing this Mac")
+        } footer: {
+            Text("Every request is shown on this Mac and you decide each time. While someone is connected, a banner stays on screen with a Stop button.")
+        }
+        Section {
+            Button("Remove this Mac…", role: .destructive) { confirmRemove = true }
+        }
+    }
+
+    private func permission(_ title: String, allowed: Bool, need: String, pane: String, ask: @escaping () -> Void) -> some View {
+        LabeledContent {
+            if allowed {
+                StatusLabel(text: "Allowed", kind: .good)
+            } else {
+                HStack(spacing: 10) {
+                    StatusLabel(text: "Not allowed", kind: .bad)
+                    Button("Allow…") {
+                        ask()
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") { NSWorkspace.shared.open(url) }
+                    }
+                }
+            }
+        } label: {
+            Text(title)
+            Text(allowed ? need : "\(need) Turn it on for Remvanta in System Settings, then come back.").font(.callout).foregroundStyle(.secondary)
+        }
+    }
+}

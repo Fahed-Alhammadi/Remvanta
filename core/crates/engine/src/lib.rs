@@ -6,8 +6,11 @@
 //! the app answers it.
 
 mod api;
-mod capture;
+pub mod capture;
 pub mod input;
+#[cfg(target_os = "macos")]
+mod macos;
+pub mod permissions;
 mod rtc;
 mod runtime;
 mod store;

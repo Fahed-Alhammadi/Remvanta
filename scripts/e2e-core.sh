@@ -12,7 +12,9 @@
 #
 # It starts one container named remvanta-e2e-core on port 18082 and removes it afterwards.
 # The host captures this computer's real screen: on macOS the program that runs this script
-# needs the Screen Recording permission. Input goes to a log file, never to the computer.
+# needs the Screen Recording permission. With REMVANTA_E2E_PATTERN=1 the host sends a drawn
+# picture instead, which needs no permission (for CI). Input goes to a log file, never to
+# the computer.
 set -eu
 
 IMAGE="${1:?usage: scripts/e2e-core.sh <image>}"
@@ -37,6 +39,10 @@ cleanup() {
         docker logs "$NAME" 2>&1 | tail -30 >&2 || true
     fi
     docker rm -fv "$NAME" >/dev/null 2>&1 || true
+    # REMVANTA_E2E_LOGS=<folder> keeps the two devices' logs, to look into a failure.
+    if [ -n "${REMVANTA_E2E_LOGS:-}" ]; then
+        mkdir -p "$REMVANTA_E2E_LOGS" && cp "$WORK"/*.log "$REMVANTA_E2E_LOGS"/ 2>/dev/null || true
+    fi
     rm -rf "${WORK:?}"
     exit "$status"
 }
@@ -108,7 +114,10 @@ SIGNIN_PID=""
 [ "$(stat -f '%Lp' "$WORK/controller/refresh.token" 2>/dev/null || stat -c '%a' "$WORK/controller/refresh.token")" = "600" ] || fail "the refresh token is readable by others"
 pass "the controller signed a person in with the authorization code flow"
 
-"$AGENT" --state "$WORK/host" host --approve --input-log "$WORK/input.log" >>"$WORK/host.log" 2>&1 &
+PATTERN=""
+[ "${REMVANTA_E2E_PATTERN:-}" != 1 ] || PATTERN="--test-pattern"
+# shellcheck disable=SC2086
+"$AGENT" --state "$WORK/host" host --approve --input-log "$WORK/input.log" $PATTERN >>"$WORK/host.log" 2>&1 &
 HOST_PID=$!
 HOST_ID=$(sed -n 's/.*"device_id": *"\([0-9a-f-]*\)".*/\1/p' "$WORK/host/identity.json")
 [ -n "$HOST_ID" ] || fail "the host has no device id"
@@ -122,6 +131,7 @@ pass "a device with nobody signed in cannot start a session"
     || fail "the session did not work"
 result=$(grep '"result":"frames"' "$WORK/controller.log" | tail -1)
 echo "    $result"
+echo "    picture: $(grep '"state":"connected"' "$WORK/controller.log" | tail -1 | sed -n 's/.*"width":\([0-9]*\),"height":\([0-9]*\).*/\1 x \2/p')"
 want_route=direct
 [ -z "$RELAY" ] || want_route=relay
 grep '"state":"connected"' "$WORK/controller.log" | grep -q "\"route\":\"$want_route\"" || fail "the controller's route is not $want_route"

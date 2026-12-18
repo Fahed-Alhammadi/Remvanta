@@ -1,6 +1,6 @@
 # Versions
 
-Looked up at the source on 2026-12-18. Check again before pinning anything new; do not rely on this table.
+Looked up at the source on 2026-12-18 (core crates on 2026-12-19). Check again before pinning anything new; do not rely on this table.
 
 | Item | Version | Used for |
 |---|---|---|
@@ -8,7 +8,14 @@ Looked up at the source on 2026-12-18. Check again before pinning anything new; 
 | Rust | 1.100.1 stable (the development Mac has 1.99.1) | Core |
 | `libwebrtc` crate | 0.5.1 (`webrtc-sys` 0.4.1) | Core, see decision record 0004 |
 | tokio | 1.54.2 | Core |
-| tokio-tungstenite | 0.30.0 | Proof only |
+| tokio-tungstenite | 0.30.0 | Core signaling, proof |
+| p256 / ed25519-dalek / sha2 | 0.14.0 / 3.0.0 / 0.11.3 | Core: device key, grant check, hashes |
+| reqwest / rustls | 0.13.5 / 0.23.49 | Core: API calls |
+| core-graphics | 0.25.0 | Core on macOS: input and permission checks |
+| serde / serde_json / uuid | 1.0.230 / 1.0.157 / 1.29.3 | Core |
+| cargo-about | newest at build time | Third-party license texts in the macOS app |
+| XcodeGen | newest at build time | macOS project file |
+| maxim-lobanov/setup-xcode | 1.7.0 | CI |
 | PostgreSQL | 17.12 | Server image |
 | pgx | 5.13.0 | Server |
 | coturn | 4.6.1 (Debian 13 package; upstream is 4.19.2) | Server image. Debian's package is used for its security updates. To revisit in Phase 1 part B. |
@@ -31,6 +38,6 @@ Looked up at the source on 2026-12-18. Check again before pinning anything new; 
 | Inter (`@fontsource-variable/inter`) | 5.3.2 | Console typeface, served by the server itself |
 | qrcode-generator | 2.0.4 | Console, the two-step setup code |
 | Sparkle | 2.11.0 | macOS updates |
-| Xcode | 27.2 | macOS app |
+| Xcode | 27.3 on the development Mac, `^27.0` in CI | macOS app |
 
 GitHub Actions are pinned by commit in the workflow files, with the version in a comment.

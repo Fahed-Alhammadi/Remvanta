@@ -8,9 +8,8 @@ use std::sync::{
 use anyhow::{Result, anyhow};
 use futures_util::StreamExt;
 use libwebrtc::{
-    MediaType, peer_connection_factory::native::PeerConnectionFactoryExt, prelude::*,
-    stats::RtcStats, video_source::native::NativeVideoSource,
-    video_stream::native::NativeVideoStream,
+    MediaType, peer_connection_factory::native::PeerConnectionFactoryExt, prelude::*, stats::RtcStats,
+    video_source::native::NativeVideoSource, video_stream::native::NativeVideoStream,
 };
 use remvanta_protocol::wire;
 use uuid::Uuid;
@@ -42,26 +41,16 @@ pub struct Peer {
     incoming: Arc<std::sync::Mutex<Vec<DataChannel>>>,
 }
 
-fn connection(
-    factory: &PeerConnectionFactory,
-    ice_servers: &[wire::IceServer],
-    emit: &Emit,
-) -> Result<PeerConnection> {
+fn connection(factory: &PeerConnectionFactory, ice_servers: &[wire::IceServer], emit: &Emit) -> Result<PeerConnection> {
     let mut config = RtcConfiguration::default();
     config.ice_servers = ice_servers
         .iter()
-        .map(|s| IceServer {
-            urls: s.urls.clone(),
-            username: s.username.clone(),
-            password: s.credential.clone(),
-        })
+        .map(|s| IceServer { urls: s.urls.clone(), username: s.username.clone(), password: s.credential.clone() })
         .collect();
     if std::env::var("REMVANTA_RELAY_ONLY").is_ok_and(|v| v == "1") {
         config.ice_transport_type = IceTransportsType::Relay;
     }
-    let pc = factory
-        .create_peer_connection(config)
-        .map_err(|e| anyhow!("peer connection: {e:?}"))?;
+    let pc = factory.create_peer_connection(config).map_err(|e| anyhow!("peer connection: {e:?}"))?;
     let ice = emit.clone();
     pc.on_ice_candidate(Some(Box::new(move |c| {
         ice(RtcEvent::Ice(wire::RtcIce {
@@ -77,26 +66,14 @@ fn connection(
 
 fn listen(channel: &DataChannel, emit: &Emit) {
     let emit = emit.clone();
-    channel.on_message(Some(Box::new(move |message| {
-        emit(RtcEvent::Message(message.data.to_vec()))
-    })));
+    channel.on_message(Some(Box::new(move |message| emit(RtcEvent::Message(message.data.to_vec())))));
 }
 
 impl Peer {
     /// The host's side: one video track for the screen, and the two input channels.
-    pub fn host(
-        factory: &PeerConnectionFactory,
-        ice_servers: &[wire::IceServer],
-        emit: &Emit,
-    ) -> Result<Self> {
+    pub fn host(factory: &PeerConnectionFactory, ice_servers: &[wire::IceServer], emit: &Emit) -> Result<Self> {
         let pc = connection(factory, ice_servers, emit)?;
-        let source = NativeVideoSource::new(
-            VideoResolution {
-                width: 1920,
-                height: 1080,
-            },
-            true,
-        );
+        let source = NativeVideoSource::new(VideoResolution { width: 1920, height: 1080 }, true);
         let track = factory.create_video_track("screen", source.clone());
         let transceiver = pc
             .add_transceiver(
@@ -113,12 +90,7 @@ impl Peer {
             .get_rtp_sender_capabilities(MediaType::Video)
             .codecs
             .into_iter()
-            .filter(|c| {
-                matches!(
-                    c.mime_type.to_lowercase().as_str(),
-                    "video/h264" | "video/vp8" | "video/rtx"
-                )
-            })
+            .filter(|c| matches!(c.mime_type.to_lowercase().as_str(), "video/h264" | "video/vp8" | "video/rtx"))
             .collect();
         let rank = |mime: &str| match mime.to_lowercase().as_str() {
             "video/h264" => 0,
@@ -126,22 +98,11 @@ impl Peer {
             _ => 2,
         };
         codecs.sort_by_key(|c| rank(&c.mime_type));
-        transceiver
-            .set_codec_preferences(codecs)
-            .map_err(|e| anyhow!("codec preferences: {e:?}"))?;
+        transceiver.set_codec_preferences(codecs).map_err(|e| anyhow!("codec preferences: {e:?}"))?;
 
-        let control = pc
-            .create_data_channel("control", DataChannelInit::default())
-            .map_err(|e| anyhow!("data channel: {e:?}"))?;
+        let control = pc.create_data_channel("control", DataChannelInit::default()).map_err(|e| anyhow!("data channel: {e:?}"))?;
         let pointer = pc
-            .create_data_channel(
-                "pointer",
-                DataChannelInit {
-                    ordered: false,
-                    max_retransmits: Some(0),
-                    ..DataChannelInit::default()
-                },
-            )
+            .create_data_channel("pointer", DataChannelInit { ordered: false, max_retransmits: Some(0), ..DataChannelInit::default() })
             .map_err(|e| anyhow!("data channel: {e:?}"))?;
         listen(&control, emit);
         listen(&pointer, emit);
@@ -192,32 +153,12 @@ impl Peer {
                     if let Some(sink) = &sink {
                         let (stride_y, stride_u, stride_v) = buffer.strides();
                         let (y, u, v) = buffer.data();
-                        sink(
-                            session_id,
-                            &Frame {
-                                width,
-                                height,
-                                y,
-                                u,
-                                v,
-                                stride_y,
-                                stride_u,
-                                stride_v,
-                            },
-                        );
+                        sink(session_id, &Frame { width, height, y, u, v, stride_y, stride_u, stride_v });
                     }
                 }
             });
         })));
-        Ok(Peer {
-            pc,
-            control: None,
-            pointer: None,
-            source: None,
-            capture_stop: Arc::default(),
-            capturing: false,
-            incoming,
-        })
+        Ok(Peer { pc, control: None, pointer: None, source: None, capture_stop: Arc::default(), capturing: false, incoming })
     }
 
     /// Picks up the channels the host opened, once they have arrived.
@@ -232,63 +173,34 @@ impl Peer {
     }
 
     pub async fn offer(&self) -> Result<String> {
-        let offer = self
-            .pc
-            .create_offer(OfferOptions::default())
-            .await
-            .map_err(|e| anyhow!("offer: {e:?}"))?;
+        let offer = self.pc.create_offer(OfferOptions::default()).await.map_err(|e| anyhow!("offer: {e:?}"))?;
         let sdp = offer.to_string();
-        self.pc
-            .set_local_description(offer)
-            .await
-            .map_err(|e| anyhow!("local description: {e:?}"))?;
+        self.pc.set_local_description(offer).await.map_err(|e| anyhow!("local description: {e:?}"))?;
         Ok(sdp)
     }
 
     pub async fn answer(&self, offer_sdp: &str) -> Result<String> {
-        let offer = SessionDescription::parse(offer_sdp, SdpType::Offer)
-            .map_err(|e| anyhow!("offer: {e}"))?;
-        self.pc
-            .set_remote_description(offer)
-            .await
-            .map_err(|e| anyhow!("remote description: {e:?}"))?;
-        let answer = self
-            .pc
-            .create_answer(AnswerOptions::default())
-            .await
-            .map_err(|e| anyhow!("answer: {e:?}"))?;
+        let offer = SessionDescription::parse(offer_sdp, SdpType::Offer).map_err(|e| anyhow!("offer: {e}"))?;
+        self.pc.set_remote_description(offer).await.map_err(|e| anyhow!("remote description: {e:?}"))?;
+        let answer = self.pc.create_answer(AnswerOptions::default()).await.map_err(|e| anyhow!("answer: {e:?}"))?;
         let sdp = answer.to_string();
-        self.pc
-            .set_local_description(answer)
-            .await
-            .map_err(|e| anyhow!("local description: {e:?}"))?;
+        self.pc.set_local_description(answer).await.map_err(|e| anyhow!("local description: {e:?}"))?;
         Ok(sdp)
     }
 
     pub async fn accept_answer(&self, answer_sdp: &str) -> Result<()> {
-        let answer = SessionDescription::parse(answer_sdp, SdpType::Answer)
-            .map_err(|e| anyhow!("answer: {e}"))?;
-        self.pc
-            .set_remote_description(answer)
-            .await
-            .map_err(|e| anyhow!("remote description: {e:?}"))
+        let answer = SessionDescription::parse(answer_sdp, SdpType::Answer).map_err(|e| anyhow!("answer: {e}"))?;
+        self.pc.set_remote_description(answer).await.map_err(|e| anyhow!("remote description: {e:?}"))
     }
 
     pub async fn add_candidate(&self, ice: &wire::RtcIce) -> Result<()> {
-        let candidate = IceCandidate::parse(
-            ice.sdp_mid.as_deref().unwrap_or("0"),
-            ice.sdp_mline_index.unwrap_or(0),
-            &ice.candidate,
-        )
-        .map_err(|e| anyhow!("candidate: {e}"))?;
-        self.pc
-            .add_ice_candidate(candidate)
-            .await
-            .map_err(|e| anyhow!("add candidate: {e:?}"))
+        let candidate = IceCandidate::parse(ice.sdp_mid.as_deref().unwrap_or("0"), ice.sdp_mline_index.unwrap_or(0), &ice.candidate)
+            .map_err(|e| anyhow!("candidate: {e}"))?;
+        self.pc.add_ice_candidate(candidate).await.map_err(|e| anyhow!("add candidate: {e:?}"))
     }
 
     /// Starts sending the screen. Only called after the peer is verified and connected.
-    pub fn start_capture(&mut self, emit: &Emit) {
+    pub fn start_capture(&mut self, emit: &Emit, pattern: bool) {
         let Some(source) = self.source.clone() else {
             return;
         };
@@ -297,9 +209,11 @@ impl Peer {
         }
         self.capturing = true;
         let emit = emit.clone();
-        crate::capture::start(source, self.capture_stop.clone(), move |ok| {
-            emit(RtcEvent::Capture(ok))
-        });
+        if pattern {
+            crate::capture::start_pattern(source, self.capture_stop.clone(), move |ok| emit(RtcEvent::Capture(ok)));
+        } else {
+            crate::capture::start(source, self.capture_stop.clone(), move |ok| emit(RtcEvent::Capture(ok)));
+        }
     }
 
     /// "direct" when the two computers talk to each other, "relay" when through the relay.
@@ -313,10 +227,7 @@ impl Peer {
                 && pair.candidate_pair.nominated
                 && pair.candidate_pair.bytes_sent + pair.candidate_pair.bytes_received > 0
             {
-                selected = Some((
-                    pair.candidate_pair.local_candidate_id.clone(),
-                    pair.candidate_pair.remote_candidate_id.clone(),
-                ));
+                selected = Some((pair.candidate_pair.local_candidate_id.clone(), pair.candidate_pair.remote_candidate_id.clone()));
             }
         }
         let Some((local, remote)) = selected else {
@@ -324,14 +235,10 @@ impl Peer {
         };
         let relayed = stats.iter().any(|stat| match stat {
             RtcStats::LocalCandidate(c) => {
-                c.rtc.id == local
-                    && c.local_candidate.candidate_type
-                        == Some(libwebrtc::stats::IceCandidateType::Relay)
+                c.rtc.id == local && c.local_candidate.candidate_type == Some(libwebrtc::stats::IceCandidateType::Relay)
             }
             RtcStats::RemoteCandidate(c) => {
-                c.rtc.id == remote
-                    && c.remote_candidate.candidate_type
-                        == Some(libwebrtc::stats::IceCandidateType::Relay)
+                c.rtc.id == remote && c.remote_candidate.candidate_type == Some(libwebrtc::stats::IceCandidateType::Relay)
             }
             _ => false,
         });
@@ -339,11 +246,7 @@ impl Peer {
     }
 
     pub fn send(&self, droppable: bool, text: &str) -> bool {
-        let channel = if droppable {
-            self.pointer.as_ref().or(self.control.as_ref())
-        } else {
-            self.control.as_ref()
-        };
+        let channel = if droppable { self.pointer.as_ref().or(self.control.as_ref()) } else { self.control.as_ref() };
         channel.is_some_and(|c| c.send(text.as_bytes(), false).is_ok())
     }
 

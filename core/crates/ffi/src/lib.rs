@@ -1,0 +1,163 @@
+//! The C interface of the engine. See `include/remvanta_core.h` for the rules.
+
+use std::{
+    ffi::{CStr, CString, c_char, c_void},
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+
+use libwebrtc::native::yuv_helper;
+use remvanta_engine::{Config, Engine, FrameSink, InputMode, permissions};
+
+pub const ABI_VERSION: u32 = 1;
+
+type EventFn = extern "C" fn(context: *mut c_void, json: *const c_char);
+type FrameFn = extern "C" fn(context: *mut c_void, session_id: *const u8, width: u32, height: u32, bgra: *const u8, stride: u32);
+
+/// The app's context pointer. The app promises it stays valid until `remvanta_engine_stop`
+/// returns and may be used from any thread.
+#[derive(Clone, Copy)]
+struct Context(*mut c_void);
+// SAFETY: the pointer is never dereferenced here, only handed back to the app's callbacks,
+// which the header says arrive on the engine's threads.
+unsafe impl Send for Context {}
+unsafe impl Sync for Context {}
+
+pub struct RemvantaEngine {
+    engine: Engine,
+}
+
+/// Runs `f`, turning a panic into `fallback`: nothing may unwind into C.
+fn guarded<T>(fallback: T, f: impl FnOnce() -> T) -> T {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback)
+}
+
+/// # Safety
+/// `text` is null or points to a zero-terminated string.
+unsafe fn text<'a>(text: *const c_char) -> Option<&'a str> {
+    if text.is_null() {
+        return None;
+    }
+    // SAFETY: checked for null; the caller promises the terminator.
+    unsafe { CStr::from_ptr(text) }.to_str().ok()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn remvanta_abi_version() -> u32 {
+    ABI_VERSION
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn remvanta_core_version() -> *const c_char {
+    concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr().cast()
+}
+
+/// # Safety
+/// `config_json` is a zero-terminated string. `context` stays valid, and usable from any
+/// thread, until `remvanta_engine_stop` returns.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn remvanta_engine_start(
+    config_json: *const c_char,
+    context: *mut c_void,
+    on_event: Option<EventFn>,
+    on_frame: Option<FrameFn>,
+) -> *mut RemvantaEngine {
+    // SAFETY: the caller's promise about `config_json`.
+    let config = unsafe { text(config_json) }.map(str::to_owned);
+    let context = Context(context);
+    guarded(std::ptr::null_mut(), move || {
+        let (Some(config), Some(on_event)) = (config, on_event) else { return std::ptr::null_mut() };
+        let Ok(json) = serde_json::from_str::<serde_json::Value>(&config) else { return std::ptr::null_mut() };
+        let word = |key: &str| json[key].as_str().unwrap_or_default().to_owned();
+        if word("state_dir").is_empty() {
+            return std::ptr::null_mut();
+        }
+        let config = Config {
+            state_dir: PathBuf::from(word("state_dir")),
+            platform: word("platform"),
+            os_version: word("os_version"),
+            app_version: word("app_version"),
+            computer_name: word("computer_name"),
+            can_host: json["can_host"].as_bool().unwrap_or(false),
+            input: if json["system_input"].as_bool().unwrap_or(false) { InputMode::System } else { InputMode::Off },
+            test_pattern: false,
+        };
+        let events = move |event| {
+            let context = context;
+            if let Ok(json) = serde_json::to_string(&event).map_err(drop).and_then(|s| CString::new(s).map_err(drop)) {
+                on_event(context.0, json.as_ptr());
+            }
+        };
+        let frames = on_frame.map(|on_frame| {
+            // One buffer, reused: a session's frames arrive one at a time.
+            let buffer: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+            Arc::new(move |session: uuid::Uuid, frame: &remvanta_engine::Frame| {
+                let context = context;
+                let Ok(mut bgra) = buffer.lock() else { return };
+                let stride = frame.width * 4;
+                bgra.resize((stride * frame.height) as usize, 0);
+                // libyuv's "ARGB" is B, G, R, A in memory.
+                yuv_helper::i420_to_argb(
+                    frame.y,
+                    frame.stride_y,
+                    frame.u,
+                    frame.stride_u,
+                    frame.v,
+                    frame.stride_v,
+                    &mut bgra,
+                    stride,
+                    frame.width as i32,
+                    frame.height as i32,
+                );
+                on_frame(context.0, session.as_bytes().as_ptr(), frame.width, frame.height, bgra.as_ptr(), stride);
+            }) as FrameSink
+        });
+        match Engine::start(config, events, frames) {
+            Ok(engine) => Box::into_raw(Box::new(RemvantaEngine { engine })),
+            Err(_) => std::ptr::null_mut(),
+        }
+    })
+}
+
+/// # Safety
+/// `engine` came from `remvanta_engine_start` and was not stopped. `command_json` is a
+/// zero-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn remvanta_engine_send(engine: *mut RemvantaEngine, command_json: *const c_char) -> i32 {
+    // SAFETY: the caller's promises.
+    let (Some(engine), Some(command)) = (unsafe { engine.as_ref() }, unsafe { text(command_json) }) else { return 0 };
+    guarded(0, || i32::from(engine.engine.send_json(command).is_ok()))
+}
+
+/// # Safety
+/// `engine` is null, or came from `remvanta_engine_start` and is not used again.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn remvanta_engine_stop(engine: *mut RemvantaEngine) {
+    if engine.is_null() {
+        return;
+    }
+    // SAFETY: made by Box::into_raw in start, and the caller gives it up here.
+    let engine = unsafe { Box::from_raw(engine) };
+    guarded((), move || engine.engine.shutdown());
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn remvanta_permission_screen() -> i32 {
+    guarded(0, || i32::from(permissions::current().screen == "granted"))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn remvanta_permission_control() -> i32 {
+    guarded(0, || i32::from(permissions::current().control == "granted"))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn remvanta_request_screen() -> i32 {
+    guarded(0, || i32::from(permissions::request_screen()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn remvanta_request_control() -> i32 {
+    guarded(0, || i32::from(permissions::request_control()))
+}
