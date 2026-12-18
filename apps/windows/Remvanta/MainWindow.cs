@@ -97,9 +97,9 @@ public sealed class MainWindow : Window
         // A page is built again only when something it shows has changed, so that focus and
         // scrolling stay where they are while nothing happens.
         string now = string.Join('\u001f', page, core.Failed, core.Loaded, core.Server, core.Organization, core.Enrolled, core.DeviceName,
-            core.VerificationCode, core.SignedIn, core.Online, core.Hosting, core.UserName, core.UserLogin, core.UserEmail, core.UserRole,
+            core.VerificationCode, core.SignedIn, core.Online, core.Hosting, core.Unattended, core.UserName, core.UserLogin, core.UserEmail, core.UserRole,
             core.SigningIn, core.Enrolling, core.NeedsEnrollmentCode, core.DevicesLoaded,
-            string.Join('|', core.Devices.Select(d => $"{d.Id}:{d.Name}:{d.Status}")));
+            string.Join('|', core.Devices.Select(d => $"{d.Id}:{d.Name}:{d.Status}:{d.UnattendedEnabled}")));
         if (now != shown)
         {
             shown = now;

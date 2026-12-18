@@ -5,12 +5,15 @@
 //!   remvanta-agent --state DIR enroll CODE [NAME]
 //!   remvanta-agent --state DIR sign-in            prints "OPEN <url>" and waits
 //!   remvanta-agent --state DIR devices
-//!   remvanta-agent --state DIR host [--approve] [--input-log FILE] [--test-pattern]
+//!   remvanta-agent --state DIR host [--approve] [--unattended] [--input-log FILE] [--test-pattern]
 //!   remvanta-agent --state DIR capture-check      what screen capture gives here, in 8 seconds
-//!   remvanta-agent --state DIR connect DEVICE_ID [--control] [--frames N] [--snapshot FILE.png]
+//!   remvanta-agent --state DIR connect DEVICE_ID [--control] [--unattended] [--frames N] [--snapshot FILE.png]
 //!
 //! `--system-input` applies accepted input to this computer for real (its mouse and keyboard
 //! move). Use it only on a test machine.
+//!
+//! `--unattended` on `host` turns this computer's unattended switch on (without it, the
+//! switch is turned off); on `connect` it asks for a session nobody answers.
 //!
 //! `--test-pattern` sends a drawn picture instead of the real screen, so no permission is
 //! needed and nothing private is shown.
@@ -49,8 +52,8 @@ fn main() -> Result<()> {
     let frames_wanted: u64 = take("--frames").map(|v| v.parse()).transpose()?.unwrap_or(30);
     let snapshot = take("--snapshot");
     let mut flag = |name: &str| args.iter().position(|a| a == name).map(|at| args.remove(at)).is_some();
-    let (approve, control, test_pattern, system_input) =
-        (flag("--approve"), flag("--control"), flag("--test-pattern"), flag("--system-input"));
+    let (approve, control, test_pattern, system_input, unattended) =
+        (flag("--approve"), flag("--control"), flag("--test-pattern"), flag("--system-input"), flag("--unattended"));
     let action =
         args.first().cloned().context("an action is required: server, enroll, sign-in, devices, host, connect or capture-check")?;
     if action == "capture-check" {
@@ -171,6 +174,7 @@ fn main() -> Result<()> {
         "host" => {
             // Runs until it is stopped from outside. With --approve it says yes to
             // everything, which only a test may do.
+            engine.send(Command::SetUnattended { enabled: unattended });
             loop {
                 match events.recv() {
                     Ok(Event::SessionRequested { session_id, capabilities, .. }) if approve => {
@@ -188,7 +192,7 @@ fn main() -> Result<()> {
             if control {
                 capabilities.push("control".into());
             }
-            engine.send(Command::Connect { device_id, capabilities });
+            engine.send(Command::Connect { device_id, capabilities, unattended });
             let session: Arc<Mutex<Option<Uuid>>> = Arc::default();
             let found = session.clone();
             wait(

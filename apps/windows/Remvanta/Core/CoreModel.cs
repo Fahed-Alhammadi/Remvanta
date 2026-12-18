@@ -13,7 +13,7 @@ using Microsoft.UI.Dispatching;
 
 namespace Remvanta.Core;
 
-public sealed record Device(string Id, string Name, string Status)
+public sealed record Device(string Id, string Name, string Status, bool UnattendedEnabled = false)
 {
     public bool IsOnline => Status == "ONLINE";
     public string StatusText => Status switch
@@ -41,6 +41,8 @@ public sealed class SessionInfo
     public List<string> Capabilities = new();
     public string Route = "";
     public string Reason = "";
+    /// Nobody at the host approved this session; its own switch allowed it.
+    public bool Unattended;
 
     public bool IsHost => Role == "host";
     public bool IsLive => State is "connected" or "reconnecting";
@@ -60,6 +62,7 @@ public sealed class SessionInfo
         "declined" or "denied" => "The request was declined.",
         "approval_timeout" or "expired" => "Nobody answered the request in time.",
         "peer_unverified" => "Identity could not be verified. Connection stopped.",
+        "unattended_refused" => "That computer refused a connection that nobody there approved.",
         "permission_missing" => "The remote computer needs permission to share its screen.",
         "connection_failed" => "Could not establish a secure connection.",
         "connection_lost" => "The connection was lost.",
@@ -86,6 +89,8 @@ public sealed unsafe class CoreModel
     public bool SignedIn { get; private set; }
     public bool Online { get; private set; }
     public bool Hosting { get; private set; }
+    /// This PC may be reached while nobody is here to answer. Off unless turned on here.
+    public bool Unattended { get; private set; }
     public string UserName { get; private set; } = "";
     public string UserLogin { get; private set; } = "";
     public string UserEmail { get; private set; } = "";
@@ -272,11 +277,11 @@ public sealed unsafe class CoreModel
     public void RemoveThisPc() => Send(new JsonObject { ["cmd"] = "unenroll" });
     public void RefreshDevices() => Send(new JsonObject { ["cmd"] = "devices" });
 
-    public void Connect(string deviceId, bool control)
+    public void Connect(string deviceId, bool control, bool unattended = false)
     {
         var capabilities = new JsonArray("view");
         if (control) capabilities.Add("control");
-        Send(new JsonObject { ["cmd"] = "connect", ["device_id"] = deviceId, ["capabilities"] = capabilities });
+        Send(new JsonObject { ["cmd"] = "connect", ["device_id"] = deviceId, ["capabilities"] = capabilities, ["unattended"] = unattended });
     }
 
     public void Decide(string sessionId, bool approve, bool control)
@@ -298,6 +303,7 @@ public sealed unsafe class CoreModel
 
     public void VerifyPeer(string deviceId) => Send(new JsonObject { ["cmd"] = "verify_peer", ["device_id"] = deviceId });
     public void SetHosting(bool enabled) => Send(new JsonObject { ["cmd"] = "set_hosting", ["enabled"] = enabled });
+    public void SetUnattended(bool enabled) => Send(new JsonObject { ["cmd"] = "set_unattended", ["enabled"] = enabled });
 
     /// Mouse and keyboard for the remote computer (contracts/control.md).
     public void Input(string sessionId, JsonObject input) =>
@@ -330,6 +336,7 @@ public sealed unsafe class CoreModel
                 SignedIn = Flag(e, "signed_in");
                 Online = Flag(e, "online");
                 Hosting = Flag(e, "hosting");
+                Unattended = Flag(e, "unattended");
                 var user = e["user"] as JsonObject;
                 UserLogin = user is null ? "" : Text(user, "username");
                 UserName = user is null ? "" : Text(user, "display_name") is { Length: > 0 } shown ? shown : UserLogin;
@@ -348,7 +355,7 @@ public sealed unsafe class CoreModel
             case "devices":
                 Devices = (e["items"] as JsonArray ?? new JsonArray())
                     .OfType<JsonObject>()
-                    .Select(d => new Device(Text(d, "id"), Text(d, "name"), Text(d, "status")))
+                    .Select(d => new Device(Text(d, "id"), Text(d, "name"), Text(d, "status"), Flag(d, "unattended_enabled")))
                     .OrderBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase)
                     .ToList();
                 DevicesLoaded = true;
@@ -378,6 +385,7 @@ public sealed unsafe class CoreModel
                 info.State = Text(e, "state");
                 info.Route = Text(e, "route");
                 info.Reason = Text(e, "reason");
+                if (Flag(e, "unattended")) info.Unattended = true;
                 if (info.State == "ended")
                 {
                     Requests.RemoveAll(r => r.SessionId == id);

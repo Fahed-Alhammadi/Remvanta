@@ -126,6 +126,13 @@ internal static class Views
         var body = new StackPanel { Spacing = 12 };
         body.Children.Add(Ui.Text("Someone at that computer has to allow it. They can let you watch only."));
         body.Children.Add(control);
+        // Offered only when someone at that computer turned it on there.
+        var unattended = new CheckBox { Content = "Connect without asking (unattended)", IsChecked = false };
+        if (device.UnattendedEnabled)
+        {
+            body.Children.Add(unattended);
+            body.Children.Add(Ui.Text("Without asking, nobody at that computer is asked. A banner on its screen shows that you are connected.", 12, secondary: true));
+        }
         var dialog = new ContentDialog
         {
             XamlRoot = window.Content.XamlRoot,
@@ -135,7 +142,7 @@ internal static class Views
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Primary,
         };
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary) core.Connect(device.Id, control.IsChecked == true);
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary) core.Connect(device.Id, control.IsChecked == true, device.UnattendedEnabled && unattended.IsChecked == true);
     }
 
     // ------------------------------------------------------------ this PC
@@ -204,8 +211,40 @@ internal static class Views
             Ui.Row("Screen", "Windows shows a yellow border around the screen while it is shared.", Ui.Status("Ready", Ui.Good)),
             Ui.Row("Mouse and keyboard", "Works in normal windows. Windows that run as administrator, and the sign-in screen, cannot be controlled.", Ui.Status("Ready", Ui.Good))));
         parts.Add(Ui.Text("Every request is shown on this PC and you decide each time. While someone is connected, a banner stays on screen with a Stop button.", 12, secondary: true));
+        if (core.Hosting)
+        {
+            parts.Add(Ui.Heading("Unattended access", 15));
+            var unattended = new ToggleSwitch { IsOn = core.Unattended, OnContent = "", OffContent = "", MinWidth = 0 };
+            AutomationProperties.SetName(unattended, "Allow connections when nobody is here");
+            unattended.Toggled += (_, _) =>
+            {
+                if (unattended.IsOn == core.Unattended) return;
+                if (!unattended.IsOn) { core.SetUnattended(false); return; }
+                // Turning it on is asked once more; the switch goes back until the answer.
+                unattended.IsOn = false;
+                ConfirmUnattended(core, window);
+            };
+            parts.Add(Ui.Card(Ui.Row("Allow connections when nobody is here", null, unattended)));
+            parts.Add(Ui.Text(core.Unattended
+                ? "On. A computer that has connected here before, with you allowing it, can connect without asking. Your server's policy must allow it too, and the person must have signed in with two steps. The banner still shows. Turning this off ends such sessions at once."
+                : "Off. Every connection is asked on this PC first. Only someone at this PC can turn this on; your server's admin cannot.", 12, secondary: true));
+        }
         parts.Add(Plain("Remove this PC…", () => ConfirmRemove(core, window)));
         return Ui.Page(parts.ToArray());
+    }
+
+    private static async void ConfirmUnattended(CoreModel core, MainWindow window)
+    {
+        var dialog = new ContentDialog
+        {
+            XamlRoot = window.Content.XamlRoot,
+            Title = "Allow connections when nobody is here?",
+            Content = Ui.Text("People your server allows can then see this PC, and control it if the policy lets them, without anyone here saying yes. Only computers that have connected here before can do this."),
+            PrimaryButtonText = "Allow unattended access",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+        };
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary) core.SetUnattended(true);
     }
 
     private static async void ConfirmRemove(CoreModel core, MainWindow window)

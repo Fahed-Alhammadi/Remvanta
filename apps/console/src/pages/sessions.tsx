@@ -70,7 +70,7 @@ export function Sessions() {
                     <td data-label="Started" className="num">{dateTime(s.created_at)}</td>
                     <td data-label="Duration" className="num">{duration(s.connected_at, s.ended_at) || "Not connected"}</td>
                     <td data-label="Route"><RouteBadge route={s.route} /></td>
-                    <td data-label="State"><SessionStateBadge state={s.state} /></td>
+                    <td data-label="State"><div className="chips"><SessionStateBadge state={s.state} />{s.unattended && <Badge tone="warning" title="Nobody at the device answered. Its own switch and the policy allowed it.">Unattended</Badge>}</div></td>
                     {tab === "active" && <td className="actions">{canEnd(s) && <Button compact variant="danger-quiet" icon="stop" onClick={() => setEnding(s)}>End</Button>}</td>}
                   </tr>
                 ))}

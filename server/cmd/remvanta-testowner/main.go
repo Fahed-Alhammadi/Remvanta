@@ -134,7 +134,7 @@ func main() {
 	username := flag.String("username", "admin", "the bootstrap owner's name, for setup")
 	flag.Parse()
 	if *file == "" || flag.NArg() == 0 {
-		fail(errors.New("usage: remvanta-testowner -state FILE [setup|code|allow CAPABILITY...|approve URL|revoke DEVICE_ID]"))
+		fail(errors.New("usage: remvanta-testowner -state FILE [setup|code|allow CAPABILITY...|unattended on|off|approve URL|revoke DEVICE_ID]"))
 	}
 	if raw, err := os.ReadFile(*file); err == nil {
 		_ = json.Unmarshal(raw, &st)
@@ -154,7 +154,15 @@ func main() {
 		policy := must("GET", "/policies", nil, 200)["items"].([]any)[0].(map[string]any)
 		ifMatch = fmt.Sprint(policy["revision"])
 		recent("PATCH", "/policies/"+policy["id"].(string), map[string]any{"name": policy["name"], "allowed_capabilities": flag.Args()[1:],
-			"unattended_allowed": false, "browser_unattended_allowed": false,
+			"unattended_allowed": policy["unattended_allowed"], "browser_unattended_allowed": false,
+			"max_session_seconds": policy["max_session_seconds"], "approval_timeout_seconds": policy["approval_timeout_seconds"]}, 200)
+		ifMatch = ""
+	case "unattended":
+		// Lets the default policy allow sessions that nobody at the host answers, or not.
+		policy := must("GET", "/policies", nil, 200)["items"].([]any)[0].(map[string]any)
+		ifMatch = fmt.Sprint(policy["revision"])
+		recent("PATCH", "/policies/"+policy["id"].(string), map[string]any{"name": policy["name"], "allowed_capabilities": policy["allowed_capabilities"],
+			"unattended_allowed": flag.Arg(1) == "on", "browser_unattended_allowed": false,
 			"max_session_seconds": policy["max_session_seconds"], "approval_timeout_seconds": policy["approval_timeout_seconds"]}, 200)
 		ifMatch = ""
 	case "approve":

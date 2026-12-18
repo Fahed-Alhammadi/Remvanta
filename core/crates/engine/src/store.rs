@@ -30,6 +30,9 @@ pub struct Identity {
     pub device_id: Option<Uuid>,
     #[serde(default)]
     pub device_name: String,
+    /// The local switch for unattended access. Only a person at this computer turns it on.
+    #[serde(default)]
+    pub unattended: bool,
 }
 
 /// A key this device has seen for another device.

@@ -117,6 +117,30 @@ ScrollView {
                 Layout.fillWidth: true; wrapMode: Text.WordWrap; opacity: 0.7; font.pixelSize: 12
                 text: qsTr("Every request is shown on this computer and you decide each time. While someone is connected, a banner stays on screen with a Stop button.")
             }
+            Label { text: qsTr("Unattended access"); font.bold: true; Layout.topMargin: 8; visible: !!core.state.hosting; Accessible.role: Accessible.Heading }
+            Card {
+                visible: !!core.state.hosting
+                SettingRow {
+                    title: qsTr("Allow connections when nobody is here"); divider: false
+                    Switch {
+                        id: unattendedSwitch
+                        checked: !!core.state.unattended
+                        Accessible.name: qsTr("Allow connections when nobody is here")
+                        // Turning it on is asked once more; turning it off is immediate.
+                        onToggled: {
+                            if (checked) { checked = Qt.binding(() => !!core.state.unattended); unattendedDialog.open() }
+                            else { core.setUnattended(false); checked = Qt.binding(() => !!core.state.unattended) }
+                        }
+                    }
+                }
+            }
+            Label {
+                visible: !!core.state.hosting
+                Layout.fillWidth: true; wrapMode: Text.WordWrap; opacity: 0.7; font.pixelSize: 12
+                text: core.state.unattended
+                    ? qsTr("On. A computer that has connected here before, with you allowing it, can connect without asking. Your server's policy must allow it too, and the person must have signed in with two steps. The banner still shows. Turning this off ends such sessions at once.")
+                    : qsTr("Off. Every connection is asked on this computer first. Only someone at this computer can turn this on; your server's admin cannot.")
+            }
             Button { text: qsTr("Remove this computer…"); Layout.topMargin: 8; onClicked: removeDialog.open() }
         }
         Item { implicitHeight: 20 }
@@ -137,5 +161,22 @@ ScrollView {
             Button { text: qsTr("Remove"); DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole }
         }
         onAccepted: core.removeThisComputer()
+    }
+
+    Dialog {
+        id: unattendedDialog
+        anchors.centerIn: Overlay.overlay
+        width: 440
+        modal: true
+        title: qsTr("Allow connections when nobody is here?")
+        Label {
+            anchors.fill: parent; wrapMode: Text.WordWrap
+            text: qsTr("People your server allows can then see this computer, and control it if the policy lets them, without anyone here saying yes. Only computers that have connected here before can do this.")
+        }
+        footer: DialogButtonBox {
+            Button { text: qsTr("Cancel"); DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }
+            Button { text: qsTr("Allow unattended access"); DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole }
+        }
+        onAccepted: core.setUnattended(true)
     }
 }

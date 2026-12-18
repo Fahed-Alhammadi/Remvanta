@@ -225,6 +225,33 @@ a xdotool search --onlyvisible --name '^Remvanta sharing banner$' >/dev/null 2>&
 pass "the banner goes away when the session ends"
 app_stop
 
+# ---------------------------------------------------------------- 3. unattended
+# The policy allows it, the app's own switch is on (set through a test option, a person
+# gets a confirmation first), and the controller has connected here before, just now.
+owner unattended on
+app_start -e REMVANTA_OPEN_PANE=thisComputer -e REMVANTA_UNATTENDED=1
+id=$(window "Remvanta Dev") || fail "the app did not open its window"
+sleep 4
+shot "$id" 09-unattended-on
+tries=0 # window() uses i
+while :; do
+    docker exec -d "$B" sh -c "$AGENT --state /work/controller connect $APP_ID --unattended --frames 120 > /work/unattended.log 2>&1"
+    if window "Remvanta sharing banner" 16 >/dev/null; then break; fi
+    tries=$((tries + 1))
+    [ "$tries" -le 5 ] || fail "the unattended session did not start: $(b tail -2 /work/unattended.log)"
+done
+a xdotool search --onlyvisible --name '^Connection request$' >/dev/null 2>&1 && fail "the app asked although unattended access is on"
+i=0
+until b grep -q '"result":"frames"' /work/unattended.log 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -le 120 ] || fail "the controller did not receive the screen unattended: $(b tail -2 /work/unattended.log)"
+    sleep 0.5
+done
+b grep '"state":"connected"' /work/unattended.log | tail -1 | grep -q '"unattended":true' || fail "the session is not marked unattended"
+pass "with the switch on, a known controller connects without a question, and the banner still shows"
+sleep 2
+app_stop
+
 # ---------------------------------------------------------------- the other pages
 for page in settings about; do
     app_start -e REMVANTA_OPEN_PANE=settings -e REMVANTA_OPEN_PAGE="$page"

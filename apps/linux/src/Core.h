@@ -64,12 +64,13 @@ public:
     Q_INVOKABLE void enroll(const QString &code, const QString &name);
     Q_INVOKABLE void removeThisComputer();
     Q_INVOKABLE void refreshDevices();
-    Q_INVOKABLE void connectTo(const QString &deviceId, bool control);
+    Q_INVOKABLE void connectTo(const QString &deviceId, bool control, bool unattended = false);
     Q_INVOKABLE void decide(const QString &sessionId, bool approve, bool control);
     Q_INVOKABLE void end(const QString &sessionId);
     Q_INVOKABLE void endAllHostSessions();
     Q_INVOKABLE void verifyPeer(const QString &deviceId);
     Q_INVOKABLE void setHosting(bool enabled);
+    Q_INVOKABLE void setUnattended(bool enabled);
     Q_INVOKABLE void clearError();
     Q_INVOKABLE void refreshPermissions() { emit permissionsChanged(); }
     Q_INVOKABLE void copy(const QString &text);

@@ -1275,6 +1275,15 @@ components:
         capabilities:
           allOf: [{ $ref: "#/components/schemas/Capabilities" }]
           description: Must include view. Everything else is off unless asked for.
+        unattended:
+          type: boolean
+          description: >
+            Start without anyone at the host answering. Needs all of: the policy of the host's group allows it
+            (UNATTENDED_NOT_ALLOWED), the host's own switch is on (UNATTENDED_OFF), the person uses two-step
+            sign-in (MFA_REQUIRED) and proved who they are recently (STEP_UP_REQUIRED; for a desktop app that
+            means the app was signed in within the last 7 days). The session is then created as AUTHORIZED
+            with every offered capability granted. The host checks its own switch again and only accepts a
+            controller whose key it has seen before.
     Session:
       type: object
       additionalProperties: false
@@ -1297,6 +1306,7 @@ components:
         authorized_at: { $ref: "#/components/schemas/Timestamp" }
         connected_at: { $ref: "#/components/schemas/Timestamp" }
         ended_at: { $ref: "#/components/schemas/Timestamp" }
+        unattended: { type: boolean, description: "Nobody at the host answered the request." }
     SessionList:
       type: object
       additionalProperties: false
@@ -1406,6 +1416,7 @@ components:
             verification_code: { type: string }
             key_protection: { type: string, enum: [hardware, software] }
         user: { $ref: "#/components/schemas/SignalPerson" }
+        unattended: { type: boolean, description: "True when no person at the host approved this session." }
         lease_expires_at: { $ref: "#/components/schemas/Timestamp" }
         lease_renew_seconds: { type: integer }
         ice_servers: { type: array, items: { $ref: "#/components/schemas/IceServer" } }

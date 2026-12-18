@@ -239,9 +239,12 @@ func (s *Server) loadAppSession(q *request, token string) (*webSession, error) {
 	now := s.now()
 	sess := webSession{Native: true}
 	var err error
-	sess.User, err = scanUser(s.db.QueryRow(q.ctx(), `SELECT `+userColumns+`, t.family_id FROM app_tokens t JOIN users u ON u.id = t.user_id
+	// VerifiedAt is when this app was signed in: that took a fresh proof in the browser.
+	var signedIn time.Time
+	sess.VerifiedAt = &signedIn
+	sess.User, err = scanUser(s.db.QueryRow(q.ctx(), `SELECT `+userColumns+`, t.family_id, t.family_created_at FROM app_tokens t JOIN users u ON u.id = t.user_id
 		WHERE t.access_hash=$1 AND t.revoked_at IS NULL AND t.access_expires_at > $2 AND t.family_expires_at > $2
-		  AND u.status='active' AND u.tenant_id=$3`, secure.HashToken(token), now, s.tenantID), &sess.ID)
+		  AND u.status='active' AND u.tenant_id=$3`, secure.HashToken(token), now, s.tenantID), &sess.ID, &signedIn)
 	if isNoRows(err) {
 		return nil, errUnauthenticated
 	}

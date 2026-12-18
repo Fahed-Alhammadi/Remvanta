@@ -92,6 +92,9 @@ pub struct SessionAuthorized {
     pub authorization: Authorization,
     pub peer: Peer,
     pub user: Person,
+    /// True when no person at the host approved this session.
+    #[serde(default)]
+    pub unattended: bool,
     pub lease_expires_at: String,
     pub lease_renew_seconds: u64,
     pub ice_servers: Vec<IceServer>,

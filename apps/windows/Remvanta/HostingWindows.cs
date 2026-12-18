@@ -104,7 +104,7 @@ internal sealed class HostingWindows
             "reconnecting" => $"{who} is reconnecting",
             _ => $"{who} is connecting",
         };
-        string detail = string.Join(", ", new[] { session.TrustText, session.RouteText }.Where(t => t.Length > 0));
+        string detail = string.Join(", ", new[] { session.Unattended ? "Unattended: nobody here was asked" : "", session.TrustText, session.RouteText }.Where(t => t.Length > 0));
         if (banner is not null && bannerShows == title + detail) return;
         bannerShows = title + detail;
         banner ??= Topmost("Remvanta sharing banner", 520, 64, frame: false);

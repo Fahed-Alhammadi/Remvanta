@@ -133,10 +133,10 @@ void Core::enroll(const QString &code, const QString &name) {
 void Core::removeThisComputer() { send({{"cmd", "unenroll"}}); }
 void Core::refreshDevices() { send({{"cmd", "devices"}}); }
 
-void Core::connectTo(const QString &deviceId, bool control) {
+void Core::connectTo(const QString &deviceId, bool control, bool unattended) {
     QJsonArray capabilities{"view"};
     if (control) capabilities.append("control");
-    send({{"cmd", "connect"}, {"device_id", deviceId}, {"capabilities", capabilities}});
+    send({{"cmd", "connect"}, {"device_id", deviceId}, {"capabilities", capabilities}, {"unattended", unattended}});
 }
 
 void Core::decide(const QString &sessionId, bool approve, bool control) {
@@ -156,6 +156,7 @@ void Core::endAllHostSessions() {
 
 void Core::verifyPeer(const QString &deviceId) { send({{"cmd", "verify_peer"}, {"device_id", deviceId}}); }
 void Core::setHosting(bool enabled) { send({{"cmd", "set_hosting"}, {"enabled", enabled}}); }
+void Core::setUnattended(bool enabled) { send({{"cmd", "set_unattended"}, {"enabled", enabled}}); }
 
 void Core::input(const QString &sessionId, const QJsonObject &event) { send({{"cmd", "input"}, {"session_id", sessionId}, {"input", event}}); }
 
@@ -234,6 +235,7 @@ void Core::handle(const QJsonObject &event) {
         info.insert("state", event.value("state").toString());
         info.insert("route", event.value("route").toString());
         info.insert("reason", event.value("reason").toString());
+        if (event.value("unattended").toBool()) info.insert("unattended", true);
         if (event.value("width").toInt() > 0) {
             info.insert("width", event.value("width").toInt());
             info.insert("height", event.value("height").toInt());
@@ -298,6 +300,7 @@ QString Core::endText(const QVariantMap &session) const {
         {"approval_timeout", QT_TR_NOOP("Nobody answered the request in time.")},
         {"expired", QT_TR_NOOP("Nobody answered the request in time.")},
         {"peer_unverified", QT_TR_NOOP("Identity could not be verified. Connection stopped.")},
+        {"unattended_refused", QT_TR_NOOP("That computer refused a connection that nobody there approved.")},
         {"permission_missing", QT_TR_NOOP("The remote computer needs permission to share its screen.")},
         {"connection_failed", QT_TR_NOOP("Could not establish a secure connection.")},
         {"connection_lost", QT_TR_NOOP("The connection was lost.")},

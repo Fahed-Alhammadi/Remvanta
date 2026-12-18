@@ -67,7 +67,7 @@ the networks allow it and through your own relay when they do not.
 | 1 | Server and web console | Done, not released |
 | 2 | Shared core and the macOS app | Built and tested on one Mac, not released |
 | 3 | Linux app, then Windows app | Linux: built and tested in containers. Windows: written, never built or run |
-| 4 | Monitors, clipboard, files, audio, unattended access, browser viewer | Not started |
+| 4 | Monitors, clipboard, files, audio, unattended access, browser viewer | Unattended access: built, tested in the server and the core, not yet driven in the apps. The rest: not started |
 | 5 | Hardening and first release | Not started |
 
 What has actually been run so far: a test program ([`core/proof`](core/proof/)) captured a Mac's screen with
@@ -455,8 +455,9 @@ your own computer only.
 - Sign-in attempts are limited in memory, so a restart clears the counters.
 - Signaling connections are held in memory by one server process. Running two servers on one database is not
   supported.
-- A session can only be started from an enrolled app, and only with the host's approval. Unattended access is
-  not built yet.
+- A session can only be started from an enrolled app. Unattended access works only from a computer that has
+  connected to that host before with someone there allowing it, and only while the app is running in a
+  logged-in session (not at the login screen). In the apps it has been compiled, not yet tried by hand.
 - The Windows installer will not be code signed, so Windows will show a warning when it is installed.
 - Hardware video encoding, Retina-resolution capture, Safari and Firefox, and real networks between two machines
   are untested. Every session so far had both ends on one Mac (as two programs, or as containers on it).

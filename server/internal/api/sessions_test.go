@@ -183,6 +183,7 @@ type world struct {
 	group      string
 	policy     string
 	host, ctrl *endpoint
+	secret     string // the owner's two-step secret
 }
 
 var allCaps = []string{"view", "control", "clipboard", "files", "audio", "restart"}
@@ -190,7 +191,7 @@ var allCaps = []string{"view", "control", "clipboard", "files", "audio", "restar
 func newWorld(t *testing.T) *world {
 	hn := newHarness(t)
 	w := &world{hn: hn, srv: hn.wsServer()}
-	w.owner, _, _ = hn.owner()
+	w.owner, w.secret, _ = hn.owner()
 	body := policyBody("Support")
 	body["allowed_capabilities"] = []string{"view", "control", "clipboard"}
 	w.policy = w.owner.do("POST", "/policies", body, 201).body["id"].(string)
@@ -559,6 +560,101 @@ func TestWhoMayAskForASession(t *testing.T) {
 		t.Fatalf("got %s", got)
 	}
 	w.owner.do("POST", "/sessions", map[string]any{"device_id": uuid.NewString(), "capabilities": []string{"view"}}, 404)
+}
+
+// An unattended session starts with nobody answering at the host. Every rule has to allow
+// it: the policy, the host's own switch, two-step sign-in and a recent proof.
+func TestUnattendedSession(t *testing.T) {
+	w := newWorld(t)
+	w.owner.bearer = w.ctrl.token
+	ask := func(c *client, want int) response {
+		t.Helper()
+		return c.do("POST", "/sessions", map[string]any{"device_id": w.host.dev.id, "capabilities": []string{"view", "control"}, "unattended": true}, want)
+	}
+	hostSwitch := func(on bool) {
+		hb := map[string]any{}
+		for k, v := range heartbeat {
+			hb[k] = v
+		}
+		hb["unattended_enabled"] = on
+		c := w.hn.client()
+		c.bearer = w.host.token
+		c.do("POST", "/agent/heartbeat", hb, 200)
+	}
+	policy := func(revision string, allowed bool) {
+		w.owner.header = map[string]string{"If-Match": revision}
+		body := policyBody("Support")
+		body["unattended_allowed"] = allowed
+		w.owner.do("PATCH", "/policies/"+w.policy, body, 200)
+		w.owner.header = nil
+	}
+
+	// The host's switch alone is not enough: an admin has to allow it for the group.
+	hostSwitch(true)
+	if got := ask(w.owner, 403).code(); got != "UNATTENDED_NOT_ALLOWED" {
+		t.Fatalf("got %s", got)
+	}
+	// The policy alone is not enough either: an admin cannot turn it on for a computer.
+	hostSwitch(false)
+	policy("1", true)
+	if got := ask(w.owner, 403).code(); got != "UNATTENDED_OFF" {
+		t.Fatalf("got %s", got)
+	}
+	hostSwitch(true)
+	// Without two-step sign-in: no.
+	if got := ask(w.tech, 403).code(); got != "MFA_REQUIRED" {
+		t.Fatalf("got %s", got)
+	}
+	// With an old proof: prove it again first.
+	w.hn.advance(11 * time.Minute)
+	w.owner.bearer = w.hn.deviceToken(w.ctrl.dev) // device tokens are short-lived
+	w.tech.bearer = w.owner.bearer
+	if got := ask(w.owner, 403).code(); got != "STEP_UP_REQUIRED" {
+		t.Fatalf("got %s", got)
+	}
+	if n := len(w.owner.do("GET", "/audit?event=session.requested&outcome=denied", nil, 200).body["items"].([]any)); n != 3 {
+		t.Fatalf("%d denials were logged, want the three rule denials", n)
+	}
+	w.host.quiet()
+
+	w.hn.stepUp(w.owner, w.secret)
+	res := ask(w.owner, 201)
+	id := res.body["id"].(string)
+	if res.body["state"] != "AUTHORIZED" || res.body["unattended"] != true || len(res.body["granted_capabilities"].([]any)) != 2 {
+		t.Fatalf("unattended session: %v", res.body)
+	}
+	// The host is told at once, with the grant, and is told that nobody approved it.
+	for _, e := range []*endpoint{w.host, w.ctrl} {
+		m := e.expect("session.authorized")
+		if m.SessionID != id || m.Payload["unattended"] != true {
+			t.Fatalf("authorized: %v", m.Payload)
+		}
+	}
+	if n := len(w.owner.do("GET", "/audit?event=session.unattended", nil, 200).body["items"].([]any)); n != 1 {
+		t.Fatalf("%d unattended starts were logged", n)
+	}
+	// It is a session like any other: the host is busy, and the host can end it.
+	if got := ask(w.owner, 409).code(); got != "BUSY" {
+		t.Fatalf("got %s", got)
+	}
+	w.host.send("session.end", id, map[string]any{})
+	w.ended(id, "ENDED", "ended_by_host")
+
+	// An attended request still asks, and says so.
+	res = w.tech.do("POST", "/sessions", map[string]any{"device_id": w.host.dev.id, "capabilities": []string{"view"}}, 201)
+	if res.body["state"] != "AWAITING_APPROVAL" || res.body["unattended"] != false {
+		t.Fatalf("attended session: %v", res.body)
+	}
+	w.host.expect("session.requested")
+
+	// Turning the policy off ends nothing by itself here (no unattended session is open),
+	// and the next unattended request is refused again.
+	w.tech.do("POST", "/sessions/"+res.body["id"].(string)+"/end", nil, 200)
+	policy("2", false)
+	w.hn.stepUp(w.owner, w.secret)
+	if got := ask(w.owner, 403).code(); got != "UNATTENDED_NOT_ALLOWED" {
+		t.Fatalf("got %s", got)
+	}
 }
 
 func TestDeclineAndCancel(t *testing.T) {

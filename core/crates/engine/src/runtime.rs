@@ -95,6 +95,9 @@ pub enum Command {
     Connect {
         device_id: Uuid,
         capabilities: Vec<String>,
+        /// Start without anyone at that computer answering. It must allow that itself.
+        #[serde(default)]
+        unattended: bool,
     },
     /// The person's answer to a `session_requested`.
     Decide {
@@ -118,6 +121,11 @@ pub enum Command {
     SetHosting {
         enabled: bool,
     },
+    /// Whether this computer may be reached while nobody is there to answer. Off until a
+    /// person at this computer turns it on. Turning it off ends unattended sessions.
+    SetUnattended {
+        enabled: bool,
+    },
     /// Send the current `state` again.
     State,
     Shutdown,
@@ -139,6 +147,7 @@ pub enum Event {
         /// True while the connection to the server is up.
         online: bool,
         hosting: bool,
+        unattended: bool,
     },
     SignInUrl {
         url: String,
@@ -173,6 +182,9 @@ pub enum Event {
         reason: String,
         width: u32,
         height: u32,
+        /// Nobody at the host approved this session: the host's own switch allowed it.
+        #[serde(default)]
+        unattended: bool,
     },
     Error {
         code: String,
@@ -263,6 +275,8 @@ struct Live {
     renewed: Instant,
     size: (u32, u32),
     sink: Option<Box<dyn InputSink>>,
+    /// Nobody at the host approved this session.
+    unattended: bool,
 }
 
 struct Tokens {
@@ -290,8 +304,40 @@ struct Core {
     sessions: HashMap<Uuid, Live>,
     /// Requests shown to the person and not answered yet.
     pending: HashMap<Uuid, Vec<String>>,
+    /// Requests the person at this computer said yes to, until the server's grant arrives.
+    approved: std::collections::HashSet<Uuid>,
     hosting: bool,
+    /// The local switch for unattended access, as the heartbeat reports it.
+    unattended: Arc<std::sync::atomic::AtomicBool>,
     factory: PeerConnectionFactory,
+}
+
+/// How a refusal of an unattended session starts, so the caller can tell it from a key problem.
+const UNATTENDED_REFUSED: &str = "unattended refused";
+
+/// What this device says about itself with every heartbeat, because a person can change a
+/// permission or a switch while the app runs.
+fn status_report(config: &Config, unattended: bool) -> Value {
+    let system = crate::permissions::current();
+    let control = match &config.input {
+        InputMode::Off => "unknown",
+        InputMode::Log(_) => "granted",
+        InputMode::System => system.control,
+    };
+    // A device that sends a drawn picture needs no permission to share it.
+    let screen = if config.test_pattern { "granted" } else { system.screen };
+    let mut capabilities = Vec::new();
+    if config.can_host && screen != "denied" {
+        capabilities.push("view");
+        if control == "granted" {
+            capabilities.push("control");
+        }
+    }
+    json!({
+        "agent_version": config.app_version, "os_version": config.os_version, "capabilities": capabilities,
+        "unattended_enabled": unattended && config.can_host,
+        "readiness": {"screen": if config.can_host { screen } else { "unknown" }, "control": control, "audio": "unknown"},
+    })
 }
 
 fn now_unix() -> u64 {
@@ -316,6 +362,10 @@ impl Core {
             key: store.key(),
             pins: store.pins(),
             hosting: config.can_host,
+            unattended: Arc::new(std::sync::atomic::AtomicBool::new(
+                config.can_host && identity.unattended && identity.device_id.is_some(),
+            )),
+            approved: Default::default(),
             config,
             store,
             events,
@@ -362,7 +412,15 @@ impl Core {
             user: self.user.clone(),
             online: self.device_token.is_some(),
             hosting: self.hosting,
+            unattended: self.unattended_on(),
         });
+    }
+
+    /// The local switch, which only counts on an enrolled computer that can host.
+    fn unattended_on(&self) -> bool {
+        let on = self.config.can_host && self.identity.unattended && self.enrolled();
+        self.unattended.store(on, std::sync::atomic::Ordering::Relaxed);
+        on
     }
 
     fn emit_session(&self, id: Uuid, reason: &str) {
@@ -383,6 +441,7 @@ impl Core {
             reason: reason.to_owned(),
             width: s.size.0,
             height: s.size.1,
+            unattended: s.unattended,
         });
     }
 
@@ -449,6 +508,8 @@ impl Core {
         };
         let (server, internal, outbox, config) =
             (self.identity.server.clone(), self.internal.clone(), self.outbox.clone(), self.config.clone());
+        let unattended = self.unattended.clone();
+        self.unattended_on();
         self.connector = Some(tokio::spawn(async move {
             let Ok(key) = DeviceKey::from_bytes(&key) else {
                 return;
@@ -456,7 +517,7 @@ impl Core {
             let mut wait = Duration::from_secs(1);
             loop {
                 let started = Instant::now();
-                let _ = connect_once(&api, &server, &key, device_id, &config, &internal, &outbox).await;
+                let _ = connect_once(&api, &server, &key, device_id, &config, &unattended, &internal, &outbox).await;
                 *outbox.lock().expect("outbox") = None;
                 if internal.send(Internal::Online(None)).is_err() {
                     return;
@@ -587,8 +648,12 @@ impl Core {
                 Ok(page) => self.emit(Event::Devices { items: page["items"].clone() }),
                 Err(error) => self.api_error(&error, None),
             },
-            Command::Connect { device_id, capabilities } => {
-                match self.person_call("POST", "/sessions", Some(json!({"device_id": device_id, "capabilities": capabilities}))).await {
+            Command::Connect { device_id, capabilities, unattended } => {
+                let mut body = json!({"device_id": device_id, "capabilities": capabilities});
+                if unattended {
+                    body["unattended"] = json!(true);
+                }
+                match self.person_call("POST", "/sessions", Some(body)).await {
                     Ok(session) => {
                         if let Some(id) = session["id"].as_str().and_then(|s| Uuid::parse_str(s).ok()) {
                             self.emit(Event::Session {
@@ -605,6 +670,7 @@ impl Core {
                                 reason: String::new(),
                                 width: 0,
                                 height: 0,
+                                unattended: false,
                             });
                         }
                     }
@@ -617,6 +683,9 @@ impl Core {
                 };
                 // The person may approve less than was asked, never more.
                 let granted: Vec<String> = capabilities.into_iter().filter(|c| offered.contains(c)).collect();
+                if approve {
+                    self.approved.insert(session_id);
+                }
                 self.send("session.decision", session_id, json!({"approve": approve, "capabilities": granted}));
             }
             Command::End { session_id } => {
@@ -651,6 +720,26 @@ impl Core {
             Command::SetHosting { enabled } => {
                 self.hosting = enabled && self.config.can_host;
                 self.emit_state();
+            }
+            Command::SetUnattended { enabled } => {
+                if !self.config.can_host || !self.enrolled() {
+                    return self.emit_state();
+                }
+                self.identity.unattended = enabled;
+                if let Err(error) = self.store.save_identity(&self.identity) {
+                    self.identity.unattended = false;
+                    self.error("STORAGE", &format!("Could not save the setting: {error}"), None);
+                }
+                self.emit_state();
+                // The connection task sees the change within a second and tells the server.
+                if !self.identity.unattended {
+                    let open: Vec<Uuid> =
+                        self.sessions.iter().filter(|(_, s)| s.role == "host" && s.unattended).map(|(id, _)| *id).collect();
+                    for id in open {
+                        self.send("session.end", id, json!({}));
+                        self.close(id, "ended", "ended_here");
+                    }
+                }
             }
             Command::Shutdown => {}
         }
@@ -851,9 +940,15 @@ impl Core {
                     return;
                 };
                 self.pending.remove(&id);
-                if let Err(reason) = self.authorized(id, authorized) {
+                let asked_here = self.approved.remove(&id);
+                if let Err(reason) = self.authorized(id, authorized, asked_here) {
                     self.send("session.end", id, json!({}));
-                    self.error("PEER_UNVERIFIED", "Identity could not be verified. Connection stopped.", Some(id));
+                    let unattended = reason.to_string().starts_with(UNATTENDED_REFUSED);
+                    if unattended {
+                        self.error("UNATTENDED_REFUSED", "A connection that nobody here approved was refused.", Some(id));
+                    } else {
+                        self.error("PEER_UNVERIFIED", "Identity could not be verified. Connection stopped.", Some(id));
+                    }
                     eprintln!("remvanta: session {id} refused: {reason}");
                     self.emit(Event::Session {
                         session_id: id,
@@ -866,9 +961,10 @@ impl Core {
                         key_protection: String::new(),
                         capabilities: Vec::new(),
                         route: String::new(),
-                        reason: "peer_unverified".into(),
+                        reason: if unattended { "unattended_refused" } else { "peer_unverified" }.into(),
                         width: 0,
                         height: 0,
+                        unattended: false,
                     });
                     return;
                 }
@@ -947,6 +1043,7 @@ impl Core {
                         reason,
                         width: 0,
                         height: 0,
+                        unattended: false,
                     });
                 }
             }
@@ -960,7 +1057,12 @@ impl Core {
     }
 
     /// Checks the server's grant and the peer's key before anything else happens.
-    fn authorized(&mut self, id: Uuid, authorized: wire::SessionAuthorized) -> Result<()> {
+    ///
+    /// `asked_here`: a person at this computer approved this session. Without that, a host
+    /// goes on only when its own unattended switch is on and it has seen this controller's
+    /// key before. The server cannot talk it out of either: what the server says about the
+    /// session being attended or not is not trusted here.
+    fn authorized(&mut self, id: Uuid, authorized: wire::SessionAuthorized, asked_here: bool) -> Result<()> {
         let own = self.identity.device_id.ok_or_else(|| anyhow!("not enrolled"))?;
         let a = &authorized.authorization;
         let grant = Grant {
@@ -985,6 +1087,15 @@ impl Core {
         }
         let peer_key = protocol::decode(&authorized.peer.public_key).map_err(|_| anyhow!("bad peer key"))?;
         protocol::parse_public_key(&peer_key).map_err(|_| anyhow!("bad peer key"))?;
+        let unattended = if role == "host" { !asked_here } else { authorized.unattended };
+        if role == "host" && unattended {
+            if !self.hosting || !self.unattended_on() {
+                return Err(anyhow!("{UNATTENDED_REFUSED}: the switch is off on this computer"));
+            }
+            if !self.pins.contains_key(&expected_peer) {
+                return Err(anyhow!("{UNATTENDED_REFUSED}: {} has never connected here with someone present", authorized.peer.name));
+            }
+        }
         // Pin on first use; afterwards the key must not change without a deliberate action.
         let trust = match self.pins.get(&expected_peer) {
             Some(pin) if pin.public_key == authorized.peer.public_key => {
@@ -1026,6 +1137,7 @@ impl Core {
                 renewed: now,
                 size: (0, 0),
                 sink: None,
+                unattended,
                 peer: authorized.peer,
             },
         );
@@ -1254,12 +1366,14 @@ impl Core {
 
 /// Signs the device in, says what it can do, and carries signaling until the connection
 /// or the token ends.
+#[allow(clippy::too_many_arguments)] // one call site; a struct would only rename the list
 async fn connect_once(
     api: &Api,
     server: &str,
     key: &DeviceKey,
     device_id: Uuid,
     config: &Config,
+    unattended: &Arc<std::sync::atomic::AtomicBool>,
     internal: &mpsc::UnboundedSender<Internal>,
     outbox: &Arc<Mutex<Option<mpsc::UnboundedSender<wire::Envelope>>>>,
 ) -> Result<()> {
@@ -1270,29 +1384,7 @@ async fn connect_once(
         .await?;
     let token = token["token"].as_str().ok_or_else(|| anyhow!("no token"))?.to_owned();
     let auth = Auth { device_token: Some(token.clone()), access_token: None };
-    // Said again with every heartbeat, because a person can change a permission while
-    // the app runs.
-    let report = |config: &Config| {
-        let system = crate::permissions::current();
-        let control = match &config.input {
-            InputMode::Off => "unknown",
-            InputMode::Log(_) => "granted",
-            InputMode::System => system.control,
-        };
-        // A device that sends a drawn picture needs no permission to share it.
-        let screen = if config.test_pattern { "granted" } else { system.screen };
-        let mut capabilities = Vec::new();
-        if config.can_host && screen != "denied" {
-            capabilities.push("view");
-            if control == "granted" {
-                capabilities.push("control");
-            }
-        }
-        json!({
-            "agent_version": config.app_version, "os_version": config.os_version, "capabilities": capabilities, "unattended_enabled": false,
-            "readiness": {"screen": if config.can_host { screen } else { "unknown" }, "control": control, "audio": "unknown"},
-        })
-    };
+    let report = |config: &Config| status_report(config, unattended.load(std::sync::atomic::Ordering::Relaxed));
     api.post("/agent/heartbeat", report(config), &auth).await?;
 
     let address = format!("ws{}/ws/v1", server.strip_prefix("http").ok_or_else(|| anyhow!("bad server address"))?);
@@ -1308,10 +1400,21 @@ async fn connect_once(
     tokio::pin!(deadline);
     let mut beat = tokio::time::interval(HEARTBEAT);
     beat.tick().await;
+    // The unattended switch is said at once when it changes, not at the next heartbeat:
+    // turning it off must not leave a window in which the server still believes it is on.
+    let mut said = unattended.load(std::sync::atomic::Ordering::Relaxed);
+    let mut watch = tokio::time::interval(Duration::from_secs(1));
     loop {
         tokio::select! {
             _ = &mut deadline => return Ok(()),
             _ = beat.tick() => { api.post("/agent/heartbeat", report(config), &auth).await?; }
+            _ = watch.tick() => {
+                let now = unattended.load(std::sync::atomic::Ordering::Relaxed);
+                if now != said {
+                    api.post("/agent/heartbeat", report(config), &auth).await?;
+                    said = now;
+                }
+            }
             Some(envelope) = outgoing.recv() => write.send(Message::text(serde_json::to_string(&envelope)?)).await?,
             message = read.next() => match message {
                 Some(Ok(Message::Text(text))) => {

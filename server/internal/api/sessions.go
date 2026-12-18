@@ -24,6 +24,10 @@ const (
 	leaseDuration      = 30 * time.Second
 	leaseRenewEvery    = 10 * time.Second
 	relayCredentialTTL = 10 * time.Minute
+	// unattendedProofMaxAge is how old a desktop app's sign-in may be for an unattended
+	// request. Signing an app in needs a fresh two-step proof in the browser, so this is
+	// "the person proved who they are on this app within the last week".
+	unattendedProofMaxAge = 7 * 24 * time.Hour
 )
 
 // transitions is the whole state machine. A change that is not listed here cannot happen.
@@ -62,6 +66,8 @@ type session struct {
 	AuthorizedAt          *time.Time `json:"authorized_at,omitempty"`
 	ConnectedAt           *time.Time `json:"connected_at,omitempty"`
 	EndedAt               *time.Time `json:"ended_at,omitempty"`
+	// Unattended: nobody at the host answered. The host's own switch and the policy allowed it.
+	Unattended bool `json:"unattended"`
 
 	offered         []string
 	policyRevision  int
@@ -78,7 +84,7 @@ type session struct {
 const sessionColumns = `s.id, s.state, s.host_device_id, h.name, s.controller_device_id, c.name, s.user_id, u.username, u.display_name,
 	s.requested_capabilities, s.granted_capabilities, s.route, s.end_reason, s.created_at, s.authorized_at, s.connected_at, s.ended_at,
 	s.offered_capabilities, s.policy_revision, s.max_session_seconds, s.event_version, s.grant_expires_at,
-	s.host_lease_expires_at, s.controller_lease_expires_at, s.host_connected, s.controller_connected`
+	s.host_lease_expires_at, s.controller_lease_expires_at, s.host_connected, s.controller_connected, s.unattended`
 
 const sessionFrom = ` FROM sessions s JOIN devices h ON h.id = s.host_device_id JOIN devices c ON c.id = s.controller_device_id
 	JOIN users u ON u.id = s.user_id `
@@ -87,7 +93,7 @@ func scanSession(row pgx.Row) (*session, error) {
 	var s session
 	err := row.Scan(&s.ID, &s.State, &s.DeviceID, &s.DeviceName, &s.ControllerDeviceID, &s.ControllerDeviceName, &s.UserID, &s.UserName, &s.UserDisplayName,
 		&s.RequestedCapabilities, &s.GrantedCapabilities, &s.Route, &s.EndReason, &s.CreatedAt, &s.AuthorizedAt, &s.ConnectedAt, &s.EndedAt,
-		&s.offered, &s.policyRevision, &s.maxSeconds, &s.version, &s.grantExpires, &s.hostLease, &s.controllerLease, &s.hostConnected, &s.ctrlConnected)
+		&s.offered, &s.policyRevision, &s.maxSeconds, &s.version, &s.grantExpires, &s.hostLease, &s.controllerLease, &s.hostConnected, &s.ctrlConnected, &s.Unattended)
 	return &s, err
 }
 
@@ -234,6 +240,7 @@ func (s *Server) authorizedPayload(ctx context.Context, db querier, sess *sessio
 		"peer": map[string]any{"device_id": peerID, "name": name, "public_key": secure.Encode(key),
 			"key_fingerprint": secure.Fingerprint(key), "verification_code": secure.VerificationCode(key), "key_protection": protection},
 		"user":                map[string]any{"id": sess.UserID, "name": user},
+		"unattended":          sess.Unattended,
 		"lease_expires_at":    lease.UTC().Format(time.RFC3339),
 		"lease_renew_seconds": int(leaseRenewEvery.Seconds()),
 		"ice_servers":         s.iceServers(sess.ID, to),
@@ -275,6 +282,7 @@ func (s *Server) requestSession(q *request) error {
 	var body struct {
 		DeviceID     uuid.UUID `json:"device_id"`
 		Capabilities []string  `json:"capabilities"`
+		Unattended   bool      `json:"unattended"`
 	}
 	if err := q.decode(&body); err != nil {
 		return err
@@ -302,12 +310,13 @@ func (s *Server) requestSession(q *request) error {
 		var policyID uuid.UUID
 		var revision, maxSeconds, approvalSeconds int
 		var allowed, hostCaps, memberCaps []string
+		var policyUnattended, hostUnattended bool
 		err := tx.QueryRow(q.ctx(), `SELECT d.name, g.name, p.id, p.revision, p.max_session_seconds, p.approval_timeout_seconds,
-				p.allowed_capabilities, d.capabilities,
+				p.allowed_capabilities, d.capabilities, p.unattended_allowed, d.unattended_enabled,
 				(SELECT m.capabilities FROM group_members m WHERE m.group_id = d.group_id AND m.user_id = $3)
 			FROM devices d JOIN groups g ON g.id = d.group_id JOIN policies p ON p.id = g.policy_id
 			WHERE d.id=$1 AND d.tenant_id=$2 AND d.revoked_at IS NULL FOR SHARE OF d, p`, body.DeviceID, s.tenantID, me.ID).
-			Scan(&hostName, &groupName, &policyID, &revision, &maxSeconds, &approvalSeconds, &allowed, &hostCaps, &memberCaps)
+			Scan(&hostName, &groupName, &policyID, &revision, &maxSeconds, &approvalSeconds, &allowed, &hostCaps, &policyUnattended, &hostUnattended, &memberCaps)
 		if isNoRows(err) {
 			return errNotFound
 		} else if err != nil {
@@ -346,6 +355,12 @@ func (s *Server) requestSession(q *request) error {
 			return deny("ACCESS_DENIED", "You do not have access to this device.")
 		}
 
+		if body.Unattended {
+			return s.startUnattended(q, tx, out, &created, unattendedRequest{host: body.DeviceID, hostName: hostName, groupName: groupName,
+				controller: *controller, policyID: policyID, revision: revision, maxSeconds: maxSeconds, requested: requested, offered: offered,
+				policyAllows: policyUnattended, hostAllows: hostUnattended}, deny)
+		}
+
 		id, now := uuid.Must(uuid.NewV7()), s.now()
 		deadline := now.Add(time.Duration(approvalSeconds) * time.Second)
 		_, err = tx.Exec(q.ctx(), `INSERT INTO sessions (id, tenant_id, host_device_id, controller_device_id, user_id, state, requested_capabilities,
@@ -368,6 +383,74 @@ func (s *Server) requestSession(q *request) error {
 		return err
 	}
 	return q.json(http.StatusCreated, created)
+}
+
+type unattendedRequest struct {
+	host                     uuid.UUID
+	hostName, groupName      string
+	controller               deviceAuth
+	policyID                 uuid.UUID
+	revision, maxSeconds     int
+	requested, offered       []string
+	policyAllows, hostAllows bool
+}
+
+// startUnattended starts a session that nobody at the host answers. Every one of these
+// must hold, and each has its own answer so the person knows what to change:
+//   - the policy of the host's group allows unattended access (an admin's decision);
+//   - the host itself has its switch on (the decision of whoever sits at that computer:
+//     an admin cannot turn it on from here);
+//   - the person asking uses two-step sign-in, and proved who they are recently.
+//
+// The host checks its own switch again, and only accepts a controller whose key it has
+// seen before. The server cannot talk it out of either.
+func (s *Server) startUnattended(q *request, tx pgx.Tx, out *outbox, created **session, r unattendedRequest, deny func(code, message string) error) error {
+	me := q.sess.User
+	if !r.policyAllows {
+		return deny("UNATTENDED_NOT_ALLOWED", "Unattended access is not allowed for this device's group.")
+	}
+	if !r.hostAllows {
+		return deny("UNATTENDED_OFF", "Unattended access is turned off on that computer. Someone there has to turn it on.")
+	}
+	if !me.MFAEnabled {
+		return deny("MFA_REQUIRED", "Set up two-step sign-in before you use unattended access.")
+	}
+	now := s.now()
+	if q.sess.Native {
+		if q.sess.VerifiedAt == nil || now.Sub(*q.sess.VerifiedAt) > unattendedProofMaxAge {
+			return &apiError{Status: http.StatusForbidden, Code: "STEP_UP_REQUIRED", Message: "Sign in to this app again to use unattended access."}
+		}
+	} else if err := q.requireRecent(); err != nil {
+		return err
+	}
+
+	id := uuid.Must(uuid.NewV7())
+	deadline, lease := now.Add(negotiationTimeout), now.Add(leaseDuration)
+	expires := now.Add(time.Duration(r.maxSeconds) * time.Second).Truncate(time.Second)
+	_, err := tx.Exec(q.ctx(), `INSERT INTO sessions (id, tenant_id, host_device_id, controller_device_id, user_id, state, requested_capabilities,
+			offered_capabilities, granted_capabilities, policy_id, policy_revision, max_session_seconds, deadline_at, created_at, authorized_at,
+			grant_expires_at, host_lease_expires_at, controller_lease_expires_at, unattended)
+		VALUES ($1,$2,$3,$4,$5,'AUTHORIZED',$6,$7,$7,$8,$9,$10,$11,$12,$12,$13,$14,$14,true)`,
+		id, s.tenantID, r.host, r.controller.ID, me.ID, r.requested, r.offered, r.policyID, r.revision, r.maxSeconds, deadline, now, expires, lease)
+	if isUnique(err) {
+		return errConflict("BUSY", "This device already has a session.")
+	} else if err != nil {
+		return err
+	}
+	sess, err := s.lockSession(q.ctx(), tx, id)
+	if err != nil {
+		return err
+	}
+	*created = sess
+	for _, to := range []uuid.UUID{sess.DeviceID, sess.ControllerDeviceID} {
+		payload, err := s.authorizedPayload(q.ctx(), tx, sess, to)
+		if err != nil {
+			return err
+		}
+		out.add(to, "session.authorized", sess, payload)
+	}
+	return s.audit(q.ctx(), tx, q.auditAs(auditEntry{Event: "session.unattended", DeviceID: &sess.DeviceID, DeviceName: r.hostName, SessionID: &id,
+		Metadata: map[string]string{"group": r.groupName, "controller": r.controller.Name, "capabilities": fmt.Sprint(r.offered)}}))
 }
 
 // requestedPayload is what the host shows the person at the computer: who is asking, from

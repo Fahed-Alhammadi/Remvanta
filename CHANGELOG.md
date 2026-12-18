@@ -4,6 +4,20 @@ Newest first. Remvanta has no release yet.
 
 ## Unreleased
 
+**Phase 4, first part: unattended access.**
+
+- A session can now start with nobody at the other computer answering, when four things all hold: the policy
+  allows it, someone at that computer turned on its own switch, the person uses two-step sign-in and signed
+  the app in within 7 days, and that computer has seen the asking computer before
+  (`docs/adr/0008-unattended-access.md`).
+- The switch is on "This Mac" / "This computer" / "This PC", off by default, and asks once more before it
+  turns on. The banner says when nobody was asked. Turning the switch off ends such sessions at once.
+- The console's policy editor has the "unattended" option, and the session list marks unattended sessions.
+- New audit event `session.unattended`.
+- Tested with the server tests and the core end-to-end test (two command-line devices through a real server
+  image). In the three apps it only compiles: no app was driven through it. A case for it was added to the
+  Linux app test (`scripts/e2e-linux-app.sh`) but that case has never been run.
+
 **Phase 3: the Linux app, and a first Windows app that is not built yet.**
 
 - The core now builds on Linux: X11 screen capture, and mouse and keyboard through XTEST. A host in a Wayland

@@ -35,7 +35,7 @@ export function Policies() {
                 {!policies.data ? <SkeletonRows columns={6} rows={2} /> : policies.data.map((p) => (
                   <tr key={p.id}>
                     <td><span className="primary-text">{p.name}</span></td>
-                    <td data-label="Allows"><div className="chips">{capabilityOrder.filter((c) => p.allowed_capabilities.includes(c)).map((c) => <Badge key={c}>{capabilityNames[c]}</Badge>)}</div></td>
+                    <td data-label="Allows"><div className="chips">{capabilityOrder.filter((c) => p.allowed_capabilities.includes(c)).map((c) => <Badge key={c}>{capabilityNames[c]}</Badge>)}{p.unattended_allowed && <Badge tone="warning">Unattended</Badge>}</div></td>
                     <td data-label="Longest session" className="num">{Math.round(p.max_session_seconds / 60)} min</td>
                     <td data-label="Groups" className="num">{p.group_count}</td>
                     <td data-label="Revision" className="num">{p.revision}</td>
@@ -58,6 +58,7 @@ function EditPolicy({ policy, onClose, onSaved, onStale }: { policy?: Policy; on
   const [caps, setCaps] = useState<Capability[]>(policy?.allowed_capabilities ?? ["view"]);
   const [minutes, setMinutes] = useState(String(Math.round((policy?.max_session_seconds ?? 28800) / 60)));
   const [timeout, setAnswerTime] = useState(String(policy?.approval_timeout_seconds ?? 60));
+  const [unattended, setUnattended] = useState(policy?.unattended_allowed ?? false);
   const [confirming, setConfirming] = useState(false);
   const { busy, error, run } = useAction();
   const m = Number(minutes);
@@ -66,10 +67,10 @@ function EditPolicy({ policy, onClose, onSaved, onStale }: { policy?: Policy; on
   const timeoutBad = !Number.isInteger(t) || t < 15 || t > 60;
 
   const save = async () => {
-    // Unattended access is not built yet, so the console leaves those two settings as they are.
+    // Unattended access from a browser is not built yet, so that setting stays as it is.
     const body: PolicyInput = {
       name: name.trim(), allowed_capabilities: capabilityOrder.filter((c) => caps.includes(c)),
-      unattended_allowed: policy?.unattended_allowed ?? false, browser_unattended_allowed: policy?.browser_unattended_allowed ?? false,
+      unattended_allowed: unattended, browser_unattended_allowed: policy?.browser_unattended_allowed ?? false,
       max_session_seconds: m * 60, approval_timeout_seconds: t,
     };
     const ok = await run(async () => {
@@ -103,6 +104,12 @@ function EditPolicy({ policy, onClose, onSaved, onStale }: { policy?: Policy; on
           <Check key={c} label={capabilityNames[c]!} hint={capabilityHelp[c]} checked={caps.includes(c)} disabled={c === "view"}
             onChange={(on) => setCaps(on ? [...caps, c] : caps.filter((x) => x !== c))} />
         ))}
+      </fieldset>
+      <fieldset className="stack-sm fieldset">
+        <legend className="label">Unattended access</legend>
+        <Check label="Allow sessions that nobody at the device answers"
+          hint="Off by default. It also has to be turned on at each device, by someone sitting at it, and it only works from a computer that has connected to that device before. The person needs two-step sign-in."
+          checked={unattended} onChange={setUnattended} />
       </fieldset>
       <div className="cap-grid">
         <Field label="Longest session, in minutes" hint="1 to 480. The session ends when the time is up." error={minutesBad ? "A whole number from 1 to 480." : error?.fields.max_session_seconds}>

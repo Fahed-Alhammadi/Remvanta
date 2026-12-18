@@ -51,12 +51,13 @@ size_t remvanta_key_from_windows(uint16_t scan, int32_t extended, char *out, siz
 | `sign_in` | | Starts sign-in in the browser. Answered with `sign_in_url`. |
 | `sign_out` | | Ends this app's sign-in on the server. |
 | `devices` | | Asks for the device list. Answered with `devices`. |
-| `connect` | `device_id`, `capabilities` | Asks to see (and control) a device. |
+| `connect` | `device_id`, `capabilities`, `unattended` | Asks to see (and control) a device. With `unattended: true` nobody there is asked; see decision record 0008. |
 | `decide` | `session_id`, `approve`, `capabilities` | The host's answer to a request. May allow less than was asked. |
 | `end` | `session_id` | Ends a session, from either side. |
 | `input` | `session_id`, `input` | Mouse and keyboard for the remote computer, see `contracts/control.md`. |
 | `verify_peer` | `device_id` | The person compared the codes and they match. |
 | `set_hosting` | `enabled` | Whether this computer accepts requests at all. |
+| `set_unattended` | `enabled` | Whether this computer may be reached while nobody answers. Off by default, stored on this computer. Turning it off ends unattended sessions. |
 | `state` | | Asks for a `state` event. |
 
 ## Events (core to app)
@@ -65,11 +66,11 @@ size_t remvanta_key_from_windows(uint16_t scan, int32_t extended, char *out, siz
 
 | Event | Fields |
 |---|---|
-| `state` | `server`, `organization`, `enrolled`, `device_id`, `device_name`, `verification_code`, `signed_in`, `user`, `online`, `hosting` |
+| `state` | `server`, `organization`, `enrolled`, `device_id`, `device_name`, `verification_code`, `signed_in`, `user`, `online`, `hosting`, `unattended` |
 | `sign_in_url` | `url`: open it in the browser |
 | `devices` | `items` |
 | `session_requested` | `session_id`, `user_name`, `controller_name`, `capabilities`, `expires_at`: show the question |
-| `session` | `session_id`, `role`, `state`, `peer_device_id`, `peer_name`, `verification_code`, `trust`, `key_protection`, `capabilities`, `route`, `reason`, `width`, `height` |
+| `session` | `session_id`, `role`, `state`, `peer_device_id`, `peer_name`, `verification_code`, `trust`, `key_protection`, `capabilities`, `route`, `reason`, `width`, `height`, `unattended` |
 | `error` | `code`, `message`, `session_id` |
 
 `state` of a session: `requested`, `connecting`, `connected`, `reconnecting`, `ended`.
@@ -85,10 +86,13 @@ read); the apps say so.
   is released when a session ends or stalls.
 - A device whose key differs from the pinned one is refused (`PEER_UNVERIFIED`).
 - The host creates the WebRTC offer. The controller never does.
+- A host goes on with a session it did not approve itself only when its own unattended switch is on and it has
+  pinned the controller's key before. Otherwise it ends the session (`UNATTENDED_REFUSED`). It does not trust
+  the server's `unattended` field for this; that field only tells the controller what to show.
 
 ## Files in the state folder
 
-`identity.json` (server, device id, name), `device.key`, `pins.json` (other devices' keys), `refresh.token`.
+`identity.json` (server, device id, name, the unattended switch), `device.key`, `pins.json` (other devices' keys), `refresh.token`.
 The folder is mode 0700 and the files 0600.
 
 ## Things found while building it

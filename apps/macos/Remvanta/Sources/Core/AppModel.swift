@@ -86,8 +86,9 @@ final class AppModel {
         engine?.send(["cmd": "devices"])
     }
 
-    func connect(to device: Device, control: Bool) {
-        engine?.send(["cmd": "connect", "device_id": device.id.uuidString.lowercased(), "capabilities": control ? ["view", "control"] : ["view"]])
+    func connect(to device: Device, control: Bool, unattended: Bool = false) {
+        engine?.send(["cmd": "connect", "device_id": device.id.uuidString.lowercased(), "capabilities": control ? ["view", "control"] : ["view"],
+                      "unattended": unattended])
     }
 
     func decide(_ request: SessionRequest, approve: Bool, capabilities: [String]) {
@@ -103,6 +104,8 @@ final class AppModel {
     func verify(_ device: UUID) { engine?.send(["cmd": "verify_peer", "device_id": device.uuidString.lowercased()]) }
 
     func setHosting(_ enabled: Bool) { engine?.send(["cmd": "set_hosting", "enabled": enabled]) }
+
+    func setUnattended(_ enabled: Bool) { engine?.send(["cmd": "set_unattended", "enabled": enabled]) }
 
     func input(_ session: UUID, _ event: [String: Any]) {
         engine?.send(["cmd": "input", "session_id": session.uuidString.lowercased(), "input": event])
@@ -154,6 +157,7 @@ final class AppModel {
             if let capabilities = event["capabilities"] as? [String], !capabilities.isEmpty { info.capabilities = capabilities }
             info.route = event["route"] as? String ?? info.route
             info.reason = event["reason"] as? String ?? ""
+            info.unattended = event["unattended"] as? Bool ?? info.unattended
             if let width = event["width"] as? Int, width > 0 { info.width = width; info.height = event["height"] as? Int ?? 0 }
             let wasHost = known?.isHost == true
             if info.state == "ended" {

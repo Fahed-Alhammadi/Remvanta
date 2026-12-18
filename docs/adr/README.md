@@ -13,3 +13,4 @@ the reason. Where a record and the kit disagree, the record wins.
 | [0005](0005-peer-binding.md) | How two devices verify each other |
 | [0006](0006-api-contract-gaps.md) | What the API contract still lacks, as the Phase 1 work list |
 | [0007](0007-core-as-a-c-library.md) | The apps link the Rust core as a C library and talk to it in JSON |
+| [0008](0008-unattended-access.md) | Unattended access needs the policy, the host's own switch, a recent proof and a known controller |

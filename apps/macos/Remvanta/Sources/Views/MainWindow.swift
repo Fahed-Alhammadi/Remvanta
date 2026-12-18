@@ -198,12 +198,15 @@ private struct ConnectSheet: View {
     let model: AppModel
     let device: Device
     @State private var control = false
+    @State private var unattended = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Connect to \(device.name)").font(.title3.weight(.semibold))
-            Text("The person at \(device.name) is asked first. Nothing is shared until they allow it.")
+            Text(unattended
+                ? "Nobody at \(device.name) is asked. A banner on its screen shows that you are connected."
+                : "The person at \(device.name) is asked first. Nothing is shared until they allow it.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Picker("Ask to", selection: $control) {
                 Text("See the screen").tag(false)
@@ -213,11 +216,15 @@ private struct ConnectSheet: View {
             if !device.capabilities.contains("control") {
                 Text("\(device.name) does not offer control right now.").font(.callout).foregroundStyle(.secondary)
             }
+            // Offered only when someone at that computer turned it on there.
+            if device.unattendedEnabled == true {
+                Toggle("Connect without asking (unattended)", isOn: $unattended)
+            }
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Ask to connect") {
-                    model.connect(to: device, control: control)
+                Button(unattended ? "Connect" : "Ask to connect") {
+                    model.connect(to: device, control: control, unattended: unattended)
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
@@ -235,6 +242,7 @@ struct ThisMacPane: View {
     @State private var name = Host.current().localizedName ?? "Mac"
     @State private var code = ""
     @State private var confirmRemove = false
+    @State private var confirmUnattended = false
     @State private var screenAllowed = remvanta_permission_screen() == 1
     @State private var controlAllowed = remvanta_permission_control() == 1
     @State private var copied = false
@@ -327,6 +335,25 @@ struct ThisMacPane: View {
             Text("Sharing this Mac")
         } footer: {
             Text("Every request is shown on this Mac and you decide each time. While someone is connected, a banner stays on screen with a Stop button.")
+        }
+        if model.state.hosting {
+            Section {
+                Toggle("Allow connections when nobody is here", isOn: Binding(get: { model.state.unattended }, set: { on in
+                    if on { confirmUnattended = true } else { model.setUnattended(false) }
+                }))
+            } header: {
+                Text("Unattended access")
+            } footer: {
+                Text(model.state.unattended
+                    ? "On. A computer that has connected here before, with you allowing it, can connect without asking. Your server's policy must allow it too, and the person must have signed in with two steps. The banner still shows. Turning this off ends such sessions at once."
+                    : "Off. Every connection is asked on this Mac first. Only someone at this Mac can turn this on; your server's admin cannot.")
+            }
+            .confirmationDialog("Allow connections when nobody is here?", isPresented: $confirmUnattended) {
+                Button("Allow unattended access") { model.setUnattended(true) }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("People your server allows can then see this Mac, and control it if the policy lets them, without anyone here saying yes. Only computers that have connected here before can do this.")
+            }
         }
         Section {
             Button("Remove this Mac…", role: .destructive) { confirmRemove = true }

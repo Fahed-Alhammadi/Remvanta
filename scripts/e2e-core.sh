@@ -165,6 +165,66 @@ status=$(curl -sS -o /dev/null -w '%{http_code}' "$URL/readyz")
 [ ! -s "$WORK/input.log" ] || fail "a view-only session delivered input"
 pass "a second, view-only session works and carries no input"
 
+# Unattended access: nobody answers at the host. Three things must all say yes: the policy
+# (the owner), the host's own switch (someone at that computer), and the host must have
+# seen this controller before. From here on the host runs WITHOUT --approve.
+unattended() { "$AGENT" --state "$WORK/$1" connect "$HOST_ID" --unattended --frames 20 >"$WORK/unattended.log" 2>&1; }
+refused_with() { grep -q "$1" "$WORK/unattended.log" || fail "expected $1, got: $(tail -2 "$WORK/unattended.log")"; }
+start_host() {
+    kill "$HOST_PID" 2>/dev/null || true
+    wait "$HOST_PID" 2>/dev/null || true
+    # shellcheck disable=SC2086
+    "$AGENT" --state "$WORK/host" host "$@" --input-log "$WORK/input.log" $PATTERN >>"$WORK/host.log" 2>&1 &
+    HOST_PID=$!
+    sleep 3 # time to sign in to the server again
+}
+if unattended controller; then fail "an unattended session started although the policy does not allow it"; fi
+refused_with UNATTENDED_NOT_ALLOWED
+owner unattended on
+if unattended controller; then fail "an unattended session started although the host's switch is off"; fi
+refused_with UNATTENDED_OFF
+pass "unattended access is refused until both the policy and the host's own switch allow it"
+
+start_host --unattended
+i=0
+until unattended controller; do
+    i=$((i + 1))
+    [ "$i" -le 20 ] || fail "the unattended session did not work: $(tail -3 "$WORK/unattended.log")"
+    grep -q 'UNATTENDED_OFF\|OFFLINE' "$WORK/unattended.log" || fail "the unattended session failed: $(tail -3 "$WORK/unattended.log")"
+    sleep 1
+done
+grep '"state":"connected"' "$WORK/unattended.log" | grep -q '"unattended":true' || fail "the controller does not show the session as unattended"
+grep '"state":"connected"' "$WORK/host.log" | tail -1 | grep -q '"unattended":true' || fail "the host does not show the session as unattended"
+pass "with both switches on, a controller the host has seen before connects with nobody answering"
+
+# A controller this host has never seen is refused by the host itself, whatever the server says.
+"$AGENT" --state "$WORK/spare" sign-in >"$WORK/signin2.log" 2>&1 &
+SIGNIN_PID=$!
+i=0
+until grep -q '^OPEN ' "$WORK/signin2.log" 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -le 100 ] || fail "the second app did not ask to open the sign-in page"
+    sleep 0.2
+done
+owner approve "$(sed -n 's/^OPEN //p' "$WORK/signin2.log")"
+wait "$SIGNIN_PID" || fail "the second sign-in did not finish"
+SIGNIN_PID=""
+if unattended spare; then fail "a controller the host has never seen connected unattended"; fi
+grep -q 'UNATTENDED_REFUSED' "$WORK/host.log" || fail "the host did not refuse the unknown controller: $(tail -3 "$WORK/host.log")"
+pass "the host itself refuses an unattended session from a controller it has never seen"
+
+# The switch goes off at the host: the server learns it at once and refuses.
+start_host
+i=0
+while unattended controller; do
+    i=$((i + 1))
+    [ "$i" -le 5 ] || fail "unattended sessions still start after the host's switch went off"
+    sleep 1
+done
+refused_with UNATTENDED_OFF
+pass "turning the host's switch off stops unattended access"
+start_host --approve
+
 # A pinned key that changes must stop the connection before any media.
 python3 - "$WORK/controller/pins.json" <<'PY'
 import json, sys

@@ -12,9 +12,11 @@ struct CoreState: Decodable, Equatable, Sendable {
     var user: Person?
     var online = false
     var hosting = false
+    /// This Mac may be reached while nobody is here to answer. Off unless turned on here.
+    var unattended = false
 
     enum CodingKeys: String, CodingKey {
-        case server, organization, enrolled, user, online, hosting
+        case server, organization, enrolled, user, online, hosting, unattended
         case deviceID = "device_id", deviceName = "device_name", verificationCode = "verification_code", signedIn = "signed_in"
     }
 }
@@ -43,10 +45,12 @@ struct Device: Decodable, Identifiable, Equatable, Sendable {
     var osVersion: String?
     var verificationCode: String
     var capabilities: [String]
+    /// Someone at that computer turned unattended access on there.
+    var unattendedEnabled: Bool?
 
     enum CodingKeys: String, CodingKey {
         case id, name, platform, status, capabilities
-        case osVersion = "os_version", verificationCode = "verification_code"
+        case osVersion = "os_version", verificationCode = "verification_code", unattendedEnabled = "unattended_enabled"
     }
 
     var isOnline: Bool { status == "ONLINE" }
@@ -94,6 +98,8 @@ struct SessionInfo: Identifiable, Equatable, Sendable {
     var reason = ""
     var width = 0
     var height = 0
+    /// Nobody at the host approved this session; its own switch allowed it.
+    var unattended = false
 
     var isHost: Bool { role == "host" }
     var canControl: Bool { capabilities.contains("control") }
@@ -122,6 +128,7 @@ struct SessionInfo: Identifiable, Equatable, Sendable {
         case "declined", "denied": "The request was declined."
         case "approval_timeout", "expired": "Nobody answered the request in time."
         case "peer_unverified": "Identity could not be verified. Connection stopped."
+        case "unattended_refused": "That computer refused a connection that nobody there approved."
         case "permission_missing": "The remote computer needs permission to share its screen."
         case "connection_failed": "Could not establish a secure connection."
         case "connection_lost": "The connection was lost."

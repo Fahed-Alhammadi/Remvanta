@@ -90,7 +90,7 @@ struct HostBanner: View {
 
     private func detail(_ sessions: [SessionInfo]) -> String {
         guard let first = sessions.first else { return "" }
-        return [first.trustText, first.routeText].filter { !$0.isEmpty }.joined(separator: ", ")
+        return [first.unattended ? "Unattended: nobody here was asked" : "", first.trustText, first.routeText].filter { !$0.isEmpty }.joined(separator: ", ")
     }
 }
 

@@ -38,11 +38,20 @@ ApplicationWindow {
                 }
             }
         }
+        // Test hook (development builds only): turns this computer's unattended switch on
+        // without the confirmation a person gets.
+        function onStateChanged() {
+            if (core.devOption("UNATTENDED") === "1" && core.state.enrolled && core.state.hosting && !core.state.unattended && !window.unattendedSet) {
+                window.unattendedSet = true
+                core.setUnattended(true)
+            }
+        }
         function onRequestsChanged() {
             if (core.devOption("AUTOAPPROVE") === "1" && core.requests.length > 0) core.decide(core.requests[0].session_id, true, false)
         }
     }
     property bool autoConnected: false
+    property bool unattendedSet: false
 
     // The question, and the banner while someone is connected. Both belong to the computer, not to this window.
     ConsentWindow {}

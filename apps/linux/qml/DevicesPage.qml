@@ -105,14 +105,22 @@ Item {
             spacing: Theme.gap
             Label {
                 Layout.fillWidth: true; wrapMode: Text.WordWrap
-                text: qsTr("Someone at that computer has to allow it. They can let you watch only.")
+                text: unattended.checked ? qsTr("Nobody at that computer is asked. A banner on its screen shows that you are connected.")
+                    : qsTr("Someone at that computer has to allow it. They can let you watch only.")
             }
             CheckBox { id: askControl; text: qsTr("Also ask to use its mouse and keyboard"); checked: true }
+            // Offered only when someone at that computer turned it on there.
+            CheckBox {
+                id: unattended
+                visible: !!connectDialog.device.unattended_enabled
+                text: qsTr("Connect without asking (unattended)")
+            }
         }
         footer: DialogButtonBox {
             Button { text: qsTr("Cancel"); DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }
-            Button { text: qsTr("Ask to connect"); highlighted: true; DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole }
+            Button { text: unattended.checked ? qsTr("Connect") : qsTr("Ask to connect"); highlighted: true; DialogButtonBox.buttonRole: DialogButtonBox.AcceptRole }
         }
-        onAccepted: core.connectTo(device.id, askControl.checked)
+        onAboutToShow: unattended.checked = false
+        onAccepted: core.connectTo(device.id, askControl.checked, unattended.visible && unattended.checked)
     }
 }
