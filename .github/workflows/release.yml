@@ -1,0 +1,300 @@
+name: Release
+
+# Makes a release from a tag such as v0.2.0: the server image, the three desktop apps, the
+# two files the apps read to update themselves (latest.json, appcast.xml), and the GitHub
+# release that holds them.
+#
+# THIS WORKFLOW HAS NEVER RUN. There is no repository yet. The Linux steps repeat what was
+# done by hand on a test machine. The Windows and macOS steps are written from the build
+# scripts and have not been tried; expect to fix them on the first release.
+#
+# Secrets, all in the environment "desktop-release":
+#   UPDATE_SIGNING_KEY          this project's own Ed25519 update key (PKCS#8 PEM)
+#   MACOS_CERTIFICATE_P12       Developer ID Application certificate, base64 of the .p12
+#   MACOS_CERTIFICATE_PASSWORD  the password of that .p12
+#   MACOS_SIGN_IDENTITY         "Developer ID Application: NAME (TEAMID)"
+#   NOTARY_KEY, NOTARY_KEY_ID, NOTARY_ISSUER_ID   App Store Connect API key for notarization
+# Nothing for Windows: the installer is not code signed (docs/adr/0003).
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: The tag, the version and the changelog agree
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: version
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          core="$(sed -n 's/^version = "\(.*\)"/\1/p' core/Cargo.toml | head -1)"
+          if [ "$version" != "$core" ]; then echo "tag $version, core/Cargo.toml $core" >&2; exit 1; fi
+          if ! grep -q "^## $version " CHANGELOG.md; then echo "CHANGELOG.md has no entry for $version" >&2; exit 1; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Release notes (this version's part of the changelog)
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: awk -v v="$VERSION" '/^## /{on = ($2 == v)} on' CHANGELOG.md | tail -n +2 > notes.md && test -s notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notes
+          path: notes.md
+          if-no-files-found: error
+
+  image:
+    name: Server image
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write # pushes the image to GHCR
+      id-token: write # signs the build provenance
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Dockerfile checks
+        run: docker build --check .
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: name
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      - name: Build once and smoke test before anything is pushed
+        run: docker build -t remvanta:release . && sh scripts/smoke.sh remvanta:release
+      - id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: true
+          sbom: true
+          provenance: mode=max
+          tags: |
+            ${{ steps.name.outputs.image }}:${{ needs.check.outputs.version }}
+            ${{ steps.name.outputs.image }}:latest
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.name.outputs.image }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+  linux:
+    name: Linux app (AppImage)
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and package in the build image
+        run: REMVANTA_BUILD_JOBS=4 apps/linux/package.sh
+      - name: Copy the AppImage out of the build volume
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          mkdir out
+          docker run --rm -v remvanta-linux-target:/target:ro -v "$PWD/out":/out remvanta-linux-build \
+            cp "/target/appimage/Remvanta-$VERSION-x86_64.AppImage" /out/
+      - name: The whole update, with a key made for this run
+        run: sh scripts/e2e-appimage.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux
+          path: out/*.AppImage
+          if-no-files-found: error
+
+  windows:
+    name: Windows app (installer)
+    # Never run. The app itself has not been built on Windows yet (apps/windows/README.md).
+    needs: check
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: "10.0.x"
+      - name: Tools
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal; rustup default stable
+          cargo install cargo-about --locked --features cli
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) { choco install nsis -y --no-progress; Add-Content $env:GITHUB_PATH 'C:\Program Files (x86)\NSIS' }
+      - name: Build the app and its installer
+        shell: pwsh
+        run: ./apps/windows/build.ps1 -Configuration Release -Platform x64 -Installer
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: apps/windows/build/Remvanta-*-x64-Setup.exe
+          if-no-files-found: error
+
+  macos:
+    name: macOS app (signed and notarized)
+    # Never run. Builds for the runner's processor only (Apple silicon), like build.sh.
+    needs: check
+    runs-on: xcode-27 # Xcode 27 is required; macos-latest only has Xcode 26.
+    timeout-minutes: 120
+    environment: desktop-release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+        with:
+          xcode-version: '^27.0'
+      - name: Tools
+        run: |
+          rustup toolchain install stable --profile minimal && rustup default stable
+          brew install xcodegen
+          cargo install cargo-about --locked --features cli
+      - name: Signing certificate, in a keychain made for this job
+        env:
+          P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          P12_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          password="$(openssl rand -hex 24)"
+          printf '%s' "$P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -P "$P12_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain"
+          rm "$RUNNER_TEMP/cert.p12"
+      - name: Build
+        env:
+          SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: apps/macos/build.sh release
+      - name: Sign what Xcode leaves as it was (Sparkle's helpers), then the app again
+        env:
+          SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: |
+          app=apps/macos/build/Release/Remvanta.app
+          sparkle="$app/Contents/Frameworks/Sparkle.framework"
+          sign() { codesign --force --timestamp --options runtime --sign "$SIGN_IDENTITY" "$@"; }
+          sign "$sparkle/Versions/B/XPCServices/Installer.xpc"
+          sign --preserve-metadata=entitlements "$sparkle/Versions/B/XPCServices/Downloader.xpc"
+          sign "$sparkle/Versions/B/Autoupdate"
+          sign "$sparkle/Versions/B/Updater.app"
+          sign "$sparkle"
+          sign "$app/Contents/Frameworks/libremvanta_core.dylib"
+          sign --preserve-metadata=entitlements "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+      - name: Notarize and staple
+        env:
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          app=apps/macos/build/Release/Remvanta.app
+          key="$RUNNER_TEMP/notary.p8"
+          (umask 077 && printf '%s' "$NOTARY_KEY" > "$key")
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" --key "$key" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID" --wait
+          rm "$key"
+          xcrun stapler staple "$app"
+          spctl --assess --type execute --verbose=2 "$app"
+          mkdir out
+          ditto -c -k --keepParent "$app" "out/Remvanta-$VERSION-macos-$(uname -m).zip"
+      - name: Remove the keychain
+        if: always()
+        run: security delete-keychain "$RUNNER_TEMP/release.keychain-db" || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos
+          path: out/*.zip
+          if-no-files-found: error
+
+  publish:
+    name: Sign the updates and publish the release
+    needs: [check, image, linux, windows, macos]
+    # A Mac, because Sparkle's generate_appcast only runs there.
+    runs-on: macos-latest
+    timeout-minutes: 30
+    environment: desktop-release
+    permissions:
+      contents: write # creates the release
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      DOWNLOADS: ${{ github.server_url }}/${{ github.repository }}/releases/download/${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: in
+      - name: Put the files of the release in one folder
+        run: |
+          mkdir release mac
+          cp in/linux/*.AppImage in/windows/*.exe release/
+          cp in/macos/*.zip mac/
+      - name: The release tool
+        working-directory: server
+        run: go build -o "$RUNNER_TEMP/updatesign" ./cmd/remvanta-updatesign
+      - name: Sign the Windows and Linux builds and write latest.json
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          key="$RUNNER_TEMP/update.pem"
+          (umask 077 && printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key")
+          # The key the apps hold. A private key that does not fit it is refused.
+          public="$(sed -n 's/^ *REMVANTA_UPDATE_KEY: \(..*\)$/\1/p' apps/macos/project.yml | grep -v '""' | head -1)"
+          appimage="Remvanta-$VERSION-x86_64.AppImage"
+          setup="Remvanta-$VERSION-x64-Setup.exe"
+          "$RUNNER_TEMP/updatesign" sign -key "$key" -public "$public" -version "$VERSION" -notes "$(cat in/notes/notes.md)" \
+            -out release/latest.json \
+            "linux-x86_64,appimage,$DOWNLOADS/$appimage,release/$appimage" \
+            "windows-x86_64,nsis,$DOWNLOADS/$setup,release/$setup"
+      - name: Sign the Mac build and write appcast.xml (Sparkle's own tool)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/Sparkle.tar.xz" https://github.com/sparkle-project/Sparkle/releases/download/2.11.0/Sparkle-2.11.0.tar.xz
+          echo "34940e60a4f8a0b1c3bcbb8a6ecc15a0708b55d0b667e9a3bfc732df354bb89e  $RUNNER_TEMP/Sparkle.tar.xz" | shasum -a 256 -c -
+          mkdir "$RUNNER_TEMP/sparkle" && tar -xf "$RUNNER_TEMP/Sparkle.tar.xz" -C "$RUNNER_TEMP/sparkle" bin
+          seed="$RUNNER_TEMP/sparkle.key"
+          (umask 077 && "$RUNNER_TEMP/updatesign" sparkle-key -key "$RUNNER_TEMP/update.pem" > "$seed")
+          "$RUNNER_TEMP/sparkle/bin/generate_appcast" --ed-key-file "$seed" --download-url-prefix "$DOWNLOADS/" \
+            --link "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --maximum-deltas 0 -o release/appcast.xml mac
+          rm "$seed"
+          grep -q 'sparkle:edSignature=' release/appcast.xml
+          cp mac/*.zip release/
+      - name: Remove the key files
+        if: always()
+        run: rm -f "$RUNNER_TEMP/update.pem" "$RUNNER_TEMP/sparkle.key"
+      - name: Publish (the newest release must carry latest.json and appcast.xml)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test -s release/latest.json && test -s release/appcast.xml
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Remvanta $VERSION" \
+            --notes-file in/notes/notes.md --latest release/*

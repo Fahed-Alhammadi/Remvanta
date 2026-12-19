@@ -22,7 +22,12 @@ Newest first. Remvanta has no release yet.
   is the one running. It needs glibc 2.41 or newer.
 - **Windows installer** (`apps/windows/installer/remvanta.nsi`, NSIS): installs for one person without an
   administrator, and is what the app updates itself with. Checked for syntax only; it has never run.
-- Not done yet: the release workflow. Never tested: the real feed (there is no release), anything on Windows.
+- **Release workflow** (`.github/workflows/release.yml`): from a tag it builds the image and the three apps,
+  signs the Windows and Linux builds with `remvanta-updatesign`, writes `latest.json` and Sparkle's
+  `appcast.xml`, and publishes the release. It has never run, because there is no repository yet. Checked by
+  hand with a test key: the appcast step, and that Sparkle's tools accept this project's key
+  (`remvanta-updatesign sparkle-key`).
+- Never tested: the real feed (there is no release), anything on Windows, signing and notarizing the Mac app.
 
 **Hear the sound the other computer plays.**
 
