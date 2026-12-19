@@ -173,6 +173,9 @@ void Core::connectTo(const QString &deviceId, bool control, bool unattended, boo
     send({{"cmd", "connect"}, {"device_id", deviceId}, {"capabilities", capabilities}, {"unattended", unattended}});
 }
 
+void Core::selectDisplay(const QString &sessionId, const QString &displayId) {
+    send({{"cmd", "display_select"}, {"session_id", sessionId}, {"display_id", displayId}});
+}
 void Core::clipboardSend(const QString &sessionId) { send({{"cmd", "clipboard_send"}, {"session_id", sessionId}}); }
 void Core::clipboardFetch(const QString &sessionId) { send({{"cmd", "clipboard_fetch"}, {"session_id", sessionId}}); }
 
@@ -250,7 +253,8 @@ QString Core::legalText(const QString &name) const {
 
 QString Core::devOption(const QString &name) const {
 #ifdef REMVANTA_DEV
-    // REMVANTA_OPEN_PANE, REMVANTA_OPEN_PAGE, REMVANTA_AUTOCONNECT, REMVANTA_AUTOCONTROL, REMVANTA_AUTOAPPROVE
+    // REMVANTA_OPEN_PANE, REMVANTA_OPEN_PAGE, REMVANTA_AUTOCONNECT, REMVANTA_AUTOCONTROL, REMVANTA_AUTOAPPROVE,
+    // REMVANTA_AUTODISPLAY (the place, from 0, of the screen a session changes to once)
     return qEnvironmentVariable(("REMVANTA_" + name).toLatin1().constData());
 #else
     Q_UNUSED(name);
@@ -370,6 +374,25 @@ void Core::handle(const QJsonObject &event) {
         m_sessions.insert(id, info);
         emit sessionChanged(id);
         if (info.value("role") == "host") emit sessionsChanged();
+    } else if (kind == "displays") {
+        // The other computer's screens. Its names for them may be empty, so each is
+        // labelled by its place in the list.
+        const QString id = event.value("session_id").toString();
+        if (!m_sessions.contains(id)) return;
+        QVariantMap info = m_sessions.value(id);
+        QVariantList displays;
+        int place = 0;
+        for (const QJsonValue &value : event.value("displays").toArray()) {
+            const QJsonObject item = value.toObject();
+            const QString name = item.value("name").toString();
+            ++place;
+            displays.append(QVariantMap{{"id", item.value("id").toString()},
+                                        {"label", name.isEmpty() ? tr("Screen %1").arg(place) : tr("Screen %1 (%2)").arg(place).arg(name)}});
+        }
+        info.insert("displays", displays);
+        info.insert("current_display", event.value("current").toString());
+        m_sessions.insert(id, info);
+        emit sessionChanged(id);
     } else if (kind == "clipboard") {
         // What the last clipboard transfer did, in words. The event never carries the text.
         const QString id = event.value("session_id").toString();

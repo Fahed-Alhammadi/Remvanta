@@ -4,6 +4,8 @@
 // offer passed every check. See docs/adr/0009-browser-viewer.md.
 
 import { ApiError, api, request } from "../api";
+import { ASK_DISPLAYS, chooseDisplay, parseDisplays } from "./displays";
+import type { RemoteDisplay } from "./displays";
 import {
   bindingMessage, deviceAuthMessage, fromBase64Url, grantMessage, newDeviceKey, publicKeyBytes, randomBytes, sameBytes, sdpFingerprint, sign,
   toBase64Url, verificationCode, verifyDevice, verifyServer,
@@ -11,6 +13,7 @@ import {
 import type { Bytes, Grant } from "./protocol";
 import { store } from "./store";
 import type { Identity } from "./store";
+
 
 export type Phase = "preparing" | "waiting" | "connecting" | "connected" | "reconnecting" | "ended";
 
@@ -27,6 +30,10 @@ export interface WatchState {
   /** A message for the person when it ended with an error from the server. */
   message: string;
   stream?: MediaStream;
+  /** The device's screens, in its own order. Empty when it offers no choice. */
+  displays: RemoteDisplay[];
+  /** The id of the screen that is shown. */
+  currentDisplay: string;
 }
 
 interface Envelope { v: number; type: string; session_id?: string; payload?: Record<string, unknown> }
@@ -55,8 +62,9 @@ class Refused extends Error {
 }
 
 export class Watch {
-  private state: WatchState = { phase: "preparing", peerName: "", trust: "", code: "", keyProtection: "", route: "", reason: "", message: "" };
+  private state: WatchState = { phase: "preparing", peerName: "", trust: "", code: "", keyProtection: "", route: "", reason: "", message: "", displays: [], currentDisplay: "" };
   private ws?: WebSocket;
+  private control?: RTCDataChannel;
   private pc?: RTCPeerConnection;
   private identity?: Identity;
   private signingKey = "";
@@ -247,14 +255,25 @@ export class Watch {
 
     const pc = new RTCPeerConnection({ iceServers: a.ice_servers.map((s) => ({ urls: s.urls, username: s.username, credential: s.credential })) });
     this.pc = pc;
+    this.control = undefined;
     pc.onicecandidate = (event) => {
       if (event.candidate) this.send("rtc.ice", { candidate: event.candidate.candidate, sdp_mid: event.candidate.sdpMid ?? undefined, sdp_mline_index: event.candidate.sdpMLineIndex ?? undefined });
     };
     pc.ontrack = (event) => {
       if (event.track.kind === "video") this.set({ stream: event.streams[0] ?? new MediaStream([event.track]) });
     };
-    // The host opens input channels for every session. A browser never sends on them.
-    pc.ondatachannel = (event) => event.channel.close();
+    // The host opens input channels for every session. A browser never sends input on
+    // them. It uses `control` only to ask which screens there are and to choose one.
+    pc.ondatachannel = (event) => {
+      const channel = event.channel;
+      if (channel.label !== "control" || this.control) return channel.close();
+      this.control = channel;
+      channel.onopen = () => channel.send(ASK_DISPLAYS);
+      channel.onmessage = (message) => {
+        const list = typeof message.data === "string" ? parseDisplays(message.data) : null;
+        if (list && this.pc === pc) this.set({ displays: list.displays, currentDisplay: list.current });
+      };
+    };
     pc.onconnectionstatechange = () => void this.connectionChanged();
     const seconds = Math.min(60, Math.max(2, a.lease_renew_seconds || 10));
     this.renew = setInterval(() => this.send("lease.renew", {}), seconds * 1000);
@@ -321,6 +340,13 @@ export class Watch {
   /** Ends the session from this side. */
   end() {
     this.finish("ended_by_controller", "");
+  }
+
+  /** Shows another of the device's screens. The device answers with its list again. */
+  selectDisplay(id: string) {
+    if (this.state.phase === "connected" && this.control?.readyState === "open" && this.state.displays.some((d) => d.id === id)) {
+      this.control.send(chooseDisplay(id));
+    }
   }
 
   private finish(reason: string, message: string, tell = true) {

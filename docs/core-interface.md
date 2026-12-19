@@ -63,6 +63,7 @@ size_t remvanta_key_from_windows(uint16_t scan, int32_t extended, char *out, siz
 | `file_cancel` | `session_id`, `transfer_id` | Stops a transfer in either direction, or declines an offered file. What was received of it is removed. |
 | `clipboard_send` | `session_id` | Controller: puts this computer's clipboard text on the other computer's clipboard. Answered with a `clipboard` event. |
 | `clipboard_fetch` | `session_id` | Controller: puts the other computer's clipboard text on this computer's clipboard. Answered with a `clipboard` event. |
+| `display_select` | `session_id`, `display_id` | Controller: shares another of the host's screens (an `id` from the `displays` event). Answered with a `displays` event. |
 | `set_unattended` | `enabled` | Whether this computer may be reached while nobody answers. Off by default, stored on this computer. Turning it off ends unattended sessions. |
 | `state` | | Asks for a `state` event. |
 
@@ -79,6 +80,7 @@ size_t remvanta_key_from_windows(uint16_t scan, int32_t extended, char *out, siz
 | `session` | `session_id`, `role`, `state`, `peer_device_id`, `peer_name`, `verification_code`, `trust`, `key_protection`, `capabilities`, `route`, `reason`, `width`, `height`, `unattended` |
 | `file` | `session_id`, `transfer_id`, `direction`, `name`, `size`, `done`, `state`, `error`, `path` | One file transfer changed. `transfer_id` is `out-N` (this device sends) or `in-N` (it receives), empty when a file could not even be offered. `state` is `offered`, `active`, `done`, `failed` or `cancelled`. `path` is where a received file was saved. Progress comes at most four times a second. |
 | `clipboard` | `session_id`, `direction`, `bytes`, `error` | One clipboard transfer finished or failed. `direction` is `sent` or `received` on the controller, `written` or `read` on the host. `error` is empty or one of `not_allowed`, `empty`, `not_text`, `too_large`, `busy`, `failed`. The text itself is never in an event. |
+| `displays` | `session_id`, `displays`, `current` | Controller: the host's screens (`id`, `name`) in its system's order and the `id` of the one that is shared. Comes once after connecting and after each `display_select`. An empty list means the host offers no choice; show a way to choose only when there are two or more. A `name` may be empty: label screens by their place in the list. After a change the `session` event comes again with the new `width` and `height`. |
 | `error` | `code`, `message`, `session_id` |
 
 `state` of a session: `requested`, `connecting`, `connected`, `reconnecting`, `ended`.

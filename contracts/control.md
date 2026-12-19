@@ -38,10 +38,37 @@ The host applies a message only when all of this is true:
 - the message parses, has no unknown field, and its values are in range.
 
 Anything else is dropped without an answer. There is no message that runs a command, opens
-a file or changes a setting: the channel carries the five kinds above and nothing more.
+a file or changes a setting: the channel carries the five kinds above and the questions
+about screens below, and nothing more.
 
 The host lets go of every key and button it is holding when the controller sends `release`,
 when the connection is interrupted, and when the session ends for any reason.
+
+## Choosing a screen
+
+A host with more than one screen shares one of them at a time. Each session starts on the
+first screen in the system's list. These three messages also travel on `control`. They
+need only `view`, because they change what is watched, not what is done on the host.
+
+| From | `t` | Fields | Meaning |
+| --- | --- | --- | --- |
+| controller | `displays` | none | Which screens are there? |
+| controller | `display` | `id` | Share this screen from now on. |
+| host | `displays` | `displays` (list of `id`, `name`), `current` | The answer to either: the screens in the system's order, and the `id` of the one that is shared. |
+
+An `id` is the system's own number for the screen, as text of 1 to 20 digits. A `name` is
+what the system calls the screen, at most 64 characters, and may be empty. The list has at
+most 16 screens. An empty list (with an empty `current`) means the host offers no choice.
+The host's message may be up to 4096 bytes. A controller ignores a list that breaks one of
+these rules.
+
+A host answers `display` with the list too, so a refused or unknown `id` shows as an
+unchanged `current`. It answers at most 1000 of these two requests in a session. When the
+screen changes, the host first lets go of every key and button it holds. From then on `x`
+and `y` are fractions of the new screen, and the picture has that screen's size.
+
+A controller asks once it shows the first picture, and again every second until it gets an
+answer, at most ten times. A host that does not know these messages ignores them.
 
 ## The clipboard channel
 
@@ -106,6 +133,6 @@ the server.
 ## Not in this version
 
 Text input by character (for keyboard layouts that differ between the two computers),
-clipboard pictures and files, folders, resuming a broken transfer and multiple screens are
-later work. They will be added as new `t` values
+clipboard pictures and files, folders, resuming a broken transfer and showing several
+screens at once are later work. They will be added as new `t` values
 or new channels; a host that does not know a value ignores the message.

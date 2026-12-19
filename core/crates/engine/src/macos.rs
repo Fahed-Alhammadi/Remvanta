@@ -224,7 +224,12 @@ impl SystemInput {
     }
 
     fn point(x: f64, y: f64) -> CGPoint {
-        let bounds = CGDisplay::main().bounds();
+        // The screen that is shared, when the system said which one it is; else the main one.
+        let shared = crate::capture::shared().and_then(|s| s.source).and_then(|id| u32::try_from(id).ok()).map(CGDisplay::new);
+        let bounds = shared
+            .map(|d| d.bounds())
+            .filter(|b| b.size.width >= 2.0 && b.size.height >= 2.0)
+            .unwrap_or_else(|| CGDisplay::main().bounds());
         CGPoint::new(bounds.origin.x + x * (bounds.size.width - 1.0), bounds.origin.y + y * (bounds.size.height - 1.0))
     }
 

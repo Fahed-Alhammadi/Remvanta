@@ -61,10 +61,11 @@ docker run -d --name "$NAME" --network "$NAME" \
     --security-opt no-new-privileges:true --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
     -e REMVANTA_RELAY_HOST="$NAME" -e REMVANTA_ADMIN_USERNAME=admin -e REMVANTA_ADMIN_PASSWORD="$PASSWORD" "$IMAGE" >/dev/null
 for box in "$A" "$B"; do
+    # The app's computer has one screen (Xvfb). The other one gets two, further down.
     docker run -d --name "$box" --network "$NAME" -v remvanta-linux-target:/target:ro remvanta-linux-build sh -c '
         mkdir -p /work/shots /work/run && chmod 700 /work/run
-        Xvfb :7 -screen 0 1280x800x24 >/dev/null 2>&1 &
-        sleep infinity' >/dev/null
+        [ "$1" = one ] && Xvfb :7 -screen 0 1280x800x24 >/dev/null 2>&1 &
+        sleep infinity' sh "$([ "$box" = "$A" ] && echo one || echo two)" >/dev/null
     docker cp -q "$WORK/testowner" "$box:/work/testowner"
 done
 a test -x "$APP" || fail "the Linux app is missing: run apps/linux/build.sh app"
@@ -130,9 +131,15 @@ STATE=app
 pass "the app starts and asks for the server"
 
 # ---------------------------------------------------------------- 1. the app controls
-docker exec -d "$B" sh -c 'export DISPLAY=:7
-    xclock -geometry 300x300+100+60 & xeyes -geometry 300x200+800+120 &
-    xev -root -event keyboard -event button > /work/xev.log 2>&1 &'
+# The other computer has two screens: 1280x800, and 1024x768 to its right. Black background.
+docker cp -q "$ROOT/scripts/lib/two-screens.sh" "$B:/two-screens.sh"
+docker exec -d "$B" sh /two-screens.sh black
+i=0
+until b test -f /work/ready 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -le 60 ] || fail "the other computer's two screens did not start"
+    sleep 0.5
+done
 b "$AGENT" --state /work/host server "$URL" >/dev/null 2>&1 || fail "the other computer could not reach the server"
 b "$AGENT" --state /work/host enroll "$(owner code)" "Linux test host" >/dev/null 2>&1 || fail "the other computer could not enroll"
 HOST_ID=$(device_id "$B" /work/host)
@@ -186,6 +193,26 @@ presses=$(b grep -c 'KeyPress' /work/xev.log || true)
 releases=$(b grep -c 'KeyRelease' /work/xev.log || true)
 [ "$presses" = "$releases" ] || fail "a key was left held down ($presses pressed, $releases released)"
 pass "quitting the app ended the session and left nothing held down"
+
+# The other computer's second screen. The app changes to it by itself here (a development
+# option); the list it chooses from is the one the person sees.
+app_start -e REMVANTA_AUTOCONNECT="$HOST_ID" -e REMVANTA_AUTOCONTROL=1 -e REMVANTA_AUTODISPLAY=1
+session=$(window "Linux test host") || fail "the session window did not open"
+sleep 7
+shot "$session" 10-second-screen
+# The second screen is 1024x768 and begins 1280 across. The pointer in the middle of the
+# 1100 wide session window must land in the middle of that screen: 1280 + 512 across, and
+# about half way down its 768 lines (the window's bars make the exact line uncertain).
+a xdotool windowfocus "$session" mousemove --window "$session" 550 400
+sleep 1.5
+after=$(b xdotool getmouselocation --shell | tr '\n' ' ')
+echo "    pointer on the second screen: $after"
+x=$(echo "$after" | sed -n 's/.*X=\([0-9]*\).*/\1/p')
+y=$(echo "$after" | sed -n 's/.*Y=\([0-9]*\).*/\1/p')
+[ "$x" -ge 1772 ] && [ "$x" -le 1812 ] && [ "$y" -ge 250 ] && [ "$y" -le 520 ] || fail "the pointer is not in the middle of the second screen"
+pass "the app shows the other computer's second screen, and the pointer lands inside it"
+app_stop
+sleep 2
 
 # ---------------------------------------------------------------- 2. the app is controlled
 b "$AGENT" --state /work/controller server "$URL" >/dev/null 2>&1

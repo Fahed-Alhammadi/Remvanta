@@ -1,6 +1,6 @@
 # 0008: Unattended access needs three separate yeses
 
-Date: 2026-12-19. Status: accepted (made while building Phase 4; the owner has not reviewed it yet).
+Date: 2026-12-19. Status: accepted (made while building Phase 4; the owner reviewed and accepted it on 2026-12-19).
 
 ## Decision
 

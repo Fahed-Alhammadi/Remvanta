@@ -26,6 +26,13 @@ public sealed record Device(string Id, string Name, string Status, bool Unattend
     };
 }
 
+/// One screen of the other computer. The system's name for it may be empty, so it is
+/// labelled by its place in the list.
+public sealed record RemoteDisplay(string Id, string Name, int Place)
+{
+    public string Label => Name.Length == 0 ? $"Screen {Place}" : $"Screen {Place} ({Name})";
+}
+
 public sealed record SessionRequest(string SessionId, string UserName, string ControllerName, bool AsksControl, DateTimeOffset ExpiresAt, bool AsksClipboard = false, bool AsksFiles = false, bool FromBrowser = false);
 
 /// One file going to or coming from the other computer.
@@ -93,6 +100,10 @@ public sealed class SessionInfo
     public bool Unattended;
     /// What the last clipboard transfer did, in words. Never the text itself.
     public string ClipboardNote = "";
+    /// Controller: the other computer's screens, in its own order. Empty when it offers no choice.
+    public List<RemoteDisplay> Displays = new();
+    /// The id of the screen that is shared now.
+    public string CurrentDisplay = "";
     /// Files on their way or finished in this session, oldest first.
     public readonly List<FileTransfer> Transfers = new();
     /// Why the last file could not be offered, in words.
@@ -360,6 +371,10 @@ public sealed unsafe class CoreModel
         Send(new JsonObject { ["cmd"] = "connect", ["device_id"] = deviceId, ["capabilities"] = capabilities, ["unattended"] = unattended });
     }
 
+    /// Controller: watch another screen of the other computer.
+    public void SelectDisplay(string sessionId, string displayId) =>
+        Send(new JsonObject { ["cmd"] = "display_select", ["session_id"] = sessionId, ["display_id"] = displayId });
+
     /// Clipboard text moves only when the person chooses one of these.
     public void ClipboardSend(string sessionId) => Send(new JsonObject { ["cmd"] = "clipboard_send", ["session_id"] = sessionId });
     public void ClipboardFetch(string sessionId) => Send(new JsonObject { ["cmd"] = "clipboard_fetch", ["session_id"] = sessionId });
@@ -533,6 +548,23 @@ public sealed unsafe class CoreModel
                     transfer.Path = Text(e, "path");
                     info.FileNote = "";
                 }
+                SessionChanged?.Invoke(id);
+                break;
+            }
+            case "displays":
+            {
+                string id = Text(e, "session_id");
+                if (!Sessions.TryGetValue(id, out var info)) return;
+                var displays = new List<RemoteDisplay>();
+                if (e["displays"] is JsonArray list)
+                {
+                    foreach (var item in list)
+                    {
+                        if (item is JsonObject display) displays.Add(new RemoteDisplay(Text(display, "id"), Text(display, "name"), displays.Count + 1));
+                    }
+                }
+                info.Displays = displays;
+                info.CurrentDisplay = Text(e, "current");
                 SessionChanged?.Invoke(id);
                 break;
             }

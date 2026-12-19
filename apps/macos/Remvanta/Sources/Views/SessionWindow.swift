@@ -52,6 +52,16 @@ struct SessionView: View {
                 if let session, session.state == "connected", session.trust != "verified" {
                     Button("Compare Codes…") { comparing = true }.help("Check that nobody is between the two computers")
                 }
+                if let session, session.state == "connected", session.displays.count > 1 {
+                    Menu("Screen") {
+                        Picker("Screen", selection: Binding(get: { session.currentDisplay }, set: { model.selectDisplay(sessionID, id: $0) })) {
+                            ForEach(session.displays) { display in Text(display.label).tag(display.id) }
+                        }
+                        .pickerStyle(.inline)
+                        .labelsHidden()
+                    }
+                    .help("The other computer has more than one screen. Choose the one to show.")
+                }
                 if let session, session.state == "connected", session.canUseClipboard {
                     Menu("Clipboard") {
                         Button("Send This Mac's Clipboard Text") { model.clipboardSend(sessionID) }

@@ -69,9 +69,15 @@ impl SystemInput {
     }
 
     fn pointer(&self, x: f64, y: f64) {
-        let at = |fraction: f64, size: f64| (fraction * (size - 1.0)).round().clamp(0.0, size - 1.0) as i16;
+        // Inside the screen that is shared, which is one of several when the X server has
+        // more than one monitor. Before the first picture: the whole X screen.
+        let (left, top, width, height) = match crate::capture::shared() {
+            Some(s) => (f64::from(s.left), f64::from(s.top), f64::from(s.width), f64::from(s.height)),
+            None => (0.0, 0.0, self.width, self.height),
+        };
+        let at = |fraction: f64, start: f64, size: f64, all: f64| (start + fraction * (size - 1.0)).round().clamp(0.0, all - 1.0) as i16;
         // detail 0: the position is absolute.
-        self.fake(MOTION_NOTIFY_EVENT, 0, at(x, self.width), at(y, self.height));
+        self.fake(MOTION_NOTIFY_EVENT, 0, at(x, left, width, self.width), at(y, top, height, self.height));
     }
 
     fn click(&self, button: u8) {

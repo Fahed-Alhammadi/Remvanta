@@ -12,8 +12,9 @@ use std::collections::HashSet;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE,
     MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
-    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
+    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN};
 
 use crate::input::{Button, InputEvent, InputSink};
 
@@ -32,13 +33,29 @@ fn send(input: INPUT) {
 }
 
 /// A mouse event. With a position, x and y run from 0 to 65535 across the primary screen,
-/// which is the screen that is shared.
+/// which is the screen that is shared until another one is chosen.
 fn mouse(flags: u32, position: Option<(f64, f64)>, data: i32) {
     let (mut flags, mut dx, mut dy) = (flags, 0, 0);
     if let Some((x, y)) = position {
         flags |= MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
         dx = (x * 65535.0).round() as i32;
         dy = (y * 65535.0).round() as i32;
+        // With more than one screen: inside the one that is shared. Its pictures say where
+        // it lies on the whole desktop, counted from the desktop's top left corner, and
+        // the position is then given across the whole desktop.
+        // SAFETY: GetSystemMetrics takes a constant and returns a number.
+        let (all_width, all_height) = unsafe { (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN)) };
+        if let Some(shared) = crate::capture::shared()
+            && all_width > 1
+            && all_height > 1
+        {
+            let across = |fraction: f64, start: i32, size: i32, all: i32| {
+                ((f64::from(start) + fraction * f64::from(size - 1)) * 65535.0 / f64::from(all - 1)).round().clamp(0.0, 65535.0) as i32
+            };
+            flags |= MOUSEEVENTF_VIRTUALDESK;
+            dx = across(x, shared.left, shared.width, all_width);
+            dy = across(y, shared.top, shared.height, all_height);
+        }
     }
     send(INPUT {
         r#type: INPUT_MOUSE,

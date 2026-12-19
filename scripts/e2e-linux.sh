@@ -3,7 +3,8 @@
 #
 #   sh scripts/e2e-linux.sh remvanta:test <this computer's LAN address>
 #
-# The Linux computer is a container with a virtual X11 screen (Xvfb, 1280x800) that runs
+# The Linux computer is a container with an X server that has two screens (1280x800, and
+# 1024x768 to its right; the dummy video driver) and runs
 # the Linux build of the core. This computer runs its own build as the controller. They
 # meet through the server image. Its relay is offered in case the two cannot reach each
 # other directly; the test prints which way the pictures went. Input is applied to the
@@ -70,14 +71,17 @@ owner allow view control
 
 # The Linux computer: a virtual screen with two windows on it, and a recorder of what the
 # X server receives.
-docker run -d --name "$HOSTBOX" --network "$NAME" -v remvanta-linux-target:/target:ro remvanta-linux-build sh -c '
-    mkdir -p /work && Xvfb :7 -screen 0 1280x800x24 >/dev/null 2>&1 &
-    sleep 1; export DISPLAY=:7
-    xclock -geometry 300x300+100+60 & xeyes -geometry 300x200+800+120 &
-    xev -root -event keyboard -event button > /work/xev.log 2>&1 &
-    sleep infinity' >/dev/null
+docker run -d --name "$HOSTBOX" --network "$NAME" -v remvanta-linux-target:/target:ro remvanta-linux-build sleep infinity >/dev/null
+docker cp -q "$ROOT/scripts/lib/two-screens.sh" "$HOSTBOX:/two-screens.sh"
+docker exec -d "$HOSTBOX" sh /two-screens.sh
 linux() { docker exec -e DISPLAY=:7 "$HOSTBOX" "$@"; }
-sleep 2
+i=0
+until linux test -f /work/ready 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -le 60 ] || fail "the Linux computer's two screens did not start"
+    sleep 0.5
+done
+[ "$(linux xrandr --listmonitors | sed -n 's/^Monitors: //p')" = "2" ] || fail "the Linux computer does not have two screens"
 linux test -x /target/debug/remvanta-agent || fail "the Linux build is missing: run apps/linux/build.sh core"
 linux /target/debug/remvanta-agent --state /work/host server "http://$NAME:8080" >/dev/null 2>&1 || fail "the Linux computer could not reach the server"
 linux /target/debug/remvanta-agent --state /work/host enroll "$(owner code)" "Linux test host" >/dev/null 2>&1 || fail "the Linux computer could not enroll"
@@ -127,4 +131,32 @@ presses=$(grep -c 'KeyPress' "$WORK/xev.log" || true)
 releases=$(grep -c 'KeyRelease' "$WORK/xev.log" || true)
 [ "$presses" = "$releases" ] || fail "a key was left held down ($presses pressed, $releases released)"
 pass "the click and the A key reached the X server, and nothing was left held down"
+
+# The Linux computer has a second screen, 1024x768, to the right of the first.
+picture() { grep '"result":"frames"' "$1" | tail -1 | sed -n 's/.*"height":\([0-9]*\).*"width":\([0-9]*\).*/\2x\1/p'; }
+"$AGENT" --state "$WORK/controller" connect "$HOST_ID" --display 1 --frames 60 --snapshot "$WORK/second.png" >"$WORK/controller.log" 2>&1 \
+    || fail "a session that only watches could not change to the second screen: $(tail -1 "$WORK/controller.log")"
+[ "$(picture "$WORK/controller.log")" = "1024x768" ] || fail "the picture is not the second screen's size: $(picture "$WORK/controller.log")"
+colours=$(grep '"result":"frames"' "$WORK/controller.log" | tail -1 | sed -n 's/.*"distinct_colours":\([0-9]*\).*/\1/p')
+[ "${colours:-0}" -ge 3 ] || fail "the picture of the second screen is blank"
+pass "a session that only watches changed to the second screen (1024x768)"
+
+"$AGENT" --state "$WORK/controller" connect "$HOST_ID" --frames 30 --snapshot "$WORK/first.png" >"$WORK/controller.log" 2>&1 || fail "the next session did not work"
+[ "$(picture "$WORK/controller.log")" = "1280x800" ] || fail "the next session did not start on the first screen: $(picture "$WORK/controller.log")"
+pass "the next session starts on the first screen again"
+
+"$AGENT" --state "$WORK/controller" connect "$HOST_ID" --control --display 1 --frames 60 --snapshot "$WORK/second.png" >"$WORK/controller.log" 2>&1 \
+    || fail "the session on the second screen did not work"
+sleep 1
+after=$(linux xdotool getmouselocation --shell | tr '\n' ' ')
+echo "    pointer on the second screen: $after"
+# 25% across and 75% down the second screen: 1280 + 0.25 * 1023 = 1536, 0.75 * 767 = 575.
+echo "$after" | grep -q 'X=1536 Y=575' || fail "the pointer is not where the controller put it on the second screen"
+pass "the pointer lands inside the second screen when that one is shared"
+
+if "$AGENT" --state "$WORK/controller" connect "$HOST_ID" --display 5 --frames 5 >"$WORK/controller.log" 2>&1; then
+    fail "a screen that does not exist was accepted"
+fi
+grep -q 'DISPLAY_MISSING' "$WORK/controller.log" || fail "asking for a missing screen failed for another reason: $(tail -1 "$WORK/controller.log")"
+pass "a screen that does not exist cannot be chosen"
 echo "PASS: a session from $(uname -s) to Linux ($size)"

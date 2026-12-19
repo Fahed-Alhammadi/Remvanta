@@ -28,6 +28,8 @@ pub enum RtcEvent {
     Files(Vec<u8>, bool),
     /// The controller decoded its first frame.
     FirstFrame(u32, u32),
+    /// The picture changed size, for example because another screen is shared now.
+    Resized(u32, u32),
     /// The host's capture gave its first frame (true) or was refused (false).
     Capture(bool),
 }
@@ -179,13 +181,13 @@ impl Peer {
             let (emit, sink) = (track_emit.clone(), sink.clone());
             runtime.spawn(async move {
                 let mut stream = NativeVideoStream::new(track);
-                let mut first = true;
+                let mut size = None;
                 while let Some(frame) = stream.next().await {
                     let buffer = frame.buffer.to_i420();
                     let (width, height) = (buffer.width(), buffer.height());
-                    if first {
-                        first = false;
-                        emit(RtcEvent::FirstFrame(width, height));
+                    if size != Some((width, height)) {
+                        emit(if size.is_none() { RtcEvent::FirstFrame(width, height) } else { RtcEvent::Resized(width, height) });
+                        size = Some((width, height));
                     }
                     if let Some(sink) = &sink {
                         let (stride_y, stride_u, stride_v) = buffer.strides();

@@ -156,6 +156,9 @@ public sealed class SessionWindow : Window
     private readonly TextBlock route = Ui.Text("", secondary: true);
     private readonly TextBlock mode = Ui.Text("", secondary: true);
     private readonly TextBlock note = Ui.Text("", secondary: true);
+    private readonly ComboBox screen = new() { MinWidth = 150 };
+    private string screensShown = "";
+    private bool fillingScreens;
     private readonly DropDownButton clipboard = new() { Content = "Clipboard" };
     private readonly Button sendFile = new() { Content = "Send file…" };
     private readonly StackPanel files = new() { Spacing = 6, Padding = new Thickness(14, 8, 10, 8) };
@@ -165,6 +168,24 @@ public sealed class SessionWindow : Window
     private readonly TextBlock message = Ui.Text("");
     private readonly ProgressRing busy = new() { IsActive = true, Width = 28, Height = 28 };
     private readonly Border overlay = new();
+
+    /// Fills the list of screens when it changed, and marks the one that is shown.
+    private void RenderScreens(SessionInfo session)
+    {
+        screen.Visibility = session.State == "connected" && session.Displays.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        string now = string.Join('|', session.Displays.Select(d => $"{d.Id}:{d.Label}")) + "|" + session.CurrentDisplay;
+        if (now == screensShown) return;
+        screensShown = now;
+        fillingScreens = true;
+        screen.Items.Clear();
+        foreach (var display in session.Displays)
+        {
+            var item = new ComboBoxItem { Content = display.Label, Tag = display.Id };
+            screen.Items.Add(item);
+            if (display.Id == session.CurrentDisplay) screen.SelectedItem = item;
+        }
+        fillingScreens = false;
+    }
 
     public SessionWindow(string sessionId)
     {
@@ -176,7 +197,14 @@ public sealed class SessionWindow : Window
         var bar = new Grid { Padding = new Thickness(14, 8, 10, 8), ColumnSpacing = 14, Background = Ui.ThemeBrush("LayerFillColorDefaultBrush") };
         for (int i = 0; i < 3; i++) bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        for (int i = 0; i < 4; i++) bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        for (int i = 0; i < 5; i++) bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        // The other computer's screens. Shown only when it has two or more.
+        AutomationProperties.SetName(screen, "Screen");
+        AutomationProperties.SetHelpText(screen, "The other computer has more than one screen. Choose the one to show.");
+        screen.SelectionChanged += (_, _) =>
+        {
+            if (!fillingScreens && screen.SelectedItem is ComboBoxItem { Tag: string id }) core.SelectDisplay(sessionId, id);
+        };
         sendFile.Click += async (_, _) =>
         {
             string? path = await Ui.PickFile(this);
@@ -192,7 +220,7 @@ public sealed class SessionWindow : Window
         menu.Items.Add(fetch);
         clipboard.Flyout = menu;
         note.TextTrimming = TextTrimming.CharacterEllipsis;
-        UIElement[] items = { trust, route, mode, note, clipboard, sendFile, compare, end };
+        UIElement[] items = { trust, route, mode, note, screen, clipboard, sendFile, compare, end };
         for (int i = 0; i < items.Length; i++)
         {
             ((FrameworkElement)items[i]).VerticalAlignment = VerticalAlignment.Center;
@@ -258,6 +286,7 @@ public sealed class SessionWindow : Window
         sendFile.Visibility = session.State == "connected" && session.CanPassFiles ? Visibility.Visible : Visibility.Collapsed;
         RenderFiles(session, peer);
         clipboard.Visibility = session.State == "connected" && session.CanUseClipboard ? Visibility.Visible : Visibility.Collapsed;
+        RenderScreens(session);
         compare.Visibility = session.IsLive && session.Trust != "verified" ? Visibility.Visible : Visibility.Collapsed;
         end.Visibility = session.State != "ended" ? Visibility.Visible : Visibility.Collapsed;
         view.Control = session.CanControl && session.State == "connected";

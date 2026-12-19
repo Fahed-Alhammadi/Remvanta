@@ -73,6 +73,8 @@ public:
     Q_INVOKABLE void clearFinishedFiles(const QString &sessionId);
     Q_INVOKABLE void showFile(const QString &path);
     Q_INVOKABLE QString fileStatus(const QVariantMap &transfer, const QString &peerName) const;
+    // Watch another screen of the other computer (an id from the session's "displays").
+    Q_INVOKABLE void selectDisplay(const QString &sessionId, const QString &displayId);
     // Clipboard text moves only when the person chooses one of these.
     Q_INVOKABLE void clipboardSend(const QString &sessionId);
     Q_INVOKABLE void clipboardFetch(const QString &sessionId);

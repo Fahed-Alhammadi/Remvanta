@@ -4,6 +4,22 @@ Newest first. Remvanta has no release yet.
 
 ## Unreleased
 
+**Choose which screen of the other computer to show.**
+
+- A computer with more than one screen shares one at a time. A session starts on the first screen. The
+  controller sees a "Screen" list when there are two or more, in the macOS, Windows and Linux apps and in the
+  browser, and can change at any time. Watching is enough to do this; no extra permission is asked.
+- The pointer lands inside the screen that is shown. Keys and buttons that were held are let go when the
+  screen changes.
+- Tested with a Linux host that has two screens of different sizes: from a Mac on another machine (picture
+  size, pointer position, a session that only watches, the next session starting on the first screen again,
+  a screen that does not exist) and from the Linux app (picture and pointer; the app changed screen through a
+  development option, the list itself was not clicked).
+- Not tested: a Mac host always shares its main screen, because the capture library lists no screens there. A
+  Windows host with two screens is written and has never been run. The list in the macOS app, the Windows app
+  and the browser has not been seen with a host that has two screens.
+- The Linux tests now use an X server with two screens (`scripts/lib/two-screens.sh`).
+
 **Checked on a second machine (Ubuntu 26.04, Intel/AMD, Docker).**
 
 - The server image builds there and passes the smoke test. Until now it had only been built on Apple Silicon.

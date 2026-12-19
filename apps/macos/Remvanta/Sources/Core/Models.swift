@@ -104,6 +104,10 @@ struct SessionInfo: Identifiable, Equatable, Sendable {
     var unattended = false
     /// What the last clipboard transfer did, in words. Never the text itself.
     var clipboardNote = ""
+    /// Controller: the other computer's screens, in its own order. Empty when it offers no choice.
+    var displays: [RemoteDisplay] = []
+    /// The id of the screen that is shared now.
+    var currentDisplay = ""
     /// Files on their way or finished in this session, oldest first.
     var transfers: [FileTransfer] = []
     /// Why the last file could not be offered, in words.
@@ -148,6 +152,16 @@ struct SessionInfo: Identifiable, Equatable, Sendable {
         default: "The session ended (\(reason.replacingOccurrences(of: "_", with: " ")))."
         }
     }
+}
+
+/// One screen of the other computer. The system's name for it may be empty, so it is
+/// labelled by its place in the list.
+struct RemoteDisplay: Identifiable, Equatable, Sendable {
+    let id: String
+    let name: String
+    let place: Int
+
+    var label: String { name.isEmpty ? "Screen \(place)" : "Screen \(place) (\(name))" }
 }
 
 struct CoreError: Identifiable, Equatable, Sendable {

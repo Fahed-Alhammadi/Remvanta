@@ -36,6 +36,11 @@ const HEARTBEAT: Duration = Duration::from_secs(15);
 /// A device token lasts ten minutes; come back with a new one before that.
 /// Clipboard requests a host answers in one session.
 const MAX_CLIPBOARD_REQUESTS: u32 = 200;
+/// How many questions about its screens a host answers in one session.
+const MAX_DISPLAY_REQUESTS: u32 = 1000;
+/// How many times a controller asks for the host's screens before it gives up.
+const DISPLAY_ASKS: u32 = 10;
+const ASK_DISPLAYS: &str = r#"{"t":"displays"}"#;
 const TOKEN_LIFE: Duration = Duration::from_secs(8 * 60);
 
 /// One decoded picture, in I420. The slices are only valid during the call.
@@ -120,6 +125,12 @@ pub enum Command {
     Input {
         session_id: Uuid,
         input: InputEvent,
+    },
+    /// Controller: share another of the host's screens (an id from the `displays` event).
+    /// Answered with a `displays` event.
+    DisplaySelect {
+        session_id: Uuid,
+        display_id: String,
     },
     /// Controller: put this computer's clipboard text on the other computer's clipboard.
     /// Answered with a `clipboard` event.
@@ -246,6 +257,14 @@ pub enum Event {
         bytes: usize,
         error: String,
     },
+    /// Controller: the host's screens, in its system's order, and the id of the one that is
+    /// shared. Comes once after connecting and after each `display_select`. An empty list
+    /// means the host offers no choice. A name may be empty.
+    Displays {
+        session_id: Uuid,
+        displays: Vec<input::Display>,
+        current: String,
+    },
     Error {
         code: String,
         message: String,
@@ -345,6 +364,11 @@ struct Live {
     clip_served: Option<Instant>,
     /// How many clipboard requests this host answered in the session.
     clip_count: u32,
+    /// Host: how many questions about its screens it answered in the session.
+    /// Controller: how many times it asked without an answer yet.
+    display_count: u32,
+    /// Controller: the host said which screens it has.
+    displays_known: bool,
     /// File transfers, once the first one starts.
     files: Option<Transfers>,
     /// Controller: file offers that came after the host was verified but before the first
@@ -820,6 +844,15 @@ impl Core {
                     self.file_update(session_id, update);
                 }
             }
+            Command::DisplaySelect { session_id, display_id } => {
+                if let Some(s) = self.sessions.get(&session_id)
+                    && s.role == "controller"
+                    && s.state == "connected"
+                    && let (Some(rtc), Ok(text)) = (&s.rtc, serde_json::to_string(&input::ScreenRequest::Display { id: display_id }))
+                {
+                    rtc.send(false, &text);
+                }
+            }
             Command::ClipboardSend { session_id } => self.clipboard_ask(session_id, "sent"),
             Command::ClipboardFetch { session_id } => self.clipboard_ask(session_id, "received"),
             Command::VerifyPeer { device_id } => {
@@ -1013,6 +1046,14 @@ impl Core {
         let mut expired = Vec::new();
         let mut renew = Vec::new();
         for (id, s) in &mut self.sessions {
+            // The question about the host's screens is asked again until it is answered: the
+            // channel it travels on may open a moment after the first picture.
+            if s.role == "controller" && s.state == "connected" && !s.displays_known && s.display_count < DISPLAY_ASKS {
+                s.display_count += 1;
+                if let Some(rtc) = &s.rtc {
+                    rtc.send(false, ASK_DISPLAYS);
+                }
+            }
             if now >= s.lease_until {
                 expired.push(*id);
             } else if now.duration_since(s.renewed) >= s.renew_every {
@@ -1304,6 +1345,8 @@ impl Core {
                 clip_wait: None,
                 clip_served: None,
                 clip_count: 0,
+                display_count: 0,
+                displays_known: false,
                 files: None,
                 early_files: Vec::new(),
                 peer: authorized.peer,
@@ -1482,6 +1525,10 @@ impl Core {
                     s.route = rtc.route().await;
                 }
                 s.state = "connected";
+                s.display_count = 1;
+                if let Some(rtc) = &s.rtc {
+                    rtc.send(false, ASK_DISPLAYS);
+                }
                 let route = s.route;
                 let early = std::mem::take(&mut s.early_files);
                 self.send("rtc.state", id, json!({"state": "connected", "route": route}));
@@ -1489,6 +1536,10 @@ impl Core {
                 for data in early {
                     self.files_message(id, &data, false);
                 }
+            }
+            RtcEvent::Resized(width, height) => {
+                s.size = (width, height);
+                self.emit_session(id, "");
             }
             RtcEvent::Capture(true) => {}
             RtcEvent::Capture(false) => {
@@ -1507,9 +1558,53 @@ impl Core {
                 self.files_message(id, &data, binary);
             }
             RtcEvent::Message(data) => {
-                // Input is accepted only by a host, only when connected, and only when the
-                // person approved control for this session.
-                if s.role != "host" || s.state != "connected" || !s.grant.capabilities.iter().any(|c| c == "control") || data.len() > 512 {
+                if s.state != "connected" {
+                    return;
+                }
+                if s.role != "host" {
+                    // The only thing a host says here: which screens it has.
+                    if data.len() <= 4096
+                        && let Ok(notice) = serde_json::from_slice::<input::ScreenNotice>(&data)
+                        && notice.is_valid()
+                    {
+                        let input::ScreenNotice::Displays { displays, current } = notice;
+                        s.displays_known = true;
+                        self.emit(Event::Displays { session_id: id, displays, current });
+                    }
+                    return;
+                }
+                if data.len() > 512 {
+                    return;
+                }
+                // Looking at another screen needs no more than permission to watch.
+                if let Ok(request) = serde_json::from_slice::<input::ScreenRequest>(&data) {
+                    if s.display_count >= MAX_DISPLAY_REQUESTS {
+                        return;
+                    }
+                    s.display_count += 1;
+                    if let input::ScreenRequest::Display { id: wanted } = &request
+                        && !test_pattern
+                        && crate::capture::choose(wanted)
+                        && let Some(sink) = s.sink.as_mut()
+                    {
+                        // Nothing stays held down on the screen that is left behind.
+                        sink.release_all();
+                    }
+                    let (mut displays, current) = if test_pattern { Default::default() } else { crate::capture::displays() };
+                    if displays.len() > input::MAX_DISPLAYS {
+                        displays.clear();
+                    }
+                    for display in &mut displays {
+                        display.name = display.name.chars().filter(|c| !c.is_control()).take(input::MAX_DISPLAY_NAME).collect();
+                    }
+                    let current = if displays.is_empty() { String::new() } else { current };
+                    if let (Some(rtc), Ok(text)) = (&s.rtc, serde_json::to_string(&input::ScreenNotice::Displays { displays, current })) {
+                        rtc.send(false, &text);
+                    }
+                    return;
+                }
+                // Input is accepted only when the person approved control for this session.
+                if !s.grant.capabilities.iter().any(|c| c == "control") {
                     return;
                 }
                 let Ok(input) = serde_json::from_slice::<InputEvent>(&data) else {

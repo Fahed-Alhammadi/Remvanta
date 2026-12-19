@@ -18,7 +18,8 @@ sed -e 's|<OutputType>WinExe</OutputType>|<OutputType>Library</OutputType><Enabl
     "$here/Remvanta/Remvanta.csproj" >"$work/check.csproj"
 for configuration in Debug Release; do
     # Only the compile step: the steps after it (resources, packaging) need Windows tools.
-    if docker run --rm -v "$work":/src -w /src mcr.microsoft.com/dotnet/sdk:10.0 \
+    # As this user, so that the files it writes can be removed again without root.
+    if docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e DOTNET_CLI_HOME=/tmp -v "$work":/src -w /src mcr.microsoft.com/dotnet/sdk:10.0 \
         dotnet msbuild check.csproj -nologo -v:q -restore -t:Compile -p:Configuration="$configuration" >"$work/$configuration.log" 2>&1; then
         echo "ok: $configuration compiles"
     else

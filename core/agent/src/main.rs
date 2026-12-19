@@ -6,8 +6,10 @@
 //!   remvanta-agent --state DIR sign-in            prints "OPEN <url>" and waits
 //!   remvanta-agent --state DIR devices
 //!   remvanta-agent --state DIR host [--approve] [--unattended] [--input-log FILE] [--test-pattern]
-//!   remvanta-agent --state DIR capture-check      what screen capture gives here, in 8 seconds
+//!   remvanta-agent --state DIR capture-check [N]  what screen capture gives here, in 8 seconds
+//!                                               (with N: 3 seconds of screen N of the list, from 0)
 //!   remvanta-agent --state DIR connect DEVICE_ID [--control] [--unattended] [--frames N] [--snapshot FILE.png]
+//!                                               [--display N]   (screen N of the host's list, from 0)
 //!                                               [--clipboard-send | --clipboard-fetch]
 //!                                               [--send-file FILE | --receive-file]
 //!
@@ -63,6 +65,7 @@ fn main() -> Result<()> {
     let input_log = take("--input-log");
     let frames_wanted: u64 = take("--frames").map(|v| v.parse()).transpose()?.unwrap_or(30);
     let snapshot = take("--snapshot");
+    let display: Option<usize> = take("--display").map(|v| v.parse()).transpose()?;
     let clipboard_file = take("--clipboard-file");
     let (files_dir, send_file, offer_file) = (take("--files-dir"), take("--send-file"), take("--offer-file"));
     let mut flag = |name: &str| args.iter().position(|a| a == name).map(|at| args.remove(at)).is_some();
@@ -73,12 +76,16 @@ fn main() -> Result<()> {
         args.first().cloned().context("an action is required: server, enroll, sign-in, devices, host, connect or capture-check")?;
     if action == "capture-check" {
         // Says what screen capture gives on this computer, without any server.
-        let seen = remvanta_engine::capture::check(8).context("screen capture is not available here")?;
+        let pick = args.get(1).and_then(|n| n.parse::<usize>().ok());
+        let seen =
+            remvanta_engine::capture::check(if pick.is_some() { 3 } else { 8 }, pick).context("screen capture is not available here")?;
         let permissions = remvanta_engine::permissions::current();
         println!(
             "{}",
-            serde_json::json!({"sources": seen.sources, "first_frame_ms": seen.first_frame_after.map(|d| d.as_millis() as u64), "frames": seen.frames,
-                "temporary_errors": seen.temporary_errors, "permanent_errors": seen.permanent_errors, "width": seen.width, "height": seen.height,
+            serde_json::json!({"sources": seen.displays.len(), "displays": seen.displays,
+                "first_frame_ms": seen.first_frame_after.map(|d| d.as_millis() as u64), "frames": seen.frames,
+                "temporary_errors": seen.temporary_errors, "permanent_errors": seen.permanent_errors,
+                "left": seen.left, "top": seen.top, "width": seen.width, "height": seen.height,
                 "system_says_screen": permissions.screen, "system_says_control": permissions.control})
         );
         return Ok(());
@@ -246,6 +253,50 @@ fn main() -> Result<()> {
                 }),
             )?;
             let session_id = session.lock().expect("session").context("no session")?;
+            if let Some(place) = display {
+                // Ask for the screen in this place of the host's list, and wait until the
+                // host says it shares that one.
+                let chosen: Arc<Mutex<String>> = Arc::default();
+                let found = chosen.clone();
+                let mut outcome = wait(
+                    "the host's list of screens",
+                    20,
+                    Box::new(move |e| match e {
+                        Event::Displays { displays, .. } => Some(match displays.get(place) {
+                            Some(display) => {
+                                *found.lock().expect("display") = display.id.clone();
+                                Ok(())
+                            }
+                            None => Err(anyhow!("DISPLAY_MISSING: the host has {} screens", displays.len())),
+                        }),
+                        Event::Session { state, reason, .. } if state == "ended" => Some(Err(anyhow!("the session ended: {reason}"))),
+                        _ => None,
+                    }),
+                );
+                if outcome.is_ok() {
+                    let wanted = chosen.lock().expect("display").clone();
+                    engine.send(Command::DisplaySelect { session_id, display_id: wanted.clone() });
+                    outcome = wait(
+                        "the host's other screen",
+                        20,
+                        Box::new(move |e| match e {
+                            Event::Displays { current, .. } => (*current == wanted).then_some(Ok(())),
+                            Event::Session { state, reason, .. } if state == "ended" => Some(Err(anyhow!("the session ended: {reason}"))),
+                            _ => None,
+                        }),
+                    );
+                }
+                if let Err(error) = outcome {
+                    engine.send(Command::End { session_id });
+                    std::thread::sleep(Duration::from_millis(300));
+                    engine.shutdown();
+                    return Err(error);
+                }
+                // Pictures of the first screen that were still on their way do not count.
+                std::thread::sleep(Duration::from_millis(700));
+                frame_count.store(0, Ordering::Relaxed);
+                *last_frame.lock().expect("frame") = None;
+            }
             if control {
                 for input in [
                     InputEvent::Move { x: 0.25, y: 0.75 },
@@ -324,7 +375,9 @@ fn main() -> Result<()> {
             }
             let seconds = started.elapsed().as_secs_f64();
             let mut distinct = 0;
+            let mut picture = (0, 0);
             if let (Some(path), Some((width, height, rgba))) = (&snapshot, last_frame.lock().expect("frame").take()) {
+                picture = (width, height);
                 // A blank picture would mean capture was refused silently: count colours.
                 let mut seen = std::collections::HashSet::new();
                 for pixel in rgba.as_chunks::<4>().0.iter().step_by(97) {
@@ -338,7 +391,8 @@ fn main() -> Result<()> {
             }
             println!(
                 "{}",
-                serde_json::json!({"result": "frames", "frames": frame_count.load(Ordering::Relaxed), "seconds": seconds, "distinct_colours": distinct})
+                serde_json::json!({"result": "frames", "frames": frame_count.load(Ordering::Relaxed), "seconds": seconds, "distinct_colours": distinct,
+                    "width": picture.0, "height": picture.1})
             );
             engine.send(Command::End { session_id });
             std::thread::sleep(Duration::from_millis(500));

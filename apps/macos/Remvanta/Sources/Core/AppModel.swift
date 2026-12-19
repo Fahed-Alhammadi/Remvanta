@@ -109,6 +109,11 @@ final class AppModel {
         sessions[session]?.fileNote = ""
     }
 
+    /// Controller: watch another screen of the other computer.
+    func selectDisplay(_ session: UUID, id: String) {
+        engine?.send(["cmd": "display_select", "session_id": session.uuidString.lowercased(), "display_id": id])
+    }
+
     /// Clipboard text moves only when the person chooses one of these.
     func clipboardSend(_ session: UUID) { engine?.send(["cmd": "clipboard_send", "session_id": session.uuidString.lowercased()]) }
     func clipboardFetch(_ session: UUID) { engine?.send(["cmd": "clipboard_fetch", "session_id": session.uuidString.lowercased()]) }
@@ -220,6 +225,19 @@ final class AppModel {
             }
             sessions[id] = info
             if info.isHost { onHostSessionsChanged?() }
+        case "displays":
+            guard let id = (event["session_id"] as? String).flatMap(UUID.init(uuidString:)), var info = sessions[id] else { return }
+            let list = event["displays"] as? [[String: Any]] ?? []
+            info.displays = list.enumerated().compactMap { place, item in
+                (item["id"] as? String).map { RemoteDisplay(id: $0, name: item["name"] as? String ?? "", place: place + 1) }
+            }
+            let before = info.currentDisplay
+            info.currentDisplay = event["current"] as? String ?? ""
+            sessions[id] = info
+            if !before.isEmpty, before != info.currentDisplay, let shown = info.displays.first(where: { $0.id == info.currentDisplay }) {
+                NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                                     userInfo: [.announcement: "Now showing \(shown.label)", .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+            }
         case "clipboard":
             guard let id = (event["session_id"] as? String).flatMap(UUID.init(uuidString:)), var info = sessions[id] else { return }
             info.clipboardNote = ClipboardNote.text(direction: event["direction"] as? String ?? "", error: event["error"] as? String ?? "", peer: info.peerName)

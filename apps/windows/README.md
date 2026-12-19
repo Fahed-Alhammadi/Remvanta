@@ -32,6 +32,9 @@ real name, and `-Platform ARM64` for Windows on Arm.
 4. Connect from another device to this PC. Does the question appear on top, is Decline focused, does the banner
    stay on top, does Stop end the session?
 5. Screen capture and input injection by the core on Windows (`capture.rs`, `windows.rs`) have never run.
+6. With two monitors on this PC: does a controller get a "Screen" list, does the picture change, and does the
+   pointer land on the right monitor? The pointer code assumes that a captured picture's position counts from
+   the top left corner of the whole desktop. Try it with the second monitor to the left of the first too.
 
 ## What it does not have yet
 

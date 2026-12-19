@@ -14,6 +14,21 @@ ApplicationWindow {
     readonly property bool canUseClipboard: (session.capabilities || []).indexOf("clipboard") >= 0
     readonly property bool canPassFiles: (session.capabilities || []).indexOf("files") >= 0
     readonly property var transfers: session.transfers || []
+    // The other computer's screens. A way to choose shows only when there are two or more.
+    readonly property var displays: session.displays || []
+    readonly property int displayPlace: {
+        for (let i = 0; i < displays.length; i++) if (displays[i].id === session.current_display) return i
+        return -1
+    }
+    property bool autoDisplayDone: false
+    onDisplaysChanged: {
+        // Development only: change to one screen by itself, for tests.
+        const wanted = parseInt(core.devOption("AUTODISPLAY"))
+        if (!autoDisplayDone && wanted >= 0 && wanted < displays.length) {
+            autoDisplayDone = true
+            core.selectDisplay(sessionId, displays[wanted].id)
+        }
+    }
 
     // The person chooses each file that leaves this computer.
     FileDialog {
@@ -42,6 +57,18 @@ ApplicationWindow {
             Label { visible: window.live; opacity: 0.75; text: window.canControl ? qsTr("View and control") : qsTr("View only") }
             Label { visible: text !== ""; opacity: 0.75; text: window.session.clipboard_note || ""; elide: Text.ElideRight; Layout.fillWidth: true }
             Item { Layout.fillWidth: true }
+            ComboBox {
+                id: displayChoice
+                visible: window.session.state === "connected" && window.displays.length > 1
+                model: window.displays
+                textRole: "label"
+                valueRole: "id"
+                implicitContentWidthPolicy: ComboBox.WidestText
+                currentIndex: window.displayPlace
+                Accessible.name: qsTr("Screen")
+                Accessible.description: qsTr("The other computer has more than one screen. Choose the one to show.")
+                onActivated: core.selectDisplay(window.sessionId, currentValue)
+            }
             // Text moves only when one of these is pressed. At most 64 KB, text only.
             Button {
                 visible: window.session.state === "connected" && window.canUseClipboard

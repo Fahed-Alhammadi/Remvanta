@@ -7,6 +7,8 @@ use std::{fs::OpenOptions, io::Write, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::capture::Display;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Button {
@@ -59,6 +61,40 @@ impl InputEvent {
     /// Pointer moves may be dropped when the network is slow; nothing else may.
     pub fn droppable(&self) -> bool {
         matches!(self, InputEvent::Move { .. })
+    }
+}
+
+/// What a controller asks about the host's screens, on the control channel. A session
+/// that may only watch may ask too.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ScreenRequest {
+    /// Which screens are there?
+    Displays,
+    /// Share this one from now on.
+    Display { id: String },
+}
+
+/// The host's answer to either request: its screens, in the system's order, and the one it
+/// shares now. The list is empty on a host that cannot offer a choice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ScreenNotice {
+    Displays { displays: Vec<Display>, current: String },
+}
+
+/// The most screens a list may have, and the longest name in it.
+pub const MAX_DISPLAYS: usize = 16;
+pub const MAX_DISPLAY_NAME: usize = 64;
+
+impl ScreenNotice {
+    /// Refuses a list no honest host sends.
+    pub fn is_valid(&self) -> bool {
+        let ScreenNotice::Displays { displays, current } = self;
+        let id = |id: &str| !id.is_empty() && id.len() <= 20 && id.bytes().all(|b| b.is_ascii_digit());
+        displays.len() <= MAX_DISPLAYS
+            && displays.iter().all(|d| id(&d.id) && d.name.chars().count() <= MAX_DISPLAY_NAME && !d.name.chars().any(char::is_control))
+            && (displays.is_empty() && current.is_empty() || displays.iter().any(|d| d.id == *current))
     }
 }
 
@@ -135,6 +171,30 @@ fn system_sink() -> Option<Box<dyn InputSink>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screen_messages_have_the_contracts_shape() {
+        assert_eq!(serde_json::from_str::<ScreenRequest>(r#"{"t":"displays"}"#).unwrap(), ScreenRequest::Displays);
+        assert_eq!(
+            serde_json::from_str::<ScreenRequest>(r#"{"t":"display","id":"229"}"#).unwrap(),
+            ScreenRequest::Display { id: "229".into() }
+        );
+        assert!(serde_json::from_str::<ScreenRequest>(r#"{"t":"display","id":"229","more":1}"#).is_err());
+        // Input is not mistaken for a question about screens, nor the other way round.
+        assert!(serde_json::from_str::<ScreenRequest>(r#"{"t":"release"}"#).is_err());
+        assert!(serde_json::from_str::<InputEvent>(r#"{"t":"displays"}"#).is_err());
+
+        let notice = |text: &str| serde_json::from_str::<ScreenNotice>(text).map(|n| n.is_valid()).unwrap_or(false);
+        assert!(notice(r#"{"t":"displays","displays":[{"id":"228","name":"DUMMY0"},{"id":"229","name":""}],"current":"229"}"#));
+        assert!(notice(r#"{"t":"displays","displays":[],"current":""}"#));
+        // The shared screen must be one of the list, ids are numbers, names are short and plain.
+        assert!(!notice(r#"{"t":"displays","displays":[{"id":"228","name":""}],"current":"7"}"#));
+        assert!(!notice(r#"{"t":"displays","displays":[{"id":"two","name":""}],"current":"two"}"#));
+        assert!(!notice(r#"{"t":"displays","displays":[{"id":"1","name":"a\nb"}],"current":"1"}"#));
+        assert!(!notice(&format!(r#"{{"t":"displays","displays":[{{"id":"1","name":"{}"}}],"current":"1"}}"#, "n".repeat(65))));
+        let many: Vec<String> = (0..17).map(|n| format!(r#"{{"id":"{n}","name":""}}"#)).collect();
+        assert!(!notice(&format!(r#"{{"t":"displays","displays":[{}],"current":"0"}}"#, many.join(","))));
+    }
 
     #[test]
     fn events_have_the_contracts_shape() {

@@ -5,10 +5,11 @@ import { useLoad } from "../hooks";
 import { navigate, useTitle } from "../router";
 import { useSession } from "../session";
 import { Badge, Button, CopyButton, Link, PageHead, RouteBadge } from "../ui";
+import { displayLabel } from "../viewer/displays";
 import { Watch } from "../viewer/watch";
 import type { WatchState } from "../viewer/watch";
 
-const start: WatchState = { phase: "preparing", peerName: "", trust: "", code: "", keyProtection: "", route: "", reason: "", message: "" };
+const start: WatchState = { phase: "preparing", peerName: "", trust: "", code: "", keyProtection: "", route: "", reason: "", message: "", displays: [], currentDisplay: "" };
 
 /** Why a session is over, in the words of the person watching. */
 const endings: Record<string, [string, string]> = {
@@ -80,6 +81,11 @@ export function WatchDevice({ id }: { id: string }) {
             {live && state.route && <RouteBadge route={state.route} />}
             {state.phase === "reconnecting" && <Badge tone="warning" icon="refresh">Reconnecting</Badge>}
           </div>
+          {live && state.displays.length > 1 && (
+            <select className="select auto" aria-label="Screen" value={state.currentDisplay} onChange={(e) => watch.current?.selectDisplay(e.target.value)}>
+              {state.displays.map((d, i) => <option key={d.id} value={d.id}>{displayLabel(d, i + 1)}</option>)}
+            </select>
+          )}
         </div>
         <div className="stage">
           <video ref={video} className={live && state.stream ? "" : "hidden"} autoPlay playsInline muted aria-label={`Screen of ${name}`} />

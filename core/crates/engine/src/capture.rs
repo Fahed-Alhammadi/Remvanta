@@ -9,7 +9,7 @@ use std::{
 };
 
 use libwebrtc::{
-    desktop_capturer::{CaptureError, DesktopCaptureSourceType, DesktopCapturer, DesktopCapturerOptions},
+    desktop_capturer::{CaptureError, CaptureSource, DesktopCaptureSourceType, DesktopCapturer, DesktopCapturerOptions},
     native::yuv_helper,
     prelude::*,
     video_source::native::NativeVideoSource,
@@ -80,6 +80,27 @@ pub fn start_pattern(source: NativeVideoSource, stop: Arc<AtomicBool>, on_start:
         .expect("the pattern thread");
 }
 
+/// A screen of this computer that can be shared. The id is the system's own number for it,
+/// as text; the name is what the system calls it, and may be empty.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Display {
+    pub id: String,
+    pub name: String,
+}
+
+/// The part of the desktop the pictures come from, in the system's own pixels. Input is
+/// applied inside it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shared {
+    /// The screen's number, or none when the system gave no list and shares its main screen.
+    pub source: Option<u64>,
+    pub left: i32,
+    pub top: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
 /// Who gets the pictures right now.
 struct Target {
     source: NativeVideoSource,
@@ -93,20 +114,55 @@ struct Target {
 
 static TARGET: Mutex<Option<Target>> = Mutex::new(None);
 static WORKER: std::sync::Once = std::sync::Once::new();
+/// The screens the system listed, in its order. Filled when capture first starts.
+static SOURCES: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
+/// The screen that was asked for. None means the first one.
+static WANTED: Mutex<Option<u64>> = Mutex::new(None);
+/// The screen whose pictures are passed on right now.
+static ACTIVE: Mutex<Option<u64>> = Mutex::new(None);
+static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
 
-/// Captures the main screen into `source` until `stop` is set.
+/// Captures a screen into `source` until `stop` is set. It starts with the first screen the
+/// system lists; `choose` changes it.
 ///
-/// The process has one capturer, made at the first session and kept until the process
-/// ends. Between sessions it is idle: no picture is asked for. It is kept because letting
-/// go of libwebrtc's capturer on macOS left screen capture unusable for other programs
-/// built on libwebrtc until this process quit (seen 2026-12-19, see docs/core-interface.md).
+/// The process makes one capturer for each screen it is asked to share and keeps them until
+/// it ends. Between sessions they are idle: no picture is asked for. They are kept because
+/// letting go of libwebrtc's capturer on macOS left screen capture unusable for other
+/// programs built on libwebrtc until this process quit (seen 2026-12-19, see
+/// docs/core-interface.md).
 pub fn start(source: NativeVideoSource, stop: Arc<AtomicBool>, on_start: impl Fn(bool) + Send + Sync + 'static) {
+    if let Ok(mut wanted) = WANTED.lock() {
+        *wanted = None;
+    }
     if let Ok(mut target) = TARGET.lock() {
         *target = Some(Target { source, stop, on_start: Box::new(on_start), since: Instant::now(), reported: false, latest: None });
     }
     WORKER.call_once(|| {
         std::thread::Builder::new().name("remvanta-capture".into()).spawn(worker).expect("the capture thread");
     });
+}
+
+/// The screens that can be shared, and the id of the one that is. Empty until capture has
+/// started once, and on a system that gives no list.
+pub fn displays() -> (Vec<Display>, String) {
+    let sources = SOURCES.lock().map(|s| s.clone()).unwrap_or_default();
+    let wanted = WANTED.lock().ok().and_then(|w| *w).or(sources.first().map(|s| s.0));
+    let displays = sources.into_iter().map(|(id, name)| Display { id: id.to_string(), name }).collect();
+    (displays, wanted.map(|id| id.to_string()).unwrap_or_default())
+}
+
+/// Shares another screen from now on. False when there is no screen with this id.
+pub fn choose(id: &str) -> bool {
+    let Ok(id) = id.parse::<u64>() else { return false };
+    if !SOURCES.lock().is_ok_and(|sources| sources.iter().any(|(known, _)| *known == id)) {
+        return false;
+    }
+    WANTED.lock().map(|mut wanted| *wanted = Some(id)).is_ok()
+}
+
+/// Where the pictures came from last. None before the first picture.
+pub fn shared() -> Option<Shared> {
+    SHARED.lock().ok().and_then(|s| *s)
 }
 
 fn report(target: &mut Target, ok: bool) {
@@ -116,29 +172,23 @@ fn report(target: &mut Target, ok: bool) {
     }
 }
 
-fn worker() {
+fn options() -> DesktopCapturerOptions {
     let mut options = DesktopCapturerOptions::new(DesktopCaptureSourceType::Screen);
     options.set_include_cursor(true);
-    // Capture the main screen without the system's picker window.
+    // Capture a screen without the system's picker window.
     #[cfg(target_os = "macos")]
     options.set_sck_system_picker(false);
-    let Some(mut capturer) = DesktopCapturer::new(options) else {
-        // No capturer on this system: every session is told so.
-        loop {
-            if let Ok(mut target) = TARGET.lock()
-                && let Some(target) = target.as_mut()
-            {
-                report(target, false);
-            }
-            std::thread::sleep(Duration::from_millis(200));
-        }
-    };
-    let sources = capturer.get_source_list();
-    let epoch = Instant::now();
-    capturer.start_capture(sources.into_iter().next(), move |result| {
+    options
+}
+
+/// Starts `capturer` on one screen. Its pictures are passed on only while that screen is
+/// the chosen one.
+fn begin(mut capturer: DesktopCapturer, source: Option<CaptureSource>, epoch: Instant) -> DesktopCapturer {
+    let key = source.as_ref().map(CaptureSource::id);
+    capturer.start_capture(source, move |result| {
         let Ok(mut slot) = TARGET.lock() else { return };
         let Some(target) = slot.as_mut() else { return };
-        if target.stop.load(Ordering::Relaxed) {
+        if target.stop.load(Ordering::Relaxed) || ACTIVE.lock().map_or(true, |active| *active != key) {
             return;
         }
         let frame = match result {
@@ -150,6 +200,9 @@ fn worker() {
         let (width, height) = (frame.width(), frame.height());
         if width < 2 || height < 2 {
             return;
+        }
+        if let Ok(mut shared) = SHARED.lock() {
+            *shared = Some(Shared { source: key, left: frame.left(), top: frame.top(), width, height });
         }
         let mut i420 = I420Buffer::new(width as u32, height as u32);
         let (stride_y, stride_u, stride_v) = i420.strides();
@@ -170,41 +223,96 @@ fn worker() {
         target.latest = Some((copy, Instant::now()));
         report(target, true);
     });
+    capturer
+}
+
+fn worker() {
+    let Some(first) = DesktopCapturer::new(options()) else {
+        // No capturer on this system: every session is told so.
+        loop {
+            if let Ok(mut target) = TARGET.lock()
+                && let Some(target) = target.as_mut()
+            {
+                report(target, false);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    let sources = first.get_source_list();
+    if let Ok(mut known) = SOURCES.lock() {
+        *known = sources.iter().map(|s| (s.id(), s.title())).collect();
+    }
+    let epoch = Instant::now();
+    let default = sources.first().map(CaptureSource::id);
+    let mut active = default;
+    if let Ok(mut now) = ACTIVE.lock() {
+        *now = active;
+    }
+    // One capturer for each screen that was ever shared, none of them let go of.
+    let mut capturers = vec![(active, begin(first, sources.first().cloned(), epoch))];
     let interval = Duration::from_micros(1_000_000 / FRAMES_PER_SECOND);
     loop {
         let tick = Instant::now();
-        let active = {
+        let running = {
             let Ok(mut slot) = TARGET.lock() else { return };
             if slot.as_ref().is_some_and(|t| t.stop.load(Ordering::Relaxed)) {
                 *slot = None;
             }
-            if let Some(target) = slot.as_mut() {
-                // A still screen: say the same picture again a few times a second, so a
-                // viewer that just connected, or lost a packet, has something to show.
-                if let Some((buffer, sent)) = target.latest.as_mut()
-                    && sent.elapsed() > Duration::from_millis(250)
-                {
-                    let again = buffer.scale(buffer.width() as i32, buffer.height() as i32);
-                    let mut video = VideoFrame::new(VideoRotation::VideoRotation0, again);
-                    video.timestamp_us = epoch.elapsed().as_micros() as i64;
-                    target.source.capture_frame(&video);
-                    *sent = Instant::now();
-                }
-                // Nothing at all after five seconds means the system is not letting us look.
-                if target.since.elapsed() > Duration::from_secs(5) {
-                    report(target, false);
-                }
-                true
-            } else {
-                false
-            }
+            slot.is_some()
         };
-        if !active {
+        if !running {
             std::thread::sleep(Duration::from_millis(100));
             continue;
         }
-        // Outside the lock: the callback above runs inside this call and takes it.
-        capturer.capture_frame();
+        let wanted = WANTED.lock().ok().and_then(|w| *w).or(default);
+        if wanted != active {
+            if !capturers.iter().any(|(key, _)| *key == wanted) {
+                let source = sources.iter().find(|s| Some(s.id()) == wanted).cloned();
+                match (source, DesktopCapturer::new(options())) {
+                    (Some(source), Some(capturer)) => capturers.push((wanted, begin(capturer, Some(source), epoch))),
+                    // This screen cannot be shared: stay on the one that works.
+                    _ => {
+                        if let Ok(mut wanted) = WANTED.lock() {
+                            *wanted = active;
+                        }
+                        continue;
+                    }
+                }
+            }
+            active = wanted;
+            if let Ok(mut now) = ACTIVE.lock() {
+                *now = active;
+            }
+            // The other screen's last picture must not be sent again.
+            if let Ok(mut slot) = TARGET.lock()
+                && let Some(target) = slot.as_mut()
+            {
+                target.latest = None;
+            }
+        }
+        if let Ok(mut slot) = TARGET.lock()
+            && let Some(target) = slot.as_mut()
+        {
+            // A still screen: say the same picture again a few times a second, so a
+            // viewer that just connected, or lost a packet, has something to show.
+            if let Some((buffer, sent)) = target.latest.as_mut()
+                && sent.elapsed() > Duration::from_millis(250)
+            {
+                let again = buffer.scale(buffer.width() as i32, buffer.height() as i32);
+                let mut video = VideoFrame::new(VideoRotation::VideoRotation0, again);
+                video.timestamp_us = epoch.elapsed().as_micros() as i64;
+                target.source.capture_frame(&video);
+                *sent = Instant::now();
+            }
+            // Nothing at all after five seconds means the system is not letting us look.
+            if target.since.elapsed() > Duration::from_secs(5) {
+                report(target, false);
+            }
+        }
+        // Outside the lock: the callback runs inside this call and takes it.
+        if let Some((_, capturer)) = capturers.iter_mut().find(|(key, _)| *key == active) {
+            capturer.capture_frame();
+        }
         if let Some(rest) = interval.checked_sub(tick.elapsed()) {
             std::thread::sleep(rest);
         }
@@ -213,40 +321,41 @@ fn worker() {
 
 /// What screen capture gives on this computer during `seconds`: for diagnosis.
 pub struct CaptureCheck {
-    pub sources: usize,
+    pub displays: Vec<Display>,
     pub first_frame_after: Option<Duration>,
     pub frames: u32,
     pub temporary_errors: u32,
     pub permanent_errors: u32,
+    pub left: i32,
+    pub top: i32,
     pub width: i32,
     pub height: i32,
 }
 
-pub fn check(seconds: u64) -> Option<CaptureCheck> {
-    let mut options = DesktopCapturerOptions::new(DesktopCaptureSourceType::Screen);
-    options.set_include_cursor(true);
-    #[cfg(target_os = "macos")]
-    options.set_sck_system_picker(false);
-    let mut capturer = DesktopCapturer::new(options)?;
+/// Looks at the screen in place `pick` of the system's list (the first one without it).
+pub fn check(seconds: u64, pick: Option<usize>) -> Option<CaptureCheck> {
+    let mut capturer = DesktopCapturer::new(options())?;
     let sources = capturer.get_source_list();
     let result = Arc::new(Mutex::new(CaptureCheck {
-        sources: sources.len(),
+        displays: sources.iter().map(|s| Display { id: s.id().to_string(), name: s.title() }).collect(),
         first_frame_after: None,
         frames: 0,
         temporary_errors: 0,
         permanent_errors: 0,
+        left: 0,
+        top: 0,
         width: 0,
         height: 0,
     }));
     let started = Instant::now();
     let seen = result.clone();
-    capturer.start_capture(sources.into_iter().next(), move |frame| {
+    capturer.start_capture(sources.into_iter().nth(pick.unwrap_or(0)), move |frame| {
         let Ok(mut seen) = seen.lock() else { return };
         match frame {
             Ok(frame) => {
                 seen.first_frame_after.get_or_insert(started.elapsed());
                 seen.frames += 1;
-                (seen.width, seen.height) = (frame.width(), frame.height());
+                (seen.left, seen.top, seen.width, seen.height) = (frame.left(), frame.top(), frame.width(), frame.height());
             }
             Err(CaptureError::Temporary) => seen.temporary_errors += 1,
             Err(CaptureError::Permanent) => seen.permanent_errors += 1,
@@ -258,13 +367,15 @@ pub fn check(seconds: u64) -> Option<CaptureCheck> {
     }
     // Kept, not dropped, for the reason given at `start`.
     std::mem::forget(capturer);
-    let seen = result.lock().ok()?;
+    let mut seen = result.lock().ok()?;
     Some(CaptureCheck {
-        sources: seen.sources,
+        displays: std::mem::take(&mut seen.displays),
         first_frame_after: seen.first_frame_after,
         frames: seen.frames,
         temporary_errors: seen.temporary_errors,
         permanent_errors: seen.permanent_errors,
+        left: seen.left,
+        top: seen.top,
         width: seen.width,
         height: seen.height,
     })
