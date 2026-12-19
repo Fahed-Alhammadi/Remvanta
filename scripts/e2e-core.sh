@@ -91,11 +91,13 @@ elif [ -n "$RELAY" ]; then
         -p "49160-49179:49160-49179/udp" \
         --security-opt no-new-privileges:true --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
         -e REMVANTA_RELAY_HOST="$RELAY" -e REMVANTA_EXTERNAL_IP="$RELAY" \
+        -e REMVANTA_ORGANIZATION="${REMVANTA_E2E_ORGANIZATION:-Remvanta}" \
         -e REMVANTA_ADMIN_USERNAME=admin -e REMVANTA_ADMIN_PASSWORD="$PASSWORD" "$IMAGE" >/dev/null
     export REMVANTA_RELAY_ONLY=1
 else
     docker run -d --name "$NAME" -p "127.0.0.1:$PORT:8080" \
         --security-opt no-new-privileges:true --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
+        -e REMVANTA_ORGANIZATION="${REMVANTA_E2E_ORGANIZATION:-Remvanta}" \
         -e REMVANTA_ADMIN_USERNAME=admin -e REMVANTA_ADMIN_PASSWORD="$PASSWORD" "$IMAGE" >/dev/null
 fi
 URL="http://127.0.0.1:$PORT"
@@ -426,11 +428,13 @@ pass "a device whose key changed is refused (PEER_UNVERIFIED)"
 # window). It enrolls, signs in to the server and connects to the test host, so the server
 # and another device both check signatures that the Secure Enclave made.
 #   REMVANTA_E2E_MAC_APP=apps/macos/build/Debug/Remvanta.app
+#   REMVANTA_E2E_MAC_SHOT=<file.png>   also saves a picture of the app's "This Mac" pane
+#   REMVANTA_E2E_MAC_NAME, REMVANTA_E2E_ORGANIZATION   the names that picture shows
 if [ -n "${REMVANTA_E2E_MAC_APP:-}" ]; then
     APP_BIN="$REMVANTA_E2E_MAC_APP/Contents/MacOS/Remvanta"
     [ -x "$APP_BIN" ] || fail "no app at $REMVANTA_E2E_MAC_APP (build it with apps/macos/build.sh)"
     start_host --approve
-    REMVANTA_STATE_DIR="$WORK/macapp" REMVANTA_AUTOENROLL="$URL $(owner code)" "$APP_BIN" >"$WORK/macapp.log" 2>&1 &
+    REMVANTA_STATE_DIR="$WORK/macapp" REMVANTA_AUTOENROLL="$URL $(owner code) ${REMVANTA_E2E_MAC_NAME:-Test Mac app}" "$APP_BIN" >"$WORK/macapp.log" 2>&1 &
     APP_PID=$!
     i=0
     until [ -s "$WORK/macapp/device.hwkey" ] && grep -q '"device_id": *"' "$WORK/macapp/identity.json" 2>/dev/null; do
@@ -469,6 +473,23 @@ if [ -n "${REMVANTA_E2E_MAC_APP:-}" ]; then
     grep '"state":"connected"' "$WORK/host.log" | tail -1 | grep -q '"key_protection":"hardware"' \
         || fail "the host was not told the app's key is in hardware: $(grep '"state":"connected"' "$WORK/host.log" | tail -1)"
     pass "the server and the host both accepted signatures from the Secure Enclave key (sign-in to the server, and the session)"
+
+    if [ -n "${REMVANTA_E2E_MAC_SHOT:-}" ]; then
+        REMVANTA_STATE_DIR="$WORK/macapp" REMVANTA_OPEN_PANE=thisMac REMVANTA_WINDOW_IDS="$WORK/windows.ids" "$APP_BIN" >>"$WORK/macapp.log" 2>&1 &
+        APP_PID=$!
+        i=0
+        until [ -s "$WORK/windows.ids" ]; do
+            i=$((i + 1))
+            [ "$i" -le 40 ] || { kill "$APP_PID" 2>/dev/null; fail "the app showed no window"; }
+            sleep 0.5
+        done
+        sleep 4 # the pane fills in once the app has reached the server
+        screencapture -x -o -l "$(head -1 "$WORK/windows.ids" | cut -f2)" "$REMVANTA_E2E_MAC_SHOT" || fail "the window could not be captured"
+        kill "$APP_PID" 2>/dev/null || true
+        wait "$APP_PID" 2>/dev/null || true
+        sips -Z 900 "$REMVANTA_E2E_MAC_SHOT" >/dev/null
+        pass "saved a picture of the This Mac pane"
+    fi
 fi
 
 echo "all checks passed"

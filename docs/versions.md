@@ -1,6 +1,6 @@
 # Versions
 
-Looked up at the source on 2026-12-18 (core crates on 2026-12-19). Check again before pinning anything new; do not rely on this table.
+Looked up at the source on 2026-12-18; every entry was checked again on 2026-12-19, and only pnpm had a newer version. Check again before pinning anything new; do not rely on this table.
 
 | Item | Version | Used for |
 |---|---|---|
@@ -29,7 +29,7 @@ Looked up at the source on 2026-12-18 (core crates on 2026-12-19). Check again b
 | kin-openapi | 0.154.0 | Server tests |
 | govulncheck | 1.11.0 | CI |
 | Node.js | 26.15.1 LTS | Console build |
-| pnpm | 10.34.9 | Console build |
+| pnpm | 12.30.1 | Console build. The lockfile also pins pnpm itself. |
 | React | 19.3.1 | Console |
 | Vite | 8.4.4 (`@vitejs/plugin-react` 6.3.1) | Console build |
 | TypeScript | 7.1.2 | Console |

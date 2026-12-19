@@ -7,7 +7,7 @@ import AppKit
 ///   REMVANTA_STATE_DIR      use this folder instead of Application Support (Engine.swift)
 ///   REMVANTA_OPEN_PANE      devices, thisMac or settings (MainWindow.swift)
 ///   REMVANTA_OPEN_PAGE      about (Settings.swift)
-///   REMVANTA_AUTOENROLL     "<server address> <enrollment code>": choose that server and enroll, once
+///   REMVANTA_AUTOENROLL     "<server address> <enrollment code> [name]": choose that server and enroll, once
 ///   REMVANTA_AUTOCONNECT    a device id: connect to it as soon as the list has it
 ///   REMVANTA_AUTOCONTROL=1  ask for control too
 ///   REMVANTA_AUTOAPPROVE=1  allow every request, view only (the test's own controller)
@@ -24,13 +24,13 @@ enum DebugHooks {
         Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
             MainActor.assumeIsolated {
                 let model = AppModel.shared
-                if let wanted = environment["REMVANTA_AUTOENROLL"]?.split(separator: " ").map(String.init), wanted.count == 2, !model.state.enrolled {
+                if let wanted = environment["REMVANTA_AUTOENROLL"]?.split(separator: " ").map(String.init), wanted.count >= 2, !model.state.enrolled {
                     if enrolling == 0, model.state.server.isEmpty {
                         enrolling = 1
                         model.setServer(wanted[0])
                     } else if enrolling < 2, !model.state.server.isEmpty {
                         enrolling = 2
-                        model.enroll(code: wanted[1], name: "Test Mac app")
+                        model.enroll(code: wanted[1], name: wanted.count > 2 ? wanted[2...].joined(separator: " ") : "Test Mac app")
                     }
                 }
                 if !connected, let wanted = environment["REMVANTA_AUTOCONNECT"].flatMap(UUID.init(uuidString:)),

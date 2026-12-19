@@ -4,7 +4,7 @@
 # The web console is built first and then compiled into the server binary.
 FROM node:26.15.1-trixie-slim AS console
 WORKDIR /src/apps/console
-RUN npm install -g pnpm@10.34.9
+RUN npm install -g pnpm@12.30.1
 COPY apps/console/package.json apps/console/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY apps/console/ ./
