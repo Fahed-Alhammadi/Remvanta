@@ -17,6 +17,8 @@ Newest first. Remvanta has no release yet.
   secure hardware, remove the computer from the server in the app and enroll it again.
 - The console is built with pnpm 12 (was 10). Every other dependency was checked on 2026-12-19 and is on its
   newest stable version; the three audits (Go, Rust, npm) found nothing.
+- Two scripts test the Rust core and the console in containers (`scripts/test-core-in-docker.sh`,
+  `scripts/test-console-in-docker.sh`), for a computer with Docker and without Rust or Node.
 - CI also runs the updater test (`scripts/e2e-update.sh`) on every push.
 - **Fixed:** a clipboard or file transfer made in the first moment of a session could be missing from the
   audit log, because the host's report reached the server before the server had heard "connected" from both

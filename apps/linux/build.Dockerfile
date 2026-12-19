@@ -22,7 +22,7 @@ ENV CC=clang-21 CXX=clang++-21
 RUN printf '#!/bin/sh\nexec clang-21 -fuse-ld=lld "$@"\n' > /usr/local/bin/remvanta-link && chmod +x /usr/local/bin/remvanta-link
 ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=remvanta-link CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=remvanta-link
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
-RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable \
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --component rustfmt,clippy --default-toolchain stable \
     && chmod -R a+rwX /opt/rustup /opt/cargo
 # For the third-party license texts shown in About.
 RUN cargo install cargo-about --locked --features cli && chmod -R a+rwX /opt/cargo

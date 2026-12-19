@@ -24,7 +24,7 @@ until docker exec remvanta-test-pg pg_isready -q -U postgres -d remvanta_test; d
     sleep 0.5
 done
 # The backup tests need pg_dump and pg_restore 17, which Debian 13 has.
-docker run --rm --network remvanta-test-net -v "$ROOT":/src -v remvanta-go-cache:/root/.cache -v remvanta-go-mod:/go/pkg/mod -w /src/server \
+docker run --rm --network remvanta-test-net -v "$ROOT":/src:ro -v remvanta-go-cache:/root/.cache -v remvanta-go-mod:/go/pkg/mod -w /src/server \
     -e REMVANTA_TEST_DATABASE_URL=postgres://postgres:test@remvanta-test-pg:5432/remvanta_test golang:1.27 sh -c '
         apt-get update -qq >/dev/null && apt-get install -y -qq postgresql-client >/dev/null
         go vet ./... && go test -race -count=1 -p 1 "$@" ./...' sh "$@"
