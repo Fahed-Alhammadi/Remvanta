@@ -21,12 +21,31 @@ This makes a development copy ("Remvanta Dev", own data folder) inside the Docke
 `remvanta-linux-target`, for the processor type of the Docker machine. `apps/linux/build.sh app release`
 builds the real name. To build on a Linux machine without Docker, read `build-inner.sh` for the tools it needs.
 
+## Package
+
+```bash
+apps/linux/package.sh
+```
+
+This builds the release app and makes `Remvanta-<version>-<arch>.AppImage` in the same Docker volume, in the
+folder `appimage/` (the script's first lines say how to copy it out). The AppImage carries Qt and everything
+else the app needs that a desktop does not already have. It is the form of the app that updates itself: the
+updater replaces the file (`docs/adr/0010-updates-on-windows-and-linux.md`).
+
+It is built on Debian 13, so it needs a system with glibc 2.41 or newer (Debian 13, Ubuntu 25.04, Fedora 42,
+or newer). On an older system it does not start. To start an AppImage the system needs FUSE, or run it with
+`--appimage-extract-and-run`.
+
 ## Test
 
 ```bash
 docker build -t remvanta:test .
 sh scripts/e2e-linux-app.sh remvanta:test
+sh scripts/e2e-appimage.sh
 ```
+
+The second test runs the AppImage on a machine without Qt and takes it through a whole update, against a
+feed inside the test with a key made for that run.
 
 Two containers with virtual screens and the server image. The app controls the other computer (a real pointer
 move, click and key press in its session window arrive on the other X server), then the app is controlled (the
@@ -39,7 +58,8 @@ Qt 6.5 or newer with Quick, Quick Controls and the SVG plugin (Debian: `qml6-mod
 
 ## What it does not have yet
 
-- No package (deb, rpm, Flatpak or AppImage) and no updates.
+- No deb, rpm or Flatpak. The AppImage is the only package, and it is the only form that updates itself.
+- The AppImage has run only in a container, started unpacked, on the processor type x86_64.
 - **Wayland:** another person's mouse and keyboard cannot be applied in a Wayland session, so a Wayland host is
   watch only. Screen capture on Wayland goes through the desktop's own screen-sharing prompt and has not been
   tried. Controlling another computer from a Wayland session should work, and has not been tried either.

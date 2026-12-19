@@ -16,5 +16,5 @@ docker volume create remvanta-linux-target >/dev/null
 docker volume create remvanta-linux-cargo >/dev/null
 # One compile job at a time by default: linking libwebrtc needs about 2 GB of memory.
 exec docker run --rm -v "$root":/src:ro -v remvanta-linux-target:/target -v remvanta-linux-cargo:/opt/cargo/registry \
-    -e CARGO_TARGET_DIR=/target -e CARGO_BUILD_JOBS="${REMVANTA_BUILD_JOBS:-1}" -e CMAKE_BUILD_PARALLEL_LEVEL="${REMVANTA_BUILD_JOBS:-1}" \
+    -e REMVANTA_TEST_VERSION="${REMVANTA_TEST_VERSION:-}" -e CARGO_TARGET_DIR=/target -e CARGO_BUILD_JOBS="${REMVANTA_BUILD_JOBS:-1}" -e CMAKE_BUILD_PARALLEL_LEVEL="${REMVANTA_BUILD_JOBS:-1}" \
     remvanta-linux-build sh /src/apps/linux/build-inner.sh "$@"

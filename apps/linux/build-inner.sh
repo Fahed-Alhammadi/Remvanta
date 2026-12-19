@@ -32,6 +32,12 @@ flag=""
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/core/Cargo.toml" | head -1)
 build="$target/linux-app-$profile"
+# A test of updates needs a second copy that says it is newer. Development builds only.
+if [ -n "${REMVANTA_TEST_VERSION:-}" ]; then
+    [ "$profile" = debug ] || { echo "error: REMVANTA_TEST_VERSION is for development builds" >&2; exit 64; }
+    version=$REMVANTA_TEST_VERSION
+    build="$build-$version"
+fi
 mkdir -p "$build/legal"
 
 # Third-party licenses: the Rust crates, libwebrtc with what is inside it, and Qt.

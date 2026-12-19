@@ -15,4 +15,4 @@ the reason. Where a record and the kit disagree, the record wins.
 | [0007](0007-core-as-a-c-library.md) | The apps link the Rust core as a C library and talk to it in JSON |
 | [0008](0008-unattended-access.md) | Unattended access needs the policy, the host's own switch, a recent proof and a known controller |
 | [0009](0009-browser-viewer.md) | The browser viewer is a view-only device with its own key, and somebody at the host is always asked |
-| [0010](0010-updates-on-windows-and-linux.md) | The Windows and Linux apps update themselves through the core, with the Tauri updater as a library (proposed) |
+| [0010](0010-updates-on-windows-and-linux.md) | The Windows and Linux apps update themselves through the core, with the Tauri updater as a library |

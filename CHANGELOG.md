@@ -4,7 +4,7 @@ Newest first. Remvanta has no release yet.
 
 ## Unreleased
 
-**The Windows and Linux apps can update themselves (the core and the apps' settings; no installers yet).**
+**The Windows and Linux apps can update themselves. Linux is tested end to end; Windows has never run.**
 
 - The core looks for a newer version in a fixed file of the latest release, downloads it in the background,
   checks its signature against this project's update key and only then offers it. It never restarts the app
@@ -16,10 +16,13 @@ Newest first. Remvanta has no release yet.
 - Settings in the Windows and Linux apps has "Update automatically" (on by default), "Check for updates" and,
   when a new version is downloaded, "Restart to update". A bar in the main window offers the restart too. A
   copy that cannot replace itself links to the download page. In the Linux app the "up to date" and "a newer
-  version is available" states were seen in a test run; "Restart to update" was not, because there is no
-  AppImage yet. The Windows code only compiles.
-- Not done yet: the AppImage, the Windows installer, the release workflow. Never tested: the real feed (there
-  is no release), anything on Windows.
+  version is available" states were seen in a test run. The Windows code only compiles.
+- **Linux AppImage** (`apps/linux/package.sh`). Tested on a machine without Qt: it starts, finds a newer
+  version, downloads and checks it, does not restart by itself, and after "Restart to update" the new version
+  is the one running. It needs glibc 2.41 or newer.
+- **Windows installer** (`apps/windows/installer/remvanta.nsi`, NSIS): installs for one person without an
+  administrator, and is what the app updates itself with. Checked for syntax only; it has never run.
+- Not done yet: the release workflow. Never tested: the real feed (there is no release), anything on Windows.
 
 **Hear the sound the other computer plays.**
 

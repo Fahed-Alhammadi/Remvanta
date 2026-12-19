@@ -1,19 +1,23 @@
 # Builds Remvanta for Windows: the Rust core, the license texts, then the WinUI 3 app.
 #
-#   pwsh apps/windows/build.ps1 [-Configuration Debug|Release] [-Platform x64|ARM64]
+#   pwsh apps/windows/build.ps1 [-Configuration Debug|Release] [-Platform x64|ARM64] [-Installer]
 #
 # Needs, on a Windows 10 or 11 PC: the .NET 10 SDK, Rust (MSVC toolchain), the Visual Studio
 # Build Tools with the C++ workload (libwebrtc links with them), and cargo-about
 # (cargo install cargo-about --locked --features cli).
 # A Debug build is a development copy: its own name ("Remvanta Dev") and its own data folder.
-# The result is a folder, not an installer, and nothing in it is code signed.
+# The result is a folder. With -Installer (Release only) it also makes
+# build\Remvanta-<version>-<platform>-Setup.exe with NSIS 3 (makensis on PATH), which is what
+# people download and what the app updates itself with. Nothing is code signed.
 #
 # This script and the app were written on a Mac and have NOT been run yet. Expect to fix
 # things the first time, and correct this note when it has been built.
 param(
     [ValidateSet('Debug', 'Release')] [string] $Configuration = 'Debug',
-    [ValidateSet('x64', 'ARM64')] [string] $Platform = 'x64'
+    [ValidateSet('x64', 'ARM64')] [string] $Platform = 'x64',
+    [switch] $Installer
 )
+if ($Installer -and $Configuration -ne 'Release') { throw '-Installer needs -Configuration Release: a development copy is never installed.' }
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
@@ -66,3 +70,12 @@ Invoke-Checked {
         -o (Join-Path $here "build\$Configuration-$Platform")
 }
 Write-Host "built $(Join-Path $here "build\$Configuration-$Platform\Remvanta.exe") ($version, $Configuration, $Platform)"
+
+# 4. The installer.
+if ($Installer) {
+    $setup = Join-Path $here "build\Remvanta-$version-$Platform-Setup.exe"
+    Invoke-Checked {
+        makensis /V2 /WX "/DVERSION=$version" "/DARCH=$Platform" "/DSOURCE=$(Join-Path $here "build\$Configuration-$Platform")" "/DOUTFILE=$setup" (Join-Path $here 'installer\remvanta.nsi')
+    }
+    Write-Host "packaged $setup"
+}

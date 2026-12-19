@@ -81,6 +81,9 @@ Core::Core(QObject *parent) : QObject(parent) {
     if (!feed.isEmpty()) {
         config.insert("updates", true);
         config.insert("update_feed", feed);
+        // A test signs with a key of its own. The core takes this only in its own debug build.
+        const QString key = qEnvironmentVariable("REMVANTA_UPDATE_KEY");
+        if (!key.isEmpty()) config.insert("update_key", key);
         m_updates = true;
     }
 #else
@@ -287,7 +290,8 @@ QString Core::legalText(const QString &name) const {
 QString Core::devOption(const QString &name) const {
 #ifdef REMVANTA_DEV
     // REMVANTA_OPEN_PANE, REMVANTA_OPEN_PAGE, REMVANTA_AUTOCONNECT, REMVANTA_AUTOCONTROL, REMVANTA_AUTOAPPROVE,
-    // REMVANTA_AUTODISPLAY (the place, from 0, of the screen a session changes to once)
+    // REMVANTA_AUTODISPLAY (the place, from 0, of the screen a session changes to once).
+    // Read elsewhere: REMVANTA_UPDATE_FEED, REMVANTA_UPDATE_KEY, REMVANTA_AUTOUPDATE (updates).
     return qEnvironmentVariable(("REMVANTA_" + name).toLatin1().constData());
 #else
     Q_UNUSED(name);
@@ -410,6 +414,10 @@ void Core::handle(const QJsonObject &event) {
     } else if (kind == "update") {
         m_update = event.toVariantMap();
         emit updateChanged();
+#ifdef REMVANTA_DEV
+        // A test cannot press the button: REMVANTA_AUTOUPDATE presses "Restart to update" once.
+        if (event.value("state").toString() == "ready" && !m_restartForUpdate && qEnvironmentVariableIsSet("REMVANTA_AUTOUPDATE")) restartToUpdate();
+#endif
         // Only after the person chose "Restart to update": the new version is in place.
         if (m_restartForUpdate && event.value("state").toString() == "installed") {
             const QString image = qEnvironmentVariable("APPIMAGE");

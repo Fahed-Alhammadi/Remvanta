@@ -102,6 +102,13 @@ pub unsafe extern "C" fn remvanta_engine_start(
                 if let Some(feed) = json["update_feed"].as_str() {
                     update.feed = feed.to_owned();
                 }
+                // Another key is taken only by a debug build of the core, for tests. A
+                // released core has one key and nothing outside it can change that.
+                if cfg!(debug_assertions)
+                    && let Some(key) = json["update_key"].as_str()
+                {
+                    update.public_key = key.to_owned();
+                }
                 update
             }),
         };

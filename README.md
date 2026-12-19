@@ -443,6 +443,10 @@ your own computer only.
 
 - Nothing is released. There is no published image and no download of any app.
 - The Windows app has never been built or run. The Linux app has only run in containers.
+- Updates: the Mac app uses Sparkle; the Windows and Linux apps update themselves through the core. On Linux
+  the whole path was tested with the AppImage against a local feed and a test key. The real feed has never
+  been used, because nothing is released. The Windows installer was only checked for syntax. The AppImage
+  needs glibc 2.41 or newer (Debian 13, Ubuntu 25.04, Fedora 42).
 - On Linux, a host in a Wayland session is watch only, and Wayland is untested.
 - The apps show one of the other computer's screens at a time, pass clipboard text only (no pictures), send
   single files but no folders, and the remote picture is at most 1920 wide.

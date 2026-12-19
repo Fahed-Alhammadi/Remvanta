@@ -38,9 +38,13 @@ real name, and `-Platform ARM64` for Windows on Arm.
 7. Sound: allow "hear this PC's sound" in a request and play something. Does the other computer hear it? And
    as controller, does the other computer's sound come out of this PC, and does "Sound off" stop it? Recording
    what Windows plays (WASAPI loopback) has never run.
-8. Updates: Settings has "Update automatically" and "Check for updates". None of it has run. It needs an
-   installer that leaves `uninstall.exe` next to the program and starts the app again after an update
-   (not written yet), and a release to update to.
+8. The installer: `pwsh apps/windows/build.ps1 -Configuration Release -Installer` (needs NSIS 3, `makensis`
+   on PATH). The script `installer/remvanta.nsi` was only checked for syntax on Linux
+   (`sh apps/windows/scripts/check-installer-on-linux.sh`). Try: install, start from the Start menu, install
+   again over it, uninstall. It installs for one person, without an administrator.
+9. Updates: Settings has "Update automatically" and "Check for updates". None of it has run. An update runs
+   the next installer with `/P /R`: it should show only progress, wait for the app to close, and start the app
+   again. This needs a release to update to, or a local feed.
 
 ## What it does not have yet
 

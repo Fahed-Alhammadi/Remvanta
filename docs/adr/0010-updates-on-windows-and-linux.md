@@ -1,7 +1,7 @@
 # 0010: The Windows and Linux apps update themselves through the core
 
-Date: 2026-12-19. Status: proposed (made while building Phase 5, after the owner asked for self-updates
-"like the other projects, with a key"; the owner has not reviewed the choices below yet).
+Date: 2026-12-19. Status: accepted (made while building Phase 5, after the owner asked for self-updates
+"like the other projects, with a key"; the owner read a summary and accepted it on 2026-12-19).
 
 ## Decision
 
@@ -42,4 +42,7 @@ Date: 2026-12-19. Status: proposed (made while building Phase 5, after the owner
 - Tested on 2026-12-19 only on Linux, against a local feed with a throwaway key (see
   `scripts/e2e-update.sh`). The real feed needs a GitHub repository and a release. The Windows half has
   never run: there is no Windows build yet.
-- The Windows installer must start the app again after an update. That script is not written.
+- The Windows installer (`apps/windows/installer/remvanta.nsi`) starts the app again after an update. It
+  was only checked for syntax; it has never run.
+- On Linux the whole path was tested on 2026-12-19 with the AppImage (`scripts/e2e-appimage.sh`): found,
+  downloaded, offered, and after "Restart to update" the new version started.

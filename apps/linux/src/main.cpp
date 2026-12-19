@@ -40,6 +40,8 @@ int main(int argc, char *argv[]) {
     QCoreApplication::setOrganizationName(QStringLiteral("Remvanta"));
 #ifdef REMVANTA_DEV
     QCoreApplication::setApplicationName(QStringLiteral("Remvanta Dev"));
+    // A test of updates reads which version is the one that started.
+    fprintf(stderr, "started Remvanta Dev %s\n", REMVANTA_APP_VERSION);
 #else
     QCoreApplication::setApplicationName(QStringLiteral("Remvanta"));
 #endif
