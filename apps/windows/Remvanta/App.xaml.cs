@@ -12,7 +12,11 @@ public partial class App : Application
     public App()
     {
         InitializeComponent();
-        UnhandledException += (_, args) => CrashLog.Write(args.Exception);
+        UnhandledException += (_, args) =>
+        {
+            CrashLog.Write(args.Message);
+            CrashLog.Write(args.Exception);
+        };
         AppDomain.CurrentDomain.UnhandledException += (_, args) => CrashLog.Write(args.ExceptionObject as Exception);
     }
 
@@ -21,9 +25,13 @@ public partial class App : Application
         // The interface is built in C# (the Pages folder): this file and App.xaml are the only XAML.
         try
         {
+            CrashLog.Step("launched");
             CoreModel.Shared.Start();
+            CrashLog.Step("core started");
             window = new MainWindow();
+            CrashLog.Step("main window made");
             hosting = new HostingWindows();
+            CrashLog.Step("hosting windows made");
         }
         catch (Exception exception)
         {
@@ -38,5 +46,6 @@ public partial class App : Application
             CoreModel.Shared.Stop();
         };
         window.Activate();
+        CrashLog.Step("activated");
     }
 }

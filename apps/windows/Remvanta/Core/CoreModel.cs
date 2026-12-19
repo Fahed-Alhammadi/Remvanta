@@ -17,6 +17,26 @@ namespace Remvanta.Core;
 /// folder. It stays on this PC and is never sent anywhere.
 internal static class CrashLog
 {
+    private static readonly bool Steps = Environment.GetEnvironmentVariable("REMVANTA_START_LOG") == "1";
+
+    /// With REMVANTA_START_LOG=1 the app notes what it is doing in start.log, next to crash.log,
+    /// to find where a start stops when Windows ends the app without saying why.
+    public static void Step(string what)
+    {
+        if (!Steps) return;
+        try
+        {
+            Directory.CreateDirectory(CoreModel.StateFolder);
+            File.AppendAllText(Path.Combine(CoreModel.StateFolder, "start.log"), $"{DateTimeOffset.Now:HH:mm:ss.fff} {what}\n");
+        }
+        catch (Exception)
+        {
+            // Only a note.
+        }
+    }
+
+    public static void Write(string what) => Write(new InvalidOperationException(what));
+
     public static void Write(Exception? exception)
     {
         try
@@ -317,7 +337,12 @@ public sealed unsafe class CoreModel
         {
             try
             {
-                if (JsonNode.Parse(text) is JsonObject parsed) model.Handle(parsed);
+                if (JsonNode.Parse(text) is JsonObject parsed)
+                {
+                    CrashLog.Step("event " + (parsed["type"]?.ToString() ?? parsed["event"]?.ToString() ?? "?"));
+                    model.Handle(parsed);
+                    CrashLog.Step("event handled");
+                }
             }
             catch (Exception exception)
             {

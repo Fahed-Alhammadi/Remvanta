@@ -115,7 +115,9 @@ public sealed class MainWindow : Window
     {
         try
         {
+            CrashLog.Step($"render: loaded={core.Loaded} failed={core.Failed} server={core.Server.Length > 0} page={page}");
             RenderNow();
+            CrashLog.Step("rendered");
         }
         catch (Exception exception)
         {

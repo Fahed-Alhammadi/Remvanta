@@ -18,6 +18,9 @@ Add-Type -AssemblyName UIAutomationTypes
 
 $crashLog = Join-Path $env:LOCALAPPDATA 'Remvanta\crash.log'
 if (Test-Path $crashLog) { Remove-Item $crashLog -Force }
+$startLog = Join-Path $env:LOCALAPPDATA 'Remvanta\start.log'
+if (Test-Path $startLog) { Remove-Item $startLog -Force }
+$env:REMVANTA_START_LOG = '1'
 $started = Get-Date
 $process = Start-Process -FilePath $Exe -PassThru
 $found = $false
@@ -43,6 +46,11 @@ try {
     else { Write-Host "FAIL: no window with `"$Heading`" within $Seconds s" }
     if (Test-Path $crashLog) { Write-Host '--- crash.log'; Get-Content $crashLog }
     else { Write-Host '(the app wrote no crash.log)' }
+    if (Test-Path $startLog) { Write-Host '--- start.log'; Get-Content $startLog }
+    Write-Host '--- Windows error reports'
+    Get-ChildItem 'C:\ProgramData\Microsoft\Windows\WER' -Recurse -Filter 'Report.wer' -ErrorAction SilentlyContinue |
+        Where-Object { $_.LastWriteTime -ge $started -and $_.FullName -match 'Remvanta' } | Select-Object -First 1 |
+        ForEach-Object { Get-Content $_.FullName | Where-Object { $_ -match '^(Sig|DynamicSig)' -or $_ -match 'Stowed' } }
     Write-Host '--- Windows application log'
     Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $started; Level = 1, 2 } -ErrorAction SilentlyContinue |
         Where-Object { $_.Message -match 'Remvanta' } | Select-Object -First 5 |
