@@ -13,6 +13,7 @@ ApplicationWindow {
     readonly property bool canControl: (session.capabilities || []).indexOf("control") >= 0
     readonly property bool canUseClipboard: (session.capabilities || []).indexOf("clipboard") >= 0
     readonly property bool canPassFiles: (session.capabilities || []).indexOf("files") >= 0
+    readonly property bool canHear: (session.capabilities || []).indexOf("audio") >= 0
     readonly property var transfers: session.transfers || []
     // The other computer's screens. A way to choose shows only when there are two or more.
     readonly property var displays: session.displays || []
@@ -57,6 +58,12 @@ ApplicationWindow {
             Label { visible: window.live; opacity: 0.75; text: window.canControl ? qsTr("View and control") : qsTr("View only") }
             Label { visible: text !== ""; opacity: 0.75; text: window.session.clipboard_note || ""; elide: Text.ElideRight; Layout.fillWidth: true }
             Item { Layout.fillWidth: true }
+            Button {
+                visible: window.session.state === "connected" && window.canHear
+                text: window.session.muted ? qsTr("Sound off") : qsTr("Sound on")
+                Accessible.description: qsTr("Plays the other computer's sound on this computer, or stops playing it.")
+                onClicked: core.setMuted(window.sessionId, !window.session.muted)
+            }
             ComboBox {
                 id: displayChoice
                 visible: window.session.state === "connected" && window.displays.length > 1

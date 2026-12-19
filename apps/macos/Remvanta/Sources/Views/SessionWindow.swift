@@ -62,6 +62,12 @@ struct SessionView: View {
                     }
                     .help("The other computer has more than one screen. Choose the one to show.")
                 }
+                if let session, session.state == "connected", session.canHear {
+                    Toggle(isOn: Binding(get: { !session.muted }, set: { model.setMuted(sessionID, muted: !$0) })) {
+                        Label(session.muted ? "Sound Off" : "Sound On", systemImage: session.muted ? "speaker.slash" : "speaker.wave.2")
+                    }
+                    .help(session.muted ? "Play the other computer's sound on this Mac" : "Stop playing the other computer's sound on this Mac")
+                }
                 if let session, session.state == "connected", session.canUseClipboard {
                     Menu("Clipboard") {
                         Button("Send This Mac's Clipboard Text") { model.clipboardSend(sessionID) }

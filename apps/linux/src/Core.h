@@ -64,8 +64,11 @@ public:
     Q_INVOKABLE void enroll(const QString &code, const QString &name);
     Q_INVOKABLE void removeThisComputer();
     Q_INVOKABLE void refreshDevices();
-    Q_INVOKABLE void connectTo(const QString &deviceId, bool control, bool unattended = false, bool clipboard = false, bool files = false);
-    Q_INVOKABLE void decide(const QString &sessionId, bool approve, bool control, bool clipboard = false, bool files = false);
+    Q_INVOKABLE void connectTo(const QString &deviceId, bool control, bool unattended = false, bool clipboard = false, bool files = false,
+                               bool audio = false);
+    Q_INVOKABLE void decide(const QString &sessionId, bool approve, bool control, bool clipboard = false, bool files = false, bool audio = false);
+    // Stop or resume playing the other computer's sound on this one.
+    Q_INVOKABLE void setMuted(const QString &sessionId, bool muted);
     // Files: the person chooses each one that leaves this computer.
     Q_INVOKABLE void sendFile(const QString &sessionId, const QUrl &file);
     Q_INVOKABLE void acceptFile(const QString &sessionId, const QString &transferId);

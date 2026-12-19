@@ -67,13 +67,15 @@ done
 
 owner() { "$WORK/testowner" -state "$WORK/owner.json" "$@"; }
 owner -server "$URL" -password "$PASSWORD" setup
-owner allow view control
+owner allow view control audio
 
 # The Linux computer: a virtual screen with two windows on it, and a recorder of what the
 # X server receives.
 docker run -d --name "$HOSTBOX" --network "$NAME" -v remvanta-linux-target:/target:ro remvanta-linux-build sleep infinity >/dev/null
 docker cp -q "$ROOT/scripts/lib/two-screens.sh" "$HOSTBOX:/two-screens.sh"
 docker exec -d "$HOSTBOX" sh /two-screens.sh
+docker cp -q "$ROOT/scripts/lib/test-sound.sh" "$HOSTBOX:/test-sound.sh"
+docker exec -d "$HOSTBOX" sh /test-sound.sh
 linux() { docker exec -e DISPLAY=:7 "$HOSTBOX" "$@"; }
 i=0
 until linux test -f /work/ready 2>/dev/null; do
@@ -87,7 +89,9 @@ linux /target/debug/remvanta-agent --state /work/host server "http://$NAME:8080"
 linux /target/debug/remvanta-agent --state /work/host enroll "$(owner code)" "Linux test host" >/dev/null 2>&1 || fail "the Linux computer could not enroll"
 HOST_ID=$(linux sed -n 's/.*"device_id": *"\([0-9a-f-]*\)".*/\1/p' /work/host/identity.json)
 [ -n "$HOST_ID" ] || fail "the Linux computer has no device id"
-docker exec -d -e DISPLAY=:7 "$HOSTBOX" sh -c '/target/debug/remvanta-agent --state /work/host host --approve --system-input > /work/host.log 2>&1'
+linux test -f /work/sound-ready || sleep 3
+linux test -f /work/sound-ready || fail "the Linux computer's sound server did not start"
+docker exec -d -e DISPLAY=:7 -e XDG_RUNTIME_DIR=/work/run "$HOSTBOX" sh -c '/target/debug/remvanta-agent --state /work/host host --approve --system-input --audio > /work/host.log 2>&1'
 pass "the Linux build enrolled and is waiting for requests"
 
 "$AGENT" --state "$WORK/controller" server "$URL" >/dev/null 2>&1
@@ -153,6 +157,14 @@ echo "    pointer on the second screen: $after"
 # 25% across and 75% down the second screen: 1280 + 0.25 * 1023 = 1536, 0.75 * 767 = 575.
 echo "$after" | grep -q 'X=1536 Y=575' || fail "the pointer is not where the controller put it on the second screen"
 pass "the pointer lands inside the second screen when that one is shared"
+
+# The Linux computer plays a 660 Hz tone into its sound server. The host records what that
+# server plays, and the controller measures what arrives. Nothing is played on this computer.
+"$AGENT" --state "$WORK/controller" connect "$HOST_ID" --hear --frames 30 >"$WORK/controller.log" 2>&1 \
+    || fail "the Linux computer's sound did not arrive: $(grep -v '^{' "$WORK/controller.log" | tail -1)"
+hertz=$(sed -n 's/.*"hertz":\([0-9]*\).*"result":"sound".*/\1/p' "$WORK/controller.log" | tail -1)
+[ "${hertz:-0}" -ge 650 ] && [ "${hertz:-0}" -le 670 ] || fail "what arrived is not the 660 Hz tone the Linux computer plays: ${hertz:-nothing} Hz"
+pass "the sound the Linux computer plays is heard on this one ($hertz Hz)"
 
 if "$AGENT" --state "$WORK/controller" connect "$HOST_ID" --display 5 --frames 5 >"$WORK/controller.log" 2>&1; then
     fail "a screen that does not exist was accepted"

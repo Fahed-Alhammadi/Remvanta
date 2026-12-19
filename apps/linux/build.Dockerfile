@@ -9,7 +9,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libpipewire-0.3-dev libasound2-dev libpulse-dev libnss3-dev libnspr4-dev libcups2-dev libdbus-1-dev \
       qt6-base-dev qt6-declarative-dev qt6-svg-dev qml6-module-qtquick qml6-module-qtquick-controls \
       qml6-module-qtquick-layouts qml6-module-qtquick-window qml6-module-qtquick-templates qml6-module-qtqml-workerscript \
-      xvfb xauth x11-apps x11-utils xdotool imagemagick xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils fonts-inter fonts-dejavu-core \
+      xvfb xauth x11-apps x11-utils xdotool imagemagick xserver-xorg-core xserver-xorg-video-dummy x11-xserver-utils \
+      pulseaudio pulseaudio-utils fonts-inter fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
 # The prebuilt libwebrtc needs clang 21 or newer for its own C++ library; Debian 13 has 19.
 RUN curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /etc/apt/trusted.gpg.d/apt.llvm.org.asc \

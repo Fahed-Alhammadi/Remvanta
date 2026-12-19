@@ -10,6 +10,11 @@
 //!                                               (with N: 3 seconds of screen N of the list, from 0)
 //!   remvanta-agent --state DIR connect DEVICE_ID [--control] [--unattended] [--frames N] [--snapshot FILE.png]
 //!                                               [--display N]   (screen N of the host's list, from 0)
+//!                                               [--hear]        (ask for the sound too, wait for it)
+//!
+//! `host --audio` offers the sound this computer plays. `host --audio-tone` offers a steady
+//! 440 Hz tone instead, so that a test never records what a person listens to. The agent
+//! never plays sound: `connect --hear` prints the pitch of what arrives.
 //!                                               [--clipboard-send | --clipboard-fetch]
 //!                                               [--send-file FILE | --receive-file]
 //!
@@ -72,6 +77,7 @@ fn main() -> Result<()> {
     let (approve, control, test_pattern, system_input, unattended) =
         (flag("--approve"), flag("--control"), flag("--test-pattern"), flag("--system-input"), flag("--unattended"));
     let (clipboard_send, clipboard_fetch, receive_file) = (flag("--clipboard-send"), flag("--clipboard-fetch"), flag("--receive-file"));
+    let (audio, audio_tone, hear) = (flag("--audio"), flag("--audio-tone"), flag("--hear"));
     let action =
         args.first().cloned().context("an action is required: server, enroll, sign-in, devices, host, connect or capture-check")?;
     if action == "capture-check" {
@@ -102,6 +108,16 @@ fn main() -> Result<()> {
         clipboard: clipboard_file.as_ref().map(|p| remvanta_engine::ClipboardMode::File(p.into())).unwrap_or_default(),
         files_dir: files_dir.as_ref().map(Into::into),
         test_pattern,
+        audio: if audio_tone {
+            remvanta_engine::AudioMode::Tone
+        } else if audio {
+            remvanta_engine::AudioMode::System
+        } else {
+            remvanta_engine::AudioMode::Off
+        },
+        // The agent never opens the speakers: it measures what arrives instead.
+        audio_playout: false,
+        audio_stats: true,
     };
 
     let (events_tx, events) = mpsc::channel::<Event>();
@@ -234,16 +250,24 @@ fn main() -> Result<()> {
             if files_dir.is_some() {
                 capabilities.push("files".into());
             }
+            if hear {
+                capabilities.push("audio".into());
+            }
             engine.send(Command::Connect { device_id, capabilities, unattended });
             let session: Arc<Mutex<Option<Uuid>>> = Arc::default();
             let found = session.clone();
+            let wants_sound = hear;
             wait(
                 "the session to connect",
                 90,
                 Box::new(move |e| match e {
-                    Event::Session { session_id, state, reason, .. } => {
+                    Event::Session { session_id, state, reason, capabilities, .. } => {
                         *found.lock().expect("session") = Some(*session_id);
                         match state.as_str() {
+                            // Asked for the sound and not given it: say so at once.
+                            "connected" if wants_sound && !capabilities.iter().any(|c| c == "audio") => {
+                                Some(Err(anyhow!("SOUND_NOT_GRANTED: this session may not hear the other computer")))
+                            }
                             "connected" => Some(Ok(())),
                             "ended" => Some(Err(anyhow!("the session ended: {reason}"))),
                             _ => None,
@@ -361,6 +385,33 @@ fn main() -> Result<()> {
                     engine.shutdown();
                     return Err(error);
                 }
+            }
+            if hear {
+                // Waits until the other computer's sound is heard, and says what its pitch is.
+                let pitch: Arc<Mutex<u32>> = Arc::default();
+                let found = pitch.clone();
+                let outcome = wait(
+                    "the other computer's sound",
+                    30,
+                    Box::new(move |e| match e {
+                        // The first look may fall on the moment the sound starts: take the next.
+                        Event::Audio { playing: true, hertz, .. } => {
+                            let mut pitch = found.lock().expect("pitch");
+                            let settled = *pitch != 0 && pitch.abs_diff(*hertz) <= 3;
+                            *pitch = *hertz;
+                            settled.then_some(Ok(()))
+                        }
+                        Event::Session { state, reason, .. } if state == "ended" => Some(Err(anyhow!("the session ended: {reason}"))),
+                        _ => None,
+                    }),
+                );
+                if let Err(error) = outcome {
+                    engine.send(Command::End { session_id });
+                    std::thread::sleep(Duration::from_millis(300));
+                    engine.shutdown();
+                    return Err(error);
+                }
+                println!("{}", serde_json::json!({"result": "sound", "hertz": *pitch.lock().expect("pitch")}));
             }
             let started = Instant::now();
             while frame_count.load(Ordering::Relaxed) < frames_wanted {

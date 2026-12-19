@@ -4,6 +4,20 @@ Newest first. Remvanta has no release yet.
 
 ## Unreleased
 
+**Hear the sound the other computer plays.**
+
+- A controller can ask to hear the other computer's sound, and the person at that computer allows it or not
+  with its own box, like control, clipboard and files. The policy must allow `audio` too. The sound comes out
+  of the controller's speakers and a "Sound on / Sound off" button stops it there. The microphone is never
+  used. The browser viewer has no sound.
+- A host sends sound only in a session that was granted it, and only after the same checks as the picture.
+  If it cannot record its sound, the session goes on without it.
+- Tested: a Linux host playing a tone through PulseAudio, heard as the same pitch by the test agent on a Mac,
+  and a drawn test tone through the relay. Not tested: sound actually coming out of speakers in any app,
+  a Mac host, a Windows host, PipeWire without its PulseAudio layer.
+- **Before you update:** the macOS app now needs macOS 14.6 or later (was 14.0). A Mac host asks once for
+  permission to record system audio.
+
 **Choose which screen of the other computer to show.**
 
 - A computer with more than one screen shares one at a time. A session starts on the first screen. The

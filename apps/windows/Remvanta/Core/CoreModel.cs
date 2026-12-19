@@ -13,7 +13,7 @@ using Microsoft.UI.Dispatching;
 
 namespace Remvanta.Core;
 
-public sealed record Device(string Id, string Name, string Status, bool UnattendedEnabled = false, bool OffersClipboard = false, bool OffersFiles = false)
+public sealed record Device(string Id, string Name, string Status, bool UnattendedEnabled = false, bool OffersClipboard = false, bool OffersFiles = false, bool OffersAudio = false)
 {
     public bool IsOnline => Status == "ONLINE";
     public string StatusText => Status switch
@@ -33,7 +33,7 @@ public sealed record RemoteDisplay(string Id, string Name, int Place)
     public string Label => Name.Length == 0 ? $"Screen {Place}" : $"Screen {Place} ({Name})";
 }
 
-public sealed record SessionRequest(string SessionId, string UserName, string ControllerName, bool AsksControl, DateTimeOffset ExpiresAt, bool AsksClipboard = false, bool AsksFiles = false, bool FromBrowser = false);
+public sealed record SessionRequest(string SessionId, string UserName, string ControllerName, bool AsksControl, DateTimeOffset ExpiresAt, bool AsksClipboard = false, bool AsksFiles = false, bool FromBrowser = false, bool AsksAudio = false);
 
 /// One file going to or coming from the other computer.
 public sealed class FileTransfer
@@ -114,6 +114,9 @@ public sealed class SessionInfo
     public bool CanControl => Capabilities.Contains("control");
     public bool CanUseClipboard => Capabilities.Contains("clipboard");
     public bool CanPassFiles => Capabilities.Contains("files");
+    public bool CanHear => Capabilities.Contains("audio");
+    /// Controller: the other computer's sound is not played here for now.
+    public bool Muted;
 
     public string TrustText => !IsLive ? "Not connected" : Trust == "verified" ? "Encrypted · Verified" : "Encrypted · Not yet verified";
 
@@ -362,13 +365,23 @@ public sealed unsafe class CoreModel
     public void RemoveThisPc() => Send(new JsonObject { ["cmd"] = "unenroll" });
     public void RefreshDevices() => Send(new JsonObject { ["cmd"] = "devices" });
 
-    public void Connect(string deviceId, bool control, bool unattended = false, bool clipboard = false, bool files = false)
+    public void Connect(string deviceId, bool control, bool unattended = false, bool clipboard = false, bool files = false, bool audio = false)
     {
         var capabilities = new JsonArray("view");
         if (control) capabilities.Add("control");
         if (clipboard) capabilities.Add("clipboard");
         if (files) capabilities.Add("files");
+        if (audio) capabilities.Add("audio");
         Send(new JsonObject { ["cmd"] = "connect", ["device_id"] = deviceId, ["capabilities"] = capabilities, ["unattended"] = unattended });
+    }
+
+    /// Controller: stop or resume playing the other computer's sound on this PC.
+    public void SetMuted(string sessionId, bool muted)
+    {
+        Send(new JsonObject { ["cmd"] = "audio_mute", ["session_id"] = sessionId, ["muted"] = muted });
+        if (!Sessions.TryGetValue(sessionId, out var info)) return;
+        info.Muted = muted;
+        SessionChanged?.Invoke(sessionId);
     }
 
     /// Controller: watch another screen of the other computer.
@@ -395,13 +408,14 @@ public sealed unsafe class CoreModel
         SessionChanged?.Invoke(sessionId);
     }
 
-    public void Decide(string sessionId, bool approve, bool control, bool clipboard = false, bool files = false)
+    public void Decide(string sessionId, bool approve, bool control, bool clipboard = false, bool files = false, bool audio = false)
     {
         var capabilities = new JsonArray();
         if (approve) capabilities.Add("view");
         if (approve && control) capabilities.Add("control");
         if (approve && clipboard) capabilities.Add("clipboard");
         if (approve && files) capabilities.Add("files");
+        if (approve && audio) capabilities.Add("audio");
         Send(new JsonObject { ["cmd"] = "decide", ["session_id"] = sessionId, ["approve"] = approve, ["capabilities"] = capabilities });
         Requests.RemoveAll(r => r.SessionId == sessionId);
         Changed?.Invoke();
@@ -471,7 +485,8 @@ public sealed unsafe class CoreModel
                     .OfType<JsonObject>()
                     .Select(d => new Device(Text(d, "id"), Text(d, "name"), Text(d, "status"), Flag(d, "unattended_enabled"),
                         (d["capabilities"] as JsonArray ?? new JsonArray()).Any(c => c?.ToString() == "clipboard"),
-                        (d["capabilities"] as JsonArray ?? new JsonArray()).Any(c => c?.ToString() == "files")))
+                        (d["capabilities"] as JsonArray ?? new JsonArray()).Any(c => c?.ToString() == "files"),
+                        (d["capabilities"] as JsonArray ?? new JsonArray()).Any(c => c?.ToString() == "audio")))
                     .OrderBy(d => d.Name, StringComparer.CurrentCultureIgnoreCase)
                     .ToList();
                 DevicesLoaded = true;
@@ -484,7 +499,8 @@ public sealed unsafe class CoreModel
                 var expires = DateTimeOffset.TryParse(Text(e, "expires_at"), out var parsed) ? parsed : DateTimeOffset.UtcNow.AddSeconds(60);
                 bool clipboard = (e["capabilities"] as JsonArray ?? new JsonArray()).Any(c => c?.ToString() == "clipboard");
                 bool files = (e["capabilities"] as JsonArray ?? new JsonArray()).Any(c => c?.ToString() == "files");
-                Requests.Add(new SessionRequest(id, Text(e, "user_name"), Text(e, "controller_name"), control, expires, clipboard, files, Text(e, "controller_platform") == "browser"));
+                bool audio = (e["capabilities"] as JsonArray ?? new JsonArray()).Any(c => c?.ToString() == "audio");
+                Requests.Add(new SessionRequest(id, Text(e, "user_name"), Text(e, "controller_name"), control, expires, clipboard, files, Text(e, "controller_platform") == "browser", audio));
                 break;
             }
             case "session":

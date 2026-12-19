@@ -10,6 +10,7 @@ use std::{
 
 use anyhow::{Result, anyhow};
 use futures_util::{SinkExt, StreamExt};
+use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt as _;
 use libwebrtc::prelude::*;
 use remvanta_protocol::{self as protocol, BindingCheck, DeviceKey, Grant, PeerBinding, Role, wire};
 use serde::{Deserialize, Serialize};
@@ -24,6 +25,7 @@ use uuid::Uuid;
 
 use crate::{
     api::{Api, ApiError, Auth},
+    audio::AudioMode,
     clipboard::{self, ClipboardMode},
     files::{self, Transfers},
     input::{self, InputEvent, InputMode, InputSink},
@@ -76,6 +78,13 @@ pub struct Config {
     pub files_dir: Option<PathBuf>,
     /// Send a drawn picture instead of the real screen. For tests and screenshots.
     pub test_pattern: bool,
+    /// Whether this device offers the sound it plays, and which sound.
+    pub audio: AudioMode,
+    /// Controller: play the other computer's sound on this computer's speakers.
+    pub audio_playout: bool,
+    /// Controller: report what is heard about twice a second, not only when sound starts
+    /// and stops. For tests.
+    pub audio_stats: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -131,6 +140,11 @@ pub enum Command {
     DisplaySelect {
         session_id: Uuid,
         display_id: String,
+    },
+    /// Controller: stop or resume playing the other computer's sound here.
+    AudioMute {
+        session_id: Uuid,
+        muted: bool,
     },
     /// Controller: put this computer's clipboard text on the other computer's clipboard.
     /// Answered with a `clipboard` event.
@@ -265,6 +279,13 @@ pub enum Event {
         displays: Vec<input::Display>,
         current: String,
     },
+    /// Controller, in a session that was granted `audio`: sound from the other computer
+    /// started (`playing` true) or stopped. `hertz` is the pitch of a steady tone, for tests.
+    Audio {
+        session_id: Uuid,
+        playing: bool,
+        hertz: u32,
+    },
     Error {
         code: String,
         message: String,
@@ -369,6 +390,10 @@ struct Live {
     display_count: u32,
     /// Controller: the host said which screens it has.
     displays_known: bool,
+    /// Controller: whether sound was heard at the last look. None before the first.
+    heard: Option<bool>,
+    /// Controller: this session made libwebrtc open the speakers.
+    plays: bool,
     /// File transfers, once the first one starts.
     files: Option<Transfers>,
     /// Controller: file offers that came after the host was verified but before the first
@@ -431,6 +456,14 @@ fn status_report(config: &Config, unattended: bool) -> Value {
     };
     // A device that sends a drawn picture needs no permission to share it.
     let screen = if config.test_pattern { "granted" } else { system.screen };
+    // Whether this computer can record what it plays. Recording asks the system for
+    // permission the first time, where the system has such a permission.
+    let sound = match config.audio {
+        AudioMode::Off => "unknown",
+        AudioMode::Tone => "granted",
+        AudioMode::System if config.can_host && crate::audio::available() => "granted",
+        AudioMode::System => "unsupported",
+    };
     let mut capabilities = Vec::new();
     if config.can_host && screen != "denied" {
         capabilities.push("view");
@@ -443,11 +476,14 @@ fn status_report(config: &Config, unattended: bool) -> Value {
         if config.files_dir.is_some() {
             capabilities.push("files");
         }
+        if sound == "granted" {
+            capabilities.push("audio");
+        }
     }
     json!({
         "agent_version": config.app_version, "os_version": config.os_version, "capabilities": capabilities,
         "unattended_enabled": unattended && config.can_host,
-        "readiness": {"screen": if config.can_host { screen } else { "unknown" }, "control": control, "audio": "unknown"},
+        "readiness": {"screen": if config.can_host { screen } else { "unknown" }, "control": control, "audio": sound},
     })
 }
 
@@ -851,6 +887,11 @@ impl Core {
                     && let (Some(rtc), Ok(text)) = (&s.rtc, serde_json::to_string(&input::ScreenRequest::Display { id: display_id }))
                 {
                     rtc.send(false, &text);
+                }
+            }
+            Command::AudioMute { session_id, muted } => {
+                if let Some(rtc) = self.sessions.get(&session_id).filter(|s| s.role == "controller").and_then(|s| s.rtc.as_ref()) {
+                    rtc.set_muted(muted);
                 }
             }
             Command::ClipboardSend { session_id } => self.clipboard_ask(session_id, "sent"),
@@ -1347,6 +1388,8 @@ impl Core {
                 clip_count: 0,
                 display_count: 0,
                 displays_known: false,
+                heard: None,
+                plays: false,
                 files: None,
                 early_files: Vec::new(),
                 peer: authorized.peer,
@@ -1387,7 +1430,8 @@ impl Core {
         // computer passes one at all.
         let clipboard = s.grant.capabilities.iter().any(|c| c == "clipboard") && !matches!(self.config.clipboard, ClipboardMode::Off);
         let files = s.grant.capabilities.iter().any(|c| c == "files") && self.config.files_dir.is_some();
-        let peer = Peer::host(&self.factory, &s.ice_servers, &emit, clipboard, files)?;
+        let audio = s.grant.capabilities.iter().any(|c| c == "audio") && self.config.audio != AudioMode::Off;
+        let peer = Peer::host(&self.factory, &s.ice_servers, &emit, clipboard, files, audio)?;
         let sdp = peer.offer().await?;
         let binding = self.binding(s, Role::Offer, &sdp)?;
         self.send("rtc.offer", id, json!({"sdp": sdp, "binding": binding}));
@@ -1423,11 +1467,20 @@ impl Core {
         .verify(&description.sdp, &description.binding)?;
 
         if is_offer {
+            // The other computer's sound comes out of this computer's speakers only in a
+            // session that was granted it, and only in an app that plays sound at all.
+            let plays = s.grant.capabilities.iter().any(|c| c == "audio") && self.config.audio_playout;
+            let plays = plays && self.factory.acquire_platform_adm();
+            if plays {
+                self.factory.set_adm_recording_enabled(false);
+                self.factory.set_adm_playout_enabled(true);
+            }
             let peer = Peer::controller(&self.factory, &s.ice_servers, &emit, id, frames)?;
             let sdp = peer.answer(&description.sdp).await?;
             let binding = self.binding(s, Role::Answer, &sdp)?;
             self.send("rtc.answer", id, json!({"sdp": sdp, "binding": binding}));
             if let Some(s) = self.sessions.get_mut(&id) {
+                s.plays = plays;
                 s.rtc = Some(peer);
             }
         } else if let Some(rtc) = &s.rtc {
@@ -1460,6 +1513,7 @@ impl Core {
         let emit = self.rtc_emit(id);
         let input_mode = self.config.input.clone();
         let test_pattern = self.config.test_pattern;
+        let (audio_mode, audio_stats) = (self.config.audio, self.config.audio_stats);
         let Some(s) = self.sessions.get_mut(&id) else {
             return;
         };
@@ -1478,7 +1532,7 @@ impl Core {
                         emit(RtcEvent::Capture(false));
                         return;
                     }
-                    rtc.start_capture(&emit, test_pattern);
+                    rtc.start_capture(&emit, test_pattern, audio_mode);
                     if s.grant.capabilities.iter().any(|c| c == "control") && s.sink.is_none() {
                         s.sink = input::sink(&input_mode);
                     }
@@ -1541,7 +1595,17 @@ impl Core {
                 s.size = (width, height);
                 self.emit_session(id, "");
             }
-            RtcEvent::Capture(true) => {}
+            RtcEvent::Capture(true) | RtcEvent::AudioCapture(true) => {}
+            RtcEvent::AudioCapture(false) => {
+                // The session goes on without sound.
+                self.error("AUDIO_UNAVAILABLE", "This computer's sound could not be recorded.", Some(id));
+            }
+            RtcEvent::Heard(heard) => {
+                if audio_stats || s.heard != Some(heard.playing) {
+                    s.heard = Some(heard.playing);
+                    self.emit(Event::Audio { session_id: id, playing: heard.playing, hertz: heard.hertz });
+                }
+            }
             RtcEvent::Capture(false) => {
                 self.error("PERMISSION_MISSING", "The remote computer needs permission to share its screen.", Some(id));
                 self.send("session.end", id, json!({}));
@@ -1809,6 +1873,9 @@ impl Core {
             s.sink = None;
             if let Some(mut rtc) = s.rtc.take() {
                 rtc.close();
+            }
+            if std::mem::take(&mut s.plays) {
+                self.factory.release_platform_adm();
             }
             s.state = state;
             let _ = &s.user_name;

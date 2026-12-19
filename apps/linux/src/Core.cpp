@@ -165,12 +165,22 @@ void Core::enroll(const QString &code, const QString &name) {
 void Core::removeThisComputer() { send({{"cmd", "unenroll"}}); }
 void Core::refreshDevices() { send({{"cmd", "devices"}}); }
 
-void Core::connectTo(const QString &deviceId, bool control, bool unattended, bool clipboard, bool files) {
+void Core::connectTo(const QString &deviceId, bool control, bool unattended, bool clipboard, bool files, bool audio) {
     QJsonArray capabilities{"view"};
     if (control) capabilities.append("control");
     if (clipboard) capabilities.append("clipboard");
     if (files) capabilities.append("files");
+    if (audio) capabilities.append("audio");
     send({{"cmd", "connect"}, {"device_id", deviceId}, {"capabilities", capabilities}, {"unattended", unattended}});
+}
+
+void Core::setMuted(const QString &sessionId, bool muted) {
+    send({{"cmd", "audio_mute"}, {"session_id", sessionId}, {"muted", muted}});
+    if (!m_sessions.contains(sessionId)) return;
+    QVariantMap info = m_sessions.value(sessionId);
+    info.insert("muted", muted);
+    m_sessions.insert(sessionId, info);
+    emit sessionChanged(sessionId);
 }
 
 void Core::selectDisplay(const QString &sessionId, const QString &displayId) {
@@ -215,12 +225,13 @@ QString Core::fileStatus(const QVariantMap &transfer, const QString &peerName) c
     return fileError(transfer.value("error").toString());
 }
 
-void Core::decide(const QString &sessionId, bool approve, bool control, bool clipboard, bool files) {
+void Core::decide(const QString &sessionId, bool approve, bool control, bool clipboard, bool files, bool audio) {
     QJsonArray capabilities;
     if (approve) capabilities.append("view");
     if (approve && control) capabilities.append("control");
     if (approve && clipboard) capabilities.append("clipboard");
     if (approve && files) capabilities.append("files");
+    if (approve && audio) capabilities.append("audio");
     send({{"cmd", "decide"}, {"session_id", sessionId}, {"approve", approve}, {"capabilities", capabilities}});
     m_requests.removeIf([&](const QVariant &r) { return r.toMap().value("session_id").toString() == sessionId; });
     emit requestsChanged();

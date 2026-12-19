@@ -86,8 +86,8 @@ final class AppModel {
         engine?.send(["cmd": "devices"])
     }
 
-    func connect(to device: Device, control: Bool, clipboard: Bool = false, files: Bool = false, unattended: Bool = false) {
-        let capabilities = ["view"] + (control ? ["control"] : []) + (clipboard ? ["clipboard"] : []) + (files ? ["files"] : [])
+    func connect(to device: Device, control: Bool, clipboard: Bool = false, files: Bool = false, audio: Bool = false, unattended: Bool = false) {
+        let capabilities = ["view"] + (control ? ["control"] : []) + (clipboard ? ["clipboard"] : []) + (files ? ["files"] : []) + (audio ? ["audio"] : [])
         engine?.send(["cmd": "connect", "device_id": device.id.uuidString.lowercased(), "capabilities": capabilities, "unattended": unattended])
     }
 
@@ -107,6 +107,15 @@ final class AppModel {
     func forgetFinishedFiles(in session: UUID) {
         sessions[session]?.transfers.removeAll { !$0.isOpen }
         sessions[session]?.fileNote = ""
+    }
+
+    /// Controller: stop or resume playing the other computer's sound on this Mac.
+    func setMuted(_ session: UUID, muted: Bool) {
+        engine?.send(["cmd": "audio_mute", "session_id": session.uuidString.lowercased(), "muted": muted])
+        if var info = sessions[session] {
+            info.muted = muted
+            sessions[session] = info
+        }
     }
 
     /// Controller: watch another screen of the other computer.

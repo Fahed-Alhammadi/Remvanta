@@ -5,7 +5,7 @@ name: Remvanta
 options:
   bundleIdPrefix: io.remvanta
   deploymentTarget:
-    macOS: "14.0"
+    macOS: "14.6" # the sound library records what the Mac plays from 14.6 on
   createIntermediateGroups: true
   developmentLanguage: en
 packages:
@@ -47,6 +47,7 @@ targets:
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
         NSHumanReadableCopyright: © 2026 Fahed Alhammadi
         NSLocalNetworkUsageDescription: Remvanta connects to your Remvanta server and to your other devices when they are on your local network.
+        NSAudioCaptureUsageDescription: Remvanta sends the sound this Mac plays to a person you allowed to hear it during a session.
         NSDownloadsFolderUsageDescription: Remvanta saves files that are sent to this Mac during a session in the Remvanta folder inside Downloads.
         NSPrincipalClass: NSApplication
         NSSupportsAutomaticTermination: false

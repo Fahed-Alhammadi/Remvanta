@@ -107,7 +107,7 @@ internal sealed class HostingWindows
         var lastFile = session.Transfers.LastOrDefault();
         string detail = session.FileNote.Length > 0 ? session.FileNote
             : lastFile is not null ? $"{lastFile.Name}: {lastFile.StatusText(who)}"
-            : session.ClipboardNote.Length > 0 ? session.ClipboardNote : string.Join(", ", new[] { session.Unattended ? "Unattended: nobody here was asked" : "", session.TrustText, session.RouteText, session.CanUseClipboard ? "Clipboard allowed" : "", session.CanPassFiles ? "Files allowed" : "" }.Where(t => t.Length > 0));
+            : session.ClipboardNote.Length > 0 ? session.ClipboardNote : string.Join(", ", new[] { session.Unattended ? "Unattended: nobody here was asked" : "", session.TrustText, session.RouteText, session.CanUseClipboard ? "Clipboard allowed" : "", session.CanPassFiles ? "Files allowed" : "", session.CanHear ? "They hear this PC's sound" : "" }.Where(t => t.Length > 0));
         bool canSend = session.State == "connected" && session.CanPassFiles;
         if (banner is not null && bannerShows == title + detail + canSend) return;
         bannerShows = title + detail + canSend;
@@ -161,7 +161,7 @@ internal sealed class HostingWindows
 
     private Window Question(SessionRequest request)
     {
-        var window = Topmost("Connection request", 500, 290 + (request.AsksControl ? 40 : 0) + (request.AsksClipboard ? 40 : 0) + (request.AsksFiles ? 40 : 0), frame: true);
+        var window = Topmost("Connection request", 500, 290 + (request.AsksControl ? 40 : 0) + (request.AsksClipboard ? 40 : 0) + (request.AsksFiles ? 40 : 0) + (request.AsksAudio ? 40 : 0), frame: true);
         string who = request.UserName.Length > 0 ? request.UserName : "Someone";
         var control = new CheckBox { Content = "Also let them use the mouse and keyboard", IsChecked = false };
         AutomationProperties.SetHelpText(control, "Leave this off to let them watch only.");
@@ -169,6 +169,8 @@ internal sealed class HostingWindows
         AutomationProperties.SetHelpText(clipboard, "They can put text on this PC's clipboard and take the text that is on it, each time they choose to.");
         var files = new CheckBox { Content = "Also let them send files to this PC", IsChecked = false };
         AutomationProperties.SetHelpText(files, "Files go to the Remvanta folder in Downloads and never replace a file. They cannot take files from this PC; you can send them one from the banner.");
+        var audio = new CheckBox { Content = "Also let them hear this PC's sound", IsChecked = false };
+        AutomationProperties.SetHelpText(audio, "They hear what this PC plays, for as long as the session lasts. The microphone is not used.");
         var left = Ui.Text("", secondary: true);
         left.VerticalAlignment = VerticalAlignment.Center;
         var decline = new Button { Content = "Decline", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
@@ -179,7 +181,7 @@ internal sealed class HostingWindows
             if (answered) return;
             answered = true;
             core.Decide(request.SessionId, approve, approve && control.IsChecked == true, approve && request.AsksClipboard && clipboard.IsChecked == true,
-                approve && request.AsksFiles && files.IsChecked == true);
+                approve && request.AsksFiles && files.IsChecked == true, approve && request.AsksAudio && audio.IsChecked == true);
         }
         decline.Click += (_, _) => Answer(false);
         allow.Click += (_, _) => Answer(true);
@@ -213,6 +215,7 @@ internal sealed class HostingWindows
         if (request.AsksControl) body.Children.Add(control);
         if (request.AsksClipboard) body.Children.Add(clipboard);
         if (request.AsksFiles) body.Children.Add(files);
+        if (request.AsksAudio) body.Children.Add(audio);
         body.Children.Add(Ui.Text("A banner stays on screen while they are connected, and you can stop at any time.", secondary: true));
         body.Children.Add(buttons);
         var escape = new Microsoft.UI.Xaml.Input.KeyboardAccelerator { Key = Windows.System.VirtualKey.Escape };

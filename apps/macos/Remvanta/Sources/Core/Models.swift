@@ -104,6 +104,8 @@ struct SessionInfo: Identifiable, Equatable, Sendable {
     var unattended = false
     /// What the last clipboard transfer did, in words. Never the text itself.
     var clipboardNote = ""
+    /// Controller: the other computer's sound is not played here for now.
+    var muted = false
     /// Controller: the other computer's screens, in its own order. Empty when it offers no choice.
     var displays: [RemoteDisplay] = []
     /// The id of the screen that is shared now.
@@ -117,6 +119,7 @@ struct SessionInfo: Identifiable, Equatable, Sendable {
     var canControl: Bool { capabilities.contains("control") }
     var canUseClipboard: Bool { capabilities.contains("clipboard") }
     var canPassFiles: Bool { capabilities.contains("files") }
+    var canHear: Bool { capabilities.contains("audio") }
 
     /// The three states the product shows, in words.
     var trustText: String {

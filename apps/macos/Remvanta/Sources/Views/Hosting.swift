@@ -9,6 +9,7 @@ struct ConsentView: View {
     @State private var allowControl = false
     @State private var allowClipboard = false
     @State private var allowFiles = false
+    @State private var allowAudio = false
     @State private var now = Date()
     @AccessibilityFocusState private var focusOnTitle: Bool
     private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
@@ -16,8 +17,9 @@ struct ConsentView: View {
     private var asksControl: Bool { request.capabilities.contains("control") }
     private var asksClipboard: Bool { request.capabilities.contains("clipboard") }
     private var asksFiles: Bool { request.capabilities.contains("files") }
+    private var asksAudio: Bool { request.capabilities.contains("audio") }
     private var allowed: [String] {
-        ["view"] + (allowControl ? ["control"] : []) + (allowClipboard ? ["clipboard"] : []) + (allowFiles ? ["files"] : [])
+        ["view"] + (allowControl ? ["control"] : []) + (allowClipboard ? ["clipboard"] : []) + (allowFiles ? ["files"] : []) + (allowAudio ? ["audio"] : [])
     }
     private var secondsLeft: Int { max(0, Int(request.expiresAt.timeIntervalSince(now).rounded(.up))) }
 
@@ -53,6 +55,14 @@ struct ConsentView: View {
                     Toggle(isOn: $allowFiles) {
                         Text("Also let them send files to this Mac")
                         Text("Files go to the Remvanta folder in Downloads and never replace a file. They cannot take files from this Mac; you can send them one from the banner.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    .toggleStyle(.checkbox)
+                }
+                if asksAudio {
+                    Toggle(isOn: $allowAudio) {
+                        Text("Also let them hear this Mac's sound")
+                        Text("They hear what this Mac plays, for as long as the session lasts. The microphone is not used. macOS may ask you to allow recording of system audio.")
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     .toggleStyle(.checkbox)
@@ -137,7 +147,7 @@ struct HostBanner: View {
         if let file = first.transfers.last { return "\(file.name): \(file.receiving && file.state == "done" ? "saved in the Remvanta folder in Downloads" : file.statusText)" }
         if !first.clipboardNote.isEmpty { return first.clipboardNote }
         return [first.unattended ? "Unattended: nobody here was asked" : "", first.trustText, first.routeText, first.canUseClipboard ? "Clipboard allowed" : "",
-                first.canPassFiles ? "Files allowed" : ""]
+                first.canPassFiles ? "Files allowed" : "", first.canHear ? "They hear this Mac's sound" : ""]
             .filter { !$0.isEmpty }.joined(separator: ", ")
     }
 }

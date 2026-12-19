@@ -67,7 +67,7 @@ the networks allow it and through your own relay when they do not.
 | 1 | Server and web console | Done, not released |
 | 2 | Shared core and the macOS app | Built and tested on one Mac, not released |
 | 3 | Linux app, then Windows app | Linux: built and tested in containers. Windows: written, never built or run |
-| 4 | Monitors, clipboard, files, audio, unattended access, browser viewer | Unattended access, clipboard text and file transfer: built, tested in the server and the core, not yet driven in the apps. Browser viewer (watch only): built, tested with Chromium on one Mac. Choosing a monitor: built, tested with a Linux host that has two screens. Audio: not started |
+| 4 | Monitors, clipboard, files, audio, unattended access, browser viewer | Unattended access, clipboard text and file transfer: built, tested in the server and the core, not yet driven in the apps. Browser viewer (watch only): built, tested with Chromium on one Mac. Choosing a monitor: built, tested with a Linux host that has two screens. Sound: built, tested from a Linux host to the test agent on a Mac, never heard from speakers yet |
 | 5 | Hardening and first release | Started: dependency audits are clean. No release work yet |
 
 What has actually been run so far: a test program ([`core/proof`](core/proof/)) captured a Mac's screen with
@@ -445,8 +445,11 @@ your own computer only.
 - The Windows app has never been built or run. The Linux app has only run in containers.
 - On Linux, a host in a Wayland session is watch only, and Wayland is untested.
 - The apps show one of the other computer's screens at a time, pass clipboard text only (no pictures), send
-  single files but no folders, have no sound yet, and the remote picture is at most 1920 wide. System audio
-  is planned and not built.
+  single files but no folders, and the remote picture is at most 1920 wide.
+- Sound was tested by measuring what arrives: a Linux host played a tone and the test agent on a Mac received
+  the same pitch. Nobody has listened to it from an app's speakers yet. A Mac host (needs macOS 14.6) and a
+  Windows host record their sound through the same library, and neither was tried. On Linux the host needs
+  PulseAudio, or PipeWire with its PulseAudio layer. The browser viewer has no sound.
 - Choosing which screen to show was tested with a Linux host that has two screens (X11), from the test
   agent on a Mac and from the Linux app. A Mac host always shares its main screen: the capture library
   gives no list of screens there, and the one Mac this was built on has a single display. A Windows host

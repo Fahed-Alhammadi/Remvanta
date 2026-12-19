@@ -86,6 +86,15 @@ pub unsafe extern "C" fn remvanta_engine_start(
             // An app passes the computer's own clipboard unless it says not to.
             clipboard: if json["clipboard"].as_bool().unwrap_or(true) { ClipboardMode::System } else { ClipboardMode::Off },
             test_pattern: false,
+            // An app offers the computer's sound and plays the other computer's sound
+            // unless it says not to. Sound moves only in a session that was granted it.
+            audio: if json["audio"].as_bool().unwrap_or(true) {
+                remvanta_engine::AudioMode::System
+            } else {
+                remvanta_engine::AudioMode::Off
+            },
+            audio_playout: json["audio"].as_bool().unwrap_or(true),
+            audio_stats: false,
         };
         let events = move |event| {
             let context = context;

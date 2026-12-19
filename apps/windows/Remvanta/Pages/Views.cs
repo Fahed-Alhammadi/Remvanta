@@ -132,6 +132,9 @@ internal static class Views
         var files = new CheckBox { Content = "Also ask to send files", IsChecked = false };
         AutomationProperties.SetHelpText(files, "You choose each file. Up to 1 GB each.");
         if (device.OffersFiles) body.Children.Add(files);
+        var audio = new CheckBox { Content = "Also ask to hear its sound", IsChecked = false };
+        AutomationProperties.SetHelpText(audio, "What that computer plays comes out of this PC's speakers. Its microphone is never used.");
+        if (device.OffersAudio) body.Children.Add(audio);
         // Offered only when someone at that computer turned it on there.
         var unattended = new CheckBox { Content = "Connect without asking (unattended)", IsChecked = false };
         if (device.UnattendedEnabled)
@@ -149,7 +152,8 @@ internal static class Views
             DefaultButton = ContentDialogButton.Primary,
         };
         if (await dialog.ShowAsync() == ContentDialogResult.Primary) core.Connect(device.Id, control.IsChecked == true, device.UnattendedEnabled && unattended.IsChecked == true,
-                device.OffersClipboard && clipboard.IsChecked == true, device.OffersFiles && files.IsChecked == true);
+                device.OffersClipboard && clipboard.IsChecked == true, device.OffersFiles && files.IsChecked == true,
+                device.OffersAudio && audio.IsChecked == true);
     }
 
     // ------------------------------------------------------------ this PC

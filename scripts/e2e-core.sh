@@ -293,6 +293,34 @@ done
 grep -q 'FILE_NOT_ALLOWED' "$WORK/file.log" || fail "expected FILE_NOT_ALLOWED: $(tail -2 "$WORK/file.log")"
 pass "a session without the files capability cannot pass a file"
 
+# Sound: the host plays a steady 440 Hz tone in place of the computer's sound, so nothing a
+# person listens to is recorded. The controller plays nothing; it measures what arrives.
+hear() {
+    i=0
+    until "$AGENT" --state "$WORK/controller" connect "$HOST_ID" --frames 5 "$@" >"$WORK/sound.log" 2>&1; do
+        i=$((i + 1))
+        grep -q 'OFFLINE' "$WORK/sound.log" && [ "$i" -le 10 ] || return 1
+        sleep 1
+    done
+}
+start_host --approve --audio-tone
+if hear --hear; then fail "the sound was passed although the policy does not allow it"; fi
+grep -q 'SOUND_NOT_GRANTED' "$WORK/sound.log" || fail "asking for sound outside the policy failed for another reason: $(tail -2 "$WORK/sound.log")"
+pass "a policy without sound gives a session without it"
+owner allow view control clipboard files audio
+hear --hear || fail "the sound did not arrive: $(tail -2 "$WORK/sound.log")"
+hertz=$(sed -n 's/.*"hertz":\([0-9]*\).*"result":"sound".*/\1/p' "$WORK/sound.log" | tail -1)
+[ "${hertz:-0}" -ge 435 ] && [ "${hertz:-0}" -le 445 ] || fail "the sound that arrived is not the 440 Hz tone: ${hertz:-nothing} Hz"
+pass "a session that was granted the sound hears the host's 440 Hz tone ($hertz Hz)"
+hear || fail "a session without sound did not work: $(tail -2 "$WORK/sound.log")"
+if grep -q '"event":"audio"' "$WORK/sound.log"; then fail "a session that did not ask for sound heard it"; fi
+pass "a session that did not ask for the sound gets none"
+start_host --approve
+if hear --hear; then fail "a host that offers no sound was asked for it and agreed"; fi
+grep -q 'SOUND_NOT_GRANTED' "$WORK/sound.log" || fail "asking a host without sound failed for another reason: $(tail -2 "$WORK/sound.log")"
+pass "a host that offers no sound cannot be asked for it"
+owner allow view control clipboard files
+
 # Unattended access: nobody answers at the host. Three things must all say yes: the policy
 # (the owner), the host's own switch (someone at that computer), and the host must have
 # seen this controller before. From here on the host runs WITHOUT --approve.

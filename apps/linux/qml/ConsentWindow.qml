@@ -10,6 +10,7 @@ Window {
     readonly property bool asksControl: (request.capabilities || []).indexOf("control") >= 0
     readonly property bool asksClipboard: (request.capabilities || []).indexOf("clipboard") >= 0
     readonly property bool asksFiles: (request.capabilities || []).indexOf("files") >= 0
+    readonly property bool asksAudio: (request.capabilities || []).indexOf("audio") >= 0
     property int secondsLeft: 60
     visible: core.requests.length > 0
     width: 480; height: body.implicitHeight + 44
@@ -65,6 +66,12 @@ Window {
             text: qsTr("Also let them send files to this computer")
             Accessible.description: qsTr("Files go to the Remvanta folder in Downloads and never replace a file. They cannot take files from this computer; you can send them one from the banner.")
         }
+        CheckBox {
+            id: allowAudio
+            visible: window.asksAudio
+            text: qsTr("Also let them hear this computer's sound")
+            Accessible.description: qsTr("They hear what this computer plays, for as long as the session lasts. The microphone is not used.")
+        }
         Label {
             Layout.fillWidth: true; wrapMode: Text.WordWrap; opacity: 0.75
             text: qsTr("A banner stays on screen while they are connected, and you can stop at any time.")
@@ -73,7 +80,7 @@ Window {
             Label { text: window.secondsLeft > 0 ? qsTr("This request ends in %1 s").arg(window.secondsLeft) : qsTr("This request has ended"); opacity: 0.75; Layout.fillWidth: true }
             // Declining is the default: it has the focus, and Escape declines.
             Button { id: decline; text: qsTr("Decline"); highlighted: true; onClicked: core.decide(window.request.session_id, false, false) }
-            Button { text: qsTr("Allow"); enabled: window.secondsLeft > 0; onClicked: core.decide(window.request.session_id, true, allowControl.checked, window.asksClipboard && allowClipboard.checked, window.asksFiles && allowFiles.checked) }
+            Button { text: qsTr("Allow"); enabled: window.secondsLeft > 0; onClicked: core.decide(window.request.session_id, true, allowControl.checked, window.asksClipboard && allowClipboard.checked, window.asksFiles && allowFiles.checked, window.asksAudio && allowAudio.checked) }
         }
     }
     Shortcut { sequence: "Escape"; onActivated: core.decide(window.request.session_id, false, false) }

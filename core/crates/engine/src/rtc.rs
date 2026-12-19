@@ -8,8 +8,14 @@ use std::sync::{
 use anyhow::{Result, anyhow};
 use futures_util::StreamExt;
 use libwebrtc::{
-    MediaType, peer_connection_factory::native::PeerConnectionFactoryExt, prelude::*, stats::RtcStats,
-    video_source::native::NativeVideoSource, video_stream::native::NativeVideoStream,
+    MediaType,
+    audio_source::{AudioSourceOptions, native::NativeAudioSource},
+    audio_stream::native::NativeAudioStream,
+    peer_connection_factory::native::PeerConnectionFactoryExt,
+    prelude::*,
+    stats::RtcStats,
+    video_source::native::NativeVideoSource,
+    video_stream::native::NativeVideoStream,
 };
 use remvanta_protocol::wire;
 use uuid::Uuid;
@@ -32,6 +38,10 @@ pub enum RtcEvent {
     Resized(u32, u32),
     /// The host's capture gave its first frame (true) or was refused (false).
     Capture(bool),
+    /// The host could (true) or could not (false) start recording its sound.
+    AudioCapture(bool),
+    /// The controller measured what it hears, about twice a second.
+    Heard(crate::audio::Heard),
 }
 
 pub type Emit = Arc<dyn Fn(RtcEvent) + Send + Sync>;
@@ -45,6 +55,10 @@ pub struct Peer {
     /// Exists only in a session that was granted files.
     pub files: Option<DataChannel>,
     source: Option<NativeVideoSource>,
+    /// Host: exists only in a session that was granted the sound.
+    audio_source: Option<NativeAudioSource>,
+    /// Controller: the host's sound, once it arrived.
+    heard: Arc<std::sync::Mutex<Option<RtcAudioTrack>>>,
     capture_stop: Arc<AtomicBool>,
     capturing: bool,
     /// Channels opened by the other side arrive here.
@@ -94,8 +108,26 @@ impl Peer {
         emit: &Emit,
         clipboard: bool,
         files: bool,
+        audio: bool,
     ) -> Result<Self> {
         let pc = connection(factory, ice_servers, emit)?;
+        // The computer's sound as it is: nothing that is meant for voices is applied to it.
+        let audio_source = audio.then(|| {
+            let plain = AudioSourceOptions { echo_cancellation: false, noise_suppression: false, auto_gain_control: false };
+            NativeAudioSource::new(plain, crate::audio::RATE, crate::audio::CHANNELS, 0)
+        });
+        if let Some(source) = &audio_source {
+            let track = factory.create_audio_track("sound", source.clone());
+            pc.add_transceiver(
+                MediaStreamTrack::Audio(track),
+                RtpTransceiverInit {
+                    direction: RtpTransceiverDirection::SendOnly,
+                    stream_ids: vec!["remvanta".into()],
+                    send_encodings: Vec::new(),
+                },
+            )
+            .map_err(|e| anyhow!("add transceiver: {e:?}"))?;
+        }
         let source = NativeVideoSource::new(VideoResolution { width: 1920, height: 1080 }, true);
         let track = factory.create_video_track("screen", source.clone());
         let transceiver = pc
@@ -150,6 +182,8 @@ impl Peer {
             clipboard,
             files,
             source: Some(source),
+            audio_source,
+            heard: Arc::default(),
             capture_stop: Arc::default(),
             capturing: false,
             incoming: Arc::default(),
@@ -174,9 +208,29 @@ impl Peer {
         let track_emit = emit.clone();
         // libwebrtc calls back on its own threads, which are not part of the async runtime.
         let runtime = tokio::runtime::Handle::current();
+        let heard: Arc<std::sync::Mutex<Option<RtcAudioTrack>>> = Arc::default();
+        let keep = heard.clone();
         pc.on_track(Some(Box::new(move |event| {
-            let MediaStreamTrack::Video(track) = event.track else {
-                return;
+            let track = match event.track {
+                MediaStreamTrack::Video(track) => track,
+                MediaStreamTrack::Audio(track) => {
+                    // The sound is played by libwebrtc itself when the app asked for that.
+                    // Here it is only measured, for the speaker sign and for tests.
+                    *keep.lock().expect("sound") = Some(track.clone());
+                    let emit = track_emit.clone();
+                    runtime.spawn(async move {
+                        let mut stream = NativeAudioStream::new(track, crate::audio::RATE as i32, crate::audio::CHANNELS as i32);
+                        let mut window: Vec<i16> = Vec::with_capacity(crate::audio::RATE as usize);
+                        while let Some(frame) = stream.next().await {
+                            window.extend_from_slice(&frame.data);
+                            if window.len() >= crate::audio::RATE as usize {
+                                emit(RtcEvent::Heard(crate::audio::measure(&window)));
+                                window.clear();
+                            }
+                        }
+                    });
+                    return;
+                }
             };
             let (emit, sink) = (track_emit.clone(), sink.clone());
             runtime.spawn(async move {
@@ -204,6 +258,8 @@ impl Peer {
             clipboard: None,
             files: None,
             source: None,
+            audio_source: None,
+            heard,
             capture_stop: Arc::default(),
             capturing: false,
             incoming,
@@ -251,7 +307,14 @@ impl Peer {
     }
 
     /// Starts sending the screen. Only called after the peer is verified and connected.
-    pub fn start_capture(&mut self, emit: &Emit, pattern: bool) {
+    /// Controller: stops or resumes playing the host's sound.
+    pub fn set_muted(&self, muted: bool) {
+        if let Some(track) = self.heard.lock().expect("sound").as_ref() {
+            track.set_enabled(!muted);
+        }
+    }
+
+    pub fn start_capture(&mut self, emit: &Emit, pattern: bool, audio: crate::audio::AudioMode) {
         let Some(source) = self.source.clone() else {
             return;
         };
@@ -259,6 +322,12 @@ impl Peer {
             return;
         }
         self.capturing = true;
+        if let Some(sound) = self.audio_source.clone().filter(|_| audio != crate::audio::AudioMode::Off) {
+            let emit = emit.clone();
+            crate::audio::start(sound, self.capture_stop.clone(), audio, tokio::runtime::Handle::current(), move |ok| {
+                emit(RtcEvent::AudioCapture(ok))
+            });
+        }
         let emit = emit.clone();
         if pattern {
             crate::capture::start_pattern(source, self.capture_stop.clone(), move |ok| emit(RtcEvent::Capture(ok)));

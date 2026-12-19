@@ -6,6 +6,7 @@
 //! the app answers it.
 
 mod api;
+pub mod audio;
 pub mod capture;
 pub mod clipboard;
 pub mod files;
@@ -23,6 +24,7 @@ mod store;
 mod windows;
 
 pub use api::ApiError;
+pub use audio::AudioMode;
 pub use clipboard::ClipboardMode;
 pub use input::{InputEvent, InputMode};
 pub use runtime::{Command, Config, Engine, Event, Frame, FrameSink};

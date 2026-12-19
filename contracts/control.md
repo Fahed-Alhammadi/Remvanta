@@ -130,6 +130,21 @@ After each saved file the host sends the server `session.activity` with the dire
 the size, which becomes the audit event `session.file`. Names and contents never go to
 the server.
 
+## Sound
+
+Sound is not a data channel. In a session whose grant has `audio`, the host adds one audio
+track to its offer, next to the picture: what the computer plays, 48 kHz, two channels.
+The host never records a microphone. The track starts with the picture, so nothing is sent
+before the peer is verified and the connection is up. A session without `audio` in its
+grant has no audio track, and a controller opens its speakers only for a session whose
+grant has `audio`.
+
+The controller plays the track on its own speakers and can stop playing it at any time.
+Stopping is local: nothing is sent to the host. A browser viewer never asks for `audio`.
+
+If the host cannot record its sound, the session continues without it and the host shows
+`AUDIO_UNAVAILABLE`.
+
 ## Not in this version
 
 Text input by character (for keyboard layouts that differ between the two computers),
