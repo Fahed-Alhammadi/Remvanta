@@ -10,12 +10,12 @@ StackView {
     signal back()
     initialItem: main
 
-    // The repository and the website are not public yet. Fill these in when they are.
-    readonly property string helpUrl: ""
-    readonly property string feedbackUrl: ""
-    readonly property string websiteUrl: ""
-    readonly property string sourceUrl: ""
-    readonly property string privacyUrl: ""
+    // A row without a destination is not shown.
+    readonly property string helpUrl: "https://github.com/Fahed-Alhammadi/Remvanta#readme"
+    readonly property string feedbackUrl: "https://github.com/Fahed-Alhammadi/Remvanta/issues"
+    readonly property string websiteUrl: "https://fahed-alhammadi.github.io/Remvanta/"
+    readonly property string sourceUrl: "https://github.com/Fahed-Alhammadi/Remvanta"
+    readonly property string privacyUrl: "https://fahed-alhammadi.github.io/Remvanta/privacy.html"
     property bool copied: false
 
     Component {

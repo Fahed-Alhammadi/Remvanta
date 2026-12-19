@@ -7,9 +7,10 @@ security reports are treated as the most important kind of report.
 
 | Version | Supported |
 |---|---|
-| None released yet | Not applicable |
+| The latest release | Yes |
+| Anything older | No |
 
-Once releases exist, only the latest one is supported.
+Only the latest release gets fixes.
 
 ## Reporting a vulnerability
 
@@ -53,5 +54,11 @@ Out of scope:
 
 ## Running Remvanta safely
 
-Remvanta is not released. No independent security audit has been done. Do not expose a development build to the
-internet.
+Remvanta is a first preview. No independent security audit has been done.
+
+- Put the server behind a reverse proxy with HTTPS before using it over the internet.
+- Keep the server and the apps on the latest release.
+- Use a long owner password, and keep the recovery codes somewhere safe.
+- Give each person the lowest role that does the job, and allow unattended access only where it is needed.
+- Treat a backup file like a password: it holds the server's keys.
+- Use Remvanta only on computers you own or are authorized to manage.

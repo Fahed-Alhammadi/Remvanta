@@ -93,12 +93,12 @@
 
 <main>
   <div class="wrap hero">
-    <span class="status">In development. Nothing to install yet.</span>
+    <span class="status">0.1.0, the first release. A preview for testing.</span>
     <h1>Your devices. Anywhere.</h1>
     <p class="lead">Remvanta is remote desktop you host yourself. You run the server. The person at the other computer sees who is asking and approves the session.</p>
     <div class="actions">
-      <a class="button primary" href="https://github.com/Fahed-Alhammadi/Remvanta">Follow on GitHub</a>
-      <a class="button" href="#status">See what exists today</a>
+      <a class="button primary" href="https://github.com/Fahed-Alhammadi/Remvanta/releases/latest">Download the apps</a>
+      <a class="button" href="https://github.com/Fahed-Alhammadi/Remvanta#install">Install the server</a>
     </div>
     <figure>
       <img src="screenshots/console-overview.png" width="1720" height="1075" alt="The Remvanta web console: counts of online and offline computers, one active session and the server's health">
@@ -139,17 +139,17 @@
   <section id="status">
     <div class="wrap">
       <h2>Status</h2>
-      <p class="sub">Remvanta is being built in the open. This table is kept honest.</p>
+      <p class="sub">0.1.0 is a first preview. This table is kept honest.</p>
       <div class="table-scroll">
       <table>
-        <thead><tr><th>Phase</th><th>Content</th><th>State</th></tr></thead>
+        <thead><tr><th>Part</th><th>State</th></tr></thead>
         <tbody>
-          <tr><td>0</td><td>Foundations, decisions, and a test that sends a Mac's screen to a browser over WebRTC</td><td>Done</td></tr>
-          <tr><td>1</td><td>Server and web console</td><td>Built and tested on one machine: the server, sessions, the relay, the console, passkeys, backup and restore. Not released.</td></tr>
-          <tr><td>2</td><td>Shared core and the macOS app</td><td>Built and tested on one Mac, with both ends of each session on that Mac. Not released.</td></tr>
-          <tr><td>3</td><td>Linux app, then Windows app</td><td>Linux: built and tested in containers. Windows: written, never built or run</td></tr>
-          <tr><td>4</td><td>Monitors, clipboard, files, audio, unattended access, browser viewer</td><td>Unattended access, clipboard text and file transfer built and tested in the server and the core. Watching from a browser built and tested with Chromium on one Mac. Choosing a monitor built and tested with a Linux host that has two screens. Sound built and tested from a Linux host to a Mac by measuring it, not yet heard from speakers</td></tr>
-          <tr><td>5</td><td>Hardening and first release</td><td>Started: dependency audits are clean. No release work yet</td></tr>
+          <tr><td>Server and web console</td><td>Released as one Docker image. Tested by automated tests on one machine: sign-in, sessions, the relay, passkeys, backup and restore.</td></tr>
+          <tr><td>macOS app (Apple silicon)</td><td>Released, signed and notarized. Tested as a development build on one Mac.</td></tr>
+          <tr><td>Linux app (x86-64 AppImage)</td><td>Released. Tested in containers on a virtual screen, not on a real desktop.</td></tr>
+          <tr><td>Windows app (x64 installer)</td><td>Released, not code signed. Built by CI and never started on a Windows PC.</td></tr>
+          <tr><td>Clipboard, files, sound, choosing a screen, unattended access, watching from a browser</td><td>Built. Tested in the core and the server by automated tests.</td></tr>
+          <tr><td>Two real computers over the internet</td><td>Not tested yet.</td></tr>
         </tbody>
       </table>
       </div>

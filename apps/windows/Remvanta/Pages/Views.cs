@@ -419,12 +419,12 @@ internal static class Views
 
     // ------------------------------------------------------------ about
 
-    // The repository and the website are not public yet. A row without a destination is not shown.
-    private const string HelpUrl = "";
-    private const string FeedbackUrl = "";
-    private const string WebsiteUrl = "";
-    private const string SourceUrl = "";
-    private const string PrivacyUrl = "";
+    // A row without a destination is not shown.
+    private const string HelpUrl = "https://github.com/Fahed-Alhammadi/Remvanta#readme";
+    private const string FeedbackUrl = "https://github.com/Fahed-Alhammadi/Remvanta/issues";
+    private const string WebsiteUrl = "https://fahed-alhammadi.github.io/Remvanta/";
+    private const string SourceUrl = "https://github.com/Fahed-Alhammadi/Remvanta";
+    private const string PrivacyUrl = "https://fahed-alhammadi.github.io/Remvanta/privacy.html";
 
     public static UIElement About(MainWindow window)
     {

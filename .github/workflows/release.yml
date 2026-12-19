@@ -4,10 +4,6 @@ name: Release
 # two files the apps read to update themselves (latest.json, appcast.xml), and the GitHub
 # release that holds them.
 #
-# THIS WORKFLOW HAS NEVER RUN. There is no repository yet. The Linux steps repeat what was
-# done by hand on a test machine. The Windows and macOS steps are written from the build
-# scripts and have not been tried; expect to fix them on the first release.
-#
 # Secrets, all in the environment "desktop-release":
 #   UPDATE_SIGNING_KEY          this project's own Ed25519 update key (PKCS#8 PEM)
 #   MACOS_CERTIFICATE_P12       Developer ID Application certificate, base64 of the .p12
@@ -125,7 +121,7 @@ jobs:
 
   windows:
     name: Windows app (installer)
-    # Never run. The app itself has not been built on Windows yet (apps/windows/README.md).
+    # The app is built here and has never been started on Windows (apps/windows/README.md).
     needs: check
     runs-on: windows-latest
     timeout-minutes: 120
@@ -153,7 +149,7 @@ jobs:
 
   macos:
     name: macOS app (signed and notarized)
-    # Never run. Builds for the runner's processor only (Apple silicon), like build.sh.
+    # Builds for the runner's processor only (Apple silicon), like build.sh.
     needs: check
     runs-on: xcode-27 # Xcode 27 is required; macos-latest only has Xcode 26.
     timeout-minutes: 120

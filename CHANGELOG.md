@@ -1,8 +1,25 @@
 # Changelog
 
-Newest first. Remvanta has no release yet.
+Newest first.
 
 ## Unreleased
+
+Nothing yet.
+
+## 0.1.0 (2026-12-19)
+
+**The first public release: the server image and the desktop apps for macOS, Windows and Linux. A preview for testing.**
+
+- **Read this first:** everything here was built and tested on one Mac and one Linux test machine. It has not
+  been used between two real computers over the internet. The Windows app is built by CI and has never been
+  started. No independent security review has been done. The README says what was tested and what was not.
+- The server is one container: `ghcr.io/fahed-alhammadi/remvanta`. The apps are on the release page: a signed
+  and notarized Mac app (Apple silicon), a Windows installer (not code signed), and a Linux AppImage (x86-64).
+- The About screen of each app now links to help, feedback, the website, the source code and the privacy
+  policy.
+- CI builds the Windows app and its installer on Windows on every push.
+
+Built on the way to this release:
 
 **The device key lives in secure hardware on a Mac, and on Windows where there is a TPM.**
 

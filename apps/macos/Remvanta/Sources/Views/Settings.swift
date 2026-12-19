@@ -148,12 +148,11 @@ private struct AccountPage: View {
 
 /// Destinations that exist. A row whose destination is nil is not shown.
 enum Links {
-    // The repository and the website are not public yet. Fill these in when they are.
-    static let help: URL? = nil
-    static let feedback: URL? = nil
-    static let website: URL? = nil
-    static let source: URL? = nil
-    static let privacy: URL? = nil
+    static let help: URL? = URL(string: "https://github.com/Fahed-Alhammadi/Remvanta#readme")
+    static let feedback: URL? = URL(string: "https://github.com/Fahed-Alhammadi/Remvanta/issues")
+    static let website: URL? = URL(string: "https://fahed-alhammadi.github.io/Remvanta/")
+    static let source: URL? = URL(string: "https://github.com/Fahed-Alhammadi/Remvanta")
+    static let privacy: URL? = URL(string: "https://fahed-alhammadi.github.io/Remvanta/privacy.html")
 }
 
 struct AboutPage: View {
