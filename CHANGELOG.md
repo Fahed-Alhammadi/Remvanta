@@ -6,8 +6,8 @@ Newest first.
 
 **Fixes from the first review of 0.1.0.**
 
-- Windows: the app stopped as soon as it started. It hid its navigation bar before the bar was on screen,
-  which Windows refuses. It now waits until the bar is there.
+- Windows: the app stopped as soon as it started. Hiding its navigation bar before a server is known failed
+  with "Element not found". The first page now stands alone, without the bar.
 - Windows: after that it stopped again when it drew its first page, because it could not find the system's
   colours for the theme in use. It now looks them up in the right place.
 - Windows: the window's icon file was missing from the build. It is included now.

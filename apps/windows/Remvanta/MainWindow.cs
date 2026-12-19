@@ -24,6 +24,9 @@ public sealed class MainWindow : Window
     private bool autoConnected;
     private string shown = "";
     private bool closingConfirmed;
+    /// The bars and the page. It sits inside the navigation bar, or alone before a server is known.
+    private readonly Grid layout = new();
+    private bool? insideNavigation;
 
     public MainWindow()
     {
@@ -43,7 +46,6 @@ public sealed class MainWindow : Window
             if (args.SelectedItem is NavigationViewItem { Tag: string tag } && Section(page) != tag) Show(tag);
         };
 
-        var layout = new Grid();
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         error.CloseButtonClick += (_, _) => core.ClearError();
@@ -57,8 +59,6 @@ public sealed class MainWindow : Window
         layout.Children.Add(bars);
         Grid.SetRow(content, 1);
         layout.Children.Add(content);
-        navigation.Content = layout;
-        Content = navigation;
 
         core.Changed += Render;
         core.ControllerSessionOpened += id =>
@@ -69,7 +69,6 @@ public sealed class MainWindow : Window
             window.Activate();
         };
         Closed += OnClosed;
-        navigation.Loaded += (_, _) => Render();
 
         if (CoreModel.DevOption("OPEN_PANE") is { Length: > 0 } wanted) page = wanted;
         if (CoreModel.DevOption("OPEN_PAGE") == "about") page = "about";
@@ -93,16 +92,47 @@ public sealed class MainWindow : Window
         Render();
     }
 
+    /// Before a server is known there is nothing to navigate to, so the page stands alone.
+    /// (Hiding the bar with its own IsPaneVisible gave "Element not found" and stopped 0.1.0.)
+    private void Place(bool inside)
+    {
+        if (insideNavigation == inside) return;
+        insideNavigation = inside;
+        if (inside)
+        {
+            Content = null;
+            navigation.Content = layout;
+            Content = navigation;
+        }
+        else
+        {
+            navigation.Content = null;
+            Content = layout;
+        }
+    }
+
     private void Render()
+    {
+        try
+        {
+            RenderNow();
+        }
+        catch (Exception exception)
+        {
+            // Many callers are the system's own events, where an error ends the app unexplained.
+            CrashLog.Write(exception);
+            throw;
+        }
+    }
+
+    private void RenderNow()
     {
         error.Message = core.Error;
         error.IsOpen = core.Error.Length > 0;
         update.Message = $"Version {core.UpdateVersion} of Remvanta is ready. Open sessions end when it restarts.";
         update.IsOpen = core.UpdateState == "ready";
         bool ready = core.Loaded && core.Server.Length > 0;
-        // The navigation bar refuses this before it is on screen ("Element not found"), which
-        // stopped 0.1.0 when it started. Its Loaded event renders again.
-        if (navigation.IsLoaded && navigation.IsPaneVisible != ready) navigation.IsPaneVisible = ready;
+        Place(ready);
         if (ready)
         {
             var wanted = navigation.MenuItems.Concat(navigation.FooterMenuItems).OfType<NavigationViewItem>().First(i => (string)i.Tag == Section(page));
