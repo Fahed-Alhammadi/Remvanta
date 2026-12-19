@@ -207,8 +207,10 @@ internal static class Views
         parts.Add(Ui.Card(
             Ui.Row("Name", null, Ui.Text(core.DeviceName, secondary: true)),
             Ui.Row("Server", null, Ui.Status(core.Online ? "Connected" : "Not connected", core.Online ? Ui.Good : null)),
-            Ui.Row("Verification code", null, codeRow)));
-        parts.Add(Ui.Text("When someone connects to this PC for the first time, they see this code. If you both see the same code, nobody is in between.", 12, secondary: true));
+            Ui.Row("Verification code", null, codeRow),
+            Ui.Row("Device key", null, Ui.Text(core.KeyProtection == "hardware" ? "In this PC's security chip (TPM)" : "In a file on this PC", secondary: true))));
+        parts.Add(Ui.Text("When someone connects to this PC for the first time, they see this code. If you both see the same code, nobody is in between. "
+            + (core.KeyProtection == "hardware" ? "The device key cannot be copied off this PC." : "The device key is in a file that only your user account can read."), 12, secondary: true));
 
         parts.Add(Ui.Heading("Sharing this PC", 15));
         var hosting = new ToggleSwitch { IsOn = core.Hosting, OnContent = "", OffContent = "", MinWidth = 0 };

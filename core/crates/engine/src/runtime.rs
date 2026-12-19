@@ -12,7 +12,7 @@ use anyhow::{Result, anyhow};
 use futures_util::{SinkExt, StreamExt};
 use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt as _;
 use libwebrtc::prelude::*;
-use remvanta_protocol::{self as protocol, BindingCheck, DeviceKey, Grant, PeerBinding, Role, wire};
+use remvanta_protocol::{self as protocol, BindingCheck, Grant, PeerBinding, Role, wire};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::{
@@ -27,6 +27,7 @@ use crate::{
     api::{Api, ApiError, Auth},
     audio::AudioMode,
     clipboard::{self, ClipboardMode},
+    devkey::Key,
     files::{self, Transfers},
     grant::{Asked, Here, Judged, UNATTENDED_REFUSED, judge, now_unix, unix},
     input::{self, InputEvent, InputMode, InputSink},
@@ -104,6 +105,8 @@ pub struct Config {
     /// Where this app's updates come from. None in a build that never updates itself: a
     /// development build, and the Mac app, which uses Sparkle.
     pub update: Option<crate::update::UpdateConfig>,
+    /// The computer's secure hardware for the device key, when the app can reach it.
+    pub hardware: Option<crate::devkey::Hardware>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -234,6 +237,8 @@ pub enum Event {
         online: bool,
         hosting: bool,
         unattended: bool,
+        /// Where this device's key is kept: `hardware`, `software`, or empty when not enrolled.
+        key_protection: String,
     },
     SignInUrl {
         url: String,
@@ -450,7 +455,7 @@ struct Core {
     events: Arc<dyn Fn(Event) + Send + Sync>,
     frames: Option<FrameSink>,
     identity: Identity,
-    key: Option<DeviceKey>,
+    key: Option<Arc<Key>>,
     pins: HashMap<Uuid, Pin>,
     api: Option<Api>,
     tokens: Option<Tokens>,
@@ -542,7 +547,7 @@ impl Core {
             updater,
             update_ticks: 0,
             api: (!identity.server.is_empty()).then(|| Api::new(&identity.server)),
-            key: store.key(),
+            key: Key::load(&store, config.hardware.as_ref()).map(Arc::new),
             pins: store.pins(),
             hosting: config.can_host,
             unattended: Arc::new(std::sync::atomic::AtomicBool::new(
@@ -596,7 +601,15 @@ impl Core {
             online: self.device_token.is_some(),
             hosting: self.hosting,
             unattended: self.unattended_on(),
+            key_protection: self.key.as_ref().filter(|_| self.enrolled()).map(|k| k.protection().to_owned()).unwrap_or_default(),
         });
+    }
+
+    /// Drops the device key, and removes it from the secure hardware when it lives there.
+    fn forget_key(&mut self) {
+        if let Some(key) = self.key.take() {
+            key.destroy();
+        }
     }
 
     /// The local switch, which only counts on an enrolled computer that can host.
@@ -685,8 +698,7 @@ impl Core {
         }
         *self.outbox.lock().expect("outbox") = None;
         self.device_token = None;
-        let (Some(api), Some(key), Some(device_id)) = (self.api.clone(), self.key.as_ref().map(|k| k.to_bytes()), self.identity.device_id)
-        else {
+        let (Some(api), Some(key), Some(device_id)) = (self.api.clone(), self.key.clone(), self.identity.device_id) else {
             return;
         };
         let (server, internal, outbox, config) =
@@ -694,9 +706,6 @@ impl Core {
         let unattended = self.unattended.clone();
         self.unattended_on();
         self.connector = Some(tokio::spawn(async move {
-            let Ok(key) = DeviceKey::from_bytes(&key) else {
-                return;
-            };
             let mut wait = Duration::from_secs(1);
             loop {
                 let started = Instant::now();
@@ -782,7 +791,7 @@ impl Core {
                 let _ = self.store.save_refresh_token(None);
                 self.identity = Identity::default();
                 let _ = self.store.save_identity(&self.identity);
-                self.key = None;
+                self.forget_key();
                 self.pins.clear();
                 self.tokens = None;
                 self.user = Value::Null;
@@ -815,7 +824,7 @@ impl Core {
                 }
                 let _ = self.store.forget_device();
                 self.identity = self.store.identity();
-                self.key = None;
+                self.forget_key();
                 self.pins.clear();
                 self.start_connector();
                 self.emit_state();
@@ -1032,7 +1041,7 @@ impl Core {
                     // Another server: nothing from the old one carries over.
                     let _ = self.store.forget_device();
                     let _ = self.store.save_refresh_token(None);
-                    self.key = None;
+                    self.forget_key();
                     self.pins.clear();
                     self.tokens = None;
                     self.user = Value::Null;
@@ -1053,33 +1062,51 @@ impl Core {
 
     async fn enroll(&mut self, code: &str, name: &str) -> Result<(), ApiError> {
         let api = self.api.clone().ok_or_else(|| ApiError::new("NO_SERVER", "Choose a server first."))?;
-        let key = DeviceKey::generate().map_err(|_| ApiError::new("NO_KEY", "This computer could not make a device key."))?;
-        let public = key.public_key();
         let challenge = api.post("/agent/challenge", json!({}), &Auth::default()).await?;
         let nonce = protocol::decode(challenge["nonce"].as_str().unwrap_or_default())
             .map_err(|_| ApiError::new("BAD_RESPONSE", "The server sent an answer the app could not read."))?;
         let name = if name.trim().is_empty() { self.config.computer_name.clone() } else { name.trim().to_owned() };
+        let no_key = |_| ApiError::new("NO_KEY", "This computer could not make a device key.");
+        let key = Key::generate(self.config.hardware.as_ref()).map_err(no_key)?;
+        let public = key.public_key();
+        // From here on a key in the secure hardware exists: every way out without an
+        // enrollment removes it again.
+        let proof = match key.sign(&protocol::enroll_message(code, &nonce, &public)) {
+            Ok(proof) => proof,
+            Err(e) => {
+                key.destroy();
+                return Err(no_key(e));
+            }
+        };
         let enrolled = api
             .post(
                 "/agent/enroll",
                 json!({
                     "challenge_id": challenge["challenge_id"], "enrollment_code": code, "name": name, "platform": self.config.platform,
                     "os_version": self.config.os_version, "agent_version": self.config.app_version, "public_key": protocol::encode(&public),
-                    "key_protection": "software", "proof": key.sign(&protocol::enroll_message(code, &nonce, &public)),
+                    "key_protection": key.protection(), "proof": proof,
                 }),
                 &Auth::default(),
             )
-            .await?;
-        let id = enrolled["device"]["id"]
-            .as_str()
-            .and_then(|s| Uuid::parse_str(s).ok())
-            .ok_or_else(|| ApiError::new("BAD_RESPONSE", "The server sent an answer the app could not read."))?;
+            .await;
+        let id = enrolled.and_then(|enrolled| {
+            enrolled["device"]["id"]
+                .as_str()
+                .and_then(|s| Uuid::parse_str(s).ok())
+                .ok_or_else(|| ApiError::new("BAD_RESPONSE", "The server sent an answer the app could not read."))
+        });
         let save = |error: anyhow::Error| ApiError::new("STORE", &format!("Could not save the device key: {error}"));
-        self.store.save_key(&key).map_err(save)?;
+        let id = match id.and_then(|id| key.save(&self.store).map(|()| id).map_err(save)) {
+            Ok(id) => id,
+            Err(e) => {
+                key.destroy();
+                return Err(e);
+            }
+        };
         self.identity.device_id = Some(id);
         self.identity.device_name = name;
         self.store.save_identity(&self.identity).map_err(save)?;
-        self.key = Some(key);
+        self.key = Some(Arc::new(key));
         self.start_connector();
         Ok(())
     }
@@ -1447,7 +1474,7 @@ impl Core {
             peer_nonce: s.peer_nonce.ok_or_else(|| anyhow!("no nonce from the peer yet"))?,
         }
         .message();
-        Ok(wire::Binding { v: 1, device_id: own, nonce: protocol::encode(&s.own_nonce), signature: key.sign(&message) })
+        Ok(wire::Binding { v: 1, device_id: own, nonce: protocol::encode(&s.own_nonce), signature: key.sign(&message)? })
     }
 
     async fn host_offer(&mut self, id: Uuid) -> Result<()> {
@@ -1920,7 +1947,7 @@ impl Core {
 async fn connect_once(
     api: &Api,
     server: &str,
-    key: &DeviceKey,
+    key: &Key,
     device_id: Uuid,
     config: &Config,
     unattended: &Arc<std::sync::atomic::AtomicBool>,
@@ -1930,7 +1957,7 @@ async fn connect_once(
     let challenge = api.post("/agent/challenge", json!({}), &Auth::default()).await?;
     let nonce = protocol::decode(challenge["nonce"].as_str().unwrap_or_default())?;
     let token = api
-        .post("/agent/auth", json!({"challenge_id": challenge["challenge_id"], "device_id": device_id, "signature": key.sign(&protocol::device_auth_message(device_id, &nonce))}), &Auth::default())
+        .post("/agent/auth", json!({"challenge_id": challenge["challenge_id"], "device_id": device_id, "signature": key.sign(&protocol::device_auth_message(device_id, &nonce))?}), &Auth::default())
         .await?;
     let token = token["token"].as_str().ok_or_else(|| anyhow!("no token"))?.to_owned();
     let auth = Auth { device_token: Some(token.clone()), access_token: None };

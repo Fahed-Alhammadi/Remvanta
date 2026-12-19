@@ -103,7 +103,18 @@ impl Store {
     }
 
     pub fn save_key(&self, key: &DeviceKey) -> Result<()> {
+        self.remove("device.hwkey");
         self.write("device.key", &key.to_bytes())
+    }
+
+    /// The handle of a key that lives in secure hardware (see `devkey`). Not a secret.
+    pub fn hardware_key(&self) -> Option<Vec<u8>> {
+        self.read("device.hwkey").filter(|h| !h.is_empty())
+    }
+
+    pub fn save_hardware_key(&self, handle: &[u8]) -> Result<()> {
+        self.remove("device.key");
+        self.write("device.hwkey", handle)
     }
 
     pub fn pins(&self) -> HashMap<Uuid, Pin> {
@@ -132,6 +143,7 @@ impl Store {
     /// person's sign-in stay.
     pub fn forget_device(&self) -> Result<()> {
         self.remove("device.key");
+        self.remove("device.hwkey");
         self.remove("pins.json");
         let mut identity = self.identity();
         identity.device_id = None;

@@ -18,6 +18,10 @@ internal static unsafe partial class Native
         delegate* unmanaged[Cdecl]<IntPtr, byte*, void> onEvent,
         delegate* unmanaged[Cdecl]<IntPtr, byte*, uint, uint, byte*, uint, void> onFrame);
 
+    [LibraryImport(Library)]
+    public static partial void remvanta_set_key_store(
+        delegate* unmanaged[Cdecl]<IntPtr, int, byte*, nuint, byte*, nuint, byte*, nuint, int> function, IntPtr context);
+
     [LibraryImport(Library, StringMarshalling = StringMarshalling.Utf8)]
     public static partial int remvanta_engine_send(IntPtr engine, string commandJson);
 

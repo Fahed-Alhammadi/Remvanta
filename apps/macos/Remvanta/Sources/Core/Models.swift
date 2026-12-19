@@ -14,9 +14,12 @@ struct CoreState: Decodable, Equatable, Sendable {
     var hosting = false
     /// This Mac may be reached while nobody is here to answer. Off unless turned on here.
     var unattended = false
+    /// Where this Mac's device key is kept: "hardware" (the Secure Enclave) or "software" (a file).
+    var keyProtection: String?
 
     enum CodingKeys: String, CodingKey {
         case server, organization, enrolled, user, online, hosting, unattended
+        case keyProtection = "key_protection"
         case deviceID = "device_id", deviceName = "device_name", verificationCode = "verification_code", signedIn = "signed_in"
     }
 }

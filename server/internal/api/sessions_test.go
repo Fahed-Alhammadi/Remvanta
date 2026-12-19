@@ -734,6 +734,22 @@ func TestActivityIsAudited(t *testing.T) {
 	// A session that was not allowed the clipboard cannot be reported as using it.
 	id = connect("view")
 	w.host.refused("NOT_GRANTED", "session.activity", id, map[string]any{"kind": "clipboard_to_host", "bytes": 1})
+	w.host.send("session.end", id, map[string]any{})
+	w.ended(id, "ENDED", "ended_by_host")
+
+	// The devices reach each other a moment before the server has heard it from both: a
+	// report that arrives in that moment is recorded too.
+	id, _, _ = w.authorized("view", "clipboard")
+	w.ctrl.send("rtc.hello", id, map[string]any{"nonce": secure.Encode(secure.RandomBytes(32))})
+	w.host.expect("rtc.hello")
+	w.host.send("rtc.state", id, map[string]any{"state": "connected", "route": "direct"})
+	w.host.send("session.activity", id, map[string]any{"kind": "clipboard_to_host", "bytes": 5})
+	for i := 0; logged() != 4; i++ {
+		if i > 200 {
+			t.Fatalf("%d clipboard uses were logged after the early report, want 4", logged())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // A browser that watches is a device of its own kind: one person's, view only, always asked.

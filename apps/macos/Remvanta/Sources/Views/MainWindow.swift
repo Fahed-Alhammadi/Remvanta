@@ -337,8 +337,11 @@ struct ThisMacPane: View {
                     .buttonStyle(.link)
                 }
             }
+            LabeledContent("Device key") {
+                Text(model.state.keyProtection == "hardware" ? "In the Secure Enclave" : "In a file on this Mac")
+            }
         } footer: {
-            Text("When someone connects to this Mac for the first time, they see this code. If you both see the same code, nobody is in between.")
+            Text("When someone connects to this Mac for the first time, they see this code. If you both see the same code, nobody is in between. \(model.state.keyProtection == "hardware" ? "The device key cannot be copied off this Mac." : "The device key is in a file that only your user account can read.")")
         }
         Section {
             Toggle("Allow requests to connect to this Mac", isOn: Binding(get: { model.state.hosting }, set: { on in

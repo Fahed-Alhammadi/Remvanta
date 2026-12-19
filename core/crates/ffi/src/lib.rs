@@ -8,7 +8,7 @@ use std::{
 };
 
 use libwebrtc::native::yuv_helper;
-use remvanta_engine::{ClipboardMode, Config, Engine, FrameSink, InputMode, permissions};
+use remvanta_engine::{ClipboardMode, Config, Engine, FrameSink, Hardware, InputMode, KeyStore, permissions};
 
 pub const ABI_VERSION: u32 = 1;
 
@@ -23,6 +23,79 @@ struct Context(*mut c_void);
 // which the header says arrive on the engine's threads.
 unsafe impl Send for Context {}
 unsafe impl Sync for Context {}
+
+type KeyFn = extern "C" fn(
+    context: *mut c_void,
+    operation: i32,
+    handle: *const u8,
+    handle_length: usize,
+    message: *const u8,
+    message_length: usize,
+    out: *mut u8,
+    capacity: usize,
+) -> i32;
+
+const KEY_CREATE: i32 = 1;
+const KEY_PUBLIC: i32 = 2;
+const KEY_SIGN: i32 = 3;
+const KEY_DELETE: i32 = 4;
+
+/// The app's secure hardware, reached through its one callback.
+struct AppKeys {
+    function: KeyFn,
+    context: Context,
+}
+
+impl AppKeys {
+    fn call(&self, operation: i32, handle: &[u8], message: &[u8]) -> Option<Vec<u8>> {
+        let mut out = vec![0u8; 4096];
+        let wrote = (self.function)(
+            self.context.0,
+            operation,
+            handle.as_ptr(),
+            handle.len(),
+            message.as_ptr(),
+            message.len(),
+            out.as_mut_ptr(),
+            out.len(),
+        );
+        let wrote = usize::try_from(wrote).ok().filter(|n| *n <= out.len())?;
+        out.truncate(wrote);
+        Some(out)
+    }
+}
+
+impl KeyStore for AppKeys {
+    fn create(&self) -> Option<Vec<u8>> {
+        self.call(KEY_CREATE, &[], &[]).filter(|handle| !handle.is_empty())
+    }
+
+    fn public_key(&self, handle: &[u8]) -> Option<Vec<u8>> {
+        self.call(KEY_PUBLIC, handle, &[]).filter(|key| key.len() == 65)
+    }
+
+    fn sign(&self, handle: &[u8], message: &[u8]) -> Option<Vec<u8>> {
+        self.call(KEY_SIGN, handle, message).filter(|signature| signature.len() == 64)
+    }
+
+    fn delete(&self, handle: &[u8]) {
+        let _ = self.call(KEY_DELETE, handle, &[]);
+    }
+}
+
+static KEYS: Mutex<Option<Arc<AppKeys>>> = Mutex::new(None);
+
+/// # Safety
+/// `function` and `context` stay valid, and usable from any thread, for as long as the
+/// process runs.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn remvanta_set_key_store(function: Option<KeyFn>, context: *mut c_void) {
+    guarded((), || {
+        if let Ok(mut keys) = KEYS.lock() {
+            *keys = function.map(|function| Arc::new(AppKeys { function, context: Context(context) }));
+        }
+    })
+}
 
 pub struct RemvantaEngine {
     engine: Engine,
@@ -97,6 +170,7 @@ pub unsafe extern "C" fn remvanta_engine_start(
             audio_stats: false,
             // Only a released Windows or Linux app says "updates": true. `update_feed` is
             // for tests; whatever it serves is still checked against the key in the core.
+            hardware: KEYS.lock().ok().and_then(|keys| keys.clone()).map(|keys| Hardware(keys as Arc<dyn KeyStore>)),
             update: json["updates"].as_bool().unwrap_or(false).then(|| {
                 let mut update = remvanta_engine::UpdateConfig::released();
                 if let Some(feed) = json["update_feed"].as_str() {

@@ -153,8 +153,9 @@ Phase 2, the shared core and the macOS app:
   VoiceOver, and more than one display.
 - Not known: whether video is encoded in hardware, and whether macOS keeps its recording indicator on between
   sessions (see [the core notes](docs/core-interface.md)).
-- The device key is a file that only your user account can read, not a key in the Secure Enclave. The app
-  says so when you compare codes.
+- The device key is made in the Secure Enclave and cannot be copied off the Mac (tested on one Apple silicon
+  Mac). A Mac that enrolled before this keeps its key in a file until it is enrolled again. The app shows
+  which it is under This Mac.
 
 Phase 3, the Linux and Windows apps:
 
@@ -478,7 +479,8 @@ your own computer only.
   browser has not been seen with a host that has two screens.
 - Watching from a browser is view only, has been tested only in Chromium on the same Mac as the device, and
   keeps its key in the browser's storage. Clearing the site data means registering that browser again.
-- The device key is kept in a file, not in secure hardware.
+- The device key is kept in secure hardware on a Mac (Secure Enclave, tested) and on Windows (TPM, written
+  but never run). On Linux it is a file that only your user account can read. Each app shows which.
 - Passkeys work only over HTTPS, and have been tested only with a browser's built-in test authenticator.
 - A passkey is an extra way to sign in. Owners and admins still set up an authenticator app first.
 - Backups are not encrypted. Protect the file yourself.

@@ -1,0 +1,219 @@
+//! This device's own key: who it is to the server and to other devices.
+//!
+//! Where the computer has secure hardware and the app can reach it (the Secure Enclave on a
+//! Mac, the TPM on Windows), the key is made inside it and never leaves: this program can
+//! ask for a signature, and nothing can copy the key. Everywhere else the key is a file
+//! that only the user's account can read. Which of the two it is, is said to the server and
+//! shown to people, never guessed.
+//!
+//! The hardware is the app's business: it hands the core a [`KeyStore`]. The core keeps only
+//! a handle, which is useless on any other computer.
+
+use std::{fmt, sync::Arc};
+
+use anyhow::{Result, anyhow};
+use remvanta_protocol::{self as protocol, DeviceKey};
+
+use crate::store::Store;
+
+/// A place that holds P-256 keys and signs with them without giving them out.
+pub trait KeyStore: Send + Sync {
+    /// Makes a key and returns a handle to it, or None when this computer cannot.
+    fn create(&self) -> Option<Vec<u8>>;
+    /// The 65-byte uncompressed public point of the key behind a handle.
+    fn public_key(&self, handle: &[u8]) -> Option<Vec<u8>>;
+    /// ECDSA over SHA-256 of the message, as 64 bytes: r then s.
+    fn sign(&self, handle: &[u8], message: &[u8]) -> Option<Vec<u8>>;
+    /// Removes the key. A handle that is only a sealed copy has nothing to remove.
+    fn delete(&self, handle: &[u8]);
+}
+
+/// The app's key store, as the engine's configuration carries it.
+#[derive(Clone)]
+pub struct Hardware(pub Arc<dyn KeyStore>);
+
+impl fmt::Debug for Hardware {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Hardware")
+    }
+}
+
+pub(crate) enum Key {
+    Software(DeviceKey),
+    Hardware { handle: Vec<u8>, public: Vec<u8>, store: Hardware },
+}
+
+impl Key {
+    /// A new key, in hardware when there is any and it works, else in software.
+    pub fn generate(hardware: Option<&Hardware>) -> Result<Key> {
+        if let Some(store) = hardware
+            && let Some(handle) = store.0.create()
+        {
+            // Used once before it is relied on: a key that cannot sign is of no use, and
+            // finding that out after enrolling would leave a device that cannot sign in.
+            let key = store.0.public_key(&handle).map(|public| Key::Hardware { handle: handle.clone(), public, store: store.clone() });
+            if let Some(key) = key
+                && protocol::parse_public_key(&key.public_key()).is_ok()
+                && key.sign(b"remvanta key check").is_ok()
+            {
+                return Ok(key);
+            }
+            store.0.delete(&handle);
+            eprintln!("remvanta: this computer's secure hardware did not give a usable key; using a key in a file");
+        }
+        Ok(Key::Software(DeviceKey::generate().map_err(|_| anyhow!("no random numbers"))?))
+    }
+
+    /// The key this installation enrolled with. A hardware key whose hardware is gone, or
+    /// which another computer's files were copied from, is no key: the device enrolls again.
+    pub fn load(files: &Store, hardware: Option<&Hardware>) -> Option<Key> {
+        if let Some(handle) = files.hardware_key() {
+            let store = hardware?;
+            let public = store.0.public_key(&handle)?;
+            return Some(Key::Hardware { handle, public, store: store.clone() });
+        }
+        files.key().map(Key::Software)
+    }
+
+    pub fn save(&self, files: &Store) -> Result<()> {
+        match self {
+            Key::Software(key) => files.save_key(key),
+            Key::Hardware { handle, .. } => files.save_hardware_key(handle),
+        }
+    }
+
+    /// Removes the key from the hardware. The files are the store's to remove.
+    pub fn destroy(&self) {
+        if let Key::Hardware { handle, store, .. } = self {
+            store.0.delete(handle);
+        }
+    }
+
+    pub fn public_key(&self) -> Vec<u8> {
+        match self {
+            Key::Software(key) => key.public_key(),
+            Key::Hardware { public, .. } => public.clone(),
+        }
+    }
+
+    /// What the server is told and people are shown: `hardware` or `software`.
+    pub fn protection(&self) -> &'static str {
+        match self {
+            Key::Software(_) => "software",
+            Key::Hardware { .. } => "hardware",
+        }
+    }
+
+    /// Signs SHA-256 of the message; r||s as base64url.
+    pub fn sign(&self, message: &[u8]) -> Result<String> {
+        match self {
+            Key::Software(key) => Ok(key.sign(message)),
+            Key::Hardware { handle, public, store } => {
+                let signature = store.0.sign(handle, message).ok_or_else(|| anyhow!("the secure hardware did not sign"))?;
+                if signature.len() != 64 {
+                    return Err(anyhow!("the secure hardware gave a signature of {} bytes", signature.len()));
+                }
+                let signature = protocol::encode(&signature);
+                // Checked here, so a broken store shows up on this computer and not as a
+                // refusal somewhere else.
+                protocol::verify_signature(public, message, &signature)
+                    .map_err(|_| anyhow!("the secure hardware gave a signature that does not verify"))?;
+                Ok(signature)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    /// Stands in for secure hardware: the keys live in this object and handles are numbers.
+    #[derive(Default)]
+    pub struct Fake {
+        keys: Mutex<Vec<Option<DeviceKey>>>,
+        pub broken: bool,
+    }
+
+    impl KeyStore for Fake {
+        fn create(&self) -> Option<Vec<u8>> {
+            let mut keys = self.keys.lock().unwrap();
+            keys.push(Some(DeviceKey::generate().ok()?));
+            Some(vec![keys.len() as u8 - 1])
+        }
+
+        fn public_key(&self, handle: &[u8]) -> Option<Vec<u8>> {
+            self.keys.lock().unwrap().get(*handle.first()? as usize)?.as_ref().map(|k| k.public_key())
+        }
+
+        fn sign(&self, handle: &[u8], message: &[u8]) -> Option<Vec<u8>> {
+            let keys = self.keys.lock().unwrap();
+            let key = keys.get(*handle.first()? as usize)?.as_ref()?;
+            let message = if self.broken { b"something else".as_slice() } else { message };
+            protocol::decode(&key.sign(message)).ok()
+        }
+
+        fn delete(&self, handle: &[u8]) {
+            if let Some(slot) = handle.first().and_then(|i| self.keys.lock().unwrap().get_mut(*i as usize).map(|s| s.take())) {
+                drop(slot);
+            }
+        }
+    }
+
+    fn scratch(name: &str) -> Store {
+        let dir = std::env::temp_dir().join(format!("remvanta-devkey-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Store::open(&dir).unwrap()
+    }
+
+    #[test]
+    fn a_hardware_key_signs_and_only_its_handle_is_kept() {
+        let fake = Arc::new(Fake::default());
+        let hardware = Hardware(fake.clone());
+        let key = Key::generate(Some(&hardware)).unwrap();
+        assert_eq!(key.protection(), "hardware");
+        let signature = key.sign(b"hello").unwrap();
+        protocol::verify_signature(&key.public_key(), b"hello", &signature).unwrap();
+
+        let files = scratch("hardware");
+        key.save(&files).unwrap();
+        assert!(files.key().is_none(), "a hardware key must not leave a software key file");
+        let again = Key::load(&files, Some(&hardware)).expect("loads with the hardware");
+        assert_eq!(again.public_key(), key.public_key());
+        // Without the hardware (the files were copied to another computer) there is no key.
+        assert!(Key::load(&files, None).is_none());
+        assert!(Key::load(&files, Some(&Hardware(Arc::new(Fake::default())))).is_none());
+        // Forgetting removes it from the hardware too.
+        key.destroy();
+        assert!(Key::load(&files, Some(&hardware)).is_none());
+    }
+
+    #[test]
+    fn without_hardware_or_with_broken_hardware_the_key_is_a_file_and_says_so() {
+        let key = Key::generate(None).unwrap();
+        assert_eq!(key.protection(), "software");
+        let files = scratch("software");
+        key.save(&files).unwrap();
+        assert!(files.hardware_key().is_none());
+        assert_eq!(Key::load(&files, None).unwrap().public_key(), key.public_key());
+
+        // Hardware that signs wrongly is not used, and its key does not stay behind.
+        let broken = Arc::new(Fake { broken: true, ..Default::default() });
+        let key = Key::generate(Some(&Hardware(broken.clone()))).unwrap();
+        assert_eq!(key.protection(), "software");
+        assert!(broken.public_key(&[0]).is_none());
+    }
+
+    #[test]
+    fn a_signature_that_does_not_verify_is_never_sent() {
+        let fake = Arc::new(Fake::default());
+        let handle = fake.create().unwrap();
+        let public = fake.public_key(&handle).unwrap();
+        let broken = Arc::new(Fake { broken: true, ..Default::default() });
+        let other = broken.create().unwrap();
+        let key = Key::Hardware { handle: other, public, store: Hardware(broken) };
+        assert!(key.sign(b"hello").is_err());
+    }
+}

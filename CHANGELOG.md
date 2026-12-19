@@ -4,6 +4,21 @@ Newest first. Remvanta has no release yet.
 
 ## Unreleased
 
+**The device key lives in secure hardware on a Mac, and on Windows where there is a TPM.**
+
+- **Mac:** a new enrollment makes the device key in the Secure Enclave. It cannot be read out or copied to
+  another Mac; the app keeps only a sealed handle. Tested on one Apple silicon Mac: the app enrolled, signed
+  in to a test server and connected to another device with that key.
+- **Windows:** the same with the TPM. Written, compile-checked, never run.
+- **Linux:** unchanged, the key is a file only your user account can read.
+- Each app shows where its key is kept ("Device key" under This Mac / This PC / This computer). If the
+  hardware gives no usable key the app falls back to a file and says so.
+- **Before you update:** nothing to do. A computer that is already enrolled keeps its file key. To move it into
+  secure hardware, remove the computer from the server in the app and enroll it again.
+- **Fixed:** a clipboard or file transfer made in the first moment of a session could be missing from the
+  audit log, because the host's report reached the server before the server had heard "connected" from both
+  devices. Found by the core test.
+
 **Relay over TLS, a switch for the clipboard in unattended sessions, and a free-space check for files.**
 
 - **Relay over TLS (port 5349).** With a certificate in `/certs` the relay also listens with TLS, and apps are

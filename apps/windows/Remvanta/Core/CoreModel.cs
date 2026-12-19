@@ -157,6 +157,8 @@ public sealed unsafe class CoreModel
     public string DeviceId { get; private set; } = "";
     public string DeviceName { get; private set; } = "";
     public string VerificationCode { get; private set; } = "";
+    /// Where this PC's device key is kept: "hardware" (the TPM) or "software" (a file).
+    public string KeyProtection { get; private set; } = "";
     public bool SignedIn { get; private set; }
     public bool Online { get; private set; }
     public bool Hosting { get; private set; }
@@ -257,6 +259,7 @@ public sealed unsafe class CoreModel
             return;
         }
         Directory.CreateDirectory(StateFolder);
+        HardwareKey.Install();
         var config = new JsonObject
         {
             ["state_dir"] = StateFolder,
@@ -482,6 +485,7 @@ public sealed unsafe class CoreModel
                 DeviceId = Text(e, "device_id");
                 DeviceName = Text(e, "device_name");
                 VerificationCode = Text(e, "verification_code");
+                KeyProtection = Text(e, "key_protection");
                 SignedIn = Flag(e, "signed_in");
                 Online = Flag(e, "online");
                 Hosting = Flag(e, "hosting");

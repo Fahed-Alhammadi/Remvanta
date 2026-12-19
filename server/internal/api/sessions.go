@@ -510,8 +510,11 @@ func (s *Server) reportActivity(ctx context.Context, device deviceAuth, id uuid.
 		}
 		// A report can be on its way while the other side ends the session, for example right
 		// after the last file arrived. What happened is still recorded, for a short while.
-		live := sess.State == "CONNECTED" || sess.State == "RECONNECTING"
-		justEnded := sess.ConnectedAt != nil && sess.EndedAt != nil && s.now().Sub(*sess.EndedAt) <= activityGrace
+		// The two devices are connected to each other a moment before the server has heard
+		// it from both, so a report may also arrive first. Only an authorized session has
+		// granted capabilities, which the check below needs.
+		live := granted(sess.State)
+		justEnded := sess.EndedAt != nil && s.now().Sub(*sess.EndedAt) <= activityGrace
 		if !live && !justEnded {
 			return errConflict("INVALID_STATE", "This session is not connected.")
 		}

@@ -72,7 +72,7 @@ ScrollView {
                     StatusDot { text: core.state.online ? qsTr("Connected") : qsTr("Not connected"); kind: core.state.online ? "good" : "off" }
                 }
                 SettingRow {
-                    title: qsTr("Verification code"); divider: false
+                    title: qsTr("Verification code")
                     Label { text: core.state.verification_code || ""; font.family: "monospace" }
                     Button {
                         flat: true
@@ -82,10 +82,14 @@ ScrollView {
                         Timer { id: copiedReset; interval: 2000; onTriggered: page.copied = false }
                     }
                 }
+                SettingRow {
+                    title: qsTr("Device key"); divider: false
+                    value: core.state.key_protection === "hardware" ? qsTr("In this computer's security chip") : qsTr("In a file on this computer")
+                }
             }
             Label {
                 Layout.fillWidth: true; wrapMode: Text.WordWrap; opacity: 0.7; font.pixelSize: 12
-                text: qsTr("When someone connects to this computer for the first time, they see this code. If you both see the same code, nobody is in between.")
+                text: qsTr("When someone connects to this computer for the first time, they see this code. If you both see the same code, nobody is in between. The device key is in a file that only your user account can read.")
             }
 
             Label { text: qsTr("Sharing this computer"); font.bold: true; Layout.topMargin: 8; Accessible.role: Accessible.Heading }

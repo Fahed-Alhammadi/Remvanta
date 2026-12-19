@@ -38,3 +38,12 @@ key in hardware matters more here than the choice of curve.
 ## Not decided here
 
 The organization-signed device list is left for a later release.
+
+## Update, 2026-12-19: where the key is kept
+
+Condition 3 is built, with one change. The key is made in the Secure Enclave on a Mac and in the TPM on Windows.
+Where there is no such hardware, or it gives no usable key, the key is a file in the app's state folder that only
+the user's account can read, not an item in the system keychain: a keychain item is shared by name with any other
+build of the app on the same computer, and a file in the state folder is not. Linux always uses the file. Every
+app shows which of the two it is, for itself and for the other device in a session. The Mac half was tested on
+one Mac; the Windows half has never run.

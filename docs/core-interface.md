@@ -20,6 +20,7 @@ RemvantaEngine *remvanta_engine_start(const char *config_json, void *context,
                                       remvanta_event_fn on_event, remvanta_frame_fn on_frame);
 int  remvanta_engine_send(RemvantaEngine *engine, const char *command_json);
 void remvanta_engine_stop(RemvantaEngine *engine);
+void remvanta_set_key_store(remvanta_key_fn function, void *context);  /* secure hardware, see below */
 int  remvanta_permission_screen(void);   /* 1 allowed, 0 not, -1 not known */
 int  remvanta_permission_control(void);
 void remvanta_request_screen(void);      /* shows the system's own prompt */
@@ -94,8 +95,27 @@ size_t remvanta_key_from_windows(uint16_t scan, int32_t extended, char *out, siz
 
 `state` of a session: `requested`, `connecting`, `connected`, `reconnecting`, `ended`.
 `trust`: `unverified` (first time, shown as "Encrypted · Not yet verified"), `pinned`, `verified`.
-`route`: `direct` or `relay`. `key_protection`: `software` today on every platform (a file only the user can
-read); the apps say so.
+`route`: `direct` or `relay`. `key_protection` (of the other device in `session`, of this one in `state`):
+`hardware` when the key was made in the computer's secure hardware and cannot leave it, `software` when it is
+a file only the user can read. The apps say which.
+
+### The device key in secure hardware
+
+An app that can reach the computer's secure hardware calls `remvanta_set_key_store` once, before it starts an
+engine, with one function that can make a P-256 key, give its public key, sign with it and delete it (the
+four operations are in the header). The core then makes the device key there at enrollment and keeps only a
+handle (`device.hwkey`). The function must never ask the person for anything: sessions start while nobody is
+at the computer.
+
+- macOS: the Secure Enclave, through CryptoKit. The handle is a sealed copy only that Mac's Secure Enclave can
+  use; nothing goes in a keychain. Tested on one Apple silicon Mac.
+- Windows: the TPM, through the Microsoft Platform Crypto Provider. The handle is the key's name. Never run.
+- Linux: none. The key is a file.
+
+The core tries a new hardware key once before it relies on it, and checks every signature the hardware gives
+before sending it. If the hardware gives no usable key, the key is a file, and the apps say so. A device
+that enrolled with a file key keeps it until it is enrolled again. A handle is no use on another computer:
+copied files leave a device that has to enroll again.
 
 ## Rules the core keeps, whatever the app does
 
@@ -121,7 +141,7 @@ read); the apps say so.
 
 ## Files in the state folder
 
-`identity.json` (server, device id, name, the unattended switch), `device.key`, `pins.json` (other devices' keys), `refresh.token`.
+`identity.json` (server, device id, name, the unattended switch), `device.key` (or `device.hwkey`, the handle of a key in secure hardware), `pins.json` (other devices' keys), `refresh.token`.
 The folder is mode 0700 and the files 0600.
 
 ## Things found while building it

@@ -126,6 +126,7 @@ fn main() -> Result<()> {
         // The agent never opens the speakers: it measures what arrives instead.
         audio_playout: false,
         audio_stats: true,
+        hardware: None,
         update: update_feed.clone().map(|feed| remvanta_engine::UpdateConfig {
             feed,
             public_key: update_key.clone().unwrap_or_else(|| remvanta_engine::update::PUBLIC_KEY.into()),

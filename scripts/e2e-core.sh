@@ -39,9 +39,11 @@ RELAY=${REMVANTA_E2E_RELAY:-}
 WORK=$(mktemp -d)
 HOST_PID=""
 SIGNIN_PID=""
+APP_PID=""
 
 cleanup() {
     status=$?
+    [ -n "$APP_PID" ] && kill "$APP_PID" 2>/dev/null || true
     [ -n "$HOST_PID" ] && kill "$HOST_PID" 2>/dev/null || true
     [ -n "$SIGNIN_PID" ] && kill "$SIGNIN_PID" 2>/dev/null || true
     [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null || true
@@ -239,7 +241,13 @@ clip --clipboard-fetch || fail "the clipboard was not fetched: $(tail -2 "$WORK/
 [ "$(cat "$WORK/ctl.clip")" = "from the host" ] || fail "the controller's clipboard is not the host's text"
 pass "clipboard text goes to the host and comes from the host, each only when asked"
 
-[ "$(owner audit session.clipboard | sort | tr '\n' ' ')" = "from_host 13 to_host $sent_bytes " ] || fail "the audit log does not have the two transfers: $(owner audit session.clipboard | tr '\n' ' ')"
+# The host's report of the second transfer can reach the server a moment after the session ended.
+i=0
+until [ "$(owner audit session.clipboard | sort | tr '\n' ' ')" = "from_host 13 to_host $sent_bytes " ]; do
+    i=$((i + 1))
+    [ "$i" -le 10 ] || fail "the audit log does not have the two transfers: $(owner audit session.clipboard | tr '\n' ' ')"
+    sleep 0.5
+done
 if grep -rq 'from the host\|line two' "$WORK/server.log" 2>/dev/null; then fail "clipboard text reached the server log"; fi
 pass "both transfers are in the audit log, with direction and size and without the text"
 
@@ -299,7 +307,12 @@ grep -q '"state":"offered"' "$WORK/file.log" || fail "the controller was not ask
 cmp -s "$WORK/outbox/note.txt" "$WORK/ctl-files/note.txt" || fail "the controller did not get the host's file"
 pass "a file the host offers reaches the controller after the controller accepts it"
 
-[ "$(owner audit session.file | sort | tr '\n' ' ')" = "from_host 21 to_host 3000000 to_host 3000000 " ] || fail "the audit log does not have the three files: $(owner audit session.file | tr '\n' ' ')"
+i=0
+until [ "$(owner audit session.file | sort | tr '\n' ' ')" = "from_host 21 to_host 3000000 to_host 3000000 " ]; do
+    i=$((i + 1))
+    [ "$i" -le 10 ] || fail "the audit log does not have the three files: $(owner audit session.file | tr '\n' ' ')"
+    sleep 0.5
+done
 pass "each file is in the audit log with its direction and size"
 
 # A host with no folder for files: nothing can be sent to it.
@@ -408,5 +421,54 @@ PY
 if "$AGENT" --state "$WORK/controller" connect "$HOST_ID" --frames 1 >"$WORK/changed.log" 2>&1; then fail "a changed device key was accepted"; fi
 grep -q 'PEER_UNVERIFIED' "$WORK/changed.log" || fail "a changed key gave another error: $(tail -2 "$WORK/changed.log")"
 pass "a device whose key changed is refused (PEER_UNVERIFIED)"
+
+# The Mac app itself, with its key in the Secure Enclave (only when asked for: it opens a
+# window). It enrolls, signs in to the server and connects to the test host, so the server
+# and another device both check signatures that the Secure Enclave made.
+#   REMVANTA_E2E_MAC_APP=apps/macos/build/Debug/Remvanta.app
+if [ -n "${REMVANTA_E2E_MAC_APP:-}" ]; then
+    APP_BIN="$REMVANTA_E2E_MAC_APP/Contents/MacOS/Remvanta"
+    [ -x "$APP_BIN" ] || fail "no app at $REMVANTA_E2E_MAC_APP (build it with apps/macos/build.sh)"
+    start_host --approve
+    REMVANTA_STATE_DIR="$WORK/macapp" REMVANTA_AUTOENROLL="$URL $(owner code)" "$APP_BIN" >"$WORK/macapp.log" 2>&1 &
+    APP_PID=$!
+    i=0
+    until [ -s "$WORK/macapp/device.hwkey" ] && grep -q '"device_id": *"' "$WORK/macapp/identity.json" 2>/dev/null; do
+        i=$((i + 1))
+        [ "$i" -le 60 ] || { kill "$APP_PID" 2>/dev/null; fail "the app did not enroll with a hardware key: $(tail -3 "$WORK/macapp.log")"; }
+        sleep 0.5
+    done
+    [ ! -e "$WORK/macapp/device.key" ] || { kill "$APP_PID" 2>/dev/null; fail "the app also left a key in a file"; }
+    kill "$APP_PID" 2>/dev/null || true
+    wait "$APP_PID" 2>/dev/null || true
+    pass "the Mac app enrolled with a key made in the Secure Enclave; only a sealed handle is on disk"
+
+    # A person signs in on that installation (the agent stands in for the app's sign-in page).
+    "$AGENT" --state "$WORK/macapp" sign-in >"$WORK/signin2.log" 2>&1 &
+    SIGNIN_PID=$!
+    i=0
+    until grep -q '^OPEN ' "$WORK/signin2.log" 2>/dev/null; do
+        i=$((i + 1))
+        [ "$i" -le 100 ] || fail "the sign-in page was not asked for"
+        sleep 0.2
+    done
+    owner approve "$(sed -n 's/^OPEN //p' "$WORK/signin2.log")"
+    wait "$SIGNIN_PID" || fail "sign-in did not finish: $(tail -3 "$WORK/signin2.log")"
+    SIGNIN_PID=""
+    before=$(grep -c '"state":"connected"' "$WORK/host.log" || true)
+    REMVANTA_STATE_DIR="$WORK/macapp" REMVANTA_AUTOCONNECT="$HOST_ID" "$APP_BIN" >>"$WORK/macapp.log" 2>&1 &
+    APP_PID=$!
+    i=0
+    until [ "$(grep -c '"state":"connected"' "$WORK/host.log" || true)" -gt "$before" ]; do
+        i=$((i + 1))
+        [ "$i" -le 80 ] || { kill "$APP_PID" 2>/dev/null; fail "the app did not connect to the host: $(tail -3 "$WORK/macapp.log") $(tail -3 "$WORK/host.log")"; }
+        sleep 0.5
+    done
+    kill "$APP_PID" 2>/dev/null || true
+    wait "$APP_PID" 2>/dev/null || true
+    grep '"state":"connected"' "$WORK/host.log" | tail -1 | grep -q '"key_protection":"hardware"' \
+        || fail "the host was not told the app's key is in hardware: $(grep '"state":"connected"' "$WORK/host.log" | tail -1)"
+    pass "the server and the host both accepted signatures from the Secure Enclave key (sign-in to the server, and the session)"
+fi
 
 echo "all checks passed"

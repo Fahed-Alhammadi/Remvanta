@@ -40,6 +40,7 @@ final class Engine: @unchecked Sendable {
     init?(onEvent: @escaping @Sendable ([String: Any]) -> Void) {
         self.onEvent = onEvent
         guard remvanta_abi_version() == UInt32(REMVANTA_ABI_VERSION) else { return nil }
+        HardwareKey.install()
         let version = ProcessInfo.processInfo.operatingSystemVersion
         let config: [String: Any] = [
             "state_dir": Self.stateFolder.path,

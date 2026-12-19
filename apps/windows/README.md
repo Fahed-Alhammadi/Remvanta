@@ -45,6 +45,12 @@ real name, and `-Platform ARM64` for Windows on Arm.
 9. Updates: Settings has "Update automatically" and "Check for updates". None of it has run. An update runs
    the next installer with `/P /R`: it should show only progress, wait for the app to close, and start the app
    again. This needs a release to update to, or a local feed.
+10. The device key in the TPM (`Core/HardwareKey.cs`, never run). Add the PC with an enrollment code, then look
+    at This PC: "Device key" should say "In this PC's security chip (TPM)", and the state folder should hold
+    `device.hwkey` and no `device.key`. Connect to and from another computer: it must still work. If it says
+    "In a file on this PC" on a PC that has a TPM 2.0, the TPM refused a P-256 signing key: please tell me.
+    After "Remove this PC", `certutil -csp "Microsoft Platform Crypto Provider" -key -user` should no longer
+    list a key named "Remvanta device key ...".
 
 ## What it does not have yet
 
