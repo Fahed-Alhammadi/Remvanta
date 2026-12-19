@@ -296,7 +296,16 @@ public sealed unsafe class CoreModel
         string text = Marshal.PtrToStringUTF8((IntPtr)json) ?? "";
         model.queue?.TryEnqueue(() =>
         {
-            if (JsonNode.Parse(text) is JsonObject parsed) model.Handle(parsed);
+            try
+            {
+                if (JsonNode.Parse(text) is JsonObject parsed) model.Handle(parsed);
+            }
+            catch (Exception exception)
+            {
+                // An error here ends the app without reaching its usual last-chance handler.
+                App.LogCrash(exception);
+                throw;
+            }
         });
     }
 

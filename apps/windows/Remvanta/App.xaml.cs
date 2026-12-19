@@ -14,11 +14,12 @@ public partial class App : Application
     {
         InitializeComponent();
         UnhandledException += (_, args) => LogCrash(args.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, args) => LogCrash(args.ExceptionObject as Exception);
     }
 
     /// Why the app stopped, for the person who has to find out: crash.log in the app's own
     /// data folder. It stays on this PC and is never sent anywhere.
-    private static void LogCrash(Exception? exception)
+    internal static void LogCrash(Exception? exception)
     {
         try
         {
