@@ -1,0 +1,7 @@
+# libwebrtc's prebuilt Windows library is built with the static C runtime (/MT). Rust links
+# the dynamic one by default, and the linker then refuses the mix (LNK2038).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
