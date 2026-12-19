@@ -96,7 +96,7 @@ jobs:
       - name: The two files a user edits are valid
         run: cp .env.example .env && docker compose config -q
       - name: Shell scripts
-        run: shellcheck docker/entrypoint.sh docker/run.sh scripts/smoke.sh scripts/e2e-console.sh
+        run: shellcheck -x docker/entrypoint.sh docker/run.sh scripts/smoke.sh scripts/e2e-console.sh
       - name: Dockerfile checks
         run: docker build --check .
       - name: Build
