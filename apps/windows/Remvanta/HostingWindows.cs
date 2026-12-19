@@ -173,7 +173,8 @@ internal sealed class HostingWindows
         AutomationProperties.SetHelpText(audio, "They hear what this PC plays, for as long as the session lasts. The microphone is not used.");
         var left = Ui.Text("", secondary: true);
         left.VerticalAlignment = VerticalAlignment.Center;
-        var decline = new Button { Content = "Decline", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
+        var decline = new Button { Content = "Decline", };
+        if (Ui.AccentButton is { } accent) decline.Style = accent;
         var allow = new Button { Content = "Allow" };
         bool answered = false;
         void Answer(bool approve)

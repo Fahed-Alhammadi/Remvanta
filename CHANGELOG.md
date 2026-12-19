@@ -8,6 +8,8 @@ Newest first.
 
 - Windows: the app stopped as soon as it started. It hid its navigation bar before the bar was on screen,
   which Windows refuses. It now waits until the bar is there.
+- Windows: after that it stopped again when it drew its first page, because it could not find the system's
+  colours for the theme in use. It now looks them up in the right place.
 - Windows: the window's icon file was missing from the build. It is included now.
 - Windows: when the app stops unexpectedly it writes the reason to `crash.log` in its data folder
   (`%LOCALAPPDATA%\Remvanta`). The file stays on the PC.

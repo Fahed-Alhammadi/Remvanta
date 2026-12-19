@@ -26,7 +26,8 @@ internal static class Views
 
     private static Button Primary(string text, bool enabled, Action action)
     {
-        var button = new Button { Content = text, IsEnabled = enabled, Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
+        var button = new Button { Content = text, IsEnabled = enabled, };
+        if (Ui.AccentButton is { } accent) button.Style = accent;
         button.Click += (_, _) => action();
         return button;
     }

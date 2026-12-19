@@ -42,7 +42,48 @@ internal static class Ui
 
     public static string AssetPath(string name) => Path.Combine(AppContext.BaseDirectory, "Assets", name);
 
-    public static Brush ThemeBrush(string key) => (Brush)Application.Current.Resources[key];
+    /// A resource of the system's look, by name. Asking the app's resources directly does not
+    /// find the ones that differ between light, dark and high contrast (this stopped 0.1.0
+    /// when it started), so the lists are searched here: the one for the theme in use first.
+    public static object? Resource(string key) => Find(Application.Current.Resources, key, ThemeName());
+
+    private static string ThemeName()
+    {
+        try
+        {
+            if (new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast) return "HighContrast";
+        }
+        catch (Exception)
+        {
+            // Not known: use the theme.
+        }
+        // In the system's lists "Default" is the dark theme.
+        return Application.Current.RequestedTheme == ApplicationTheme.Light ? "Light" : "Default";
+    }
+
+    private static object? Find(ResourceDictionary from, string key, string theme)
+    {
+        if (from.ThemeDictionaries.TryGetValue(theme, out var themed) && themed is ResourceDictionary list && list.TryGetValue(key, out var inTheme)) return inTheme;
+        foreach (var merged in from.MergedDictionaries)
+        {
+            if (Find(merged, key, theme) is { } found) return found;
+        }
+        // Last: this list's own entries. Its own lookup also covers what the checks above cannot see.
+        try
+        {
+            return from.TryGetValue(key, out var plain) ? plain : null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// A colour of the system's look. A name the system does not know gives grey, never an error.
+    public static Brush ThemeBrush(string key) => Resource(key) as Brush ?? new SolidColorBrush(Silver);
+
+    /// The system's style for the main button of a page.
+    public static Style? AccentButton => Resource("AccentButtonStyle") as Style;
 
     public static TextBlock Text(string text, double size = 14, bool bold = false, bool secondary = false) => new()
     {
