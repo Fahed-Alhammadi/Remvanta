@@ -28,6 +28,8 @@ Newest first. Remvanta has no release yet.
   hand with a test key: the appcast step, and that Sparkle's tools accept this project's key
   (`remvanta-updatesign sparkle-key`).
 - Never tested: the real feed (there is no release), anything on Windows, signing and notarizing the Mac app.
+- The test scripts build their Go helper programs through `scripts/lib/go.sh`. On a computer without Go they
+  are built on another one, named in `REMVANTA_GO_HOST`, and copied back.
 
 **Hear the sound the other computer plays.**
 

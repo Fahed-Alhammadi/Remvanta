@@ -189,7 +189,7 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
-      - run: shellcheck apps/linux/build.sh apps/linux/build-inner.sh scripts/e2e-linux.sh scripts/e2e-linux-app.sh
+      - run: shellcheck -x apps/linux/build.sh apps/linux/build-inner.sh scripts/lib/go.sh scripts/e2e-linux.sh scripts/e2e-linux-app.sh
       - name: Build the core and the Qt app in the build image
         run: REMVANTA_BUILD_JOBS=4 apps/linux/build.sh app
       - name: Build the server image

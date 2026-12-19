@@ -15,6 +15,8 @@ set -eu
 IMAGE=${REMVANTA_E2E_IMAGE:-}
 [ -n "$IMAGE" ] || : "${REMVANTA_TEST_DATABASE_URL:?set it to a PostgreSQL the tests may use, or set REMVANTA_E2E_IMAGE}"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=scripts/lib/go.sh
+. "$ROOT/scripts/lib/go.sh"
 WORK=$(mktemp -d)
 PORT=18081
 BASE_DB=${REMVANTA_TEST_DATABASE_URL:-}
@@ -33,7 +35,7 @@ cleanup() {
         [ "$status" -eq 0 ] || docker logs remvanta-e2e >"$WORK/server.log" 2>&1 || true
         docker rm -fv remvanta-e2e >/dev/null 2>&1 || true
     else
-        (cd "$ROOT/server" && go run ./cmd/remvanta-e2edb drop "$BASE_DB" remvanta_e2e) || true
+        if [ -x "$WORK/e2edb" ]; then "$WORK/e2edb" drop "$BASE_DB" remvanta_e2e || true; fi
     fi
     if [ "$status" -ne 0 ] && [ -f "$WORK/server.log" ]; then
         echo "---- server log" >&2
@@ -47,7 +49,7 @@ trap cleanup EXIT INT TERM
 mkdir -p "$WORK/data" "$WORK/sim"
 E2E_PASSWORD="e2e-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
 (cd "$ROOT/apps/console" && pnpm install --frozen-lockfile >/dev/null)
-(cd "$ROOT/server" && go build -o "$WORK/remvanta-sim" ./cmd/remvanta-sim)
+gobuild "$WORK/remvanta-sim" ./cmd/remvanta-sim
 # The real agent lets the test watch a device from the browser. REMVANTA_E2E_NO_AGENT=1 leaves that part out.
 AGENT=""
 if [ -z "${REMVANTA_E2E_NO_AGENT:-}" ]; then
@@ -64,7 +66,7 @@ if [ -n "$IMAGE" ]; then
 else
     echo "building the console and the server"
     (cd "$ROOT/apps/console" && pnpm build >/dev/null)
-    (cd "$ROOT/server" && go build -o "$WORK/remvanta" ./cmd/remvanta && go run ./cmd/remvanta-e2edb create "$BASE_DB" remvanta_e2e)
+    gobuild "$WORK/remvanta" ./cmd/remvanta && gobuild "$WORK/e2edb" ./cmd/remvanta-e2edb && "$WORK/e2edb" create "$BASE_DB" remvanta_e2e
     REMVANTA_LISTEN="127.0.0.1:$PORT" REMVANTA_DATABASE_URL="$BASE_DB/remvanta_e2e" REMVANTA_DATA_DIR="$WORK/data" \
         REMVANTA_ORGANIZATION="Home Lab" REMVANTA_ADMIN_USERNAME=admin REMVANTA_ADMIN_PASSWORD="$E2E_PASSWORD" \
         "$WORK/remvanta" serve >"$WORK/server.log" 2>&1 &

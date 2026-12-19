@@ -19,6 +19,8 @@ set -eu
 IMAGE="${1:?usage: scripts/e2e-linux.sh <image> <LAN address>}"
 RELAY="${2:?usage: scripts/e2e-linux.sh <image> <LAN address>}"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=scripts/lib/go.sh
+. "$ROOT/scripts/lib/go.sh"
 NAME=remvanta-e2e-linux
 HOSTBOX=remvanta-e2e-linux-host
 PORT=18084
@@ -47,7 +49,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "ok: $*"; }
 
 (cd "$ROOT/core" && cargo build --quiet -p remvanta-agent)
-(cd "$ROOT/server" && go build -o "$WORK/testowner" ./cmd/remvanta-testowner)
+gobuild "$WORK/testowner" ./cmd/remvanta-testowner
 AGENT="$ROOT/core/target/debug/remvanta-agent"
 PASSWORD="e2e-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
 

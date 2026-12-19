@@ -31,6 +31,8 @@ if [ "$IMAGE" = "-" ]; then
 fi
 SERVER_PID=""
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=scripts/lib/go.sh
+. "$ROOT/scripts/lib/go.sh"
 NAME=remvanta-e2e-core
 PORT=18082
 RELAY=${REMVANTA_E2E_RELAY:-}
@@ -52,7 +54,7 @@ cleanup() {
         if [ -n "$BASE_DB" ]; then tail -30 "$WORK/server.log" >&2 || true; else docker logs "$NAME" 2>&1 | tail -30 >&2 || true; fi
     fi
     if [ -n "$BASE_DB" ]; then
-        (cd "$ROOT/server" && go run ./cmd/remvanta-e2edb drop "$BASE_DB" remvanta_e2e_core) || true
+        if [ -x "$WORK/e2edb" ]; then "$WORK/e2edb" drop "$BASE_DB" remvanta_e2e_core || true; fi
     else
         docker rm -fv "$NAME" >/dev/null 2>&1 || true
     fi
@@ -71,13 +73,13 @@ pass() { echo "ok: $*"; }
 
 echo "building the agent and the test owner"
 (cd "$ROOT/core" && cargo build --quiet -p remvanta-agent)
-(cd "$ROOT/server" && go build -o "$WORK/testowner" ./cmd/remvanta-testowner)
+gobuild "$WORK/testowner" ./cmd/remvanta-testowner
 AGENT="$ROOT/core/target/debug/remvanta-agent"
 PASSWORD="e2e-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
 
 if [ -n "$BASE_DB" ]; then
     mkdir -p "$WORK/data"
-    (cd "$ROOT/server" && go build -o "$WORK/remvanta" ./cmd/remvanta && go run ./cmd/remvanta-e2edb create "$BASE_DB" remvanta_e2e_core)
+    gobuild "$WORK/remvanta" ./cmd/remvanta && gobuild "$WORK/e2edb" ./cmd/remvanta-e2edb && "$WORK/e2edb" create "$BASE_DB" remvanta_e2e_core
     REMVANTA_LISTEN="127.0.0.1:$PORT" REMVANTA_DATABASE_URL="$BASE_DB/remvanta_e2e_core" REMVANTA_DATA_DIR="$WORK/data" \
         REMVANTA_ADMIN_USERNAME=admin REMVANTA_ADMIN_PASSWORD="$PASSWORD" "$WORK/remvanta" serve >"$WORK/server.log" 2>&1 &
     SERVER_PID=$!

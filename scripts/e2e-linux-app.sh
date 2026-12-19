@@ -18,6 +18,8 @@ set -eu
 
 IMAGE="${1:?usage: scripts/e2e-linux-app.sh <image>}"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=scripts/lib/go.sh
+. "$ROOT/scripts/lib/go.sh"
 NAME=remvanta-e2e-app
 A=remvanta-e2e-app-a # the computer that runs the app
 B=remvanta-e2e-app-b # the other computer, which runs the test agent
@@ -52,7 +54,7 @@ pass() { echo "ok: $*"; }
 a() { docker exec -e DISPLAY=:7 "$A" "$@"; }
 b() { docker exec -e DISPLAY=:7 "$B" "$@"; }
 
-(cd "$ROOT/server" && GOOS=linux GOARCH="$(docker version --format '{{.Server.Arch}}')" go build -o "$WORK/testowner" ./cmd/remvanta-testowner)
+gobuild "$WORK/testowner" ./cmd/remvanta-testowner linux "$(docker version --format '{{.Server.Arch}}')"
 PASSWORD="e2e-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
 URL="http://$NAME:8080"
 

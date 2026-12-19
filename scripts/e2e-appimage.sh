@@ -13,6 +13,8 @@
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=scripts/lib/go.sh
+. "$ROOT/scripts/lib/go.sh"
 NAME=remvanta-e2e-appimage
 WORK=$(mktemp -d)
 PORT=18087
@@ -38,7 +40,7 @@ sh "$ROOT/apps/linux/package.sh" debug >"$WORK/package.log" 2>&1 || { tail -20 "
 REMVANTA_TEST_VERSION=99.0.0 sh "$ROOT/apps/linux/package.sh" debug >"$WORK/package-new.log" 2>&1 || { tail -20 "$WORK/package-new.log" >&2; fail "the newer AppImage was not built"; }
 docker build -q -t remvanta-appimage-test -f "$ROOT/scripts/lib/appimage-test.Dockerfile" "$ROOT/scripts/lib" >/dev/null
 
-(cd "$ROOT/server" && go build -o "$WORK/updatesign" ./cmd/remvanta-updatesign)
+gobuild "$WORK/updatesign" ./cmd/remvanta-updatesign
 openssl genpkey -algorithm ed25519 -out "$WORK/test.pem" 2>/dev/null
 PUBLIC=$("$WORK/updatesign" public -key "$WORK/test.pem")
 

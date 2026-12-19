@@ -11,6 +11,8 @@
 set -eu
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=scripts/lib/go.sh
+. "$ROOT/scripts/lib/go.sh"
 NAME=remvanta-e2e-update
 WORK=$(mktemp -d)
 PORT=18085
@@ -34,7 +36,7 @@ docker rm -fv "$NAME" >/dev/null 2>&1 || true
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "ok: $*"; }
 
-(cd "$ROOT/server" && go build -o "$WORK/updatesign" ./cmd/remvanta-updatesign)
+gobuild "$WORK/updatesign" ./cmd/remvanta-updatesign
 openssl genpkey -algorithm ed25519 -out "$WORK/test.pem" 2>/dev/null
 openssl genpkey -algorithm ed25519 -out "$WORK/other.pem" 2>/dev/null
 PUBLIC=$("$WORK/updatesign" public -key "$WORK/test.pem")
