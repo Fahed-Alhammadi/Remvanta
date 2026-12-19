@@ -10,8 +10,8 @@
 # build\Remvanta-<version>-<platform>-Setup.exe with NSIS 3 (makensis on PATH), which is what
 # people download and what the app updates itself with. Nothing is code signed.
 #
-# This script and the app were written on a Mac and have NOT been run yet. Expect to fix
-# things the first time, and correct this note when it has been built.
+# CI runs this script on GitHub's Windows runner on every push. The app it builds has not
+# been started on a Windows PC yet.
 param(
     [ValidateSet('Debug', 'Release')] [string] $Configuration = 'Debug',
     [ValidateSet('x64', 'ARM64')] [string] $Platform = 'x64',

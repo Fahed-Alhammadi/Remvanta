@@ -5,11 +5,10 @@ The Windows app: WinUI 3 (Windows App SDK 2.7, .NET 10, C#) on top of the shared
 sign in, the device list, the session window with mouse and keyboard, comparing codes, the question before
 anyone can see this PC, the banner with Stop, Settings, Account and About.
 
-> **Status: written, never built, never run.** This code was written on a Mac. Two checks were possible there:
-> the C# code compiles against the real Windows App SDK (`sh apps/windows/scripts/check-on-linux.sh`, in a .NET
-> container), and the core's Windows input code type-checks for the Windows target. Nothing else is known. The
-> whole build (`App.xaml`, linking libwebrtc for Windows, packaging) and every screen still have to be tried on
-> a Windows PC.
+> **Status: built by CI, never started.** This code was written on a Mac. GitHub's Windows runner builds the
+> core, the app and the installer on every push (the `windows-build` job), so it compiles, links and packages.
+> Nobody has started the app on a Windows PC yet. Every screen, screen capture, input, sound, the TPM key, the
+> installer and updates still have to be tried by hand.
 
 ## Build (on Windows 10 or 11)
 
