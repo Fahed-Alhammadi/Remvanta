@@ -103,6 +103,7 @@ app_start() {
         "$A" sh -c "echo \$\$ > /work/app.pid; exec $APP >> /work/app.log 2>&1"
 }
 app_stop() {
+    # shellcheck disable=SC2016  # the container's shell expands this, not this one
     a sh -c 'kill "$(cat /work/app.pid)" 2>/dev/null; rm -f /work/app.pid' || true
     sleep 1
 }
