@@ -199,8 +199,12 @@ jobs:
           sign "$sparkle/Versions/B/Updater.app"
           sign "$sparkle"
           sign "$app/Contents/Frameworks/libremvanta_core.dylib"
-          sign --preserve-metadata=entitlements "$app"
+          # Without --preserve-metadata: Xcode adds get-task-allow (debugging) to a build that
+          # is not an archive, and Apple refuses to notarize an app that asks for it. The app
+          # needs no entitlements.
+          sign "$app"
           codesign --verify --deep --strict --verbose=2 "$app"
+          if codesign -d --entitlements - "$app" 2>/dev/null | grep -q get-task-allow; then echo "the app still asks for get-task-allow" >&2; exit 1; fi
       - name: Notarize and staple
         env:
           NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
