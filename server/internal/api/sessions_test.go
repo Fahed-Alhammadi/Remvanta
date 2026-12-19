@@ -701,6 +701,18 @@ func TestActivityIsAudited(t *testing.T) {
 	w.host.refused("NOT_GRANTED", "session.activity", id, map[string]any{"kind": "file_to_host", "bytes": 1})
 	w.host.send("session.end", id, map[string]any{})
 	w.ended(id, "ENDED", "ended_by_host")
+	// A report that was on its way when the session ended still counts, for a short while.
+	w.host.send("session.activity", id, map[string]any{"kind": "clipboard_to_host", "bytes": 3})
+	logged := func() int {
+		return len(w.owner.do("GET", "/audit?event=session.clipboard", nil, 200).body["items"].([]any))
+	}
+	for i := 0; logged() != 3; i++ {
+		if i > 200 {
+			t.Fatalf("%d clipboard uses were logged after the late report, want 3", logged())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	w.hn.advance(31 * time.Second)
 	w.host.refused("INVALID_STATE", "session.activity", id, map[string]any{"kind": "clipboard_to_host", "bytes": 1})
 
 	// The owner adds files to the policy.

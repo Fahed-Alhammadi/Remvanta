@@ -11,8 +11,16 @@ Newest first. Remvanta has no release yet.
 - The Linux app builds with all the Phase 4 code, and its test on a virtual screen passes as controller and as
   host, including the unattended case that had never been run.
 - The Windows app's C# compiles with the Phase 4 code. It has still never been built whole or run.
-- Still not done: the clipboard and file buttons in the Linux and Windows apps were compiled but not clicked,
-  and no session has run between two machines yet.
+- First sessions between two machines: a Mac controlled a Linux host on the other machine (pictures,
+  pointer, click and key), and the whole core test ran through the relay on the other machine, with clipboard
+  text and files going over the relay.
+- The console test in a browser passes against the image there, including watching a device from the browser.
+- Fixed a bug this found: when the controller ended a session right after a file or clipboard transfer, the
+  host's report could arrive a moment late and the transfer was missing from the audit log. The server now
+  takes such a report for 30 seconds after a connected session ends.
+- New script `scripts/test-server-in-docker.sh` runs the server tests on a machine with only Docker.
+- Still not done: the clipboard and file buttons in the Linux and Windows apps were compiled but not clicked.
+  Both machines are on the same home network; nothing was tested across the internet.
 
 **Fixes from a security review of the Phase 4 code.**
 

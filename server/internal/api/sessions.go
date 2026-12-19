@@ -480,6 +480,10 @@ var activities = map[string]struct{ capability, event, direction string }{
 
 // reportActivity records one use of a granted capability. Only the host reports: it is the
 // side that applies the rule, and the side whose data is at stake.
+// activityGrace is how long after a connected session ended its host may still report
+// something that happened in it.
+const activityGrace = 30 * time.Second
+
 func (s *Server) reportActivity(ctx context.Context, device deviceAuth, id uuid.UUID, kind string, bytes int64) error {
 	activity, known := activities[kind]
 	if !known {
@@ -490,7 +494,11 @@ func (s *Server) reportActivity(ctx context.Context, device deviceAuth, id uuid.
 		if err != nil || sess.roleOf(device.ID) != "host" {
 			return errNotYourSession
 		}
-		if sess.State != "CONNECTED" && sess.State != "RECONNECTING" {
+		// A report can be on its way while the other side ends the session, for example right
+		// after the last file arrived. What happened is still recorded, for a short while.
+		live := sess.State == "CONNECTED" || sess.State == "RECONNECTING"
+		justEnded := sess.ConnectedAt != nil && sess.EndedAt != nil && s.now().Sub(*sess.EndedAt) <= activityGrace
+		if !live && !justEnded {
 			return errConflict("INVALID_STATE", "This session is not connected.")
 		}
 		if !slices.Contains(sess.GrantedCapabilities, activity.capability) {
