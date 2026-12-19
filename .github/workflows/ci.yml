@@ -236,14 +236,6 @@ jobs:
       - name: The installer exists
         shell: pwsh
         run: Get-ChildItem apps/windows/build/Remvanta-*-x64-Setup.exe | ForEach-Object { "{0} {1:N1} MB" -f $_.Name, ($_.Length / 1MB) }
-      - name: Without its icon file the app does not start (what 0.1.0 shipped)
-        # Temporary: shows whether the missing icon file was the crash in 0.1.0.
-        continue-on-error: true
-        shell: powershell
-        run: |
-          Copy-Item apps/windows/build/Release-x64 "$env:RUNNER_TEMP/no-icon" -Recurse
-          Remove-Item "$env:RUNNER_TEMP/no-icon/Assets/remvanta.ico"
-          ./apps/windows/scripts/start-check.ps1 -Exe "$env:RUNNER_TEMP/no-icon/Remvanta.exe" -Seconds 30
       - name: Install it and open it
         shell: powershell
         run: |

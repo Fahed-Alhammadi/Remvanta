@@ -69,6 +69,7 @@ public sealed class MainWindow : Window
             window.Activate();
         };
         Closed += OnClosed;
+        navigation.Loaded += (_, _) => Render();
 
         if (CoreModel.DevOption("OPEN_PANE") is { Length: > 0 } wanted) page = wanted;
         if (CoreModel.DevOption("OPEN_PAGE") == "about") page = "about";
@@ -99,7 +100,9 @@ public sealed class MainWindow : Window
         update.Message = $"Version {core.UpdateVersion} of Remvanta is ready. Open sessions end when it restarts.";
         update.IsOpen = core.UpdateState == "ready";
         bool ready = core.Loaded && core.Server.Length > 0;
-        navigation.IsPaneVisible = ready;
+        // The navigation bar refuses this before it is on screen ("Element not found"), which
+        // stopped 0.1.0 when it started. Its Loaded event renders again.
+        if (navigation.IsLoaded && navigation.IsPaneVisible != ready) navigation.IsPaneVisible = ready;
         if (ready)
         {
             var wanted = navigation.MenuItems.Concat(navigation.FooterMenuItems).OfType<NavigationViewItem>().First(i => (string)i.Tag == Section(page));

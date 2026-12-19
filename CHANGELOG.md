@@ -6,8 +6,9 @@ Newest first.
 
 **Fixes from the first review of 0.1.0.**
 
-- Windows: the app shipped without its window icon file and stopped when it started. The file is now part of
-  the build.
+- Windows: the app stopped as soon as it started. It hid its navigation bar before the bar was on screen,
+  which Windows refuses. It now waits until the bar is there.
+- Windows: the window's icon file was missing from the build. It is included now.
 - Windows: when the app stops unexpectedly it writes the reason to `crash.log` in its data folder
   (`%LOCALAPPDATA%\Remvanta`). The file stays on the PC.
 - CI and the release workflow now install the Windows app and check that its first page appears.

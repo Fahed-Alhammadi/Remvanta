@@ -40,7 +40,7 @@
     <Content Include="native\remvanta_core.dll" CopyToOutputDirectory="PreserveNewest" Link="remvanta_core.dll" />
     <Content Include="legal\*.*" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\remvanta.svg" CopyToOutputDirectory="PreserveNewest" />
-    <!-- The window's icon is read from this file when the app starts. 0.1.0 did not ship it. -->
+    <!-- The window's icon is read from this file. 0.1.0 did not ship it, so its window had no icon. -->
     <Content Include="Assets\remvanta.ico" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
