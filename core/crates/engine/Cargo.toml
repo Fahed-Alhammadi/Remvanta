@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 remvanta-protocol = { path = "../protocol" }
 anyhow.workspace = true
+base64.workspace = true
 arboard.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
@@ -16,6 +17,7 @@ hex.workspace = true
 sha2.workspace = true
 libwebrtc.workspace = true
 reqwest.workspace = true
+cargo-packager-updater.workspace = true
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true

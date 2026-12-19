@@ -42,6 +42,9 @@ const MAX_CLIPBOARD_REQUESTS: u32 = 200;
 const MAX_DISPLAY_REQUESTS: u32 = 1000;
 /// How many times a controller asks for the host's screens before it gives up.
 const DISPLAY_ASKS: u32 = 10;
+/// Ticks (seconds) between two looks for an update, and before the first.
+const UPDATE_EVERY: u64 = 24 * 60 * 60;
+const UPDATE_FIRST: u64 = 5;
 const ASK_DISPLAYS: &str = r#"{"t":"displays"}"#;
 const TOKEN_LIFE: Duration = Duration::from_secs(8 * 60);
 
@@ -85,6 +88,9 @@ pub struct Config {
     /// Controller: report what is heard about twice a second, not only when sound starts
     /// and stops. For tests.
     pub audio_stats: bool,
+    /// Where this app's updates come from. None in a build that never updates itself: a
+    /// development build, and the Mac app, which uses Sparkle.
+    pub update: Option<crate::update::UpdateConfig>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -140,6 +146,15 @@ pub enum Command {
     DisplaySelect {
         session_id: Uuid,
         display_id: String,
+    },
+    /// Look for a newer version now. Answered with `update` events.
+    UpdateCheck,
+    /// Put the downloaded version in place (after an `update` event with state `ready`).
+    /// The app starts itself again when the answer is `installed`.
+    UpdateInstall,
+    /// Whether the app looks for updates by itself. On until someone turns it off.
+    UpdateAutomatic {
+        enabled: bool,
     },
     /// Controller: stop or resume playing the other computer's sound here.
     AudioMute {
@@ -278,6 +293,16 @@ pub enum Event {
         session_id: Uuid,
         displays: Vec<input::Display>,
         current: String,
+    },
+    /// Where the app's own update stands. `state`: `idle`, `checking`, `current`,
+    /// `downloading`, `ready` (offer "Restart to update"), `installed` (start the app again),
+    /// `manual` (newer version, this build cannot replace itself), `failed`, `unsupported`.
+    Update {
+        state: String,
+        version: String,
+        notes: String,
+        error: String,
+        automatic: bool,
     },
     /// Controller, in a session that was granted `audio`: sound from the other computer
     /// started (`playing` true) or stopped. `hertz` is the pitch of a steady tone, for tests.
@@ -424,6 +449,8 @@ struct Core {
     internal: mpsc::UnboundedSender<Internal>,
     internal_rx: Option<mpsc::UnboundedReceiver<Internal>>,
     sessions: HashMap<Uuid, Live>,
+    updater: Option<crate::update::Updater>,
+    update_ticks: u64,
     /// Requests shown to the person and not answered yet.
     pending: HashMap<Uuid, Asked>,
     /// Requests the person at this computer said yes to, until the server's grant arrives.
@@ -504,7 +531,22 @@ impl Core {
     fn new(config: Config, store: Store, events: Arc<dyn Fn(Event) + Send + Sync>, frames: Option<FrameSink>) -> Self {
         let identity = store.identity();
         let (internal, internal_rx) = mpsc::unbounded_channel();
+        let updater = config.update.clone().map(|update| {
+            let (events, setting) = (events.clone(), config.state_dir.join("update.json"));
+            crate::update::Updater::new(update, &config.app_version, &config.state_dir, move |report| {
+                let automatic = crate::update::automatic(&setting);
+                events(Event::Update {
+                    state: report.state.into(),
+                    version: report.version,
+                    notes: report.notes,
+                    error: report.error,
+                    automatic,
+                });
+            })
+        });
         Core {
+            updater,
+            update_ticks: 0,
             api: (!identity.server.is_empty()).then(|| Api::new(&identity.server)),
             key: store.key(),
             pins: store.pins(),
@@ -889,6 +931,37 @@ impl Core {
                     rtc.send(false, &text);
                 }
             }
+            Command::UpdateCheck => match &self.updater {
+                Some(updater) => updater.check(),
+                None => self.emit(Event::Update {
+                    state: "unsupported".into(),
+                    version: String::new(),
+                    notes: String::new(),
+                    error: String::new(),
+                    automatic: false,
+                }),
+            },
+            Command::UpdateInstall => {
+                if let Some(updater) = self.updater.clone() {
+                    // Off this thread: on Windows the call ends the program.
+                    std::thread::spawn(move || updater.install());
+                }
+            }
+            Command::UpdateAutomatic { enabled } => {
+                if let Some(updater) = &self.updater {
+                    if let Err(error) = updater.set_automatic(enabled) {
+                        self.error("STORAGE", &format!("Could not save the setting: {error:#}"), None);
+                    }
+                    let last = updater.last();
+                    self.emit(Event::Update {
+                        state: last.state.into(),
+                        version: last.version,
+                        notes: last.notes,
+                        error: last.error,
+                        automatic: updater.automatic(),
+                    });
+                }
+            }
             Command::AudioMute { session_id, muted } => {
                 if let Some(rtc) = self.sessions.get(&session_id).filter(|s| s.role == "controller").and_then(|s| s.rtc.as_ref()) {
                     rtc.set_muted(muted);
@@ -1083,6 +1156,13 @@ impl Core {
     }
 
     fn tick(&mut self) {
+        // A few seconds after the start and then once a day, when the person left that on.
+        if let Some(updater) = &self.updater {
+            if self.update_ticks % UPDATE_EVERY == UPDATE_FIRST && updater.automatic() {
+                updater.check();
+            }
+            self.update_ticks += 1;
+        }
         let now = Instant::now();
         let mut expired = Vec::new();
         let mut renew = Vec::new();

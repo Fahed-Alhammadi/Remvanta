@@ -20,6 +20,7 @@ pub mod permissions;
 mod rtc;
 mod runtime;
 mod store;
+pub mod update;
 #[cfg(windows)]
 mod windows;
 
@@ -28,3 +29,4 @@ pub use audio::AudioMode;
 pub use clipboard::ClipboardMode;
 pub use input::{InputEvent, InputMode};
 pub use runtime::{Command, Config, Engine, Event, Frame, FrameSink};
+pub use update::UpdateConfig;

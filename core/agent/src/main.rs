@@ -12,6 +12,11 @@
 //!                                               [--display N]   (screen N of the host's list, from 0)
 //!                                               [--hear]        (ask for the sound too, wait for it)
 //!
+//!   remvanta-agent --state DIR update --update-feed URL [--update-key BASE64] [--update-file PATH]
+//!                              [--update-version X.Y.Z]
+//!     looks for an update the way an app does, downloads it, checks it and puts it in the
+//!     place of PATH. For tests: the real apps get the feed and the key from the core.
+//!
 //! `host --audio` offers the sound this computer plays. `host --audio-tone` offers a steady
 //! 440 Hz tone instead, so that a test never records what a person listens to. The agent
 //! never plays sound: `connect --hear` prints the pitch of what arrives.
@@ -71,6 +76,8 @@ fn main() -> Result<()> {
     let frames_wanted: u64 = take("--frames").map(|v| v.parse()).transpose()?.unwrap_or(30);
     let snapshot = take("--snapshot");
     let display: Option<usize> = take("--display").map(|v| v.parse()).transpose()?;
+    let (update_feed, update_key, update_file, update_version) =
+        (take("--update-feed"), take("--update-key"), take("--update-file"), take("--update-version"));
     let clipboard_file = take("--clipboard-file");
     let (files_dir, send_file, offer_file) = (take("--files-dir"), take("--send-file"), take("--offer-file"));
     let mut flag = |name: &str| args.iter().position(|a| a == name).map(|at| args.remove(at)).is_some();
@@ -101,7 +108,7 @@ fn main() -> Result<()> {
         state_dir: state,
         platform: std::env::consts::OS.to_owned(),
         os_version: String::new(),
-        app_version: concat!(env!("CARGO_PKG_VERSION"), "-agent").to_owned(),
+        app_version: update_version.clone().unwrap_or_else(|| concat!(env!("CARGO_PKG_VERSION"), "-agent").to_owned()),
         computer_name: std::env::var("REMVANTA_AGENT_NAME").unwrap_or_else(|_| "Remvanta agent".into()),
         can_host: action == "host",
         input: if system_input { InputMode::System } else { input_log.map(|p| InputMode::Log(p.into())).unwrap_or_default() },
@@ -118,6 +125,11 @@ fn main() -> Result<()> {
         // The agent never opens the speakers: it measures what arrives instead.
         audio_playout: false,
         audio_stats: true,
+        update: update_feed.clone().map(|feed| remvanta_engine::UpdateConfig {
+            feed,
+            public_key: update_key.clone().unwrap_or_else(|| remvanta_engine::update::PUBLIC_KEY.into()),
+            executable: update_file.clone().map(PathBuf::from),
+        }),
     };
 
     let (events_tx, events) = mpsc::channel::<Event>();
@@ -173,6 +185,41 @@ fn main() -> Result<()> {
     let online = |e: &Event| matches!(e, Event::State { online: true, .. }).then_some(Ok(()));
 
     let result = match action.as_str() {
+        "update" => {
+            engine.send(Command::UpdateCheck);
+            let outcome = wait(
+                "the look for an update",
+                120,
+                Box::new(|e| match e {
+                    Event::Update { state, error, .. } => match state.as_str() {
+                        "ready" | "current" | "manual" => Some(Ok(())),
+                        "failed" => Some(Err(anyhow!("UPDATE_FAILED: {error}"))),
+                        "unsupported" => Some(Err(anyhow!("this run has no update feed: give --update-feed"))),
+                        _ => None,
+                    },
+                    _ => None,
+                }),
+            );
+            // Only a version that was downloaded and checked can be put in place.
+            engine.send(Command::UpdateInstall);
+            let installed = wait(
+                "the update to be put in place",
+                3,
+                Box::new(|e| match e {
+                    Event::Update { state, error, .. } if state == "installed" || state == "failed" => {
+                        Some(if state == "installed" { Ok(()) } else { Err(anyhow!("UPDATE_FAILED: {error}")) })
+                    }
+                    _ => None,
+                }),
+            );
+            match (outcome, installed) {
+                (Err(error), _) => Err(error),
+                (Ok(()), result) => {
+                    println!("{}", serde_json::json!({"result": "update", "installed": result.is_ok()}));
+                    Ok(())
+                }
+            }
+        }
         "server" => {
             let url = args.get(1).context("server URL")?.clone();
             let _ = events.recv_timeout(Duration::from_secs(5));

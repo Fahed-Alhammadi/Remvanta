@@ -95,6 +95,15 @@ pub unsafe extern "C" fn remvanta_engine_start(
             },
             audio_playout: json["audio"].as_bool().unwrap_or(true),
             audio_stats: false,
+            // Only a released Windows or Linux app says "updates": true. `update_feed` is
+            // for tests; whatever it serves is still checked against the key in the core.
+            update: json["updates"].as_bool().unwrap_or(false).then(|| {
+                let mut update = remvanta_engine::UpdateConfig::released();
+                if let Some(feed) = json["update_feed"].as_str() {
+                    update.feed = feed.to_owned();
+                }
+                update
+            }),
         };
         let events = move |event| {
             let context = context;

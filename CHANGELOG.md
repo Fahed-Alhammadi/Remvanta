@@ -4,6 +4,18 @@ Newest first. Remvanta has no release yet.
 
 ## Unreleased
 
+**The Windows and Linux apps can update themselves (the part in the core).**
+
+- The core looks for a newer version in a fixed file of the latest release, downloads it in the background,
+  checks its signature against this project's update key and only then offers it. It never restarts the app
+  by itself. Decision and reasons: `docs/adr/0010-updates-on-windows-and-linux.md`.
+- New release tool `remvanta-updatesign`: signs the builds and writes `latest.json`. It refuses a private key
+  that does not fit the public key in the apps.
+- Tested on Linux against a local feed with a throwaway key (`scripts/e2e-update.sh`): a newer version is
+  installed, a changed download and a release signed with another key are refused. Not done yet: the switch
+  and the "Restart to update" button in the apps, the AppImage, the Windows installer. Never tested: the real
+  feed (there is no release), anything on Windows.
+
 **Hear the sound the other computer plays.**
 
 - A controller can ask to hear the other computer's sound, and the person at that computer allows it or not
