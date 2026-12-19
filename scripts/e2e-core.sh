@@ -190,6 +190,26 @@ status=$(curl -sS -o /dev/null -w '%{http_code}' "$URL/readyz")
 [ ! -s "$WORK/input.log" ] || fail "a view-only session delivered input"
 pass "a second, view-only session works and carries no input"
 
+# A device signs in to the server again when its token runs out (every 8 minutes; every 4
+# seconds here). A running session must live through that on both sides, and the server's
+# repeated "authorized" must not start or judge it a second time.
+kill "$HOST_PID" 2>/dev/null || true
+wait "$HOST_PID" 2>/dev/null || true
+before=$(grep -c 'signing in to the server again' "$WORK/host.log" || true)
+# shellcheck disable=SC2086
+REMVANTA_TOKEN_LIFE=4 "$AGENT" --state "$WORK/host" host --approve --input-log "$WORK/input.log" $PATTERN >>"$WORK/host.log" 2>&1 &
+HOST_PID=$!
+sleep 3
+REMVANTA_TOKEN_LIFE=4 "$AGENT" --state "$WORK/controller" connect "$HOST_ID" --frames 20 --stay 16 >"$WORK/stay.log" 2>&1 \
+    || fail "the session did not live through signing in again: $(tail -5 "$WORK/stay.log")"
+cat "$WORK/stay.log" >>"$WORK/controller.log"
+after=$(grep -c 'signing in to the server again' "$WORK/host.log" || true)
+renewed=$((after - before))
+[ "$renewed" -ge 2 ] || fail "the host signed in again only $renewed times during the session"
+[ "$(grep -c 'signing in to the server again' "$WORK/stay.log")" -ge 2 ] || fail "the controller did not sign in again during the session"
+if grep -q 'PEER_UNVERIFIED\|UNATTENDED_REFUSED' "$WORK/stay.log"; then fail "the session was judged again after signing in again"; fi
+pass "a session lives through both devices signing in again ($renewed times on the host)"
+
 # Starts the host again with other options. It runs until the test ends or the next call.
 start_host() {
     kill "$HOST_PID" 2>/dev/null || true

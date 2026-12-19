@@ -41,3 +41,7 @@ cpal = { workspace = true, features = ["pulseaudio"] }
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
 cpal.workspace = true
+
+[dev-dependencies]
+# The tests play a server that signs grants.
+ed25519-dalek.workspace = true

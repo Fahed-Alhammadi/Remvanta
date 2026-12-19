@@ -15,6 +15,12 @@ Newest first. Remvanta has no release yet.
   (optional when saving a policy).
 - **Files:** a file that would leave less than 256 MB free on the receiving disk is refused before it starts
   (`no_space`).
+- **Tests against a server that lies.** The checks a device makes on every grant are now in one place
+  (`core/crates/engine/src/grant.rs`) with tests that play a server holding the real signing key: it cannot
+  widen what a person approved, name another computer, start an unattended session by itself, swap a known
+  computer's key, or give a browser more than viewing.
+- **A session lives through signing in again.** Devices sign in to the server again every 8 minutes. A test
+  now runs a session across four of those (shortened to 4 seconds) on both sides.
 - **Before you update:** nothing to do. The database gets one new column by itself.
 
 **The Windows and Linux apps can update themselves. Linux is tested end to end; Windows has never run.**

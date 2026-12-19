@@ -5,7 +5,7 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use anyhow::{Result, anyhow};
@@ -28,6 +28,7 @@ use crate::{
     audio::AudioMode,
     clipboard::{self, ClipboardMode},
     files::{self, Transfers},
+    grant::{Asked, Here, Judged, UNATTENDED_REFUSED, judge, now_unix, unix},
     input::{self, InputEvent, InputMode, InputSink},
     rtc::{Emit, Peer, RtcEvent},
     store::{Identity, Pin, Store},
@@ -47,6 +48,18 @@ const UPDATE_EVERY: u64 = 24 * 60 * 60;
 const UPDATE_FIRST: u64 = 5;
 const ASK_DISPLAYS: &str = r#"{"t":"displays"}"#;
 const TOKEN_LIFE: Duration = Duration::from_secs(8 * 60);
+
+/// How long one connection to the server is kept before signing in again. A development
+/// build takes a shorter time from REMVANTA_TOKEN_LIFE (seconds), so a test can watch a
+/// session live through it.
+fn token_life() -> Duration {
+    if cfg!(debug_assertions)
+        && let Some(seconds) = std::env::var("REMVANTA_TOKEN_LIFE").ok().and_then(|v| v.parse::<u64>().ok())
+    {
+        return Duration::from_secs(seconds.clamp(2, 480));
+    }
+    TOKEN_LIFE
+}
 
 /// One decoded picture, in I420. The slices are only valid during the call.
 pub struct Frame<'a> {
@@ -461,19 +474,8 @@ struct Core {
     factory: PeerConnectionFactory,
 }
 
-/// How a refusal of an unattended session starts, so the caller can tell it from a key problem.
-const UNATTENDED_REFUSED: &str = "unattended refused";
-
 /// What this device says about itself with every heartbeat, because a person can change a
 /// permission or a switch while the app runs.
-/// What a person at this computer was shown for one request, and later what they said yes
-/// to. The server's grant has to stay inside it.
-struct Asked {
-    controller: Uuid,
-    capabilities: Vec<String>,
-    since: Instant,
-}
-
 fn status_report(config: &Config, unattended: bool) -> Value {
     let system = crate::permissions::current();
     let control = match &config.input {
@@ -512,14 +514,6 @@ fn status_report(config: &Config, unattended: bool) -> Value {
         "unattended_enabled": unattended && config.can_host,
         "readiness": {"screen": if config.can_host { screen } else { "unknown" }, "control": control, "audio": sound},
     })
-}
-
-fn now_unix() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
-fn unix(timestamp: &str) -> Option<u64> {
-    time::OffsetDateTime::parse(timestamp, &time::format_description::well_known::Rfc3339).ok().map(|t| t.unix_timestamp().max(0) as u64)
 }
 
 fn until(timestamp: &str) -> Instant {
@@ -706,13 +700,17 @@ impl Core {
             let mut wait = Duration::from_secs(1);
             loop {
                 let started = Instant::now();
-                let _ = connect_once(&api, &server, &key, device_id, &config, &unattended, &internal, &outbox).await;
+                let ended = connect_once(&api, &server, &key, device_id, &config, &unattended, &internal, &outbox).await;
+                if ended.is_ok() && cfg!(debug_assertions) {
+                    eprintln!("remvanta: the device token ran out; signing in to the server again");
+                }
                 *outbox.lock().expect("outbox") = None;
                 if internal.send(Internal::Online(None)).is_err() {
                     return;
                 }
-                // A connection that lasted is not a failure: come straight back.
-                wait = if started.elapsed() > Duration::from_secs(60) {
+                // A connection that lasted, or that ended only because its token ran out, is
+                // not a failure: come straight back.
+                wait = if ended.is_ok() || started.elapsed() > Duration::from_secs(60) {
                     Duration::from_secs(1)
                 } else {
                     (wait * 2).min(Duration::from_secs(30))
@@ -1373,84 +1371,24 @@ impl Core {
     /// key before. The server cannot talk it out of either: what the server says about the
     /// session being attended or not is not trusted here.
     fn authorized(&mut self, id: Uuid, authorized: wire::SessionAuthorized, approved: Option<Asked>) -> Result<()> {
-        let asked_here = approved.is_some();
         let own = self.identity.device_id.ok_or_else(|| anyhow!("not enrolled"))?;
-        let a = &authorized.authorization;
-        let grant = Grant {
-            session_id: a.session_id,
-            host_device_id: a.host_device_id,
-            controller_device_id: a.controller_device_id,
-            capabilities: a.capabilities.clone(),
-            policy_revision: a.policy_revision,
-            grant_expiry: unix(&a.grant_expires_at).ok_or_else(|| anyhow!("bad expiry"))?,
+        let here = Here {
+            own,
+            signing_key: &self.identity.signing_key,
+            hosting: self.hosting,
+            unattended_on: self.unattended_on(),
+            pins: &self.pins,
         };
-        grant.verify(&self.identity.signing_key, &a.signature).map_err(|_| anyhow!("the grant is not signed by this server"))?;
-        let (role, expected_peer) = match authorized.role.as_str() {
-            "host" if grant.host_device_id == own => ("host", grant.controller_device_id),
-            "controller" if grant.controller_device_id == own => ("controller", grant.host_device_id),
-            _ => return Err(anyhow!("the grant does not name this device in that role")),
-        };
-        if a.v != 1 || grant.session_id != id || authorized.peer.device_id != expected_peer || grant.grant_expiry <= now_unix() {
-            return Err(anyhow!("the grant does not fit this session"));
+        // Every check is in grant.rs, where a lying server is played against it.
+        let Judged { role, peer: expected_peer, grant, peer_key, unattended, trust, first_seen } =
+            judge(id, &authorized, approved.as_ref(), &here)?;
+        if first_seen {
+            self.pins.insert(
+                expected_peer,
+                Pin { public_key: authorized.peer.public_key.clone(), name: authorized.peer.name.clone(), verified: false, hosted: false },
+            );
+            self.store.save_pins(&self.pins)?;
         }
-        if !grant.capabilities.iter().any(|c| c == "view") {
-            return Err(anyhow!("a grant without view"));
-        }
-        let peer_key = protocol::decode(&authorized.peer.public_key).map_err(|_| anyhow!("bad peer key"))?;
-        protocol::parse_public_key(&peer_key).map_err(|_| anyhow!("bad peer key"))?;
-        // What the person here said yes to is the limit: that controller, and no capability
-        // they did not tick. A grant that names another device or more is not their answer.
-        if let (true, Some(yes)) = (role == "host", &approved) {
-            if grant.controller_device_id != yes.controller {
-                return Err(anyhow!("the grant names another controller than the one that was approved here"));
-            }
-            if grant.capabilities.iter().any(|c| !yes.capabilities.contains(c)) {
-                return Err(anyhow!("the grant holds more than was approved here"));
-            }
-        }
-        let unattended = if role == "host" { !asked_here } else { authorized.unattended };
-        // A web browser watches and nothing else, and somebody here always answers it. The
-        // server keeps the same two rules; this computer does not take its word for it.
-        if role == "host" && authorized.peer.platform == "browser" {
-            if unattended {
-                return Err(anyhow!("{UNATTENDED_REFUSED}: a web browser cannot connect without someone here"));
-            }
-            if grant.capabilities.iter().any(|c| c != "view") {
-                return Err(anyhow!("a web browser was granted more than viewing"));
-            }
-        }
-        if role == "host" && unattended {
-            if !self.hosting || !self.unattended_on() {
-                return Err(anyhow!("{UNATTENDED_REFUSED}: the switch is off on this computer"));
-            }
-            if !self.pins.get(&expected_peer).is_some_and(|pin| pin.hosted) {
-                return Err(anyhow!("{UNATTENDED_REFUSED}: {} has never connected here with someone present", authorized.peer.name));
-            }
-        }
-        // Pin on first use; afterwards the key must not change without a deliberate action.
-        let trust = match self.pins.get(&expected_peer) {
-            Some(pin) if pin.public_key == authorized.peer.public_key => {
-                if pin.verified {
-                    protocol::Trust::Verified
-                } else {
-                    protocol::Trust::Unverified
-                }
-            }
-            Some(_) => return Err(anyhow!("the key of {} has changed", authorized.peer.name)),
-            None => {
-                self.pins.insert(
-                    expected_peer,
-                    Pin {
-                        public_key: authorized.peer.public_key.clone(),
-                        name: authorized.peer.name.clone(),
-                        verified: false,
-                        hosted: false,
-                    },
-                );
-                self.store.save_pins(&self.pins)?;
-                protocol::Trust::Unverified
-            }
-        };
         let now = Instant::now();
         self.sessions.insert(
             id,
@@ -2013,7 +1951,7 @@ async fn connect_once(
     *outbox.lock().expect("outbox") = Some(sender);
     let _ = internal.send(Internal::Online(Some(token)));
 
-    let deadline = tokio::time::sleep(TOKEN_LIFE);
+    let deadline = tokio::time::sleep(token_life());
     tokio::pin!(deadline);
     let mut beat = tokio::time::interval(HEARTBEAT);
     beat.tick().await;

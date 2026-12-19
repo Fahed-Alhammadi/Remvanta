@@ -74,6 +74,7 @@ fn main() -> Result<()> {
     let state = PathBuf::from(take("--state").context("--state DIR is required")?);
     let input_log = take("--input-log");
     let frames_wanted: u64 = take("--frames").map(|v| v.parse()).transpose()?.unwrap_or(30);
+    let stay: u64 = take("--stay").map(|v| v.parse()).transpose()?.unwrap_or(0);
     let snapshot = take("--snapshot");
     let display: Option<usize> = take("--display").map(|v| v.parse()).transpose()?;
     let (update_feed, update_key, update_file, update_version) =
@@ -470,6 +471,27 @@ fn main() -> Result<()> {
                 {
                     bail!("the session ended early: {reason}");
                 }
+            }
+            // --stay N: keep watching for N more seconds. The session must not end and the
+            // picture must keep coming.
+            if stay > 0 {
+                let until = Instant::now() + Duration::from_secs(stay);
+                let (mut seen, mut checked) = (frame_count.load(Ordering::Relaxed), Instant::now());
+                while Instant::now() < until {
+                    if let Ok(Event::Session { state, reason, .. }) = events.recv_timeout(Duration::from_millis(100))
+                        && state == "ended"
+                    {
+                        bail!("the session ended while staying: {reason}");
+                    }
+                    if checked.elapsed() > Duration::from_secs(5) {
+                        let now = frame_count.load(Ordering::Relaxed);
+                        if now == seen {
+                            bail!("no picture arrived for 5 seconds while staying");
+                        }
+                        (seen, checked) = (now, Instant::now());
+                    }
+                }
+                println!("{}", serde_json::json!({"result": "stayed", "seconds": stay, "frames": frame_count.load(Ordering::Relaxed)}));
             }
             let seconds = started.elapsed().as_secs_f64();
             let mut distinct = 0;

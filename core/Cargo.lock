@@ -2087,6 +2087,7 @@ dependencies = [
  "cargo-packager-updater",
  "core-graphics",
  "cpal",
+ "ed25519-dalek",
  "fs4",
  "futures-util",
  "getrandom 0.4.4",

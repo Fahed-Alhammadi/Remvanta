@@ -10,6 +10,7 @@ pub mod audio;
 pub mod capture;
 pub mod clipboard;
 pub mod files;
+mod grant;
 pub mod input;
 pub mod keys;
 #[cfg(target_os = "linux")]
