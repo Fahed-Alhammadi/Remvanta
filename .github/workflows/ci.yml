@@ -189,13 +189,15 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
-      - run: shellcheck -x apps/linux/build.sh apps/linux/build-inner.sh scripts/lib/go.sh scripts/e2e-linux.sh scripts/e2e-linux-app.sh
+      - run: shellcheck -x apps/linux/build.sh apps/linux/build-inner.sh scripts/lib/go.sh scripts/e2e-linux.sh scripts/e2e-linux-app.sh scripts/e2e-update.sh
       - name: Build the core and the Qt app in the build image
         run: REMVANTA_BUILD_JOBS=4 apps/linux/build.sh app
       - name: Build the server image
         run: docker build -t remvanta:ci .
       - name: The app on a virtual screen, as controller and as host
         run: sh scripts/e2e-linux-app.sh remvanta:ci
+      - name: The updater against a local feed, signed with a key made for this run
+        run: sh scripts/e2e-update.sh
 
   windows-app:
     name: Windows app (C# compile check only)
