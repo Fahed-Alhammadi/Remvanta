@@ -103,7 +103,7 @@ function SessionDetail({ session: s, onClose, showAudit }: { session: Session; o
         <dt>State</dt><dd><SessionStateBadge state={s.state} />{s.end_reason && <span className="muted">{reasonLabel(s.end_reason)}</span>}</dd>
         <dt>User</dt><dd>{(s.user_display_name || s.user_name)}</dd>
         <dt>Device</dt><dd><Link to={`/devices/${s.device_id}`} className="link">{s.device_name}</Link></dd>
-        <dt>Connected from</dt><dd>{s.controller_device_name}</dd>
+        <dt>Connected from</dt><dd>{s.controller_device_name}{s.controller_platform === "browser" && <Badge>Web browser, view only</Badge>}</dd>
         <dt>Asked for</dt><dd><Caps list={s.requested_capabilities} /></dd>
         <dt>Approved</dt><dd><Caps list={s.granted_capabilities} /></dd>
         <dt>Route</dt><dd><RouteBadge route={s.route} /></dd>

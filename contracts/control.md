@@ -61,7 +61,7 @@ most 200,000 bytes of JSON.
 | host | `{"t":"text","text":"..."}` | The text. |
 | host | `{"t":"error","code":"..."}` | `not_text` (empty, or not text), `too_large`, `busy`, `failed`. |
 
-The host answers at most two requests a second (`busy` otherwise), and only while the session
+The host answers at most two requests a second and 200 a session (`busy` otherwise), and only while the session
 is connected and verified. After each transfer it sends the server `session.activity` with the
 direction and the size, which becomes the audit event `session.clipboard`. The text never goes
 to the server. A controller accepts `text` only as the answer to its own `get`; anything else
@@ -92,8 +92,10 @@ Binary messages carry the file: 4 bytes transfer id, 4 bytes sequence number cou
 (both big-endian), then at most 32,768 bytes of the file. The sender waits while more than
 1 MiB is queued in the channel.
 
-Limits, enforced by the receiver: 1 GiB a file, 5 GiB a session in each direction, two
-files at once in each direction. A name is one path part of at most 200 bytes with no
+Limits, enforced by the receiver: 1 GiB a file, 5 GiB and 500 files a session in each
+direction, two files at once in each direction. A name may not start with a dot or hold
+characters that are not drawn (such as the one that reverses the reading direction). On
+macOS a saved file is marked as a download, so the system checks it before it first opens. A name is one path part of at most 200 bytes with no
 `/ \ : * ? " < > |`, no control characters, no leading space, no trailing dot or space, not
 `.` or `..` and not a Windows device name. A file with a taken name is saved as `name (2)`.
 

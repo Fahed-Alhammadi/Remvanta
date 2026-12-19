@@ -69,6 +69,8 @@ export class Watch {
   private earlyIce: RTCIceCandidateInit[] = [];
   private renew?: ReturnType<typeof setInterval>;
   private over = false;
+  private queue: Promise<void> = Promise.resolve();
+  private early: Envelope[] = [];
 
   constructor(private readonly userId: string, private readonly hostId: string, private readonly onChange: (state: WatchState) => void) {}
 
@@ -86,6 +88,7 @@ export class Watch {
       if (this.over) return;
       const session = await request<{ id: string }>("POST", "/sessions", { device_id: this.hostId, capabilities: ["view"] }, { Authorization: `Bearer ${token}` });
       this.sessionId = session.id;
+      for (const envelope of this.early.splice(0)) this.queue = this.queue.then(() => this.receive(envelope));
       if (!this.over) this.set({ phase: "waiting" });
     } catch (e) {
       const error = e instanceof ApiError ? e : undefined;
@@ -137,7 +140,8 @@ export class Watch {
           resolve();
           return;
         }
-        void this.receive(envelope);
+        // One message at a time, in the order they came: each step builds on the one before.
+        this.queue = this.queue.then(() => this.receive(envelope));
       };
       ws.onclose = () => {
         if (!ready) reject(new Error("signaling"));
@@ -166,8 +170,12 @@ export class Watch {
 
   private async receive(envelope: Envelope) {
     if (this.over || !envelope.session_id) return;
-    // The answer to POST /sessions can arrive after the first message about the session.
-    if (!this.sessionId && envelope.type === "session.authorized") this.sessionId = envelope.session_id;
+    // The answer to POST /sessions can arrive after the first messages about the session.
+    // They wait for it: this page only ever follows the session it asked for itself.
+    if (!this.sessionId) {
+      if (this.early.length < 32) this.early.push(envelope);
+      return;
+    }
     if (envelope.session_id !== this.sessionId) return;
     const payload = envelope.payload ?? {};
     try {

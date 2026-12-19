@@ -68,7 +68,7 @@ the networks allow it and through your own relay when they do not.
 | 2 | Shared core and the macOS app | Built and tested on one Mac, not released |
 | 3 | Linux app, then Windows app | Linux: built and tested in containers. Windows: written, never built or run |
 | 4 | Monitors, clipboard, files, audio, unattended access, browser viewer | Unattended access, clipboard text and file transfer: built, tested in the server and the core, not yet driven in the apps. Browser viewer (watch only): built, tested with Chromium on one Mac. Monitors and audio: not started |
-| 5 | Hardening and first release | Not started |
+| 5 | Hardening and first release | Started: dependency audits are clean. No release work yet |
 
 What has actually been run so far: a test program ([`core/proof`](core/proof/)) captured a Mac's screen with
 libwebrtc and showed it in a browser on the same Mac, with H.264 and VP8, directly and through a coturn relay
@@ -445,7 +445,11 @@ your own computer only.
 - The Windows app has never been built or run. The Linux app has only run in containers.
 - On Linux, a host in a Wayland session is watch only, and Wayland is untested.
 - The apps show one display, pass clipboard text only (no pictures), send single files but no folders, have
-  no sound yet, and the remote picture is at most 1920 wide.
+  no sound yet, and the remote picture is at most 1920 wide. Choosing between several monitors and system
+  audio are planned and not built: the one Mac this was built on has a single display, so neither could be
+  tested there.
+- Watching from a browser is view only, has been tested only in Chromium on the same Mac as the device, and
+  keeps its key in the browser's storage. Clearing the site data means registering that browser again.
 - The device key is kept in a file, not in secure hardware.
 - Passkeys work only over HTTPS, and have been tested only with a browser's built-in test authenticator.
 - A passkey is an extra way to sign in. Owners and admins still set up an authenticator app first.

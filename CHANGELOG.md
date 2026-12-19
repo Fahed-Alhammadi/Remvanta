@@ -4,6 +4,21 @@ Newest first. Remvanta has no release yet.
 
 ## Unreleased
 
+**Fixes from a security review of the Phase 4 code.**
+
+- The host now holds the server's grant to what the person approved: the same controller device and no
+  capability they did not tick. Before, a dishonest server could have turned a "view" approval into more.
+- A repeated authorization for a running session is ignored. Before, a host that reconnected to the server
+  during a session could have ended it or relabelled it as unattended.
+- Unattended access now needs a controller that proved its key in an approved session to this computer as
+  the host. A key that was only seen no longer counts.
+- File transfer: at most 500 files a session, no names that start with a dot or hold hidden characters, and
+  received files are marked as downloads on macOS.
+- Clipboard: a host answers at most 200 requests a session.
+- The browser viewer follows only the session it asked for, and handles messages strictly in order.
+- Not tested: these fixes against a deliberately dishonest server, and a session longer than the eight
+  minutes after which a host reconnects. The normal paths pass the end-to-end tests.
+
 **Phase 4, fourth part: watching from a browser.**
 
 - The console has a Watch button on a device. It shows the device's screen in the browser, view only, after

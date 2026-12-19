@@ -117,7 +117,9 @@ jobs:
         working-directory: apps/console
         run: pnpm install --frozen-lockfile && pnpm exec playwright install --with-deps chromium-headless-shell
       - name: Console end to end, in a browser, against the image
-        run: REMVANTA_E2E_IMAGE=remvanta:ci sh scripts/e2e-console.sh
+        # Watching a device from the browser needs the Rust agent, which this job does not build.
+        # That part of the test has only been run by hand on a Mac.
+        run: REMVANTA_E2E_IMAGE=remvanta:ci REMVANTA_E2E_NO_AGENT=1 sh scripts/e2e-console.sh
 
   proof:
     name: Core proof (macOS)

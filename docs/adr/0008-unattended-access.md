@@ -13,7 +13,11 @@ A session that nobody at the host answers starts only when all of these hold:
 3. **The person proved who they are.** They use two-step sign-in, and the desktop app they ask from was signed
    in within the last 7 days. (Signing an app in needs a fresh two-step proof in the browser.)
 4. **The host has seen that controller before.** The host accepts an unattended session only from a device
-   whose key it already pinned in an earlier session that a person at the host approved.
+   that proved its key in an earlier session, to this computer as the host, that a person here approved. A
+   key that was only seen, or a device this computer once connected out to, does not count.
+
+The host also holds every attended session to what its person approved: the grant must name the controller
+device they were shown and no capability they did not tick. A grant that says more is refused.
 
 Rules 2 and 4 are checked by the host itself, again, whatever the server says. The host decides whether a
 session is attended from its own memory ("did the person here press Allow for this session?"), not from a

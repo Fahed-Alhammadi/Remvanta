@@ -34,6 +34,8 @@ use crate::{
 const APP_CLIENT_ID: &str = "remvanta-desktop";
 const HEARTBEAT: Duration = Duration::from_secs(15);
 /// A device token lasts ten minutes; come back with a new one before that.
+/// Clipboard requests a host answers in one session.
+const MAX_CLIPBOARD_REQUESTS: u32 = 200;
 const TOKEN_LIFE: Duration = Duration::from_secs(8 * 60);
 
 /// One decoded picture, in I420. The slices are only valid during the call.
@@ -341,6 +343,8 @@ struct Live {
     clip_wait: Option<(&'static str, usize)>,
     /// Host: when the last clipboard request was served.
     clip_served: Option<Instant>,
+    /// How many clipboard requests this host answered in the session.
+    clip_count: u32,
     /// File transfers, once the first one starts.
     files: Option<Transfers>,
     /// Controller: file offers that came after the host was verified but before the first
@@ -372,9 +376,9 @@ struct Core {
     internal_rx: Option<mpsc::UnboundedReceiver<Internal>>,
     sessions: HashMap<Uuid, Live>,
     /// Requests shown to the person and not answered yet.
-    pending: HashMap<Uuid, Vec<String>>,
+    pending: HashMap<Uuid, Asked>,
     /// Requests the person at this computer said yes to, until the server's grant arrives.
-    approved: std::collections::HashSet<Uuid>,
+    approved: HashMap<Uuid, Asked>,
     hosting: bool,
     /// The local switch for unattended access, as the heartbeat reports it.
     unattended: Arc<std::sync::atomic::AtomicBool>,
@@ -386,6 +390,14 @@ const UNATTENDED_REFUSED: &str = "unattended refused";
 
 /// What this device says about itself with every heartbeat, because a person can change a
 /// permission or a switch while the app runs.
+/// What a person at this computer was shown for one request, and later what they said yes
+/// to. The server's grant has to stay inside it.
+struct Asked {
+    controller: Uuid,
+    capabilities: Vec<String>,
+    since: Instant,
+}
+
 fn status_report(config: &Config, unattended: bool) -> Value {
     let system = crate::permissions::current();
     let control = match &config.input {
@@ -753,13 +765,16 @@ impl Core {
                 }
             }
             Command::Decide { session_id, approve, capabilities } => {
-                let Some(offered) = self.pending.remove(&session_id) else {
+                let Some(asked) = self.pending.remove(&session_id) else {
                     return;
                 };
                 // The person may approve less than was asked, never more.
-                let granted: Vec<String> = capabilities.into_iter().filter(|c| offered.contains(c)).collect();
+                let granted: Vec<String> = capabilities.into_iter().filter(|c| asked.capabilities.contains(c)).collect();
                 if approve {
-                    self.approved.insert(session_id);
+                    // Remembered here, so the grant can be held to it: this controller, these capabilities.
+                    self.approved.retain(|_, a| a.since.elapsed() < Duration::from_secs(600));
+                    self.approved
+                        .insert(session_id, Asked { controller: asked.controller, capabilities: granted.clone(), since: Instant::now() });
                 }
                 self.send("session.decision", session_id, json!({"approve": approve, "capabilities": granted}));
             }
@@ -1034,7 +1049,15 @@ impl Core {
                 if !self.hosting {
                     return self.send("session.decision", id, json!({"approve": false}));
                 }
-                self.pending.insert(id, request.requested_capabilities.clone());
+                self.pending.retain(|_, a| a.since.elapsed() < Duration::from_secs(600));
+                self.pending.insert(
+                    id,
+                    Asked {
+                        controller: request.controller.device_id,
+                        capabilities: request.requested_capabilities.clone(),
+                        since: Instant::now(),
+                    },
+                );
                 self.emit(Event::SessionRequested {
                     session_id: id,
                     user_name: request.user.name,
@@ -1048,6 +1071,11 @@ impl Core {
                 let Ok(authorized) = serde_json::from_value::<wire::SessionAuthorized>(envelope.payload) else {
                     return;
                 };
+                // The server sends this again after a reconnect. A session that is already
+                // running is not started, judged or labelled a second time.
+                if self.sessions.contains_key(&id) {
+                    return;
+                }
                 self.pending.remove(&id);
                 let asked_here = self.approved.remove(&id);
                 if let Err(reason) = self.authorized(id, authorized, asked_here) {
@@ -1171,7 +1199,8 @@ impl Core {
     /// goes on only when its own unattended switch is on and it has seen this controller's
     /// key before. The server cannot talk it out of either: what the server says about the
     /// session being attended or not is not trusted here.
-    fn authorized(&mut self, id: Uuid, authorized: wire::SessionAuthorized, asked_here: bool) -> Result<()> {
+    fn authorized(&mut self, id: Uuid, authorized: wire::SessionAuthorized, approved: Option<Asked>) -> Result<()> {
+        let asked_here = approved.is_some();
         let own = self.identity.device_id.ok_or_else(|| anyhow!("not enrolled"))?;
         let a = &authorized.authorization;
         let grant = Grant {
@@ -1196,6 +1225,16 @@ impl Core {
         }
         let peer_key = protocol::decode(&authorized.peer.public_key).map_err(|_| anyhow!("bad peer key"))?;
         protocol::parse_public_key(&peer_key).map_err(|_| anyhow!("bad peer key"))?;
+        // What the person here said yes to is the limit: that controller, and no capability
+        // they did not tick. A grant that names another device or more is not their answer.
+        if let (true, Some(yes)) = (role == "host", &approved) {
+            if grant.controller_device_id != yes.controller {
+                return Err(anyhow!("the grant names another controller than the one that was approved here"));
+            }
+            if grant.capabilities.iter().any(|c| !yes.capabilities.contains(c)) {
+                return Err(anyhow!("the grant holds more than was approved here"));
+            }
+        }
         let unattended = if role == "host" { !asked_here } else { authorized.unattended };
         // A web browser watches and nothing else, and somebody here always answers it. The
         // server keeps the same two rules; this computer does not take its word for it.
@@ -1211,7 +1250,7 @@ impl Core {
             if !self.hosting || !self.unattended_on() {
                 return Err(anyhow!("{UNATTENDED_REFUSED}: the switch is off on this computer"));
             }
-            if !self.pins.contains_key(&expected_peer) {
+            if !self.pins.get(&expected_peer).is_some_and(|pin| pin.hosted) {
                 return Err(anyhow!("{UNATTENDED_REFUSED}: {} has never connected here with someone present", authorized.peer.name));
             }
         }
@@ -1228,7 +1267,12 @@ impl Core {
             None => {
                 self.pins.insert(
                     expected_peer,
-                    Pin { public_key: authorized.peer.public_key.clone(), name: authorized.peer.name.clone(), verified: false },
+                    Pin {
+                        public_key: authorized.peer.public_key.clone(),
+                        name: authorized.peer.name.clone(),
+                        verified: false,
+                        hosted: false,
+                    },
                 );
                 self.store.save_pins(&self.pins)?;
                 protocol::Trust::Unverified
@@ -1259,6 +1303,7 @@ impl Core {
                 unattended,
                 clip_wait: None,
                 clip_served: None,
+                clip_count: 0,
                 files: None,
                 early_files: Vec::new(),
                 peer: authorized.peer,
@@ -1349,6 +1394,16 @@ impl Core {
             return Ok(());
         };
         s.verified = true;
+        // This controller has now proved its key in a session a person here approved. Only
+        // that, as the host, counts as "seen before" for unattended access.
+        if s.role == "host"
+            && !s.unattended
+            && let Some(pin) = self.pins.get_mut(&s.peer.device_id)
+            && !pin.hosted
+        {
+            pin.hosted = true;
+            let _ = self.store.save_pins(&self.pins);
+        }
         let early = std::mem::take(&mut s.early_ice);
         if let Some(rtc) = &s.rtc {
             for ice in &early {
@@ -1584,7 +1639,13 @@ impl Core {
             if s.clip_served.is_some_and(|at| at.elapsed() < Duration::from_millis(500)) {
                 return reply(s, clipboard::Message::Error { code: "busy".into() });
             }
+            // And not without end: a person does not use the clipboard hundreds of times in one
+            // session, a program that watches it does.
+            if s.clip_count >= MAX_CLIPBOARD_REQUESTS {
+                return reply(s, clipboard::Message::Error { code: "busy".into() });
+            }
             s.clip_served = Some(Instant::now());
+            s.clip_count += 1;
             match message {
                 clipboard::Message::Set { text } => match clipboard::write(&mode, &text) {
                     Ok(()) => {

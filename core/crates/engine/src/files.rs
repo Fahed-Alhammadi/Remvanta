@@ -27,6 +27,9 @@ pub const MAX_FILE: u64 = 1 << 30;
 pub const MAX_SESSION: u64 = 5 << 30;
 /// How many files may be on their way in one direction at once.
 pub const MAX_ACTIVE: usize = 2;
+/// Files one side may receive in one session, whatever their size. Without it, a stream of
+/// empty files would cost the sender nothing and fill the folder.
+pub const MAX_FILES: u32 = 500;
 /// File bytes in one message.
 pub const CHUNK: usize = 32 * 1024;
 /// The sender waits while this much is still queued in the channel.
@@ -112,15 +115,38 @@ pub struct Transfers {
     outgoing: HashMap<u32, Outgoing>,
     next: u32,
     received: u64,
+    received_files: u32,
     sent: u64,
 }
 
+/// Marks a received file as coming from elsewhere, so macOS checks it before it is opened
+/// the first time, as it does for a download. Best effort.
+#[cfg(target_os = "macos")]
+fn mark_downloaded(path: &Path) {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let _ = std::process::Command::new("/usr/bin/xattr")
+        .args(["-w", "com.apple.quarantine", &format!("0081;{now:x};Remvanta;")])
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+#[cfg(not(target_os = "macos"))]
+fn mark_downloaded(_path: &Path) {}
+
 /// A file name that is safe to create in the receiving folder on any system, or nothing.
 pub fn safe_name(name: &str) -> Option<&str> {
-    let bad = |c: char| c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|');
-    let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
-    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.ends_with(|c: char| c.is_ascii_digit()));
+    // Characters that are not drawn but change how a name reads, such as the one that turns
+    // "exe.gpj" around so that a program looks like a picture.
+    let hidden =
+        |c: char| matches!(c, '\u{61C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
+    let bad = |c: char| c.is_control() || hidden(c) || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|');
+    let stem = name.split('.').next().unwrap_or("").trim_end().to_uppercase();
+    let numbered = |c: char| c.is_ascii_digit() || matches!(c, '\u{B9}' | '\u{B2}' | '\u{B3}');
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || (stem.chars().count() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.ends_with(numbered));
     let ok = !name.is_empty()
         && name.len() <= 200
         && name != "."
@@ -128,7 +154,8 @@ pub fn safe_name(name: &str) -> Option<&str> {
         && !name.contains(bad)
         && !name.ends_with(['.', ' '])
         && !name.starts_with(' ')
-        && !name.starts_with(TEMP_PREFIX)
+        // A name that starts with a dot is hidden on macOS and Linux, and can be a settings file.
+        && !name.starts_with('.')
         && !device;
     ok.then_some(name)
 }
@@ -147,7 +174,18 @@ fn free_path(dir: &Path, name: &str, attempt: u32) -> PathBuf {
 impl Transfers {
     /// `dir` is where received files go. `auto_accept` is true on a host.
     pub fn new(dir: PathBuf, auto_accept: bool, wire: Arc<dyn Wire>, notify: Notify) -> Self {
-        Transfers { dir, auto_accept, wire, notify, incoming: HashMap::new(), outgoing: HashMap::new(), next: 1, received: 0, sent: 0 }
+        Transfers {
+            dir,
+            auto_accept,
+            wire,
+            notify,
+            incoming: HashMap::new(),
+            outgoing: HashMap::new(),
+            next: 1,
+            received: 0,
+            received_files: 0,
+            sent: 0,
+        }
     }
 
     fn say(&self, message: &Control) -> bool {
@@ -337,7 +375,7 @@ impl Transfers {
                     "bad_name"
                 } else if size > MAX_FILE {
                     "too_large"
-                } else if self.received + size > MAX_SESSION {
+                } else if self.received + size > MAX_SESSION || self.received_files >= MAX_FILES {
                     "session_limit"
                 } else if self.incoming.len() >= MAX_ACTIVE {
                     "busy"
@@ -349,6 +387,7 @@ impl Transfers {
                     return None;
                 }
                 self.received += size;
+                self.received_files += 1;
                 self.incoming.insert(id, Incoming { name, size, writing: None, shown: Instant::now() });
                 if self.auto_accept {
                     self.accept(&format!("in-{id}"))
@@ -387,6 +426,7 @@ impl Transfers {
                 let Some(path) = saved else {
                     return self.fail_incoming(id, "disk");
                 };
+                mark_downloaded(&path);
                 let mut i = self.incoming.remove(&id)?;
                 self.say(&Control::Saved { id });
                 i.writing = None;
@@ -596,13 +636,34 @@ mod tests {
 
     #[test]
     fn names() {
-        for good in ["report.pdf", "a", ".env", "two words.tar.gz", "naïve.txt", "console.log"] {
+        for good in ["report.pdf", "a", "two words.tar.gz", "naïve.txt", "console.log", "comet.txt"] {
             assert_eq!(safe_name(good), Some(good), "{good}");
         }
         let long = "a".repeat(201);
-        for bad in
-            ["", ".", "..", "../x", "a/b", "a\\b", "C:x", "x\n", "nul", "COM1.txt", "x.", "x ", " x", ".remvanta-part-1", "a?b", &long]
-        {
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../x",
+            "a/b",
+            "a\\b",
+            "C:x",
+            "x\n",
+            "nul",
+            "COM1.txt",
+            "x.",
+            "x ",
+            " x",
+            ".remvanta-part-1",
+            "a?b",
+            ".env",
+            "photo\u{202E}gpj.exe",
+            "a\u{200B}b",
+            "conin$",
+            "COM\u{B9}",
+            "aux .txt",
+            &long,
+        ] {
             assert_eq!(safe_name(bad), None, "{bad:?}");
         }
     }
@@ -627,6 +688,24 @@ mod tests {
         }
         assert_eq!(leftovers(&dir.join("to")), ["data (2).bin", "data.bin"]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn empty_files_cannot_be_sent_without_end() {
+        let dir = scratch("count");
+        // A controller that is asked first keeps every offer waiting, so two at once is the limit.
+        let mut asked = side(&dir.join("to"), false);
+        for id in 0..3u32 {
+            asked.transfers.text(format!(r#"{{"t":"offer","id":{id},"name":"empty-{id}","size":0}}"#).as_bytes());
+        }
+        let replies = |s: &Side| s.out.0.lock().unwrap().iter().map(|(d, _)| String::from_utf8_lossy(d).into_owned()).collect::<Vec<_>>();
+        assert!(replies(&asked).iter().any(|r| r.contains("busy")), "{:?}", replies(&asked));
+
+        // Whatever the size, the number of files in one session is limited.
+        let mut host = side(&dir.join("to2"), true);
+        host.transfers.received_files = MAX_FILES;
+        host.transfers.text(br#"{"t":"offer","id":9,"name":"one-more","size":0}"#);
+        assert!(replies(&host).iter().any(|r| r.contains("session_limit")), "{:?}", replies(&host));
     }
 
     #[test]
