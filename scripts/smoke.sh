@@ -202,7 +202,7 @@ sleep 2
 wait_ready
 [ "$(login admin "$PASSWORD")" = "200" ] || fail "the restored owner cannot sign in: $(cat "$TMP/body")"
 [ "$(login someone a-different-password-99)" = "401" ] || fail "the data from before the restore is still there"
-docker logs "$NAME" 2>&1 | grep -q "the restore is done" || fail "the log does not say the restore was applied"
+docker logs "$NAME" 2>&1 | grep -q "the restored data is in place" || fail "the log does not say the restore was applied"
 docker restart "$NAME" >/dev/null
 sleep 2
 wait_ready

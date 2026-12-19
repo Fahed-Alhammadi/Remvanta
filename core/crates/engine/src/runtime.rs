@@ -48,6 +48,8 @@ const DISPLAY_ASKS: u32 = 10;
 const UPDATE_EVERY: u64 = 24 * 60 * 60;
 const UPDATE_FIRST: u64 = 5;
 const ASK_DISPLAYS: &str = r#"{"t":"displays"}"#;
+/// Device list: at most this many pages of 100 are read, so a broken cursor cannot loop forever.
+const DEVICE_PAGES: usize = 100;
 const TOKEN_LIFE: Duration = Duration::from_secs(8 * 60);
 
 /// How long one connection to the server is kept before signing in again. A development
@@ -822,7 +824,9 @@ impl Core {
                     self.send("session.end", id, json!({}));
                     self.close(id, "ended", "unenrolled");
                 }
-                let _ = self.store.forget_device();
+                if let Err(error) = self.store.forget_device() {
+                    self.error("STORE", &format!("This computer could not be removed completely: {error}"), None);
+                }
                 self.identity = self.store.identity();
                 self.forget_key();
                 self.pins.clear();
@@ -831,19 +835,64 @@ impl Core {
             }
             Command::SignIn => self.sign_in().await,
             Command::SignOut => {
-                if let (Some(api), Ok(access)) = (self.api.clone(), self.access().await) {
-                    let _ =
-                        api.call("DELETE", "/account/apps/current", None, &Auth { access_token: Some(access), ..Auth::default() }).await;
-                }
-                let _ = self.store.save_refresh_token(None);
+                // Two separate things: the server ends this app's sign-in, and this computer
+                // forgets it. Both are always tried, and each failure is said.
+                let revoked = match (self.api.clone(), self.access().await) {
+                    (Some(api), Ok(access)) => api
+                        .call("DELETE", "/account/apps/current", None, &Auth { access_token: Some(access), ..Auth::default() })
+                        .await
+                        .is_ok(),
+                    _ => false,
+                };
+                let forgotten = self.store.save_refresh_token(None);
                 self.tokens = None;
                 self.user = Value::Null;
                 self.emit_state();
+                if let Err(error) = forgotten {
+                    self.error(
+                        "SIGN_OUT_INCOMPLETE",
+                        &format!(
+                            "The sign-in could not be removed from this computer ({error}). Remove this app in the console, under Account."
+                        ),
+                        None,
+                    );
+                } else if !revoked {
+                    self.error(
+                        "SIGN_OUT_UNCONFIRMED",
+                        "You are signed out on this computer, but the server could not be told. To be sure, remove this app in the console, under Account.",
+                        None,
+                    );
+                }
             }
-            Command::Devices => match self.person_call("GET", "/devices?limit=100", None).await {
-                Ok(page) => self.emit(Event::Devices { items: page["items"].clone() }),
-                Err(error) => self.api_error(&error, None),
-            },
+            Command::Devices => {
+                // The server answers in pages. All of them are read, so that a long list is whole.
+                let mut items: Vec<Value> = Vec::new();
+                let mut cursor: Option<String> = None;
+                let mut failed = None;
+                for _ in 0..DEVICE_PAGES {
+                    let path = match &cursor {
+                        Some(cursor) => format!("/devices?limit=100&cursor={cursor}"),
+                        None => "/devices?limit=100".to_owned(),
+                    };
+                    match self.person_call("GET", &path, None).await {
+                        Ok(page) => {
+                            items.extend(page["items"].as_array().cloned().unwrap_or_default());
+                            cursor = page["next_cursor"].as_str().filter(|c| !c.is_empty()).map(str::to_owned);
+                            if cursor.is_none() {
+                                break;
+                            }
+                        }
+                        Err(error) => {
+                            failed = Some(error);
+                            break;
+                        }
+                    }
+                }
+                match failed {
+                    Some(error) => self.api_error(&error, None),
+                    None => self.emit(Event::Devices { items: Value::Array(items) }),
+                }
+            }
             Command::Connect { device_id, capabilities, unattended } => {
                 let mut body = json!({"device_id": device_id, "capabilities": capabilities});
                 if unattended {
@@ -1030,6 +1079,15 @@ impl Core {
         if !parsed.as_ref().is_ok_and(|u| matches!(u.scheme(), "https" | "http") && u.host().is_some()) {
             return self.error("BAD_ADDRESS", "Enter the server's address, starting with https://", None);
         }
+        // Sign-in and session traffic over plain http can be read by whoever carries it. On the
+        // person's own network that is their choice; across the internet it is refused.
+        if parsed.as_ref().is_ok_and(|u| u.scheme() == "http" && !u.host().is_some_and(|h| crate::api::is_own_network(&h))) {
+            return self.error(
+                "INSECURE_ADDRESS",
+                "An address that starts with http:// is accepted only for a server on your own network. For this server use https://",
+                None,
+            );
+        }
         let api = Api::new(&url);
         match api.get("/server/info", &Auth::default()).await {
             Ok(info) if info["name"] == "Remvanta" => {
@@ -1105,6 +1163,8 @@ impl Core {
         };
         self.identity.device_id = Some(id);
         self.identity.device_name = name;
+        // A new enrollment starts with unattended access off, whatever an earlier one had.
+        self.identity.unattended = false;
         self.store.save_identity(&self.identity).map_err(save)?;
         self.key = Some(Arc::new(key));
         self.start_connector();

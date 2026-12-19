@@ -107,14 +107,20 @@ func (s *Server) listAudit(q *request) error {
 const auditExportMax = 10000
 
 func (s *Server) exportAudit(q *request) error {
-	items, err := s.queryAudit(q, nil, auditExportMax)
+	// One more than fits, to know whether older events were left out.
+	items, err := s.queryAudit(q, nil, auditExportMax+1)
 	if err != nil {
 		return err
 	}
+	truncated := len(items) > auditExportMax
+	if truncated {
+		items = items[:auditExportMax]
+	}
 	// The export is itself an audited action.
-	if err := s.audit(q.ctx(), s.db, q.auditAs(auditEntry{Event: "audit.exported", Metadata: map[string]string{"rows": fmt.Sprint(len(items))}})); err != nil {
+	if err := s.audit(q.ctx(), s.db, q.auditAs(auditEntry{Event: "audit.exported", Metadata: map[string]string{"rows": fmt.Sprint(len(items)), "truncated": fmt.Sprint(truncated)}})); err != nil {
 		return err
 	}
+	q.w.Header().Set("X-Remvanta-Truncated", fmt.Sprint(truncated))
 	q.w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	q.w.Header().Set("Content-Disposition", `attachment; filename="remvanta-audit-`+s.now().UTC().Format("2006-01-02")+`.csv"`)
 	w := csv.NewWriter(q.w)
@@ -135,6 +141,11 @@ func (s *Server) exportAudit(q *request) error {
 		}
 		w.Write([]string{e.OccurredAt.UTC().Format(time.RFC3339), csvSafe(e.Event), e.Outcome, csvSafe(e.ActorName), //nolint:errcheck
 			csvSafe(e.DeviceName), session, csvSafe(strings.Join(details, "; "))})
+	}
+	if truncated {
+		// Said in the file itself, where the person reading the timeline will see it.
+		w.Write([]string{"", "export.truncated", "", "", "", "", //nolint:errcheck
+			fmt.Sprintf("Only the newest %d matching events are in this file. Older ones were left out: export a shorter time range to get them.", auditExportMax)})
 	}
 	w.Flush()
 	return w.Error()

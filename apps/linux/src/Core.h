@@ -6,6 +6,7 @@
 #pragma once
 
 #include <QHash>
+#include <QSet>
 #include <QImage>
 #include <QJsonObject>
 #include <QMutex>
@@ -157,5 +158,7 @@ private:
 
     QMutex m_frameLock;
     QHash<QString, QImage> m_frames;
+    /// Sessions that ended: their late pictures are ignored. Ids only, never pictures.
+    QSet<QString> m_framesEnded;
     QHash<QString, bool> m_framePending;
 };

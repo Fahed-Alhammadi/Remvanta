@@ -655,6 +655,9 @@ paths:
       tags: [audit]
       operationId: exportAuditEvents
       summary: The filtered events as CSV, at most 10000 rows, newest first.
+      description: >
+        When more events match than fit, the header X-Remvanta-Truncated is "true" and the file
+        ends with one more row whose event is "export.truncated".
       parameters:
         - { $ref: "#/components/parameters/AuditFrom" }
         - { $ref: "#/components/parameters/AuditTo" }

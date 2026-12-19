@@ -144,3 +144,12 @@ export const api = {
     return items;
   },
 };
+
+/**
+ * After a failed sign-out request: true when the server's answer still means "this session
+ * is over" (it had already ended). Anything else, such as no answer at all, leaves the
+ * session open, and the console must not pretend otherwise.
+ */
+export function signedOutAnyway(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 401;
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ApiError, onStepUp, onUnauthenticated, query, request, setCsrfToken } from "./api";
+import { ApiError, onStepUp, onUnauthenticated, query, request, setCsrfToken, signedOutAnyway } from "./api";
 import { dateTime, duration, eventLabel, fileSize, initials, rangeStart, relativeTime } from "./format";
 import { toBytes, toText } from "./passkey";
 import { match } from "./router";
@@ -146,5 +146,15 @@ describe("small helpers of part D", () => {
     expect(fileSize(31_400)).toBe("31.4 kB");
     expect(fileSize(1_420_000)).toBe("1.4 MB");
     expect(fileSize(250_000_000)).toBe("250 MB");
+  });
+});
+
+describe("signing out", () => {
+  it("counts as done only when the server said the session is over", () => {
+    expect(signedOutAnyway(new ApiError(401, "UNAUTHENTICATED", "Sign in again."))).toBe(true);
+    // No answer at all (the request or its answer was lost), or a server error: still signed in.
+    expect(signedOutAnyway(new ApiError(0, "NETWORK", "Cannot reach your server."))).toBe(false);
+    expect(signedOutAnyway(new ApiError(500, "INTERNAL", "Something went wrong."))).toBe(false);
+    expect(signedOutAnyway(new TypeError("Failed to fetch"))).toBe(false);
   });
 });

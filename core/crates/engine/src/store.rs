@@ -86,8 +86,13 @@ impl Store {
         Ok(())
     }
 
-    fn remove(&self, name: &str) {
-        let _ = fs::remove_file(self.dir.join(name));
+    /// Removes a file. One that is already gone counts as removed; any other failure is told.
+    fn remove(&self, name: &str) -> Result<()> {
+        match fs::remove_file(self.dir.join(name)) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     pub fn identity(&self) -> Identity {
@@ -103,7 +108,7 @@ impl Store {
     }
 
     pub fn save_key(&self, key: &DeviceKey) -> Result<()> {
-        self.remove("device.hwkey");
+        self.remove("device.hwkey")?;
         self.write("device.key", &key.to_bytes())
     }
 
@@ -113,7 +118,7 @@ impl Store {
     }
 
     pub fn save_hardware_key(&self, handle: &[u8]) -> Result<()> {
-        self.remove("device.key");
+        self.remove("device.key")?;
         self.write("device.hwkey", handle)
     }
 
@@ -132,22 +137,85 @@ impl Store {
     pub fn save_refresh_token(&self, token: Option<&str>) -> Result<()> {
         match token {
             Some(token) => self.write("refresh.token", token.as_bytes()),
-            None => {
-                self.remove("refresh.token");
-                Ok(())
-            }
+            // If the file cannot be removed, an empty one in its place also signs out: an empty
+            // file is read as "not signed in". Only when both fail is the sign-in still there.
+            None => self.remove("refresh.token").or_else(|_| self.write("refresh.token", b"")),
         }
     }
 
-    /// Forgets the enrollment: the key, the device id and the pins. The server and the
-    /// person's sign-in stay.
+    /// Forgets the enrollment: the key, the device id, the pins and the switch for unattended
+    /// access (a yes given to one enrollment is not a yes to the next). The server and the
+    /// person's sign-in stay. Every step is tried; the first failure is told.
     pub fn forget_device(&self) -> Result<()> {
-        self.remove("device.key");
-        self.remove("device.hwkey");
-        self.remove("pins.json");
         let mut identity = self.identity();
         identity.device_id = None;
         identity.device_name.clear();
-        self.save_identity(&identity)
+        identity.unattended = false;
+        let saved = self.save_identity(&identity);
+        let key = self.remove("device.key");
+        let hardware = self.remove("device.hwkey");
+        let pins = self.remove("pins.json");
+        saved.and(key).and(hardware).and(pins)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("remvanta-store-{name}-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn forgetting_the_device_turns_unattended_access_off() {
+        let dir = scratch("forget");
+        let store = Store::open(&dir).unwrap();
+        let mut identity = store.identity();
+        identity.device_id = Some(Uuid::new_v4());
+        identity.device_name = "Office PC".into();
+        identity.unattended = true;
+        store.save_identity(&identity).unwrap();
+
+        store.forget_device().unwrap();
+        // As after a restart: read again from the folder.
+        let after = Store::open(&dir).unwrap().identity();
+        assert!(after.device_id.is_none());
+        assert!(!after.unattended, "the switch must not outlive the enrollment");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn signing_out_removes_the_token_and_a_missing_file_is_fine() {
+        let dir = scratch("token");
+        let store = Store::open(&dir).unwrap();
+        store.save_refresh_token(Some("secret")).unwrap();
+        assert_eq!(store.refresh_token().as_deref(), Some("secret"));
+        store.save_refresh_token(None).unwrap();
+        assert!(store.refresh_token().is_none());
+        store.save_refresh_token(None).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn signing_out_says_so_when_the_token_cannot_be_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("readonly");
+        let store = Store::open(&dir).unwrap();
+        store.save_refresh_token(Some("secret")).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+        // Root may write anywhere: nothing to check then.
+        if fs::write(dir.join("probe"), b"x").is_ok() {
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::remove_dir_all(&dir).unwrap();
+            return;
+        }
+        assert!(store.save_refresh_token(None).is_err(), "a token that is still there must not be reported as removed");
+        assert_eq!(store.refresh_token().as_deref(), Some("secret"));
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

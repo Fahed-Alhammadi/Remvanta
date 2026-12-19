@@ -16,6 +16,30 @@ Newest first.
 - CI and the release workflow now install the Windows app and check that its first page appears.
 - Console: a slow "Load more" could add rows from the filter you had before to the list you see now, in
   Devices, Sessions and the audit log. A late answer for an old filter is now dropped.
+- Server: a restore that is interrupted while it replaces the data can no longer leave a new database with old
+  keys, or the other way round. Both are made ready first, the switch is written down step by step, and the next
+  start finishes it. The old database and keys are kept until the server has started on the restored ones. If it
+  never does, the next start puts the old ones back. The server refuses to start in between.
+- Server: two backups made in the same second no longer end up as one file. The second gets `-2` in its name.
+- Server: an audit export that leaves out older events now says so, in its last line and in the header
+  `X-Remvanta-Truncated`. The console says that an export holds the 10,000 newest events.
+- Console: Sign out no longer shows the sign-in page when the server did not answer. It says that sign-out
+  could not be confirmed and offers to try again.
+- Apps: an address that starts with `http://` is accepted only for a server on your own network (this computer,
+  a private address, a name without a dot, or a name ending in `.local`, `.lan` and the like). A server reached
+  across the internet needs `https://`.
+- Apps: Sign out now says when the server could not be told, or when the sign-in could not be removed from the
+  computer, instead of saying nothing.
+- Apps: removing a computer from the server turns its unattended access off. Adding it again starts with it
+  off, until someone at that computer turns it on.
+- Apps: the device list is no longer cut off at 100 devices.
+- Linux: the other computer's last picture is no longer kept in memory after a session ends.
+- Mac: when the updater cannot start, "Check for updates" says why and tries again, instead of doing nothing.
+- Building the server from source now needs Go 1.27.5 or newer, which has the fixes for four advisories in Go's
+  own library. The published image was already built with it.
+
+**Before you update:** if you typed your server's address into an app as `http://` with a public name or a
+public address, the app will ask for it again. Put the server behind HTTPS and enter the `https://` address.
 
 ## 0.1.0 (2026-12-19)
 

@@ -126,6 +126,8 @@ void Core::onFrame(void *context, const unsigned char *sessionId, unsigned width
     bool announce = false;
     {
         QMutexLocker lock(&self->m_frameLock);
+        // A picture that arrives after its session ended is dropped, not kept.
+        if (self->m_framesEnded.contains(id)) return;
         self->m_frames.insert(id, std::move(picture));
         // One "draw again" in the queue at a time, however fast pictures arrive.
         announce = !self->m_framePending.value(id);
@@ -368,8 +370,11 @@ void Core::handle(const QJsonObject &event) {
             } else {
                 m_sessions.insert(id, info);
             }
+            // The other computer's last picture is not kept after the session.
             QMutexLocker lock(&m_frameLock);
             m_framePending.remove(id);
+            m_frames.remove(id);
+            m_framesEnded.insert(id);
         } else {
             m_sessions.insert(id, info);
         }

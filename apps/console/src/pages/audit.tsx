@@ -36,7 +36,7 @@ export function Audit() {
 
   return (
     <>
-      <PageHead title="Audit log" sub="Who did what, and when. Never what was on a screen.">
+      <PageHead title="Audit log" sub="Who did what, and when. Never what was on a screen. An export holds the 10,000 newest matching events; its last line says so when older ones were left out.">
         <a className="button secondary" href={"/api/v1/audit/export" + query(filters)} download><Icon name="download" />Export CSV</a>
       </PageHead>
       <StaleNote show={list.stale} retry={list.reload} />

@@ -230,8 +230,13 @@ docker restart remvanta
 
 The first command only checks the file and sets it aside. The restart applies it: **everything on that server
 is replaced by the backup**, including users, devices and settings. If the backup cannot be loaded, the server
-starts with the data it had and the log says why. The keys that were replaced are kept in the data volume in a
-`secrets.before-restore-…` folder. A backup from a newer Remvanta is refused; update the server first.
+starts with the data it had and the log says why. A backup from a newer Remvanta is refused; update the server
+first.
+
+The database and the keys are replaced together. If the container stops in the middle of that, the next start
+finishes it, and the server does not start in between. The old database is kept until the server has started
+on the restored data; if it does not start, the next start puts the old data back. The keys that were replaced
+stay in the data volume in a `secrets.before-restore-…` folder. Remove it when you no longer need it.
 
 Everyone has to sign in again after a restore only if their session was made after the backup. Devices
 enrolled after the backup have to be enrolled again.

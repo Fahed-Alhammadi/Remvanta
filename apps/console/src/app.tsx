@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
-import { ApiError, api, onUnauthenticated, setCsrfToken } from "./api";
+import { ApiError, api, onUnauthenticated, setCsrfToken, signedOutAnyway } from "./api";
 import type { AuthState, ServerInfo } from "./api";
 import { initials } from "./format";
 import { Icon, Mark } from "./icons";
@@ -21,7 +21,7 @@ import { match, useLocation, useTitle } from "./router";
 import { Session, displayName, navItems, roleNames } from "./session";
 import type { SessionContext } from "./session";
 import { StepUp } from "./stepup";
-import { Button, Empty, IconButton, Link, Toasts } from "./ui";
+import { Button, Dialog, Empty, IconButton, Link, Toasts } from "./ui";
 
 export function App() {
   const { path } = useLocation();
@@ -54,15 +54,33 @@ export function App() {
     void load();
   }, [load]);
 
+  // Signed out only when the server said so. If the request did not get through, the session
+  // is still open on the server and this browser still has its cookie: say that, and let the
+  // person try again, instead of showing a sign-in page that a reload would walk past.
+  const [signOutFailed, setSignOutFailed] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
   const signOut = useCallback(async () => {
+    setSigningOut(true);
     try {
       await api.post("/auth/logout");
-    } catch {
-      // Signed out on this side either way; the server ends the session when it can be reached.
+    } catch (e) {
+      if (!signedOutAnyway(e)) {
+        setSignOutFailed(true);
+        setSigningOut(false);
+        return;
+      }
     }
+    setSigningOut(false);
+    setSignOutFailed(false);
     setCsrfToken(undefined);
     setAuth("signed-out");
   }, []);
+  const signOutNote = signOutFailed && (
+    <Dialog title="Sign-out could not be confirmed" onClose={() => setSignOutFailed(false)}
+      footer={<><Button onClick={() => setSignOutFailed(false)}>Stay signed in</Button><Button variant="primary" busy={signingOut} onClick={() => void signOut()}>Try again</Button></>}>
+      <p>Your server did not answer, so you are still signed in on this browser. Try again when the server can be reached. On a shared computer, do not leave before sign-out has worked.</p>
+    </Dialog>
+  );
 
   if (path === "/invite") return <AcceptInvitation info={info} />;
   if (failed) {
@@ -76,10 +94,10 @@ export function App() {
   }
   if (!info || !auth) return <main className="auth" aria-busy="true"><span className="sr-only">Loading</span></main>;
   if (auth === "signed-out") return <SignIn info={info} onState={accept} />;
-  if (auth.status === "mfa_required") return <VerifyIdentity info={info} onState={accept} onCancel={() => void signOut()} />;
-  if (auth.status === "mfa_setup_required") return <FirstTotpSetup info={info} onDone={() => void load()} onCancel={() => void signOut()} />;
+  if (auth.status === "mfa_required") return <><VerifyIdentity info={info} onState={accept} onCancel={() => void signOut()} />{signOutNote}</>;
+  if (auth.status === "mfa_setup_required") return <><FirstTotpSetup info={info} onDone={() => void load()} onCancel={() => void signOut()} />{signOutNote}</>;
   if (!auth.user) return null;
-  return <Signed info={info} auth={auth} signOut={signOut} refresh={load} />;
+  return <><Signed info={info} auth={auth} signOut={signOut} refresh={load} />{signOutNote}</>;
 }
 
 function Signed({ info, auth, signOut, refresh }: { info: ServerInfo; auth: AuthState; signOut: () => Promise<void>; refresh: () => Promise<void> }) {

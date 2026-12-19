@@ -72,8 +72,18 @@ if [ "$(psql -h "$RUN_DIR" -U remvanta -d postgres -Atc "SELECT 1 FROM pg_databa
 fi
 
 # ---- a restore staged with "remvanta restore" is applied here, before anything reads the data
-if [ -d "$DATA_DIR/restore/pending" ]; then
-    remvanta restore-apply || echo "remvanta: starting with the data as it was before the restore" >&2
+# A restore that was interrupted while it replaced the data is finished here too; one the
+# server never started on is undone. While restore/state still exists after a failure the
+# database and the keys may not belong together, so nothing is started.
+if [ -d "$DATA_DIR/restore/pending" ] || [ -e "$DATA_DIR/restore/state" ]; then
+    if ! remvanta restore-apply; then
+        if [ -e "$DATA_DIR/restore/state" ]; then
+            echo "remvanta: the restore is unfinished. Not starting. Restart the container to try again." >&2
+            stop_all
+            exit 1
+        fi
+        echo "remvanta: starting with the data as it was before the restore" >&2
+    fi
 fi
 
 # ---- coturn (relay for sessions that cannot connect directly)

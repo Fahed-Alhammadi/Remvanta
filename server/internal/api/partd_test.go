@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"io"
 	"log/slog"
 	"net/url"
@@ -674,9 +675,128 @@ func TestBackup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(intact.Close)
 	var users int
 	if err := intact.db.QueryRow(context.Background(), `SELECT count(*) FROM users`).Scan(&users); err != nil || users != 2 {
 		t.Fatalf("users after a failed restore: %d %v", users, err)
+	}
+
+	// From here: a restore that is interrupted. The server now has a third user and its own
+	// keys; the backup has two users and the keys from when it was made.
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	ctx := context.Background()
+	dataDir, dbURL := hn.s.cfg.DataDir, hn.s.cfg.DatabaseURL
+	if _, err := intact.db.Exec(ctx, `INSERT INTO users (id, tenant_id, username, display_name, role, status, password_hash)
+		SELECT gen_random_uuid(), tenant_id, 'newest', 'Newest', 'viewer', 'active', password_hash FROM users LIMIT 1`); err != nil {
+		t.Fatal(err)
+	}
+	intact.Close()
+	secretsOf := func() string {
+		data, _ := os.ReadFile(filepath.Join(dataDir, "secrets", "signing.key"))
+		return string(data)
+	}
+	usersOf := func() int {
+		t.Helper()
+		srv, err := New(ctx, hn.s.cfg, quiet)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer srv.Close()
+		var n int
+		if err := srv.db.QueryRow(ctx, `SELECT count(*) FROM users`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	stage := func() {
+		t.Helper()
+		file, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		if _, err := StageRestore(file, dataDir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	backupKey := secretsOf() // the last restore left the backup's key in place
+	t.Cleanup(func() { restoreInterrupt = func(string) error { return nil } })
+
+	for _, step := range []string{"prepared", "state-written", "old-database-aside", "database-switched", "old-keys-aside", "keys-switched"} {
+		// The server in use: three users and a key of its own.
+		ownKey := strings.Repeat(step[:1], 32)
+		os.WriteFile(filepath.Join(dataDir, "secrets", "signing.key"), []byte(ownKey), 0o600) //nolint:errcheck
+		if n := usersOf(); n != 3 {
+			t.Fatalf("%s: users before the restore: %d", step, n)
+		}
+		stage()
+		restoreInterrupt = func(at string) error {
+			if at == step {
+				return errors.New("power cut")
+			}
+			return nil
+		}
+		if err := ApplyRestore(ctx, dbURL, dataDir); err == nil {
+			t.Fatalf("%s: the interruption did not stop the restore", step)
+		}
+		restoreInterrupt = func(string) error { return nil }
+
+		if step == "prepared" {
+			// Nothing in use was touched: the old pair serves, and the restore is not tried again.
+			if RestoreUnfinished(dataDir) || RestorePending(dataDir) {
+				t.Fatalf("%s: a restore that never began its switch is still waiting", step)
+			}
+			if n := usersOf(); n != 3 || secretsOf() != ownKey {
+				t.Fatalf("%s: the data in use changed: %d users", step, n)
+			}
+			continue
+		}
+		// The switch had begun. The server refuses to start on what may be a mixed pair.
+		if !RestoreUnfinished(dataDir) {
+			t.Fatalf("%s: nothing says that a restore is unfinished", step)
+		}
+		if srv, err := New(ctx, hn.s.cfg, quiet); err == nil {
+			srv.Close()
+			t.Fatalf("%s: the server started in the middle of a restore", step)
+		}
+		// The next start finishes it: the backup's users with the backup's key.
+		if err := ApplyRestore(ctx, dbURL, dataDir); err != nil {
+			t.Fatalf("%s: finishing the restore: %v", step, err)
+		}
+		if n := usersOf(); n != 2 || secretsOf() != backupKey {
+			t.Fatalf("%s: after finishing: %d users, backup key in place: %v", step, n, secretsOf() == backupKey)
+		}
+		if RestoreUnfinished(dataDir) || RestorePending(dataDir) {
+			t.Fatalf("%s: the restore is not marked as done", step)
+		}
+		// Back to three users for the next round.
+		srv, err := New(ctx, hn.s.cfg, quiet)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := srv.db.Exec(ctx, `INSERT INTO users (id, tenant_id, username, display_name, role, status, password_hash)
+			SELECT gen_random_uuid(), tenant_id, 'newest', 'Newest', 'viewer', 'active', password_hash FROM users LIMIT 1`); err != nil {
+			t.Fatal(err)
+		}
+		srv.Close()
+	}
+
+	// A restore the server never started on is undone at the next start: the old pair is back.
+	ownKey := strings.Repeat("u", 32)
+	os.WriteFile(filepath.Join(dataDir, "secrets", "signing.key"), []byte(ownKey), 0o600) //nolint:errcheck
+	stage()
+	if err := ApplyRestore(ctx, dbURL, dataDir); err != nil {
+		t.Fatal(err)
+	}
+	if secretsOf() != backupKey || !RestoreUnfinished(dataDir) {
+		t.Fatal("the restored pair is not in place, waiting to be confirmed")
+	}
+	if err := ApplyRestore(ctx, dbURL, dataDir); err == nil {
+		t.Fatal("an unconfirmed restore was kept without a word")
+	}
+	if RestoreUnfinished(dataDir) || secretsOf() != ownKey {
+		t.Fatal("the pair from before the restore was not put back")
+	}
+	if n := usersOf(); n != 3 {
+		t.Fatalf("users after the restore was undone: %d", n)
 	}
 }

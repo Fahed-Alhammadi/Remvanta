@@ -144,14 +144,17 @@ func backupCommand(command string, args []string) error {
 		fmt.Println("Everything now on this server will be replaced by the backup.")
 		return nil
 	}
-	if !api.RestorePending(dir) {
+	if !api.RestorePending(dir) && !api.RestoreUnfinished(dir) {
 		return nil
 	}
 	fmt.Println("remvanta: applying the staged restore")
 	if err := api.ApplyRestore(ctx, dbURL, dir); err != nil {
-		return fmt.Errorf("the restore failed and the existing data was left as it was: %w", err)
+		if api.RestoreUnfinished(dir) {
+			return fmt.Errorf("the restore stopped while it replaced the data and will be finished at the next start: %w", err)
+		}
+		return fmt.Errorf("the restore was not applied and the existing data is in place: %w", err)
 	}
-	fmt.Println("remvanta: the restore is done")
+	fmt.Println("remvanta: the restored data is in place; the server confirms it when it has started")
 	return nil
 }
 

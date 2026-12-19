@@ -20,6 +20,9 @@ final class Updater: NSObject, ObservableObject {
     /// The version that is downloaded and waiting, if any.
     @Published private(set) var readyVersion: String?
 
+    /// Why the updater could not start, if it could not. Shown when the person asks for a check.
+    @Published private(set) var startError: String?
+
     var isAvailable: Bool { controller != nil }
 
     override private init() {
@@ -31,9 +34,15 @@ final class Updater: NSObject, ObservableObject {
 
     func start() {
         guard let controller, !started else { return }
-        started = true
         setAutomatic(UserDefaults.standard.object(forKey: "automaticUpdates") as? Bool ?? true)
-        try? controller.updater.start()
+        do {
+            try controller.updater.start()
+            // Only a start that worked counts, so that a failed one is tried again.
+            started = true
+            startError = nil
+        } catch {
+            startError = error.localizedDescription
+        }
     }
 
     func setAutomatic(_ on: Bool) {
@@ -43,7 +52,19 @@ final class Updater: NSObject, ObservableObject {
     }
 
     /// A check the person starts always runs. Sparkle's own window says what it found.
-    func check() { controller?.checkForUpdates(nil) }
+    func check() {
+        start()
+        guard started else {
+            guard controller != nil else { return }
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Remvanta could not look for updates"
+            alert.informativeText = startError ?? "The updater did not start."
+            alert.runModal()
+            return
+        }
+        controller?.checkForUpdates(nil)
+    }
 
     func install() {
         guard let installNow else { return check() }

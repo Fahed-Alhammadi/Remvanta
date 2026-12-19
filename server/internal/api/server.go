@@ -127,6 +127,13 @@ type Server struct {
 
 // New connects to the database, applies migrations and makes sure the first records exist.
 func New(ctx context.Context, cfg Config, log *slog.Logger) (*Server, error) {
+	// A restore that stopped halfway through replacing the data must be finished first (the
+	// start script does that): a database and keys that do not belong together are not served.
+	if st, begun, err := readRestoreState(cfg.DataDir); err != nil {
+		return nil, err
+	} else if begun && st.Phase != restoreSwitched {
+		return nil, errors.New("a restore was interrupted while it replaced the data; restart the container so that it can finish")
+	}
 	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("database: %w", err)
@@ -172,6 +179,11 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*Server, error) {
 	if err := s.loadSettings(ctx, s.db); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("settings: %w", err)
+	}
+	// Started on a restored database and its keys: the restore is done, the old database can go.
+	if err := ConfirmRestore(ctx, cfg.DatabaseURL, cfg.DataDir); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("restore: %w", err)
 	}
 	return s, nil
 }

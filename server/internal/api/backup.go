@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -51,7 +52,8 @@ type backupInfo struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-var backupName = regexp.MustCompile(`^remvanta-(auto|manual)-\d{8}-\d{6}\.tar$`)
+// A second backup of the same kind in the same second gets "-2" (and so on) after the time.
+var backupName = regexp.MustCompile(`^remvanta-(auto|manual)-(\d{8}-\d{6})(?:-(\d{1,4}))?\.tar$`)
 
 // ErrNoBackupTool means pg_dump or pg_restore is not installed. The image has both.
 var ErrNoBackupTool = errors.New("the PostgreSQL client tools are not installed")
@@ -182,7 +184,7 @@ func SaveBackup(ctx context.Context, dbURL, dataDir, kind string, now time.Time)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	name := "remvanta-" + kind + "-" + now.UTC().Format("20060102-150405") + ".tar"
+	base := "remvanta-" + kind + "-" + now.UTC().Format("20060102-150405")
 	tmp, err := os.CreateTemp(dir, ".partial-*")
 	if err != nil {
 		return "", err
@@ -195,7 +197,32 @@ func SaveBackup(ctx context.Context, dbURL, dataDir, kind string, now time.Time)
 	if err != nil {
 		return "", err
 	}
-	return name, os.Rename(tmp.Name(), filepath.Join(dir, name))
+	// Published under a name that is free, without ever replacing a file: a link fails when
+	// the name is taken, also when another command took it a moment ago.
+	for n := 1; n <= 9999; n++ {
+		name := base + ".tar"
+		if n > 1 {
+			name = base + "-" + strconv.Itoa(n) + ".tar"
+		}
+		err := os.Link(tmp.Name(), filepath.Join(dir, name))
+		if err == nil {
+			return name, nil
+		}
+		if errors.Is(err, fs.ErrExist) {
+			continue
+		}
+		// A file system without links: take the name with a new empty file (which fails when
+		// the name is taken), then move the backup onto that file of our own.
+		holder, herr := os.OpenFile(filepath.Join(dir, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(herr, fs.ErrExist) {
+			continue
+		} else if herr != nil {
+			return "", herr
+		}
+		holder.Close() //nolint:errcheck
+		return name, os.Rename(tmp.Name(), filepath.Join(dir, name))
+	}
+	return "", errors.New("too many backups were made in the same second")
 }
 
 func listBackupFiles(dataDir string) ([]backupInfo, error) {
@@ -212,13 +239,22 @@ func listBackupFiles(dataDir string) ([]backupInfo, error) {
 		if m == nil || err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		created, err := time.Parse("20060102-150405", e.Name()[len("remvanta-"+m[1]+"-"):len(e.Name())-len(".tar")])
+		created, err := time.Parse("20060102-150405", m[2])
 		if err != nil {
 			continue
 		}
 		out = append(out, backupInfo{Name: e.Name(), Kind: m[1], SizeBytes: info.Size(), CreatedAt: created})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	// Newest first; of two made in the same second, the later one ("-2") first.
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.After(out[j].CreatedAt)
+		}
+		if len(out[i].Name) != len(out[j].Name) {
+			return len(out[i].Name) > len(out[j].Name)
+		}
+		return out[i].Name > out[j].Name
+	})
 	return out, nil
 }
 
