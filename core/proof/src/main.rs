@@ -103,9 +103,7 @@ fn spawn_capture(source: NativeVideoSource, stop: Arc<AtomicBool>, frames: Arc<A
                 Ok(frame) => frame,
                 Err(error) => {
                     if failures_cb.fetch_add(1, Ordering::Relaxed) == 0 {
-                        eprintln!(
-                            "capture: frame failed ({error:?}). Is Screen Recording allowed?"
-                        );
+                        eprintln!("capture: frame failed ({error:?}). Is Screen Recording allowed?");
                     }
                     return;
                 }
@@ -118,18 +116,7 @@ fn spawn_capture(source: NativeVideoSource, stop: Arc<AtomicBool>, frames: Arc<A
             let (stride_y, stride_u, stride_v) = i420.strides();
             let (y, u, v) = i420.data_mut();
             // libwebrtc desktop frames are BGRA in memory, which libyuv calls ARGB.
-            yuv_helper::argb_to_i420(
-                frame.data(),
-                frame.stride(),
-                y,
-                stride_y,
-                u,
-                stride_u,
-                v,
-                stride_v,
-                width,
-                height,
-            );
+            yuv_helper::argb_to_i420(frame.data(), frame.stride(), y, stride_y, u, stride_u, v, stride_v, width, height);
             let buffer = if width as u32 > MAX_WIDTH {
                 let scaled_h = (height as u32 * MAX_WIDTH / width as u32) & !1;
                 i420.scale(MAX_WIDTH as i32, scaled_h as i32)
@@ -181,17 +168,11 @@ async fn run_session(ws: tokio_tungstenite::WebSocketStream<TcpStream>, cfg: Con
     let mut ice_servers = Vec::new();
     let mut browser_ice = Vec::new();
     if let Some(url) = &cfg.turn_url {
-        ice_servers.push(IceServer {
-            urls: vec![url.clone()],
-            username: cfg.turn_user.clone(),
-            password: cfg.turn_pass.clone(),
-        });
-        browser_ice
-            .push(json!({"urls": [url], "username": cfg.turn_user, "credential": cfg.turn_pass}));
+        ice_servers.push(IceServer { urls: vec![url.clone()], username: cfg.turn_user.clone(), password: cfg.turn_pass.clone() });
+        browser_ice.push(json!({"urls": [url], "username": cfg.turn_user, "credential": cfg.turn_pass}));
     }
     tx.send(Message::text(
-        json!({"type": "config", "iceServers": browser_ice, "relayOnly": cfg.relay_only, "codec": cfg.codec})
-            .to_string(),
+        json!({"type": "config", "iceServers": browser_ice, "relayOnly": cfg.relay_only, "codec": cfg.codec}).to_string(),
     ))
     .await?;
 
@@ -201,9 +182,7 @@ async fn run_session(ws: tokio_tungstenite::WebSocketStream<TcpStream>, cfg: Con
     if cfg.relay_only {
         rtc.ice_transport_type = IceTransportsType::Relay;
     }
-    let pc = factory
-        .create_peer_connection(rtc)
-        .map_err(|e| anyhow!("peer connection: {e:?}"))?;
+    let pc = factory.create_peer_connection(rtc).map_err(|e| anyhow!("peer connection: {e:?}"))?;
 
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Outgoing>();
     let ice_tx = out_tx.clone();
@@ -220,13 +199,7 @@ async fn run_session(ws: tokio_tungstenite::WebSocketStream<TcpStream>, cfg: Con
         let _ = state_tx.send(Outgoing::State(format!("{state:?}")));
     })));
 
-    let source = NativeVideoSource::new(
-        VideoResolution {
-            width: 1920,
-            height: 1080,
-        },
-        true,
-    );
+    let source = NativeVideoSource::new(VideoResolution { width: 1920, height: 1080 }, true);
     let track = factory.create_video_track("screen", source.clone());
     let transceiver = pc
         .add_transceiver(
@@ -245,9 +218,7 @@ async fn run_session(ws: tokio_tungstenite::WebSocketStream<TcpStream>, cfg: Con
         if !backends.contains(&VideoEncoderBackend::VideoToolbox) {
             bail!("VideoToolbox is not available in this libwebrtc build");
         }
-        transceiver
-            .sender()
-            .set_video_encoder_backend(VideoEncoderBackend::VideoToolbox);
+        transceiver.sender().set_video_encoder_backend(VideoEncoderBackend::VideoToolbox);
     }
 
     // Offer only the requested codec (plus its retransmission format), so the test
@@ -265,31 +236,19 @@ async fn run_session(ws: tokio_tungstenite::WebSocketStream<TcpStream>, cfg: Con
     if !codecs.iter().any(|c| c.mime_type.to_lowercase() == wanted) {
         bail!("this libwebrtc build cannot send {}", cfg.codec);
     }
-    transceiver
-        .set_codec_preferences(codecs)
-        .map_err(|e| anyhow!("codec preferences: {e:?}"))?;
+    transceiver.set_codec_preferences(codecs).map_err(|e| anyhow!("codec preferences: {e:?}"))?;
 
     // A data channel as well, because the product's control path depends on SCTP.
-    let channel = pc
-        .create_data_channel("control", DataChannelInit::default())
-        .map_err(|e| anyhow!("data channel: {e:?}"))?;
+    let channel = pc.create_data_channel("control", DataChannelInit::default()).map_err(|e| anyhow!("data channel: {e:?}"))?;
     let echo = channel.clone();
     channel.on_message(Some(Box::new(move |message| {
         let _ = echo.send(message.data, message.binary);
     })));
 
-    let offer = pc
-        .create_offer(OfferOptions::default())
-        .await
-        .map_err(|e| anyhow!("offer: {e:?}"))?;
+    let offer = pc.create_offer(OfferOptions::default()).await.map_err(|e| anyhow!("offer: {e:?}"))?;
     let offer_sdp = offer.to_string();
-    pc.set_local_description(offer)
-        .await
-        .map_err(|e| anyhow!("local description: {e:?}"))?;
-    tx.send(Message::text(
-        json!({"type": "offer", "sdp": offer_sdp}).to_string(),
-    ))
-    .await?;
+    pc.set_local_description(offer).await.map_err(|e| anyhow!("local description: {e:?}"))?;
+    tx.send(Message::text(json!({"type": "offer", "sdp": offer_sdp}).to_string())).await?;
 
     let stop = Arc::new(AtomicBool::new(false));
     let frames = Arc::new(AtomicU64::new(0));
@@ -369,23 +328,17 @@ async fn main() -> Result<()> {
     }
     // Loopback only: this program has no authentication.
     let listener = TcpListener::bind(("127.0.0.1", cfg.port)).await?;
-    eprintln!(
-        "proof: http://127.0.0.1:{} codec={} relay_only={}",
-        cfg.port, cfg.codec, cfg.relay_only
-    );
+    eprintln!("proof: http://127.0.0.1:{} codec={} relay_only={}", cfg.port, cfg.codec, cfg.relay_only);
     loop {
         let (stream, _) = listener.accept().await?;
         let cfg = cfg.clone();
         tokio::spawn(async move {
             let mut head = [0u8; 1024];
-            let read =
-                match tokio::time::timeout(Duration::from_secs(5), stream.peek(&mut head)).await {
-                    Ok(Ok(read)) => read,
-                    _ => return,
-                };
-            let is_websocket = String::from_utf8_lossy(&head[..read])
-                .to_lowercase()
-                .contains("upgrade: websocket");
+            let read = match tokio::time::timeout(Duration::from_secs(5), stream.peek(&mut head)).await {
+                Ok(Ok(read)) => read,
+                _ => return,
+            };
+            let is_websocket = String::from_utf8_lossy(&head[..read]).to_lowercase().contains("upgrade: websocket");
             let outcome = if is_websocket {
                 match tokio_tungstenite::accept_async(stream).await {
                     Ok(ws) => run_session(ws, cfg).await,

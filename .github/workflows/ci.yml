@@ -171,7 +171,7 @@ jobs:
       - name: Tools
         run: |
           rustup toolchain install stable --profile minimal && rustup default stable
-          brew install xcodegen
+          brew install xcodegen shellcheck
           cargo install cargo-about --locked --features cli
       - run: shellcheck apps/macos/build.sh apps/macos/legal/notices.sh
       - name: Build the app (Debug, signed ad hoc)
