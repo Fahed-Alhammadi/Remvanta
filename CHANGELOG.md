@@ -4,7 +4,7 @@ Newest first. Remvanta has no release yet.
 
 ## Unreleased
 
-**The Windows and Linux apps can update themselves (the part in the core).**
+**The Windows and Linux apps can update themselves (the core and the apps' settings; no installers yet).**
 
 - The core looks for a newer version in a fixed file of the latest release, downloads it in the background,
   checks its signature against this project's update key and only then offers it. It never restarts the app
@@ -12,9 +12,14 @@ Newest first. Remvanta has no release yet.
 - New release tool `remvanta-updatesign`: signs the builds and writes `latest.json`. It refuses a private key
   that does not fit the public key in the apps.
 - Tested on Linux against a local feed with a throwaway key (`scripts/e2e-update.sh`): a newer version is
-  installed, a changed download and a release signed with another key are refused. Not done yet: the switch
-  and the "Restart to update" button in the apps, the AppImage, the Windows installer. Never tested: the real
-  feed (there is no release), anything on Windows.
+  installed, a changed download and a release signed with another key are refused.
+- Settings in the Windows and Linux apps has "Update automatically" (on by default), "Check for updates" and,
+  when a new version is downloaded, "Restart to update". A bar in the main window offers the restart too. A
+  copy that cannot replace itself links to the download page. In the Linux app the "up to date" and "a newer
+  version is available" states were seen in a test run; "Restart to update" was not, because there is no
+  AppImage yet. The Windows code only compiles.
+- Not done yet: the AppImage, the Windows installer, the release workflow. Never tested: the real feed (there
+  is no release), anything on Windows.
 
 **Hear the sound the other computer plays.**
 

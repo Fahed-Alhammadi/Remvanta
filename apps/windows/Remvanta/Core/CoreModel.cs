@@ -267,6 +267,10 @@ public sealed unsafe class CoreModel
             ["system_input"] = true,
             ["files_dir"] = ReceivedFolder,
         };
+#if !REMVANTA_DEV
+        // A development build never updates itself.
+        config["updates"] = true;
+#endif
         self = GCHandle.Alloc(this);
         engine = Native.remvanta_engine_start(config.ToJsonString(), GCHandle.ToIntPtr(self), &OnEvent, &OnFrame);
     }
@@ -430,6 +434,22 @@ public sealed unsafe class CoreModel
 
     public void VerifyPeer(string deviceId) => Send(new JsonObject { ["cmd"] = "verify_peer", ["device_id"] = deviceId });
     public void SetHosting(bool enabled) => Send(new JsonObject { ["cmd"] = "set_hosting", ["enabled"] = enabled });
+    // Where this app's own update stands (docs/core-interface.md, event `update`).
+    public string UpdateState { get; private set; } = "idle";
+    public string UpdateVersion { get; private set; } = "";
+    public string UpdateError { get; private set; } = "";
+    public bool UpdateAutomatic { get; private set; } = true;
+#if REMVANTA_DEV
+    public bool UpdatesSupported => false;
+#else
+    public bool UpdatesSupported => true;
+#endif
+    public void CheckForUpdates() => Send(new JsonObject { ["cmd"] = "update_check" });
+    public void SetAutomaticUpdates(bool enabled) => Send(new JsonObject { ["cmd"] = "update_automatic", ["enabled"] = enabled });
+    /// Runs the downloaded installer. The core ends this program; the installer starts the new version.
+    public void RestartToUpdate() => Send(new JsonObject { ["cmd"] = "update_install" });
+    public const string ReleasePage = "https://github.com/Fahed-Alhammadi/Remvanta/releases/latest";
+
     public void SetUnattended(bool enabled) => Send(new JsonObject { ["cmd"] = "set_unattended", ["enabled"] = enabled });
 
     /// Mouse and keyboard for the remote computer (contracts/control.md).
@@ -567,6 +587,13 @@ public sealed unsafe class CoreModel
                 SessionChanged?.Invoke(id);
                 break;
             }
+            case "update":
+                UpdateState = Text(e, "state");
+                UpdateVersion = Text(e, "version");
+                UpdateError = Text(e, "error");
+                UpdateAutomatic = Flag(e, "automatic");
+                Changed?.Invoke();
+                break;
             case "displays":
             {
                 string id = Text(e, "session_id");

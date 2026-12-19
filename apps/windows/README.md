@@ -35,6 +35,9 @@ real name, and `-Platform ARM64` for Windows on Arm.
 6. With two monitors on this PC: does a controller get a "Screen" list, does the picture change, and does the
    pointer land on the right monitor? The pointer code assumes that a captured picture's position counts from
    the top left corner of the whole desktop. Try it with the second monitor to the left of the first too.
+8. Updates: Settings has "Update automatically" and "Check for updates". None of it has run. It needs an
+   installer that leaves `uninstall.exe` next to the program and starts the app again after an update
+   (not written yet), and a release to update to.
 7. Sound: allow "hear this PC's sound" in a request and play something. Does the other computer hear it? And
    as controller, does the other computer's sound come out of this PC, and does "Sound off" stop it? Recording
    what Windows plays (WASAPI loopback) has never run.

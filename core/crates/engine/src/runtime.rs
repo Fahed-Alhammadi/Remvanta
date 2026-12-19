@@ -1158,6 +1158,17 @@ impl Core {
     fn tick(&mut self) {
         // A few seconds after the start and then once a day, when the person left that on.
         if let Some(updater) = &self.updater {
+            if self.update_ticks == 0 {
+                // So that the app's switch shows the stored choice before anything is looked for.
+                let last = updater.last();
+                self.emit(Event::Update {
+                    state: last.state.into(),
+                    version: last.version,
+                    notes: last.notes,
+                    error: last.error,
+                    automatic: updater.automatic(),
+                });
+            }
             if self.update_ticks % UPDATE_EVERY == UPDATE_FIRST && updater.automatic() {
                 updater.check();
             }

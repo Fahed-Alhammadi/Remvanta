@@ -11,6 +11,7 @@
 #include <QJsonDocument>
 #include <QLocale>
 #include <QMutexLocker>
+#include <QProcess>
 #include <QStandardPaths>
 #include <QSysInfo>
 #include <QUrl>
@@ -63,7 +64,7 @@ Core::Core(QObject *parent) : QObject(parent) {
     if (remvanta_abi_version() != REMVANTA_ABI_VERSION) return;
     const QString folder = stateFolder();
     QDir().mkpath(folder);
-    const QJsonObject config{
+    QJsonObject config{
         {"state_dir", folder},
         {"platform", "linux"},
         {"os_version", QSysInfo::prettyProductName()},
@@ -73,6 +74,19 @@ Core::Core(QObject *parent) : QObject(parent) {
         {"system_input", true},
         {"files_dir", receivedFolder()},
     };
+#ifdef REMVANTA_DEV
+    // A development build never updates itself. A test can point it at a feed of its own;
+    // what that feed serves is still checked against the key in the core.
+    const QString feed = qEnvironmentVariable("REMVANTA_UPDATE_FEED");
+    if (!feed.isEmpty()) {
+        config.insert("updates", true);
+        config.insert("update_feed", feed);
+        m_updates = true;
+    }
+#else
+    config.insert("updates", true);
+    m_updates = true;
+#endif
     m_engine = remvanta_engine_start(QJsonDocument(config).toJson(QJsonDocument::Compact).constData(), this, &Core::onEvent, &Core::onFrame);
 }
 
@@ -173,6 +187,14 @@ void Core::connectTo(const QString &deviceId, bool control, bool unattended, boo
     if (audio) capabilities.append("audio");
     send({{"cmd", "connect"}, {"device_id", deviceId}, {"capabilities", capabilities}, {"unattended", unattended}});
 }
+
+void Core::checkForUpdates() { send({{"cmd", "update_check"}}); }
+void Core::setAutomaticUpdates(bool enabled) { send({{"cmd", "update_automatic"}, {"enabled", enabled}}); }
+void Core::restartToUpdate() {
+    m_restartForUpdate = true;
+    send({{"cmd", "update_install"}});
+}
+void Core::openReleasePage() { QDesktopServices::openUrl(QUrl(QStringLiteral("https://github.com/Fahed-Alhammadi/Remvanta/releases/latest"))); }
 
 void Core::setMuted(const QString &sessionId, bool muted) {
     send({{"cmd", "audio_mute"}, {"session_id", sessionId}, {"muted", muted}});
@@ -385,6 +407,16 @@ void Core::handle(const QJsonObject &event) {
         m_sessions.insert(id, info);
         emit sessionChanged(id);
         if (info.value("role") == "host") emit sessionsChanged();
+    } else if (kind == "update") {
+        m_update = event.toVariantMap();
+        emit updateChanged();
+        // Only after the person chose "Restart to update": the new version is in place.
+        if (m_restartForUpdate && event.value("state").toString() == "installed") {
+            const QString image = qEnvironmentVariable("APPIMAGE");
+            if (!image.isEmpty()) QProcess::startDetached(image, {});
+            QCoreApplication::exit(0);
+        }
+        if (event.value("state").toString() == "failed") m_restartForUpdate = false;
     } else if (kind == "displays") {
         // The other computer's screens. Its names for them may be empty, so each is
         // labelled by its place in the list.

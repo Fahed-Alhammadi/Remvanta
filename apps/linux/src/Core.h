@@ -32,6 +32,10 @@ class Core : public QObject {
     Q_PROPERTY(bool needsEnrollmentCode READ needsEnrollmentCode NOTIFY busyChanged)
     Q_PROPERTY(bool failed READ failed CONSTANT)
     Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
+    // Where this app's own update stands: state, version, notes, error, automatic.
+    Q_PROPERTY(QVariantMap update READ update NOTIFY updateChanged)
+    // False in a development build, which never updates itself.
+    Q_PROPERTY(bool updatesSupported READ updatesSupported CONSTANT)
     Q_PROPERTY(QString computerName READ computerName CONSTANT)
     Q_PROPERTY(QString screenPermission READ screenPermission NOTIFY permissionsChanged)
     Q_PROPERTY(QString controlPermission READ controlPermission NOTIFY permissionsChanged)
@@ -41,6 +45,8 @@ public:
     ~Core() override;
 
     QVariantMap state() const { return m_state; }
+    QVariantMap update() const { return m_update; }
+    bool updatesSupported() const { return m_updates; }
     bool loaded() const { return m_loaded; }
     QVariantList devices() const { return m_devices; }
     bool devicesLoaded() const { return m_devicesLoaded; }
@@ -86,6 +92,11 @@ public:
     Q_INVOKABLE void verifyPeer(const QString &deviceId);
     Q_INVOKABLE void setHosting(bool enabled);
     Q_INVOKABLE void setUnattended(bool enabled);
+    Q_INVOKABLE void checkForUpdates();
+    Q_INVOKABLE void setAutomaticUpdates(bool enabled);
+    // Puts the downloaded version in place and starts the app again.
+    Q_INVOKABLE void restartToUpdate();
+    Q_INVOKABLE void openReleasePage();
     Q_INVOKABLE void clearError();
     Q_INVOKABLE void refreshPermissions() { emit permissionsChanged(); }
     Q_INVOKABLE void copy(const QString &text);
@@ -117,6 +128,7 @@ signals:
     void errorChanged();
     void busyChanged();
     void permissionsChanged();
+    void updateChanged();
     /// A session this computer controls has started: open its window.
     void controllerSessionOpened(const QString &sessionId);
     void frameReady(const QString &sessionId);
@@ -129,6 +141,10 @@ private:
 
     RemvantaEngine *m_engine = nullptr;
     QVariantMap m_state;
+    QVariantMap m_update;
+    bool m_updates = false;
+    // The person chose "Restart to update": start again once the new version is in place.
+    bool m_restartForUpdate = false;
     bool m_loaded = false;
     QVariantList m_devices;
     bool m_devicesLoaded = false;

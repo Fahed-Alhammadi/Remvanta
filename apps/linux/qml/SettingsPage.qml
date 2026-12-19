@@ -15,6 +15,22 @@ StackView {
 
     Component { id: aboutPage; AboutPage { onBack: stack.pop() } }
 
+    // Where this app's own update stands, in words.
+    readonly property string updateState: core.update.state || "idle"
+    readonly property bool updateBusy: updateState === "checking" || updateState === "downloading" || updateState === "installed"
+    readonly property string updateTitle: updateState === "checking" ? qsTr("Looking for a new version…")
+        : updateState === "current" ? qsTr("Remvanta is up to date")
+        : updateState === "downloading" ? qsTr("Downloading version %1…").arg(core.update.version)
+        : updateState === "ready" ? qsTr("Version %1 is ready").arg(core.update.version)
+        : updateState === "installed" ? qsTr("Starting again…")
+        : updateState === "manual" ? qsTr("Version %1 is available").arg(core.update.version)
+        : updateState === "failed" ? qsTr("Could not look for a new version")
+        : qsTr("Updates")
+    readonly property string updateDetail: updateState === "ready" ? qsTr("Restart Remvanta to finish. Sessions that are open will end.")
+        : updateState === "manual" ? qsTr("This copy of Remvanta cannot replace itself. Get the new version from the download page.")
+        : updateState === "failed" ? (core.update.error || "")
+        : qsTr("This is version %1.").arg(core.appVersion)
+
     Component {
         id: root
         ScrollView {
@@ -58,6 +74,27 @@ StackView {
                     SettingRow {
                         title: qsTr("Server"); detail: core.state.server || ""; divider: false
                         StatusDot { text: core.state.online ? qsTr("Connected") : core.state.enrolled ? qsTr("Not reachable") : qsTr("This computer is not added yet"); kind: core.state.online ? "good" : "off" }
+                    }
+                }
+                Card {
+                    visible: core.updatesSupported
+                    SettingRow {
+                        title: qsTr("Update automatically")
+                        detail: qsTr("Looks for a new version once a day and downloads it. Remvanta restarts only when you say so.")
+                        Switch {
+                            checked: core.update.automatic !== false
+                            Accessible.name: qsTr("Update automatically")
+                            onToggled: core.setAutomaticUpdates(checked)
+                        }
+                    }
+                    SettingRow {
+                        title: stack.updateTitle; detail: stack.updateDetail; divider: false
+                        Button {
+                            enabled: !stack.updateBusy
+                            highlighted: stack.updateState === "ready"
+                            text: stack.updateState === "ready" ? qsTr("Restart to update") : stack.updateState === "manual" ? qsTr("Open the download page") : qsTr("Check for updates")
+                            onClicked: stack.updateState === "ready" ? core.restartToUpdate() : stack.updateState === "manual" ? core.openReleasePage() : core.checkForUpdates()
+                        }
                     }
                 }
                 Card {

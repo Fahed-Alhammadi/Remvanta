@@ -280,13 +280,28 @@ sleep 2
 app_stop
 
 # ---------------------------------------------------------------- the other pages
+# A development build looks for updates only when a test gives it a feed. This one is a
+# file served inside the app's own container: first it names a version no newer than the
+# app, then a newer one. The app runs unpacked here, so it can only point to the download.
+feed() { # version
+    a sh -c "mkdir -p /work/feed && printf '%s' '{\"version\":\"$1\",\"notes\":\"A test release.\",\"platforms\":{\"linux-x86_64\":{\"url\":\"http://127.0.0.1:18086/none\",\"signature\":\"none\",\"format\":\"appimage\"},\"linux-aarch64\":{\"url\":\"http://127.0.0.1:18086/none\",\"signature\":\"none\",\"format\":\"appimage\"}}}' > /work/feed/latest.json"
+}
+feed 0.0.1
+docker exec -d "$A" python3 -m http.server 18086 --bind 127.0.0.1 --directory /work/feed
 for page in settings about; do
-    app_start -e REMVANTA_OPEN_PANE=settings -e REMVANTA_OPEN_PAGE="$page"
+    app_start -e REMVANTA_OPEN_PANE=settings -e REMVANTA_OPEN_PAGE="$page" -e REMVANTA_UPDATE_FEED=http://127.0.0.1:18086/latest.json
     id=$(window "Remvanta Dev") || fail "the app did not open its window"
-    sleep 3
+    sleep 9 # the first look for an update is five seconds after the start
     shot "$id" "$([ "$page" = about ] && echo 08-about || echo 07-settings)"
     app_stop
 done
+feed 99.0.0
+app_start -e REMVANTA_OPEN_PANE=settings -e REMVANTA_UPDATE_FEED=http://127.0.0.1:18086/latest.json
+id=$(window "Remvanta Dev") || fail "the app did not open its window"
+sleep 9
+shot "$id" 11-update-available
+app_stop
+pass "the settings page was shown with an update feed that has nothing new, and with one that has a newer version"
 # The H.264 encoder prints its own notices while this computer is shared: those are not the app's.
 a sh -c "grep -v '^\[OpenH264\]' /work/app.log | grep -i 'error\|warning\|is not a type\|unavailable\|undefined'" >"$WORK/problems" || true
 [ -s "$WORK/problems" ] && { cat "$WORK/problems" >&2; fail "the app logged problems"; }

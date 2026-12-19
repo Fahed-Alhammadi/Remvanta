@@ -137,6 +137,20 @@ ApplicationWindow {
             Layout.fillWidth: true; Layout.fillHeight: true
             spacing: 0
 
+            // A new version is downloaded and checked: offer the restart, never do it unasked.
+            Rectangle {
+                visible: core.update.state === "ready"
+                Layout.fillWidth: true
+                implicitHeight: updateRow.implicitHeight + 16
+                color: Qt.rgba(Theme.good.r, Theme.good.g, Theme.good.b, 0.14)
+                RowLayout {
+                    id: updateRow
+                    anchors.fill: parent; anchors.margins: 8; anchors.leftMargin: 16
+                    Label { text: qsTr("Version %1 of Remvanta is ready. Open sessions end when it restarts.").arg(core.update.version || ""); Layout.fillWidth: true; wrapMode: Text.WordWrap }
+                    Button { text: qsTr("Restart to update"); onClicked: core.restartToUpdate() }
+                }
+            }
+
             // What went wrong, where the person is looking.
             Rectangle {
                 visible: core.errorText !== ""

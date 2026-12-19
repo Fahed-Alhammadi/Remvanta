@@ -15,6 +15,8 @@ public sealed class MainWindow : Window
     private readonly CoreModel core = CoreModel.Shared;
     private readonly NavigationView navigation = new();
     private readonly InfoBar error = new() { Severity = InfoBarSeverity.Error, IsOpen = false };
+    // A new version is downloaded and checked: offer the restart, never do it unasked.
+    private readonly InfoBar update = new() { Severity = InfoBarSeverity.Success, IsOpen = false, IsClosable = false };
     private readonly ContentControl content = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     private readonly Dictionary<string, SessionWindow> sessions = new();
     /// Which page is shown: devices, thisPc, settings, account, about, or text:<file>:<title>.
@@ -45,7 +47,14 @@ public sealed class MainWindow : Window
         layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         error.CloseButtonClick += (_, _) => core.ClearError();
-        layout.Children.Add(error);
+        var restart = new Button { Content = "Restart to update" };
+        restart.Click += (_, _) => core.RestartToUpdate();
+        update.ActionButton = restart;
+        // Both bars share the first row, one under the other.
+        var bars = new StackPanel();
+        bars.Children.Add(update);
+        bars.Children.Add(error);
+        layout.Children.Add(bars);
         Grid.SetRow(content, 1);
         layout.Children.Add(content);
         navigation.Content = layout;
@@ -87,6 +96,8 @@ public sealed class MainWindow : Window
     {
         error.Message = core.Error;
         error.IsOpen = core.Error.Length > 0;
+        update.Message = $"Version {core.UpdateVersion} of Remvanta is ready. Open sessions end when it restarts.";
+        update.IsOpen = core.UpdateState == "ready";
         bool ready = core.Loaded && core.Server.Length > 0;
         navigation.IsPaneVisible = ready;
         if (ready)
@@ -98,7 +109,7 @@ public sealed class MainWindow : Window
         // scrolling stay where they are while nothing happens.
         string now = string.Join('\u001f', page, core.Failed, core.Loaded, core.Server, core.Organization, core.Enrolled, core.DeviceName,
             core.VerificationCode, core.SignedIn, core.Online, core.Hosting, core.Unattended, core.UserName, core.UserLogin, core.UserEmail, core.UserRole,
-            core.SigningIn, core.Enrolling, core.NeedsEnrollmentCode, core.DevicesLoaded,
+            core.SigningIn, core.Enrolling, core.NeedsEnrollmentCode, core.DevicesLoaded, core.UpdateState, core.UpdateVersion, core.UpdateError, core.UpdateAutomatic,
             string.Join('|', core.Devices.Select(d => $"{d.Id}:{d.Name}:{d.Status}:{d.UnattendedEnabled}:{d.OffersClipboard}:{d.OffersFiles}:{d.OffersAudio}")));
         if (now != shown)
         {

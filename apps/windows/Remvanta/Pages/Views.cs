@@ -307,11 +307,53 @@ internal static class Views
         AutomationProperties.SetName(account, $"{name}, {ServerHost(core)}. Opens your account");
         account.Click += (_, _) => window.Show("account");
 
-        return Ui.Page(
+        var parts = new List<UIElement>
+        {
             Ui.Heading("Settings"),
             Ui.Card(account),
             Ui.Card(Ui.Row("Server", core.Server, Ui.Status(core.Online ? "Connected" : core.Enrolled ? "Not reachable" : "This PC is not added yet", core.Online ? Ui.Good : null))),
-            Ui.Card(Ui.LinkRow("About Remvanta", null, false, () => window.Show("about"))));
+        };
+        if (core.UpdatesSupported)
+        {
+            var automatic = new ToggleSwitch { IsOn = core.UpdateAutomatic, OnContent = "", OffContent = "", MinWidth = 0 };
+            AutomationProperties.SetName(automatic, "Update automatically");
+            automatic.Toggled += (_, _) => core.SetAutomaticUpdates(automatic.IsOn);
+            string state = core.UpdateState;
+            string title = state switch
+            {
+                "checking" => "Looking for a new version…",
+                "current" => "Remvanta is up to date",
+                "downloading" => $"Downloading version {core.UpdateVersion}…",
+                "ready" => $"Version {core.UpdateVersion} is ready",
+                "installed" => "Starting again…",
+                "manual" => $"Version {core.UpdateVersion} is available",
+                "failed" => "Could not look for a new version",
+                _ => "Updates",
+            };
+            string detail = state switch
+            {
+                "ready" => "Restart Remvanta to finish. Sessions that are open will end.",
+                "manual" => "This copy of Remvanta cannot replace itself. Get the new version from the download page.",
+                "failed" => core.UpdateError,
+                _ => $"This is version {CoreModel.AppVersion}.",
+            };
+            var action = new Button
+            {
+                Content = state == "ready" ? "Restart to update" : state == "manual" ? "Open the download page" : "Check for updates",
+                IsEnabled = state is not ("checking" or "downloading" or "installed"),
+            };
+            action.Click += (_, _) =>
+            {
+                if (state == "ready") core.RestartToUpdate();
+                else if (state == "manual") Ui.OpenInBrowser(CoreModel.ReleasePage);
+                else core.CheckForUpdates();
+            };
+            parts.Add(Ui.Card(
+                Ui.Row("Update automatically", "Looks for a new version once a day and downloads it. Remvanta restarts only when you say so.", automatic),
+                Ui.Row(title, detail, action)));
+        }
+        parts.Add(Ui.Card(Ui.LinkRow("About Remvanta", null, false, () => window.Show("about"))));
+        return Ui.Page(parts.ToArray());
     }
 
     private static UIElement Back(string to, string title, Action back)
