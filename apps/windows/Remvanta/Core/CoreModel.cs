@@ -13,6 +13,25 @@ using Microsoft.UI.Dispatching;
 
 namespace Remvanta.Core;
 
+/// Why the app stopped, for the person who has to find out: crash.log in the app's own data
+/// folder. It stays on this PC and is never sent anywhere.
+internal static class CrashLog
+{
+    public static void Write(Exception? exception)
+    {
+        try
+        {
+            Directory.CreateDirectory(CoreModel.StateFolder);
+            File.AppendAllText(Path.Combine(CoreModel.StateFolder, "crash.log"),
+                $"{DateTimeOffset.Now:u} {Ui.AppName} {CoreModel.AppVersion}\n{exception}\n\n");
+        }
+        catch (Exception)
+        {
+            // Nothing more can be done here.
+        }
+    }
+}
+
 public sealed record Device(string Id, string Name, string Status, bool UnattendedEnabled = false, bool OffersClipboard = false, bool OffersFiles = false, bool OffersAudio = false)
 {
     public bool IsOnline => Status == "ONLINE";
@@ -303,7 +322,7 @@ public sealed unsafe class CoreModel
             catch (Exception exception)
             {
                 // An error here ends the app without reaching its usual last-chance handler.
-                App.LogCrash(exception);
+                CrashLog.Write(exception);
                 throw;
             }
         });

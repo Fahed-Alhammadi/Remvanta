@@ -1,5 +1,4 @@
 using System;
-using System.IO;
 using Microsoft.UI.Xaml;
 using Remvanta.Core;
 
@@ -13,24 +12,8 @@ public partial class App : Application
     public App()
     {
         InitializeComponent();
-        UnhandledException += (_, args) => LogCrash(args.Exception);
-        AppDomain.CurrentDomain.UnhandledException += (_, args) => LogCrash(args.ExceptionObject as Exception);
-    }
-
-    /// Why the app stopped, for the person who has to find out: crash.log in the app's own
-    /// data folder. It stays on this PC and is never sent anywhere.
-    internal static void LogCrash(Exception? exception)
-    {
-        try
-        {
-            Directory.CreateDirectory(CoreModel.StateFolder);
-            File.AppendAllText(Path.Combine(CoreModel.StateFolder, "crash.log"),
-                $"{DateTimeOffset.Now:u} {Ui.AppName} {CoreModel.AppVersion}\n{exception}\n\n");
-        }
-        catch (Exception)
-        {
-            // Nothing more can be done here.
-        }
+        UnhandledException += (_, args) => CrashLog.Write(args.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, args) => CrashLog.Write(args.ExceptionObject as Exception);
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
@@ -44,7 +27,7 @@ public partial class App : Application
         }
         catch (Exception exception)
         {
-            LogCrash(exception);
+            CrashLog.Write(exception);
             throw;
         }
         var banners = hosting;
