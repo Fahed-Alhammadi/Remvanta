@@ -15,7 +15,7 @@ export interface AuthState { status: "authenticated" | "mfa_required" | "mfa_set
 export interface ServerInfo { name: string; version: string; organization: string; protocol: number; min_supported_protocol: number; setup_complete: boolean }
 export interface Policy {
   id: string; name: string; revision: number; allowed_capabilities: Capability[]; unattended_allowed: boolean;
-  browser_unattended_allowed: boolean; max_session_seconds: number; approval_timeout_seconds: number; group_count: number;
+  browser_unattended_allowed: boolean; unattended_clipboard_allowed: boolean; max_session_seconds: number; approval_timeout_seconds: number; group_count: number;
 }
 export type PolicyInput = Omit<Policy, "id" | "revision" | "group_count">;
 export interface Group { id: string; name: string; description?: string; policy_id: string; device_count: number; member_count: number }

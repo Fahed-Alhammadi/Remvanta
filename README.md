@@ -96,7 +96,8 @@ Phase 1, part B, sessions:
   sends traffic through the relay with credentials the server issues, and checks a wrong password is refused.
 - What the simulated apps do not prove: no real WebRTC connection has gone through this server yet. That needs
   the apps (Phase 2). The server only passes the setup messages on.
-- Not built yet: relay over TLS on port 5349.
+- Relay over TLS on port 5349: built. Tested inside the container with coturn's own test client and a test
+  certificate. Not tested: an app using it from a network that blocks everything else.
 - Not tested: a reverse proxy in front (WebSocket through a proxy included), the relay from another network,
   upgrades between versions, and load.
 
@@ -244,6 +245,7 @@ rest. Everything else has a default.
 | `REMVANTA_TRUSTED_PROXIES` | Optional. Your proxy's address ranges, so the real client address is used. |
 | `REMVANTA_EXTERNAL_IP` | Optional. The server's public address for the relay, when it is behind NAT. |
 | `REMVANTA_RELAY_HOST` | Optional. The name apps use for the relay, when it differs from the server's. Used until a relay address is saved in Settings. |
+| `REMVANTA_RELAY_TLS_CERT`, `REMVANTA_RELAY_TLS_KEY` | Optional. Where the relay's certificate and key are, when not at `/certs/fullchain.pem` and `/certs/privkey.pem`. |
 
 The container creates its own keys on first start, in the data volume. You never supply them.
 
@@ -313,10 +315,25 @@ For the single container:
 |---|---|---|---|
 | 8080 | TCP | Console, API and signaling, behind your HTTPS reverse proxy | Always |
 | 3478 | UDP and TCP | Helps two computers find each other, and relay | Sessions over the internet |
-| 5349 | TCP | Relay over TLS for networks that block UDP | Optional, not built yet |
+| 5349 | TCP | Relay over TLS, for networks that let nothing out but TLS | Optional |
 | 49160 to 49179 | UDP | Relayed sessions | Sessions over the internet |
 
 On a LAN or over a VPN only the first one is needed.
+
+### Relay over TLS
+
+Some networks (offices, hotels) block everything except TLS. A session from such a place can only be relayed
+over TLS. To turn it on:
+
+1. Get a certificate for the name apps use to reach the relay (the same name as the server, or
+   `REMVANTA_RELAY_HOST`). It must be a name, not an address, and a certificate apps trust, such as one from
+   Let's Encrypt.
+2. In `docker-compose.yaml`, remove the `#` from the two lines for port 5349 and for `/certs`, and point the
+   second at the folder with `fullchain.pem` and `privkey.pem`. Both files must be readable by `PUID`.
+3. Start the container again. Its log says "the relay also listens with TLS on port 5349".
+
+When the certificate is renewed, the relay reads the new files by itself within a few seconds. Without a
+certificate nothing listens on 5349 and everything else works as before.
 
 ## Screenshots
 
@@ -475,6 +492,10 @@ your own computer only.
 - A session can only be started from an enrolled app. Unattended access works only from a computer that has
   connected to that host before with someone there allowing it, and only while the app is running in a
   logged-in session (not at the login screen). In the apps it has been compiled, not yet tried by hand.
+- A policy can keep the clipboard out of unattended sessions ("Let those sessions use the clipboard", on by
+  default). Nobody is at the device in such a session to see its clipboard being read.
+- Before a file is received, the app checks that it leaves 256 MB free on the disk. Where the system cannot
+  say how much is free, the file is taken anyway.
 - The Windows installer will not be code signed, so Windows will show a warning when it is installed.
 - Hardware video encoding, Retina-resolution capture, Safari and Firefox, and real networks between two machines
   are untested. Every session so far had both ends on one Mac (as two programs, or as containers on it).

@@ -58,6 +58,7 @@ type Config struct {
 	AdminPassword  string
 	TrustedProxies []netip.Prefix
 	RelayHost      string // optional: the name or address endpoints use to reach the relay
+	RelayTLS       bool   // the relay also listens with TLS on 5349 (set by docker/run.sh when it has a certificate)
 	PasswordParams secure.PasswordParams
 }
 
@@ -70,6 +71,7 @@ func ConfigFromEnv() (Config, error) {
 		PublicURL:      strings.TrimRight(os.Getenv("REMVANTA_PUBLIC_URL"), "/"),
 		Organization:   envOr("REMVANTA_ORGANIZATION", "Remvanta"),
 		RelayHost:      os.Getenv("REMVANTA_RELAY_HOST"),
+		RelayTLS:       os.Getenv("REMVANTA_RELAY_TLS") == "1",
 		AdminUsername:  strings.ToLower(strings.TrimSpace(os.Getenv("REMVANTA_ADMIN_USERNAME"))),
 		AdminPassword:  os.Getenv("REMVANTA_ADMIN_PASSWORD"),
 		PasswordParams: secure.DefaultPasswordParams,

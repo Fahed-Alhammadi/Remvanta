@@ -13,6 +13,7 @@ base64.workspace = true
 arboard.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
+fs4.workspace = true
 hex.workspace = true
 sha2.workspace = true
 libwebrtc.workspace = true

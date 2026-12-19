@@ -77,6 +77,7 @@ public sealed class FileTransfer
         "session_limit" => "This session has reached its limit of 5 GB.",
         "busy" => "Two files are already on their way. Wait for one to finish.",
         "disk" => "The file could not be saved on the receiving computer.",
+        "no_space" => "The receiving computer does not have enough free space.",
         "checksum" or "bad_data" => "The file arrived damaged and was removed.",
         "refused" => "The other computer did not take the file.",
         _ => "The file could not be sent.",

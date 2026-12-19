@@ -1089,12 +1089,13 @@ components:
         allowed_capabilities: { $ref: "#/components/schemas/Capabilities" }
         unattended_allowed: { type: boolean }
         browser_unattended_allowed: { type: boolean }
+        unattended_clipboard_allowed: { type: boolean, description: "False keeps the clipboard out of unattended sessions. Left out: a new policy allows it, an existing one keeps its value." }
         max_session_seconds: { type: integer, minimum: 60, maximum: 28800 }
         approval_timeout_seconds: { type: integer, minimum: 15, maximum: 60 }
     Policy:
       type: object
       additionalProperties: false
-      required: [id, name, revision, allowed_capabilities, unattended_allowed, browser_unattended_allowed, max_session_seconds, approval_timeout_seconds, group_count]
+      required: [id, name, revision, allowed_capabilities, unattended_allowed, browser_unattended_allowed, unattended_clipboard_allowed, max_session_seconds, approval_timeout_seconds, group_count]
       properties:
         id: { $ref: "#/components/schemas/Uuid" }
         name: { type: string }
@@ -1102,6 +1103,7 @@ components:
         allowed_capabilities: { $ref: "#/components/schemas/Capabilities" }
         unattended_allowed: { type: boolean }
         browser_unattended_allowed: { type: boolean }
+        unattended_clipboard_allowed: { type: boolean }
         max_session_seconds: { type: integer }
         approval_timeout_seconds: { type: integer }
         group_count: { type: integer, minimum: 0 }

@@ -33,17 +33,19 @@ type policy struct {
 	AllowedCapabilities      []string  `json:"allowed_capabilities"`
 	UnattendedAllowed        bool      `json:"unattended_allowed"`
 	BrowserUnattendedAllowed bool      `json:"browser_unattended_allowed"`
-	MaxSessionSeconds        int       `json:"max_session_seconds"`
-	ApprovalTimeoutSeconds   int       `json:"approval_timeout_seconds"`
-	GroupCount               int       `json:"group_count"`
+	// False keeps the clipboard out of sessions that nobody at the host answered.
+	UnattendedClipboardAllowed bool `json:"unattended_clipboard_allowed"`
+	MaxSessionSeconds          int  `json:"max_session_seconds"`
+	ApprovalTimeoutSeconds     int  `json:"approval_timeout_seconds"`
+	GroupCount                 int  `json:"group_count"`
 }
 
-const policyColumns = `p.id, p.name, p.revision, p.allowed_capabilities, p.unattended_allowed, p.browser_unattended_allowed,
+const policyColumns = `p.id, p.name, p.revision, p.allowed_capabilities, p.unattended_allowed, p.browser_unattended_allowed, p.unattended_clipboard_allowed,
 	p.max_session_seconds, p.approval_timeout_seconds, (SELECT count(*) FROM groups g WHERE g.policy_id = p.id)`
 
 func scanPolicy(row pgx.Row) (policy, error) {
 	var p policy
-	return p, row.Scan(&p.ID, &p.Name, &p.Revision, &p.AllowedCapabilities, &p.UnattendedAllowed, &p.BrowserUnattendedAllowed,
+	return p, row.Scan(&p.ID, &p.Name, &p.Revision, &p.AllowedCapabilities, &p.UnattendedAllowed, &p.BrowserUnattendedAllowed, &p.UnattendedClipboardAllowed,
 		&p.MaxSessionSeconds, &p.ApprovalTimeoutSeconds, &p.GroupCount)
 }
 
@@ -52,8 +54,11 @@ type policyInput struct {
 	AllowedCapabilities      []string `json:"allowed_capabilities"`
 	UnattendedAllowed        *bool    `json:"unattended_allowed"`
 	BrowserUnattendedAllowed *bool    `json:"browser_unattended_allowed"`
-	MaxSessionSeconds        int      `json:"max_session_seconds"`
-	ApprovalTimeoutSeconds   int      `json:"approval_timeout_seconds"`
+	// Optional, so older clients keep working: left out, a new policy allows it and an
+	// existing one keeps what it has.
+	UnattendedClipboardAllowed *bool `json:"unattended_clipboard_allowed"`
+	MaxSessionSeconds          int   `json:"max_session_seconds"`
+	ApprovalTimeoutSeconds     int   `json:"approval_timeout_seconds"`
 }
 
 func (in *policyInput) validate() error {
@@ -119,9 +124,9 @@ func (s *Server) createPolicy(q *request) error {
 	var created policy
 	err := s.tx(q.ctx(), func(tx pgx.Tx) error {
 		var err error
-		created, err = scanPolicy(tx.QueryRow(q.ctx(), `INSERT INTO policies AS p (id, tenant_id, name, allowed_capabilities, unattended_allowed, browser_unattended_allowed, max_session_seconds, approval_timeout_seconds)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING `+policyColumns, uuid.Must(uuid.NewV7()), s.tenantID, in.Name, in.AllowedCapabilities,
-			*in.UnattendedAllowed, *in.BrowserUnattendedAllowed, in.MaxSessionSeconds, in.ApprovalTimeoutSeconds))
+		created, err = scanPolicy(tx.QueryRow(q.ctx(), `INSERT INTO policies AS p (id, tenant_id, name, allowed_capabilities, unattended_allowed, browser_unattended_allowed, max_session_seconds, approval_timeout_seconds, unattended_clipboard_allowed)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,COALESCE($9, true)) RETURNING `+policyColumns, uuid.Must(uuid.NewV7()), s.tenantID, in.Name, in.AllowedCapabilities,
+			*in.UnattendedAllowed, *in.BrowserUnattendedAllowed, in.MaxSessionSeconds, in.ApprovalTimeoutSeconds, in.UnattendedClipboardAllowed))
 		if isUnique(err) {
 			return errConflict("ALREADY_EXISTS", "A policy with that name already exists.")
 		} else if err != nil {
@@ -166,8 +171,9 @@ func (s *Server) updatePolicy(q *request) error {
 			return &apiError{Status: http.StatusPreconditionFailed, Code: "CHANGED", Message: "This policy changed. Reload before saving."}
 		}
 		updated, err = scanPolicy(tx.QueryRow(q.ctx(), `UPDATE policies AS p SET name=$2, allowed_capabilities=$3, unattended_allowed=$4, browser_unattended_allowed=$5,
-			max_session_seconds=$6, approval_timeout_seconds=$7, revision=revision+1, updated_at=$8 WHERE p.id=$1 RETURNING `+policyColumns,
-			id, in.Name, in.AllowedCapabilities, *in.UnattendedAllowed, *in.BrowserUnattendedAllowed, in.MaxSessionSeconds, in.ApprovalTimeoutSeconds, s.now()))
+			max_session_seconds=$6, approval_timeout_seconds=$7, revision=revision+1, updated_at=$8,
+			unattended_clipboard_allowed=COALESCE($9, p.unattended_clipboard_allowed) WHERE p.id=$1 RETURNING `+policyColumns,
+			id, in.Name, in.AllowedCapabilities, *in.UnattendedAllowed, *in.BrowserUnattendedAllowed, in.MaxSessionSeconds, in.ApprovalTimeoutSeconds, s.now(), in.UnattendedClipboardAllowed))
 		if isUnique(err) {
 			return errConflict("ALREADY_EXISTS", "A policy with that name already exists.")
 		} else if err != nil {

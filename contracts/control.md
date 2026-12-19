@@ -112,7 +112,7 @@ Text messages (JSON, at most 2,048 bytes):
 | receiver | `{"t":"reject","id":N,"code":"..."}` | No, or stop: `bad_name`, `too_large`, `session_limit`, `busy`, `cancelled`. |
 | sender | `{"t":"done","id":N,"sha256":"hex"}` | Every byte was sent. |
 | receiver | `{"t":"saved","id":N}` | The size and the SHA-256 matched and the file has its name. |
-| receiver | `{"t":"failed","id":N,"code":"..."}` | `disk`, `checksum` or `bad_data`. What was received is removed. |
+| receiver | `{"t":"failed","id":N,"code":"..."}` | `disk`, `no_space` (the file would leave less than 256 MiB free), `checksum` or `bad_data`. What was received is removed. |
 | sender | `{"t":"cancel","id":N}` | The sender stops. What was received is removed. |
 
 Binary messages carry the file: 4 bytes transfer id, 4 bytes sequence number counted from 0

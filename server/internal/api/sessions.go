@@ -260,9 +260,19 @@ func (s *Server) iceServers(sessionID, deviceID uuid.UUID) []map[string]any {
 	username, credential := relayCredentials(s.turnSecret, s.now().Add(relayCredentialTTL), sessionID.String()+"."+deviceID.String())
 	return []map[string]any{
 		{"urls": []string{"stun:" + host + ":3478"}},
-		{"urls": []string{"turn:" + host + ":3478?transport=udp", "turn:" + host + ":3478?transport=tcp"},
+		{"urls": relayURLs(host, s.cfg.RelayTLS),
 			"username": username, "credential": credential, "expires_at": s.now().Add(relayCredentialTTL).UTC().Format(time.RFC3339)},
 	}
+}
+
+// relayURLs lists the ways to reach the relay, in the order an endpoint should try them.
+// The TLS one only works when host is a name the relay's certificate is for.
+func relayURLs(host string, tls bool) []string {
+	urls := []string{"turn:" + host + ":3478?transport=udp", "turn:" + host + ":3478?transport=tcp"}
+	if tls {
+		urls = append(urls, "turns:"+host+":5349?transport=tcp")
+	}
+	return urls
 }
 
 func relayCredentials(secret []byte, expires time.Time, label string) (username, credential string) {
@@ -325,13 +335,13 @@ func (s *Server) requestSession(q *request) error {
 		var policyID uuid.UUID
 		var revision, maxSeconds, approvalSeconds int
 		var allowed, hostCaps, memberCaps []string
-		var policyUnattended, hostUnattended bool
+		var policyUnattended, hostUnattended, unattendedClipboard bool
 		err := tx.QueryRow(q.ctx(), `SELECT d.name, g.name, p.id, p.revision, p.max_session_seconds, p.approval_timeout_seconds,
-				p.allowed_capabilities, d.capabilities, p.unattended_allowed, d.unattended_enabled,
+				p.allowed_capabilities, d.capabilities, p.unattended_allowed, d.unattended_enabled, p.unattended_clipboard_allowed,
 				(SELECT m.capabilities FROM group_members m WHERE m.group_id = d.group_id AND m.user_id = $3)
 			FROM devices d JOIN groups g ON g.id = d.group_id JOIN policies p ON p.id = g.policy_id
 			WHERE d.id=$1 AND d.tenant_id=$2 AND d.revoked_at IS NULL FOR SHARE OF d, p`, body.DeviceID, s.tenantID, me.ID).
-			Scan(&hostName, &groupName, &policyID, &revision, &maxSeconds, &approvalSeconds, &allowed, &hostCaps, &policyUnattended, &hostUnattended, &memberCaps)
+			Scan(&hostName, &groupName, &policyID, &revision, &maxSeconds, &approvalSeconds, &allowed, &hostCaps, &policyUnattended, &hostUnattended, &unattendedClipboard, &memberCaps)
 		if isNoRows(err) {
 			return errNotFound
 		} else if err != nil {
@@ -371,6 +381,10 @@ func (s *Server) requestSession(q *request) error {
 		}
 
 		if body.Unattended {
+			// Nobody at the host sees its clipboard being read, so the policy may keep it out.
+			if !unattendedClipboard {
+				offered = slices.DeleteFunc(offered, func(name string) bool { return name == "clipboard" })
+			}
 			return s.startUnattended(q, tx, out, &created, unattendedRequest{host: body.DeviceID, hostName: hostName, groupName: groupName,
 				controller: *controller, policyID: policyID, revision: revision, maxSeconds: maxSeconds, requested: requested, offered: offered,
 				policyAllows: policyUnattended, hostAllows: hostUnattended}, deny)

@@ -211,4 +211,48 @@ pass "a backup restores into another server at its next start, and replaces what
 docker rm -fv "$NAME" >/dev/null
 docker volume rm "$NAME-data" >/dev/null
 
+# ---- relay over TLS: with a certificate in /certs the relay also answers on 5349
+command -v openssl >/dev/null || fail "openssl is needed for the relay TLS check"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj "/CN=relay.test" \
+    -keyout "$TMP/privkey.pem" -out "$TMP/fullchain.pem" >/dev/null 2>&1 || fail "could not make a test certificate"
+chmod 644 "$TMP/privkey.pem" "$TMP/fullchain.pem"
+mkdir "$TMP/certs" && mv "$TMP/privkey.pem" "$TMP/fullchain.pem" "$TMP/certs/"
+# Copied in before the start, so this also works with a Docker on another computer.
+# shellcheck disable=SC2086
+docker create --name "$NAME" $HARDENED -p "127.0.0.1:$PORT:8080" -v "$NAME-data:/data" \
+    -e PUID=1234 -e PGID=1234 -e REMVANTA_ADMIN_USERNAME=admin -e REMVANTA_ADMIN_PASSWORD="$PASSWORD" "$IMAGE" >/dev/null
+docker cp "$TMP/certs" "$NAME:/certs" >/dev/null
+docker start "$NAME" >/dev/null
+wait_ready
+docker logs "$NAME" 2>&1 | grep -q "listens with TLS on port 5349" || fail "the log does not say the relay uses TLS"
+tls_relay() { # tls_relay <password or empty for the real one>
+    docker exec --user 1234:1234 "$NAME" sh -c '
+        set -- $(remvanta relay-credentials) "$1"
+        turnutils_uclient -S -t -p 5349 -u "$1" -w "${3:-$2}" -y -n 5 -m 1 "$(hostname -i | cut -d" " -f1)" 2>&1' sh "${1:-}"
+}
+out=$(tls_relay "") || true
+echo "$out" | grep -q 'tot_recv_msgs=[1-9]' || fail "nothing came back through the relay over TLS: $out"
+pass "the relay carries traffic over TLS on port 5349"
+out=$(tls_relay wrong-password) || true
+echo "$out" | grep -q 'Cannot complete Allocation' || fail "the relay over TLS accepted a wrong password: $out"
+pass "the relay over TLS refuses a wrong password"
+shown=$(docker exec --user 1234:1234 "$NAME" sh -c 'echo | openssl s_client -connect 127.0.0.1:5349 2>/dev/null | grep -c "CN *= *relay.test"' || true)
+[ "${shown:-0}" -ge 1 ] || fail "port 5349 does not show the certificate that was given"
+pass "port 5349 shows the given certificate"
+# A renewed certificate is read without a restart.
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -subj "/CN=renewed.test" \
+    -keyout "$TMP/certs/privkey.pem" -out "$TMP/certs/fullchain.pem" >/dev/null 2>&1 || fail "could not make a second test certificate"
+chmod 644 "$TMP/certs/privkey.pem" "$TMP/certs/fullchain.pem"
+sleep 1
+docker cp "$TMP/certs/." "$NAME:/certs/" >/dev/null
+i=0
+until [ "$(docker exec --user 1234:1234 "$NAME" sh -c 'echo | openssl s_client -connect 127.0.0.1:5349 2>/dev/null | grep -c "CN *= *renewed.test"' || true)" -ge 1 ]; do
+    i=$((i + 1))
+    [ "$i" -le 15 ] || fail "the relay still shows the old certificate"
+    sleep 1
+done
+pass "a renewed certificate is used without a restart"
+docker rm -fv "$NAME" >/dev/null
+docker volume rm "$NAME-data" >/dev/null
+
 echo "smoke test passed"

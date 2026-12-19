@@ -30,7 +30,7 @@ A user edits two short files, `docker-compose.yaml` and `.env`.
 |---|---|---|
 | 8080 | TCP | Console, API, signaling. A reverse proxy adds HTTPS |
 | 3478 | UDP and TCP | STUN and TURN |
-| 5349 | TCP | TURN over TLS, optional |
+| 5349 | TCP | TURN over TLS, optional (on when a certificate is in `/certs`) |
 | 49160 to 49179 | UDP | Relayed sessions, one or two ports each |
 
 A deployment used only on a LAN or VPN needs the first row only.

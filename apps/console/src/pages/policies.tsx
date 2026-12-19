@@ -59,6 +59,7 @@ function EditPolicy({ policy, onClose, onSaved, onStale }: { policy?: Policy; on
   const [minutes, setMinutes] = useState(String(Math.round((policy?.max_session_seconds ?? 28800) / 60)));
   const [timeout, setAnswerTime] = useState(String(policy?.approval_timeout_seconds ?? 60));
   const [unattended, setUnattended] = useState(policy?.unattended_allowed ?? false);
+  const [unattendedClipboard, setUnattendedClipboard] = useState(policy?.unattended_clipboard_allowed ?? true);
   const [confirming, setConfirming] = useState(false);
   const { busy, error, run } = useAction();
   const m = Number(minutes);
@@ -71,6 +72,7 @@ function EditPolicy({ policy, onClose, onSaved, onStale }: { policy?: Policy; on
     const body: PolicyInput = {
       name: name.trim(), allowed_capabilities: capabilityOrder.filter((c) => caps.includes(c)),
       unattended_allowed: unattended, browser_unattended_allowed: policy?.browser_unattended_allowed ?? false,
+      unattended_clipboard_allowed: unattendedClipboard,
       max_session_seconds: m * 60, approval_timeout_seconds: t,
     };
     const ok = await run(async () => {
@@ -110,6 +112,9 @@ function EditPolicy({ policy, onClose, onSaved, onStale }: { policy?: Policy; on
         <Check label="Allow sessions that nobody at the device answers"
           hint="Off by default. It also has to be turned on at each device, by someone sitting at it, and it only works from a computer that has connected to that device before. The person needs two-step sign-in."
           checked={unattended} onChange={setUnattended} />
+        <Check label="Let those sessions use the clipboard"
+          hint="On by default. Nobody is at the device to see its clipboard being read. Turn this off to keep the clipboard for sessions a person approves. It only matters when the clipboard is allowed above."
+          checked={unattendedClipboard} disabled={!unattended || !caps.includes("clipboard")} onChange={setUnattendedClipboard} />
       </fieldset>
       <div className="cap-grid">
         <Field label="Longest session, in minutes" hint="1 to 480. The session ends when the time is up." error={minutesBad ? "A whole number from 1 to 480." : error?.fields.max_session_seconds}>

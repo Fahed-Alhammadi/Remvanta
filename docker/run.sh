@@ -82,6 +82,20 @@ fi
 if [ ! -s "$SECRETS_DIR/turn.secret" ]; then
     head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$SECRETS_DIR/turn.secret"
 fi
+# The relay over TLS (port 5349) is on when a certificate and its key are there. Some networks
+# let nothing out but TLS; a session from such a place can only be relayed this way.
+TLS_CERT=${REMVANTA_RELAY_TLS_CERT:-/certs/fullchain.pem}
+TLS_KEY=${REMVANTA_RELAY_TLS_KEY:-/certs/privkey.pem}
+relay_tls=""
+if [ -e "$TLS_CERT" ] || [ -e "$TLS_KEY" ]; then
+    if ! [ -r "$TLS_CERT" ] || ! [ -r "$TLS_KEY" ]; then
+        echo "remvanta: the relay's certificate ($TLS_CERT) and key ($TLS_KEY) must both be there and readable by user $(id -u):$(id -g)." >&2
+        exit 1
+    fi
+    relay_tls=1
+    touch "$RUN_DIR/tls.stamp"
+    echo "remvanta: the relay also listens with TLS on port 5349"
+fi
 {
     echo "listening-port=3478"
     echo "min-port=$RELAY_MIN"
@@ -91,7 +105,15 @@ fi
     echo "realm=remvanta"
     echo "fingerprint"
     echo "no-cli"
-    echo "no-tls"
+    if [ -n "$relay_tls" ]; then
+        echo "tls-listening-port=5349"
+        echo "cert=$TLS_CERT"
+        echo "pkey=$TLS_KEY"
+        echo "no-tlsv1"
+        echo "no-tlsv1_1"
+    else
+        echo "no-tls"
+    fi
     echo "no-dtls"
     echo "no-multicast-peers"
     echo "no-software-attribute"
@@ -113,7 +135,7 @@ turnserver -c "$RUN_DIR/turnserver.conf" &
 turn_pid=$!
 
 # ---- the server
-REMVANTA_ADMIN_USERNAME="$admin_username" REMVANTA_ADMIN_PASSWORD="$admin_password" remvanta serve &
+REMVANTA_ADMIN_USERNAME="$admin_username" REMVANTA_ADMIN_PASSWORD="$admin_password" REMVANTA_RELAY_TLS="$relay_tls" remvanta serve &
 app_pid=$!
 unset admin_username admin_password
 
@@ -121,6 +143,12 @@ unset admin_username admin_password
 while kill -0 "$pg_pid" 2>/dev/null && kill -0 "$turn_pid" 2>/dev/null && kill -0 "$app_pid" 2>/dev/null; do
     sleep 2 &
     wait $! || true
+    # A renewed certificate: the relay reads it again without stopping.
+    if [ -n "$relay_tls" ] && { [ "$TLS_CERT" -nt "$RUN_DIR/tls.stamp" ] || [ "$TLS_KEY" -nt "$RUN_DIR/tls.stamp" ]; }; then
+        touch "$RUN_DIR/tls.stamp"
+        kill -USR2 "$turn_pid" 2>/dev/null || true
+        echo "remvanta: the relay's certificate changed and was read again"
+    fi
 done
 echo "remvanta: a part of the server stopped; shutting down so the container restarts as a whole" >&2
 stop_all

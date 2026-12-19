@@ -52,7 +52,7 @@ ENV REMVANTA_DATA_DIR=/data \
     LC_ALL=C.UTF-8
 
 VOLUME ["/data"]
-EXPOSE 8080/tcp 3478/tcp 3478/udp 49160-49179/udp
+EXPOSE 8080/tcp 3478/tcp 3478/udp 5349/tcp 49160-49179/udp
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s CMD ["remvanta", "healthcheck"]
 ENTRYPOINT ["remvanta-entrypoint"]
 CMD ["remvanta-run"]

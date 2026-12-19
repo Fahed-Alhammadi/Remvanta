@@ -4,6 +4,19 @@ Newest first. Remvanta has no release yet.
 
 ## Unreleased
 
+**Relay over TLS, a switch for the clipboard in unattended sessions, and a free-space check for files.**
+
+- **Relay over TLS (port 5349).** With a certificate in `/certs` the relay also listens with TLS, and apps are
+  given a `turns:` address. A renewed certificate is read without a restart. Tested in the container with
+  coturn's test client; not yet from an app on a network that blocks everything else. Without a certificate
+  nothing changes.
+- **Policy: "Let those sessions use the clipboard".** A policy can keep the clipboard out of unattended
+  sessions. On by default, so existing policies behave as before. API field `unattended_clipboard_allowed`
+  (optional when saving a policy).
+- **Files:** a file that would leave less than 256 MB free on the receiving disk is refused before it starts
+  (`no_space`).
+- **Before you update:** nothing to do. The database gets one new column by itself.
+
 **The Windows and Linux apps can update themselves. Linux is tested end to end; Windows has never run.**
 
 - The core looks for a newer version in a fixed file of the latest release, downloads it in the background,

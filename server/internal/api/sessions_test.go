@@ -1136,3 +1136,75 @@ func TestConsoleFiles(t *testing.T) {
 		t.Fatalf("without the console: %d %s", rec.Code, rec.Body)
 	}
 }
+
+func TestRelayURLs(t *testing.T) {
+	plain := relayURLs("relay.example.com", false)
+	if len(plain) != 2 || strings.Contains(fmt.Sprint(plain), "turns:") {
+		t.Fatalf("without a certificate: %v", plain)
+	}
+	withTLS := relayURLs("relay.example.com", true)
+	if len(withTLS) != 3 || withTLS[2] != "turns:relay.example.com:5349?transport=tcp" {
+		t.Fatalf("with a certificate: %v", withTLS)
+	}
+}
+
+// A policy can keep the clipboard out of sessions that nobody at the host answered, and
+// only out of those.
+func TestUnattendedClipboardSwitch(t *testing.T) {
+	w := newWorld(t)
+	w.owner.bearer = w.ctrl.token
+	hb := map[string]any{}
+	for k, v := range heartbeat {
+		hb[k] = v
+	}
+	hb["capabilities"], hb["unattended_enabled"] = []string{"view", "control", "clipboard"}, true
+	c := w.hn.client()
+	c.bearer = w.host.token
+	c.do("POST", "/agent/heartbeat", hb, 200)
+	policy := func(revision string, clipboard any) map[string]any {
+		w.owner.header = map[string]string{"If-Match": revision}
+		body := policyBody("Support")
+		body["allowed_capabilities"], body["unattended_allowed"] = []string{"clipboard", "control", "view"}, true
+		if clipboard != nil {
+			body["unattended_clipboard_allowed"] = clipboard
+		}
+		res := w.owner.do("PATCH", "/policies/"+w.policy, body, 200)
+		w.owner.header = nil
+		return res.body
+	}
+	unattended := func() []any {
+		t.Helper()
+		w.hn.stepUp(w.owner, w.secret)
+		res := w.owner.do("POST", "/sessions", map[string]any{"device_id": w.host.dev.id, "capabilities": []string{"view", "clipboard"}, "unattended": true}, 201)
+		id := res.body["id"].(string)
+		w.host.expect("session.authorized")
+		w.ctrl.expect("session.authorized")
+		w.host.send("session.end", id, map[string]any{})
+		w.ended(id, "ENDED", "ended_by_host")
+		return res.body["granted_capabilities"].([]any)
+	}
+
+	// A client that does not know the setting leaves it as it is: allowed.
+	if got := policy("1", nil); got["unattended_clipboard_allowed"] != true {
+		t.Fatalf("policy: %v", got)
+	}
+	if got := unattended(); len(got) != 2 {
+		t.Fatalf("with the switch on, granted %v", got)
+	}
+	if got := policy("2", false); got["unattended_clipboard_allowed"] != false {
+		t.Fatalf("policy: %v", got)
+	}
+	if got := unattended(); len(got) != 1 || got[0] != "view" {
+		t.Fatalf("with the switch off, granted %v", got)
+	}
+	// Leaving it out again does not turn it back on.
+	if got := policy("3", nil); got["unattended_clipboard_allowed"] != false {
+		t.Fatalf("policy: %v", got)
+	}
+	// A session a person approves can still be offered the clipboard.
+	res := w.tech.do("POST", "/sessions", map[string]any{"device_id": w.host.dev.id, "capabilities": []string{"view", "clipboard"}}, 201)
+	m := w.host.expect("session.requested")
+	if !strings.Contains(fmt.Sprint(m.Payload), "clipboard") {
+		t.Fatalf("an attended request lost the clipboard: %v (%v)", m.Payload, res.body)
+	}
+}

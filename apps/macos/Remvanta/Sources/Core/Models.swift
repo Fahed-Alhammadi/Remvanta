@@ -209,6 +209,7 @@ struct FileTransfer: Identifiable, Equatable, Sendable {
         case "session_limit": "This session has reached its limit of 5 GB."
         case "busy": "Two files are already on their way. Wait for one to finish."
         case "disk": "The file could not be saved on the receiving computer."
+        case "no_space": "The receiving computer does not have enough free space."
         case "checksum", "bad_data": "The file arrived damaged and was removed."
         case "refused": "The other computer did not take the file."
         default: "The file could not be sent."

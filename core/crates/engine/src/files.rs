@@ -30,6 +30,8 @@ pub const MAX_ACTIVE: usize = 2;
 /// Files one side may receive in one session, whatever their size. Without it, a stream of
 /// empty files would cost the sender nothing and fill the folder.
 pub const MAX_FILES: u32 = 500;
+/// Free space a received file must leave on the disk. A full disk breaks the whole computer.
+pub const RESERVE: u64 = 256 << 20;
 /// File bytes in one message.
 pub const CHUNK: usize = 32 * 1024;
 /// The sender waits while this much is still queued in the channel.
@@ -107,6 +109,8 @@ struct Outgoing {
 }
 
 pub struct Transfers {
+    /// Free bytes on the disk that holds a folder. Tests replace it.
+    space: fn(&Path) -> Option<u64>,
     dir: PathBuf,
     auto_accept: bool,
     wire: Arc<dyn Wire>,
@@ -179,6 +183,7 @@ impl Transfers {
             auto_accept,
             wire,
             notify,
+            space: |dir| fs4::available_space(dir).ok(),
             incoming: HashMap::new(),
             outgoing: HashMap::new(),
             next: 1,
@@ -334,6 +339,15 @@ impl Transfers {
         if self.incoming.get(&id)?.writing.is_some() {
             return None;
         }
+        // Room for this file, for what is still to come of the others, and a reserve. When
+        // the system cannot say how much is free, the file is taken and a full disk shows
+        // as `disk` while writing.
+        let _ = std::fs::create_dir_all(&self.dir);
+        let size = self.incoming.get(&id)?.size;
+        let coming: u64 = self.incoming.values().filter_map(|i| i.writing.as_ref().map(|w| i.size.saturating_sub(w.got))).sum();
+        if (self.space)(&self.dir).is_some_and(|free| free < size.saturating_add(coming).saturating_add(RESERVE)) {
+            return self.fail_incoming(id, "no_space");
+        }
         if self.open(id).is_err() {
             return self.fail_incoming(id, "disk");
         }
@@ -446,7 +460,7 @@ impl Transfers {
             Control::Reject { id, code } | Control::Failed { id, code } => {
                 let o = self.outgoing.get(&id)?;
                 o.cancel.store(true, Ordering::SeqCst);
-                let known = ["bad_name", "too_large", "session_limit", "busy", "disk", "checksum", "bad_data", "cancelled"];
+                let known = ["bad_name", "too_large", "session_limit", "busy", "disk", "no_space", "checksum", "bad_data", "cancelled"];
                 let code = known.into_iter().find(|k| *k == code).unwrap_or("refused");
                 let update = Self::out_update(
                     id,
@@ -731,6 +745,28 @@ mod tests {
         settle(&mut host, &mut controller);
         assert_eq!(std::fs::read(dir.join("to/notes.txt")).unwrap(), b"hello");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_would_fill_the_disk_is_not_started() {
+        let dir = scratch("space");
+        let (from, to) = (dir.join("from"), dir.join("to"));
+        std::fs::write(from.join("big.bin"), vec![7u8; 4096]).unwrap();
+        let (mut a, mut b) = (side(&dir.join("unused"), false), side(&to, true));
+        // Enough for the file, but not for the reserve as well.
+        b.transfers.space = |_| Some(4096 + RESERVE - 1);
+        a.updates.push(a.transfers.send_file(&from.join("big.bin")));
+        settle(&mut a, &mut b);
+        assert!(a.updates.iter().any(|u| u.state == "failed" && u.error == "no_space"), "{:?}", a.updates);
+        assert!(leftovers(&to).is_empty(), "{:?}", leftovers(&to));
+        // With room it arrives, and a system that cannot say how much is free does not stop it.
+        b.transfers.space = |_| Some(4096 + RESERVE);
+        a.updates.push(a.transfers.send_file(&from.join("big.bin")));
+        settle(&mut a, &mut b);
+        b.transfers.space = |_| None;
+        a.updates.push(a.transfers.send_file(&from.join("big.bin")));
+        settle(&mut a, &mut b);
+        assert_eq!(leftovers(&to).len(), 2, "{:?}", leftovers(&to));
     }
 
     #[test]

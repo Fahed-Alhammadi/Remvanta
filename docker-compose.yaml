@@ -8,9 +8,11 @@ services:
       - "3478:3478/udp"                  # relay, for sessions that cannot connect directly
       - "3478:3478/tcp"
       - "49160-49179:49160-49179/udp"    # relay traffic: one port per relayed connection
+      # - "5349:5349/tcp"                # relay over TLS, for networks that only let TLS out (needs the /certs line below)
     env_file: .env
     volumes:
       - remvanta-data:/data              # database and generated keys: back this up
+      # - /path/to/certs:/certs:ro       # fullchain.pem and privkey.pem for the relay's name
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
     cap_add: [CHOWN, SETUID, SETGID]     # used only at startup to switch to PUID/PGID

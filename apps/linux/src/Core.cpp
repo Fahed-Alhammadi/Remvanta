@@ -55,6 +55,7 @@ static QString fileError(const QString &code) {
     if (code == "session_limit") return Core::tr("This session has reached its limit of 5 GB.");
     if (code == "busy") return Core::tr("Two files are already on their way. Wait for one to finish.");
     if (code == "disk") return Core::tr("The file could not be saved on the receiving computer.");
+    if (code == "no_space") return Core::tr("The receiving computer does not have enough free space.");
     if (code == "checksum" || code == "bad_data") return Core::tr("The file arrived damaged and was removed.");
     if (code == "refused") return Core::tr("The other computer did not take the file.");
     return Core::tr("The file could not be sent.");
