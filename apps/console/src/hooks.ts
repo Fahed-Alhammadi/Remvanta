@@ -67,6 +67,12 @@ export function useDebounced<T>(value: T, ms = 300): T {
 export function usePaged<T>(path: (cursor: string | undefined) => Promise<{ items: T[]; next_cursor?: string }>, deps: unknown[], refreshMs = 0) {
   const [extra, setExtra] = useState<{ items: T[]; next?: string; started: boolean; error?: ApiError; busy: boolean }>({ items: [], started: false, busy: false });
   const first = useLoad(() => path(undefined), deps, refreshMs);
+  // Which filter the list is showing, counted up when it changes. An answer to "Load more"
+  // that was asked under an earlier filter is dropped: its rows belong to another list.
+  const filter = useRef({ deps, count: 0 });
+  if (filter.current.deps.length !== deps.length || filter.current.deps.some((d, i) => !Object.is(d, deps[i]))) {
+    filter.current = { deps, count: filter.current.count + 1 };
+  }
   useEffect(() => {
     setExtra({ items: [], started: false, busy: false });
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -74,11 +80,14 @@ export function usePaged<T>(path: (cursor: string | undefined) => Promise<{ item
   const cursor = extra.started ? extra.next : first.data?.next_cursor;
   const more = async () => {
     if (!cursor) return;
+    const asked = filter.current.count;
     setExtra((e) => ({ ...e, busy: true, error: undefined }));
     try {
       const page = await path(cursor);
+      if (asked !== filter.current.count) return;
       setExtra((e) => ({ items: [...e.items, ...page.items], next: page.next_cursor, started: true, busy: false }));
     } catch (error) {
+      if (asked !== filter.current.count) return;
       setExtra((e) => ({ ...e, busy: false, error: error instanceof ApiError ? error : new ApiError(0, "ERROR", "Something went wrong.") }));
     }
   };

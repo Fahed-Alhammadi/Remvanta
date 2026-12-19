@@ -9,5 +9,5 @@ export default defineConfig({
   plugins: [react()],
   server: { proxy: { "/api": server, "/ws": { target: server, ws: true } } },
   build: { target: "es2023", sourcemap: false, assetsInlineLimit: 0 },
-  test: { include: ["src/**/*.test.ts"], environment: "node" },
+  test: { include: ["src/**/*.test.{ts,tsx}"], environment: "node" },
 });

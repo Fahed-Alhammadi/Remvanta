@@ -4,7 +4,15 @@ Newest first.
 
 ## Unreleased
 
-Nothing yet.
+**Fixes from the first review of 0.1.0.**
+
+- Windows: the app shipped without its window icon file and stopped when it started. The file is now part of
+  the build.
+- Windows: when the app stops unexpectedly it writes the reason to `crash.log` in its data folder
+  (`%LOCALAPPDATA%\Remvanta`). The file stays on the PC.
+- CI and the release workflow now install the Windows app and check that its first page appears.
+- Console: a slow "Load more" could add rows from the filter you had before to the list you see now, in
+  Devices, Sessions and the audit log. A late answer for an old filter is now dropped.
 
 ## 0.1.0 (2026-12-19)
 

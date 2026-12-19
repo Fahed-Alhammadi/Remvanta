@@ -121,7 +121,7 @@ jobs:
 
   windows:
     name: Windows app (installer)
-    # The app is built here and has never been started on Windows (apps/windows/README.md).
+    # The installer is built, installed and opened here: no release without its first page.
     needs: check
     runs-on: windows-latest
     timeout-minutes: 120
@@ -141,6 +141,13 @@ jobs:
       - name: Build the app and its installer
         shell: pwsh
         run: ./apps/windows/build.ps1 -Configuration Release -Platform x64 -Installer
+      - name: Install it and open it
+        shell: powershell
+        run: |
+          $setup = (Get-ChildItem apps/windows/build/Remvanta-*-x64-Setup.exe).FullName
+          $done = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+          if ($done.ExitCode -ne 0) { throw "the installer ended with $($done.ExitCode)" }
+          ./apps/windows/scripts/start-check.ps1 -Exe "$env:LOCALAPPDATA/Programs/Remvanta/Remvanta.exe"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows
@@ -204,7 +211,8 @@ jobs:
           # needs no entitlements.
           sign "$app"
           codesign --verify --deep --strict --verbose=2 "$app"
-          if codesign -d --entitlements - "$app" 2>/dev/null | grep -q get-task-allow; then echo "the app still asks for get-task-allow" >&2; exit 1; fi
+          entitlements=$(codesign -d --entitlements - "$app" 2>/dev/null || true)
+          case "$entitlements" in *get-task-allow*) echo "the app still asks for get-task-allow" >&2; exit 1 ;; esac
       - name: Notarize and staple
         env:
           NOTARY_KEY: ${{ secrets.NOTARY_KEY }}

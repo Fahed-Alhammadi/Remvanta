@@ -1,0 +1,53 @@
+# Starts a built Remvanta for Windows and checks that its first page appears.
+#
+#   powershell -File apps/windows/scripts/start-check.ps1 -Exe <path to Remvanta.exe> [-Seconds 60]
+#
+# It looks for the heading "Connect to your server" through UI Automation, the interface a
+# screen reader uses. That page is what a fresh install shows, so run this where Remvanta
+# has no saved server (CI's runner). When the page does not appear it prints the app's
+# crash.log and what Windows logged, and fails. It stops only the process it started.
+# Windows PowerShell 5.1 is used on purpose: it has the UI Automation assemblies.
+param(
+    [Parameter(Mandatory = $true)] [string] $Exe,
+    [int] $Seconds = 60,
+    [string] $Heading = 'Connect to your server'
+)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+
+$crashLog = Join-Path $env:LOCALAPPDATA 'Remvanta\crash.log'
+if (Test-Path $crashLog) { Remove-Item $crashLog -Force }
+$started = Get-Date
+$process = Start-Process -FilePath $Exe -PassThru
+$found = $false
+try {
+    $deadline = $started.AddSeconds($Seconds)
+    while ((Get-Date) -lt $deadline -and -not $process.HasExited -and -not $found) {
+        Start-Sleep -Milliseconds 500
+        $byProcess = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $process.Id)
+        $windows = [System.Windows.Automation.AutomationElement]::RootElement.FindAll(
+            [System.Windows.Automation.TreeScope]::Children, $byProcess)
+        foreach ($window in $windows) {
+            $byName = New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::NameProperty, $Heading)
+            if ($window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $byName)) { $found = $true }
+        }
+    }
+    if ($found) {
+        Write-Host "ok: the window opened and shows `"$Heading`" after $([int]((Get-Date) - $started).TotalSeconds) s"
+        exit 0
+    }
+    if ($process.HasExited) { Write-Host "FAIL: Remvanta ended by itself, exit code $($process.ExitCode)" }
+    else { Write-Host "FAIL: no window with `"$Heading`" within $Seconds s" }
+    if (Test-Path $crashLog) { Write-Host '--- crash.log'; Get-Content $crashLog }
+    else { Write-Host '(the app wrote no crash.log)' }
+    Write-Host '--- Windows application log'
+    Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = $started; Level = 1, 2 } -ErrorAction SilentlyContinue |
+        Where-Object { $_.Message -match 'Remvanta' } | Select-Object -First 5 |
+        ForEach-Object { $_.Message }
+    exit 1
+} finally {
+    if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
+}

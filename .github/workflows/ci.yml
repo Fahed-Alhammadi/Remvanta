@@ -212,9 +212,9 @@ jobs:
       - run: sh apps/windows/scripts/check-on-linux.sh
 
   windows-build:
-    name: Windows app (build and installer, not run)
-    # Builds the core, the app and its installer on Windows, as the release does. Nothing is
-    # started: a hosted runner has no desktop session to show a window in.
+    name: Windows app (build, installer and first start)
+    # Builds the core, the app and its installer on Windows, as the release does, then
+    # installs it and checks that its first page appears. No session is tried here.
     runs-on: windows-latest
     timeout-minutes: 120
     steps:
@@ -236,6 +236,21 @@ jobs:
       - name: The installer exists
         shell: pwsh
         run: Get-ChildItem apps/windows/build/Remvanta-*-x64-Setup.exe | ForEach-Object { "{0} {1:N1} MB" -f $_.Name, ($_.Length / 1MB) }
+      - name: Without its icon file the app does not start (what 0.1.0 shipped)
+        # Temporary: shows whether the missing icon file was the crash in 0.1.0.
+        continue-on-error: true
+        shell: powershell
+        run: |
+          Copy-Item apps/windows/build/Release-x64 "$env:RUNNER_TEMP/no-icon" -Recurse
+          Remove-Item "$env:RUNNER_TEMP/no-icon/Assets/remvanta.ico"
+          ./apps/windows/scripts/start-check.ps1 -Exe "$env:RUNNER_TEMP/no-icon/Remvanta.exe" -Seconds 30
+      - name: Install it and open it
+        shell: powershell
+        run: |
+          $setup = (Get-ChildItem apps/windows/build/Remvanta-*-x64-Setup.exe).FullName
+          $done = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+          if ($done.ExitCode -ne 0) { throw "the installer ended with $($done.ExitCode)" }
+          ./apps/windows/scripts/start-check.ps1 -Exe "$env:LOCALAPPDATA/Programs/Remvanta/Remvanta.exe"
 
   audit:
     name: Dependency audit

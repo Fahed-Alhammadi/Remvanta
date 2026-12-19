@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -561,7 +562,8 @@ func TestBackup(t *testing.T) {
 	}
 	path := filepath.Join(hn.s.cfg.DataDir, "backups", created["name"].(string))
 	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0o600 {
+	// Windows has no such file modes; the server itself only runs on Linux.
+	if err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 		t.Fatalf("backup file: %v %v", info, err)
 	}
 	file, err := os.Open(path)

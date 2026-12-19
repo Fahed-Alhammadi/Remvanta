@@ -53,8 +53,8 @@ real name, and `-Platform ARM64` for Windows on Arm.
 
 ## What it does not have yet
 
-- No installer and no updates. The build is a folder. Nothing is code signed (a project decision), so Windows
-  shows a SmartScreen warning.
+- Nothing is code signed (a project decision), so Windows shows a SmartScreen warning.
+- Updating an installed app from a real release has not been tried yet.
 - No tray icon and no start with Windows.
 - It cannot control windows that run as administrator, the sign-in screen or the secure desktop (UAC prompts).
 - Keys that Windows keeps for itself (the Windows key, Alt+Tab, Ctrl+Alt+Del) are not sent to the remote computer.
