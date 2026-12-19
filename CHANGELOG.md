@@ -55,8 +55,8 @@ Nothing yet.
   ends the app. Linux and Windows: not tried by hand.
 - Linux: the other computer's last picture is removed from the window when the session ends.
 - Leaving a server reports it when its data could not be removed from the computer.
-- Mac: the build number now grows with the version. 0.1.0 had build 1, and a later release with the same
-  build number would not have been offered as an update.
+- Mac: a build made by hand now gets a build number that grows with the version. Releases already had a
+  growing number (0.1.0 is build 2, 0.1.1 is build 3).
 - Mac: when the updater cannot start, "Check for updates" says why and tries again, instead of doing nothing.
 - Building the server from source now needs Go 1.27.5 or newer, which has the fixes for four advisories in Go's
   own library. The published image was already built with it.
