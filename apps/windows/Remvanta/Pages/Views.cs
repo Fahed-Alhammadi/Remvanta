@@ -67,7 +67,7 @@ internal static class Views
             if (e.Key == Windows.System.VirtualKey.Enter) Go();
         };
         return Centered(
-            Ui.Logo(64),
+            CrashLog.LeftOut("logo") ? Ui.Text("") : Ui.Logo(64),
             Ui.Heading("Connect to your server", 22),
             Ui.Text("Remvanta works with a server that you or your organization run. Enter its address.", secondary: true),
             address,

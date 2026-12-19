@@ -32,7 +32,7 @@ public sealed class MainWindow : Window
     {
         Title = Ui.AppName;
         AppWindow.Resize(new SizeInt32(1040, 720));
-        AppWindow.SetIcon(Ui.AssetPath("remvanta.ico"));
+        if (!CrashLog.LeftOut("icon")) AppWindow.SetIcon(Ui.AssetPath("remvanta.ico"));
 
         navigation.IsBackButtonVisible = NavigationViewBackButtonVisible.Collapsed;
         navigation.IsSettingsVisible = false;
@@ -54,8 +54,11 @@ public sealed class MainWindow : Window
         update.ActionButton = restart;
         // Both bars share the first row, one under the other.
         var bars = new StackPanel();
-        bars.Children.Add(update);
-        bars.Children.Add(error);
+        if (!CrashLog.LeftOut("bars"))
+        {
+            bars.Children.Add(update);
+            bars.Children.Add(error);
+        }
         layout.Children.Add(bars);
         Grid.SetRow(content, 1);
         layout.Children.Add(content);

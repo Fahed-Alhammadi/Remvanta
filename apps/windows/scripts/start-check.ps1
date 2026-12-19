@@ -10,6 +10,8 @@
 param(
     [Parameter(Mandatory = $true)] [string] $Exe,
     [int] $Seconds = 60,
+    # Parts of the first page to leave out (REMVANTA_START_WITHOUT), to find a start problem.
+    [string] $Without = '',
     [string] $Heading = 'Connect to your server'
 )
 $ErrorActionPreference = 'Stop'
@@ -21,6 +23,7 @@ if (Test-Path $crashLog) { Remove-Item $crashLog -Force }
 $startLog = Join-Path $env:LOCALAPPDATA 'Remvanta\start.log'
 if (Test-Path $startLog) { Remove-Item $startLog -Force }
 $env:REMVANTA_START_LOG = '1'
+$env:REMVANTA_START_WITHOUT = $Without
 $started = Get-Date
 $process = Start-Process -FilePath $Exe -PassThru
 $found = $false
