@@ -4,6 +4,16 @@ Newest first. Remvanta has no release yet.
 
 ## Unreleased
 
+**Checked on a second machine (Ubuntu 26.04, Intel/AMD, Docker).**
+
+- The server image builds there and passes the smoke test. Until now it had only been built on Apple Silicon.
+- The server tests pass with the race detector.
+- The Linux app builds with all the Phase 4 code, and its test on a virtual screen passes as controller and as
+  host, including the unattended case that had never been run.
+- The Windows app's C# compiles with the Phase 4 code. It has still never been built whole or run.
+- Still not done: the clipboard and file buttons in the Linux and Windows apps were compiled but not clicked,
+  and no session has run between two machines yet.
+
 **Fixes from a security review of the Phase 4 code.**
 
 - The host now holds the server's grant to what the person approved: the same controller device and no
@@ -34,7 +44,7 @@ Newest first. Remvanta has no release yet.
   `platform` in the signaling messages. Database migration `0005`.
 - Tested with server tests, the shared signing vectors, and a real browser (headless Chromium) watching a real
   agent on the same Mac with a drawn test picture. Not tested: Safari, Firefox, phones, the relay, a second
-  machine. The Mac app builds with the new wording; the Linux and Windows wording was not compiled.
+  machine. The Mac app builds with the new wording; the Linux and Windows wording was compiled later (see the top entry).
 
 **Phase 4, third part: file transfer.**
 
@@ -52,7 +62,7 @@ Newest first. Remvanta has no release yet.
   that the controller accepts, the audit log, and a host that takes no files. Not tested: a file near 1 GB,
   a slow or relayed connection, a transfer that breaks half way on a real network. The Mac app builds with
   its buttons but was not driven. The Linux and Windows app code was written while Docker was unavailable
-  and has not been compiled; the Linux build image got three new Qt packages that were never installed.
+  and was compiled only later (see the top entry).
 
 **Phase 4, second part: clipboard text.**
 
@@ -67,7 +77,7 @@ Newest first. Remvanta has no release yet.
   goes both ways, 70,000 bytes are refused, an empty clipboard gives nothing, a session without the capability
   cannot pass anything, and the audit log has both transfers. The real system clipboard was not tested on
   any system. The Mac app builds with its new menu but was not driven. The Linux and Windows app code for it
-  was written while Docker was unavailable and has not been compiled.
+  was written while Docker was unavailable and was compiled only later (see the top entry).
 
 **Phase 4, first part: unattended access.**
 
