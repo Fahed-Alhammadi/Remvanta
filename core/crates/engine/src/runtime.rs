@@ -50,6 +50,8 @@ const UPDATE_FIRST: u64 = 5;
 const ASK_DISPLAYS: &str = r#"{"t":"displays"}"#;
 /// Device list: at most this many pages of 100 are read, so a broken cursor cannot loop forever.
 const DEVICE_PAGES: usize = 100;
+/// How long a person's yes to a request stays good while the server's grant is awaited.
+const APPROVAL_LIFE: Duration = Duration::from_secs(120);
 const TOKEN_LIFE: Duration = Duration::from_secs(8 * 60);
 
 /// How long one connection to the server is kept before signing in again. A development
@@ -631,7 +633,9 @@ impl Core {
             state: s.state.to_owned(),
             peer_device_id: Some(s.peer.device_id),
             peer_name: s.peer.name.clone(),
-            verification_code: s.peer.verification_code.clone(),
+            // Worked out here from the key this session is bound to. The server's own text for
+            // it is not shown: a server that swapped the key could send the real device's code.
+            verification_code: protocol::verification_code(&s.peer_key),
             trust: if s.trust == protocol::Trust::Verified { "verified" } else { "unverified" }.to_owned(),
             key_protection: s.peer.key_protection.clone(),
             capabilities: s.grant.capabilities.clone(),
@@ -789,10 +793,11 @@ impl Core {
                     let _ =
                         api.call("DELETE", "/account/apps/current", None, &Auth { access_token: Some(access), ..Auth::default() }).await;
                 }
-                let _ = self.store.forget_device();
-                let _ = self.store.save_refresh_token(None);
+                let forgotten = self.store.forget_device().and(self.store.save_refresh_token(None));
                 self.identity = Identity::default();
-                let _ = self.store.save_identity(&self.identity);
+                if let Err(error) = forgotten.and(self.store.save_identity(&self.identity)) {
+                    self.error("STORE", &format!("The server could not be removed from this computer completely: {error}"), None);
+                }
                 self.forget_key();
                 self.pins.clear();
                 self.tokens = None;
@@ -930,7 +935,7 @@ impl Core {
                 let granted: Vec<String> = capabilities.into_iter().filter(|c| asked.capabilities.contains(c)).collect();
                 if approve {
                     // Remembered here, so the grant can be held to it: this controller, these capabilities.
-                    self.approved.retain(|_, a| a.since.elapsed() < Duration::from_secs(600));
+                    self.approved.retain(|_, a| a.since.elapsed() < APPROVAL_LIFE);
                     self.approved
                         .insert(session_id, Asked { controller: asked.controller, capabilities: granted.clone(), since: Instant::now() });
                 }
@@ -938,6 +943,7 @@ impl Core {
             }
             Command::End { session_id } => {
                 self.pending.remove(&session_id);
+                self.approved.remove(&session_id);
                 self.send("session.end", session_id, json!({}));
                 self.close(session_id, "ended", "ended_here");
             }
@@ -1040,6 +1046,10 @@ impl Core {
             }
             Command::SetHosting { enabled } => {
                 self.hosting = enabled && self.config.can_host;
+                if !self.hosting {
+                    // Not hosting any more: a yes given earlier is withdrawn with it.
+                    self.approved.clear();
+                }
                 self.emit_state();
             }
             Command::SetUnattended { enabled } => {
@@ -1096,9 +1106,12 @@ impl Core {
                     return self.error("SERVER_KEY_CHANGED", "This server's signing key is not the one this device enrolled with.", None);
                 }
                 if self.identity.server != url {
-                    // Another server: nothing from the old one carries over.
+                    // Another server: nothing from the old one carries over. If the old sign-in
+                    // cannot be removed it must not be offered to the new server, so stop here.
+                    if let Err(error) = self.store.save_refresh_token(None) {
+                        return self.error("STORE", &format!("The sign-in for the old server could not be removed: {error}"), None);
+                    }
                     let _ = self.store.forget_device();
-                    let _ = self.store.save_refresh_token(None);
                     self.forget_key();
                     self.pins.clear();
                     self.tokens = None;
@@ -1335,7 +1348,9 @@ impl Core {
                     return;
                 }
                 self.pending.remove(&id);
-                let asked_here = self.approved.remove(&id);
+                // A yes counts for a short while only. A grant that arrives long after it, when the
+                // person may have left, is treated as one that nobody here approved.
+                let asked_here = self.approved.remove(&id).filter(|a| a.since.elapsed() < APPROVAL_LIFE);
                 if let Err(reason) = self.authorized(id, authorized, asked_here) {
                     self.send("session.end", id, json!({}));
                     let unattended = reason.to_string().starts_with(UNATTENDED_REFUSED);
@@ -1420,6 +1435,7 @@ impl Core {
             "relay.credentials" => {}
             "session.ended" | "session.revoked" => {
                 self.pending.remove(&id);
+                self.approved.remove(&id);
                 let reason = envelope.payload["reason"].as_str().unwrap_or("ended").to_owned();
                 if self.sessions.contains_key(&id) {
                     self.close(id, "ended", &reason);
@@ -2029,7 +2045,9 @@ async fn connect_once(
     let mut said = switch();
     api.post("/agent/heartbeat", status_report(config, said), &auth).await?;
 
-    let address = format!("ws{}/ws/v1", server.strip_prefix("http").ok_or_else(|| anyhow!("bad server address"))?);
+    // "HTTPS://..." is a valid way to write it too.
+    let rest = server.get(..4).filter(|start| start.eq_ignore_ascii_case("http")).and_then(|_| server.get(4..));
+    let address = format!("ws{}/ws/v1", rest.ok_or_else(|| anyhow!("bad server address"))?);
     let mut request = address.into_client_request()?;
     request.headers_mut().insert("Authorization", format!("Bearer {token}").parse()?);
     let (socket, _) = tokio_tungstenite::connect_async(request).await?;

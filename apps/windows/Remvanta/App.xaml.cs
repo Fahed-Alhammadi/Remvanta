@@ -39,8 +39,10 @@ public partial class App : Application
             throw;
         }
         var banners = hosting;
-        window.Closed += (_, _) =>
+        window.Closed += (_, args) =>
         {
+            // The window asked "end the session?" and stays open until that is answered.
+            if (args.Handled) return;
             // Ends any open session and tells the other computer.
             banners.Close();
             CoreModel.Shared.Stop();

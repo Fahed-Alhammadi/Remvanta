@@ -39,6 +39,22 @@ Nothing yet.
   off, until someone at that computer turns it on.
 - Apps: the device list is no longer cut off at 100 devices.
 - Linux: the other computer's last picture is no longer kept in memory after a session ends.
+- Security, found by our own review before this release:
+  - A host's "yes" to a request now lasts two minutes and is dropped when the request ends. Before, a server
+    could use an old yes much later, when nobody was at the computer.
+  - The verification code of the other computer is worked out by the app from that computer's key. Before,
+    the app showed the text the server sent, so a dishonest server could show a matching code for a swapped key.
+  - Wrong sign-in codes (second step) are now counted per account across sign-ins. Before, someone who had the
+    password could try five new codes with every sign-in, without limit.
+  - Linux: the ticks for clipboard, files and sound in the question window no longer carry over to the next
+    request, and names chosen by other people are shown as plain text.
+- Restore: three more interruptions are handled. A server stopped while it confirmed a restore keeps the
+  restored keys. A restore stopped between its two database steps finishes at the next start. A database
+  that cannot be reached keeps the staged backup for the next start.
+- Windows: answering "Cancel" to "end the session?" no longer stops the app's core, and asking twice no longer
+  ends the app. Linux and Windows: not tried by hand.
+- Linux: the other computer's last picture is removed from the window when the session ends.
+- Leaving a server reports it when its data could not be removed from the computer.
 - Mac: the build number now grows with the version. 0.1.0 had build 1, and a later release with the same
   build number would not have been offered as an update.
 - Mac: when the updater cannot start, "Check for updates" says why and tries again, instead of doing nothing.

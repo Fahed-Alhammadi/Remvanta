@@ -19,7 +19,8 @@ Window {
     title: qsTr("Connection request")
     color: palette.window
 
-    onRequestChanged: { allowControl.checked = false; secondsLeft = core.secondsLeft(request) }
+    // Every request starts with nothing ticked: a tick given to one person is not given to the next.
+    onRequestChanged: { allowControl.checked = false; allowClipboard.checked = false; allowFiles.checked = false; allowAudio.checked = false; secondsLeft = core.secondsLeft(request) }
     onVisibleChanged: if (visible) { raise(); requestActivate(); decline.forceActiveFocus() }
     Timer { interval: 1000; running: window.visible; repeat: true; onTriggered: window.secondsLeft = core.secondsLeft(window.request) }
 
@@ -34,11 +35,13 @@ Window {
             ColumnLayout {
                 Layout.fillWidth: true; spacing: 3
                 Label {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true; wrapMode: Text.WordWrap; font.pixelSize: 17; font.bold: true
                     text: qsTr("%1 wants to see this computer").arg(window.request.user_name || qsTr("Someone"))
                     Accessible.role: Accessible.Heading
                 }
                 Label {
+                    textFormat: Text.PlainText
                     text: (window.request.controller_platform === "browser"
                            ? qsTr("From a web browser, “%1”. A browser can only watch.") : qsTr("From the device “%1”")).arg(window.request.controller_name || "")
                     opacity: 0.75

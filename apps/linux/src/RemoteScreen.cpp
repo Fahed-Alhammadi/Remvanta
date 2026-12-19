@@ -27,6 +27,13 @@ void RemoteScreen::setCore(Core *core) {
             if (!had && hasPicture()) emit hasPictureChanged();
             update();
         });
+        // When the session ends, the other computer's screen is not left on show.
+        connect(m_core, &Core::sessionsChanged, this, [this] {
+            if (m_picture.isNull() || m_core->session(m_sessionId).value(QStringLiteral("state")).toString() != QLatin1String("ended")) return;
+            m_picture = QImage();
+            emit hasPictureChanged();
+            update();
+        });
     }
     emit coreChanged();
 }

@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Remvanta.Core;
@@ -187,6 +188,27 @@ public sealed class MainWindow : Window
             return;
         }
         args.Handled = true;
+        // Only one question at a time: Windows refuses a second one and that would end the app.
+        if (asking) return;
+        asking = true;
+        try
+        {
+            await AskToClose();
+        }
+        catch (Exception exception)
+        {
+            CrashLog.Write(exception);
+        }
+        finally
+        {
+            asking = false;
+        }
+    }
+
+    private bool asking;
+
+    private async Task AskToClose()
+    {
         var dialog = new ContentDialog
         {
             XamlRoot = Content.XamlRoot,

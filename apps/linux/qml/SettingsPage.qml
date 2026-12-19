@@ -58,11 +58,11 @@ StackView {
                             Rectangle {
                                 Layout.preferredWidth: 44; Layout.preferredHeight: 44; Layout.fillWidth: false; Layout.leftMargin: 6
                                 radius: 22; color: Theme.graphite
-                                Label { anchors.centerIn: parent; color: "white"; font.bold: true; font.pixelSize: 18; text: stack.userName ? stack.userName.charAt(0).toUpperCase() : "?" }
+                                Label { textFormat: Text.PlainText; anchors.centerIn: parent; color: "white"; font.bold: true; font.pixelSize: 18; text: stack.userName ? stack.userName.charAt(0).toUpperCase() : "?" }
                             }
                             ColumnLayout {
                                 Layout.fillWidth: true; spacing: 2
-                                Label { text: stack.userName || qsTr("Not signed in"); font.bold: true; Layout.fillWidth: true; elide: Text.ElideRight }
+                                Label { textFormat: Text.PlainText; text: stack.userName || qsTr("Not signed in"); font.bold: true; Layout.fillWidth: true; elide: Text.ElideRight }
                                 Label { text: stack.user.email || ""; visible: text !== ""; opacity: 0.7; Layout.fillWidth: true; elide: Text.ElideRight }
                                 Label { text: stack.serverHost; opacity: 0.7; Layout.fillWidth: true; elide: Text.ElideRight }
                             }

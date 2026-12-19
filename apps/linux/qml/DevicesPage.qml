@@ -76,7 +76,7 @@ Item {
                         Layout.fillWidth: true
                         Layout.leftMargin: 6
                         spacing: 2
-                        Label { text: row.modelData.name; font.bold: true; elide: Text.ElideRight; Layout.fillWidth: true }
+                        Label { textFormat: Text.PlainText; text: row.modelData.name; font.bold: true; elide: Text.ElideRight; Layout.fillWidth: true }
                         StatusDot {
                             text: core.deviceStatus(row.modelData)
                             kind: row.modelData.status === "ONLINE" ? "good" : row.modelData.status === "OFFLINE" ? "off" : "warn"

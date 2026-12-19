@@ -67,7 +67,9 @@ until pg_isready -q -h "$RUN_DIR" -U remvanta -d postgres; do
     fi
     sleep 0.5
 done
-if [ "$(psql -h "$RUN_DIR" -U remvanta -d postgres -Atc "SELECT 1 FROM pg_database WHERE datname='remvanta'")" != "1" ]; then
+# Not while a restore is being switched in: in the middle of it the database has another
+# name for a moment, and an empty one made here would be in its way.
+if [ ! -e "$DATA_DIR/restore/state" ] && [ "$(psql -h "$RUN_DIR" -U remvanta -d postgres -Atc "SELECT 1 FROM pg_database WHERE datname='remvanta'")" != "1" ]; then
     createdb -h "$RUN_DIR" -U remvanta remvanta
 fi
 
@@ -100,6 +102,7 @@ relay_tls=""
 if [ -e "$TLS_CERT" ] || [ -e "$TLS_KEY" ]; then
     if ! [ -r "$TLS_CERT" ] || ! [ -r "$TLS_KEY" ]; then
         echo "remvanta: the relay's certificate ($TLS_CERT) and key ($TLS_KEY) must both be there and readable by user $(id -u):$(id -g)." >&2
+        stop_all
         exit 1
     fi
     relay_tls=1

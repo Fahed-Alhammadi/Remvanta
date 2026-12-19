@@ -799,4 +799,57 @@ func TestBackup(t *testing.T) {
 	if n := usersOf(); n != 3 {
 		t.Fatalf("users after the restore was undone: %d", n)
 	}
+
+	// The server started on the restored pair and was stopped while it confirmed: the old
+	// database is already gone, the note that says "switched" is still there. The next start
+	// must not put the old keys back under the restored database.
+	stage()
+	if err := ApplyRestore(ctx, dbURL, dataDir); err != nil {
+		t.Fatal(err)
+	}
+	oldDB, _, err := openRestoreDB(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = oldDB.exec(ctx, "DROP DATABASE "+quoteName(oldDB.old)+" WITH (FORCE)")
+	oldDB.conn.Close(ctx) //nolint:errcheck
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ApplyRestore(ctx, dbURL, dataDir); err != nil {
+		t.Fatalf("a restore that was confirmed halfway: %v", err)
+	}
+	if RestoreUnfinished(dataDir) || secretsOf() != backupKey {
+		t.Fatal("the restored database was left with the keys from before the restore")
+	}
+	if n := usersOf(); n != 2 {
+		t.Fatalf("users after a restore confirmed halfway: %d", n)
+	}
+}
+
+func TestSecondStepGuessesAreLimitedAcrossSignIns(t *testing.T) {
+	hn := newHarness(t)
+	_, secret, _ := hn.owner()
+	limit := hn.s.set().Security.SignInAttempts
+	wrong := 0
+	for wrong < limit {
+		c := hn.client()
+		c.do("POST", "/auth/login", map[string]any{"identifier": "owner", "password": ownerPassword}, 200)
+		// Four wrong codes, so that this half-finished sign-in is not ended by its own count.
+		for i := 0; i < 4 && wrong < limit; i++ {
+			c.do("POST", "/auth/mfa", map[string]any{"code": "000000"}, 401)
+			wrong++
+		}
+	}
+	// A new sign-in with the right password, and even the right code, has to wait now.
+	c := hn.client()
+	c.do("POST", "/auth/login", map[string]any{"identifier": "owner", "password": ownerPassword}, 200)
+	if res := c.do("POST", "/auth/mfa", map[string]any{"code": hn.totp(secret)}, 429); res.code() != "RATE_LIMITED" {
+		t.Fatal(res.code())
+	}
+	// After the window it works again.
+	hn.advance(time.Duration(hn.s.set().Security.SignInWindowMinutes)*time.Minute + time.Second)
+	c = hn.client()
+	c.do("POST", "/auth/login", map[string]any{"identifier": "owner", "password": ownerPassword}, 200)
+	c.do("POST", "/auth/mfa", map[string]any{"code": hn.totp(secret)}, 200)
 }

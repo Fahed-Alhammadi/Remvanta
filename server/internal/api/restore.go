@@ -190,17 +190,22 @@ func ApplyRestore(ctx context.Context, dbURL, dataDir string) error {
 	}
 	db, cfg, err := openRestoreDB(ctx, dbURL)
 	if err != nil {
-		if begun {
-			return err
-		}
-		return failRestore(dataDir, err)
+		// Nothing was tried: the staged backup stays, for the next start.
+		return err
 	}
 	defer db.conn.Close(context.WithoutCancel(ctx)) //nolint:errcheck
 	if begun && st.Phase == restoreSwitched {
-		// The server never confirmed the new pair: it did not start on it.
+		kept, err := db.exists(ctx, db.old)
+		if err != nil {
+			return err
+		}
 		if err := undoRestore(ctx, db, dataDir, st); err != nil {
 			return err
 		}
+		if !kept {
+			return nil
+		}
+		// The server never confirmed the new pair: it did not start on it.
 		return fmt.Errorf("the server did not start on the restored data, so the data from before the restore was put back")
 	}
 	if !begun {
@@ -360,7 +365,14 @@ func undoRestore(ctx context.Context, db restoreDB, dataDir string, st restoreSt
 	if err != nil {
 		return err
 	}
-	if kept {
+	if !kept {
+		// The old database is gone, so the server did start on the restored pair and was
+		// stopped while it confirmed. There is nothing to go back to: the restored database
+		// and its keys stay together, and the restore counts as done.
+		os.RemoveAll(pendingDir(dataDir)) //nolint:errcheck
+		return os.Remove(restoreStatePath(dataDir))
+	}
+	{
 		if err := db.exec(ctx, "DROP DATABASE IF EXISTS "+quoteName(db.target)+" WITH (FORCE)"); err != nil {
 			return err
 		}

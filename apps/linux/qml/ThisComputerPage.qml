@@ -24,6 +24,7 @@ ScrollView {
             Layout.fillWidth: true
             spacing: Theme.gap
             Label {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true; wrapMode: Text.WordWrap; opacity: 0.85
                 text: qsTr("Add this computer to %1 so that it can connect to your other devices, and so that you can reach it.").arg(core.state.organization || qsTr("your server"))
             }

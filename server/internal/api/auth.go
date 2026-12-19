@@ -219,6 +219,12 @@ func (s *Server) completeMFA(q *request) error {
 		return errInvalid("Send a code or a recovery code.", nil)
 	}
 	sess, now := q.sess, s.now()
+	// Wrong codes count per account across sign-ins. Without this, someone who has the
+	// password could sign in again and again and try five new codes each time.
+	mfaKey := "mfa:" + sess.User.ID.String()
+	if wait, blocked := s.limiter.blocked(mfaKey, now); blocked {
+		return errRateLimited(wait)
+	}
 	method, ok := "totp", false
 	err := s.tx(q.ctx(), func(tx pgx.Tx) error {
 		var err error
@@ -226,6 +232,7 @@ func (s *Server) completeMFA(q *request) error {
 			return err
 		}
 		if !ok {
+			s.limiter.fail(mfaKey, now)
 			// Five wrong codes end the half-finished session: the password must be given again.
 			if _, err := tx.Exec(q.ctx(), `UPDATE web_sessions SET mfa_failures = mfa_failures + 1,
 				revoked_at = CASE WHEN mfa_failures + 1 >= 5 THEN $2 ELSE revoked_at END WHERE id=$1`, sess.ID, now); err != nil {
@@ -243,6 +250,9 @@ func (s *Server) completeMFA(q *request) error {
 	})
 	if err != nil {
 		return err
+	}
+	if ok {
+		s.limiter.reset(mfaKey)
 	}
 	if !ok {
 		return errBadCredentials

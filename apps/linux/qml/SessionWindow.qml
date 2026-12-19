@@ -56,7 +56,7 @@ ApplicationWindow {
             Label { text: core.trustText(window.session); font.bold: true }
             Label { text: core.routeText(window.session); visible: text !== ""; opacity: 0.75 }
             Label { visible: window.live; opacity: 0.75; text: window.canControl ? qsTr("View and control") : qsTr("View only") }
-            Label { visible: text !== ""; opacity: 0.75; text: window.session.clipboard_note || ""; elide: Text.ElideRight; Layout.fillWidth: true }
+            Label { textFormat: Text.PlainText; visible: text !== ""; opacity: 0.75; text: window.session.clipboard_note || ""; elide: Text.ElideRight; Layout.fillWidth: true }
             Item { Layout.fillWidth: true }
             Button {
                 visible: window.session.state === "connected" && window.canHear
@@ -111,7 +111,7 @@ ApplicationWindow {
         ColumnLayout {
             anchors.fill: parent; anchors.leftMargin: 12; anchors.rightMargin: 8
             spacing: 4
-            Label { visible: !!window.session.file_note; text: window.session.file_note || ""; Layout.fillWidth: true; elide: Text.ElideRight }
+            Label { textFormat: Text.PlainText; visible: !!window.session.file_note; text: window.session.file_note || ""; Layout.fillWidth: true; elide: Text.ElideRight }
             Repeater {
                 model: window.transfers
                 RowLayout {
@@ -119,8 +119,8 @@ ApplicationWindow {
                     required property var modelData
                     readonly property bool open: modelData.state === "offered" || modelData.state === "active"
                     spacing: 10
-                    Label { text: fileRow.modelData.name; font.bold: true; elide: Text.ElideMiddle; Layout.maximumWidth: 320 }
-                    Label { text: core.fileStatus(fileRow.modelData, window.session.peer_name || ""); opacity: 0.75; Layout.fillWidth: true; elide: Text.ElideRight }
+                    Label { textFormat: Text.PlainText; text: fileRow.modelData.name; font.bold: true; elide: Text.ElideMiddle; Layout.maximumWidth: 320 }
+                    Label { textFormat: Text.PlainText; text: core.fileStatus(fileRow.modelData, window.session.peer_name || ""); opacity: 0.75; Layout.fillWidth: true; elide: Text.ElideRight }
                     ProgressBar {
                         visible: fileRow.modelData.state === "active" && fileRow.modelData.size > 0
                         from: 0; to: Math.max(1, fileRow.modelData.size); value: fileRow.modelData.done
@@ -176,6 +176,7 @@ ApplicationWindow {
                 spacing: Theme.gap
                 BusyIndicator { Layout.alignment: Qt.AlignHCenter; running: visible; visible: window.session.state !== "ended" }
                 Label {
+                    textFormat: Text.PlainText
                     Layout.fillWidth: true; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap; color: "white"
                     Accessible.role: Accessible.AlertMessage
                     text: window.session.state === "requested" ? qsTr("Waiting for someone at %1 to allow it…").arg(window.session.peer_name || qsTr("that computer"))
@@ -199,10 +200,12 @@ ApplicationWindow {
             anchors.fill: parent
             spacing: Theme.gap
             Label {
+                textFormat: Text.PlainText
                 Layout.fillWidth: true; wrapMode: Text.WordWrap
                 text: qsTr("Ask the person at %1 to open This computer in Remvanta and read you the verification code, by phone or face to face. It should be this:").arg(window.session.peer_name || qsTr("that computer"))
             }
             Label {
+                textFormat: Text.PlainText
                 Layout.alignment: Qt.AlignHCenter
                 text: window.session.verification_code || ""
                 font.family: "monospace"; font.pixelSize: 22; font.bold: true
@@ -213,6 +216,7 @@ ApplicationWindow {
                 text: qsTr("The connection is already encrypted. Comparing the code proves that the encryption ends at that computer and nowhere else. You only need to do it once for each device.")
             }
             Label {
+                textFormat: Text.PlainText
                 visible: window.session.key_protection === "software"
                 Layout.fillWidth: true; wrapMode: Text.WordWrap; opacity: 0.75
                 text: qsTr("That computer keeps its device key in a file that only its user account can read, not in secure hardware.")

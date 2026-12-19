@@ -117,6 +117,7 @@ ApplicationWindow {
                 }
                 Item { Layout.fillHeight: true }
                 Label {
+                    textFormat: Text.PlainText
                     visible: core.loaded && core.state.server !== ""
                     text: core.state.organization || ""
                     font.bold: true
@@ -196,6 +197,7 @@ ApplicationWindow {
                 Image { source: "qrc:/qt/qml/Remvanta/resources/remvanta.svg"; sourceSize: Qt.size(64, 64); Layout.alignment: Qt.AlignHCenter; Accessible.ignored: true }
                 Label { text: qsTr("Connect to your server"); font.pixelSize: 22; font.bold: true; Layout.alignment: Qt.AlignHCenter }
                 Label {
+                    textFormat: Text.PlainText
                     text: qsTr("Remvanta works with a server that you or your organization run. Enter its address.")
                     wrapMode: Text.WordWrap; horizontalAlignment: Text.AlignHCenter; Layout.fillWidth: true; opacity: 0.8
                 }
