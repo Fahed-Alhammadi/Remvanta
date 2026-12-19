@@ -242,20 +242,7 @@ jobs:
           $setup = (Get-ChildItem apps/windows/build/Remvanta-*-x64-Setup.exe).FullName
           $done = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
           if ($done.ExitCode -ne 0) { throw "the installer ended with $($done.ExitCode)" }
-          $exe = "$env:LOCALAPPDATA/Programs/Remvanta/Remvanta.exe"
-          Write-Host "=== resource files in the installed app"
-          Get-ChildItem "$env:LOCALAPPDATA/Programs/Remvanta" -Recurse -Include *.pri, *.xbf | ForEach-Object { "{0} {1}" -f $_.Name, $_.Length }
-          Write-Host "=== files in the installed app: $((Get-ChildItem "$env:LOCALAPPDATA/Programs/Remvanta" -Recurse -File).Count)"
-          # Temporary: find the part of the first page that ends the app.
-          $parts = 'logo', 'theme', 'accent', 'heading', 'bars', 'icon'
-          Write-Host "=== without all of: $parts"
-          powershell -File ./apps/windows/scripts/start-check.ps1 -Exe $exe -Seconds 25 -Without ($parts -join ',') | Select-Object -First 3
-          foreach ($part in $parts) {
-              Write-Host "=== with only: $part"
-              powershell -File ./apps/windows/scripts/start-check.ps1 -Exe $exe -Seconds 25 -Without (($parts | Where-Object { $_ -ne $part }) -join ',') | Select-Object -First 3
-          }
-          Write-Host "=== the real check"
-          ./apps/windows/scripts/start-check.ps1 -Exe $exe
+          ./apps/windows/scripts/start-check.ps1 -Exe "$env:LOCALAPPDATA/Programs/Remvanta/Remvanta.exe"
 
   audit:
     name: Dependency audit

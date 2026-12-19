@@ -5,10 +5,11 @@ The Windows app: WinUI 3 (Windows App SDK 2.7, .NET 10, C#) on top of the shared
 sign in, the device list, the session window with mouse and keyboard, comparing codes, the question before
 anyone can see this PC, the banner with Stop, Settings, Account and About.
 
-> **Status: built by CI, never started.** This code was written on a Mac. GitHub's Windows runner builds the
-> core, the app and the installer on every push (the `windows-build` job), so it compiles, links and packages.
-> Nobody has started the app on a Windows PC yet. Every screen, screen capture, input, sound, the TPM key, the
-> installer and updates still have to be tried by hand.
+> **Status: opens, nothing more is tested.** This code was written on a Mac. GitHub's Windows runner builds
+> the core, the app and the installer on every push (the `windows-build` job), installs it and checks that the
+> first page, "Connect to your server", appears. 0.1.0 did not get that far: it stopped when it started.
+> Every other screen, screen capture, input, sound, the TPM key and updates still have to be tried by hand.
+> If the app stops, `%LOCALAPPDATA%\Remvanta\crash.log` says why.
 
 ## Build (on Windows 10 or 11)
 

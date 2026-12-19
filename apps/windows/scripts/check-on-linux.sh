@@ -28,4 +28,4 @@ for configuration in Debug Release; do
         exit 1
     fi
 done
-echo "The Windows app's C# code compiles. It has still never been built whole or run."
+echo "The Windows app's C# code compiles. The whole build and the first start are checked on Windows in CI."

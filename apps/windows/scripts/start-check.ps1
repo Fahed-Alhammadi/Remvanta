@@ -10,8 +10,6 @@
 param(
     [Parameter(Mandatory = $true)] [string] $Exe,
     [int] $Seconds = 60,
-    # Parts of the first page to leave out (REMVANTA_START_WITHOUT), to find a start problem.
-    [string] $Without = '',
     [string] $Heading = 'Connect to your server'
 )
 $ErrorActionPreference = 'Stop'
@@ -23,8 +21,12 @@ if (Test-Path $crashLog) { Remove-Item $crashLog -Force }
 $startLog = Join-Path $env:LOCALAPPDATA 'Remvanta\start.log'
 if (Test-Path $startLog) { Remove-Item $startLog -Force }
 $env:REMVANTA_START_LOG = '1'
-$env:REMVANTA_START_WITHOUT = $Without
 $started = Get-Date
+# What the app reads when it starts must be installed with it. 0.1.0 shipped without both.
+$folder = Split-Path -Parent $Exe
+foreach ($needed in 'Remvanta.pri', 'Assets\remvanta.ico', 'Assets\remvanta.svg', 'remvanta_core.dll') {
+    if (-not (Test-Path (Join-Path $folder $needed))) { Write-Host "FAIL: $needed is missing next to Remvanta.exe"; exit 1 }
+}
 $process = Start-Process -FilePath $Exe -PassThru
 $found = $false
 try {

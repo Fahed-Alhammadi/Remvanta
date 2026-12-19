@@ -32,7 +32,7 @@ public sealed class MainWindow : Window
     {
         Title = Ui.AppName;
         AppWindow.Resize(new SizeInt32(1040, 720));
-        if (!CrashLog.LeftOut("icon")) AppWindow.SetIcon(Ui.AssetPath("remvanta.ico"));
+        AppWindow.SetIcon(Ui.AssetPath("remvanta.ico"));
 
         navigation.IsBackButtonVisible = NavigationViewBackButtonVisible.Collapsed;
         navigation.IsSettingsVisible = false;
@@ -54,11 +54,8 @@ public sealed class MainWindow : Window
         update.ActionButton = restart;
         // Both bars share the first row, one under the other.
         var bars = new StackPanel();
-        if (!CrashLog.LeftOut("bars"))
-        {
-            bars.Children.Add(update);
-            bars.Children.Add(error);
-        }
+        bars.Children.Add(update);
+        bars.Children.Add(error);
         layout.Children.Add(bars);
         Grid.SetRow(content, 1);
         layout.Children.Add(content);
@@ -96,7 +93,8 @@ public sealed class MainWindow : Window
     }
 
     /// Before a server is known there is nothing to navigate to, so the page stands alone.
-    /// (Hiding the bar with its own IsPaneVisible gave "Element not found" and stopped 0.1.0.)
+    /// (Hiding the bar with its own IsPaneVisible gave "Element not found" in a build that
+    /// lacked its resource index; this way does not depend on the bar at all.)
     private void Place(bool inside)
     {
         if (insideNavigation == inside) return;

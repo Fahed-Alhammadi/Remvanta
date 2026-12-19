@@ -13,7 +13,10 @@ profile=debug
 flag=()
 if [ "${1:-}" = release ]; then config=Release; profile=release; flag=(--release); fi
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' ../../core/Cargo.toml | head -1)"
-build="${BUILD_NUMBER:-1}"
+# The build number must grow with every release: Sparkle compares it, not the version, to
+# decide whether an update is newer. 0.1.0 was build 1; from 0.1.1 on it follows the version
+# (0.1.1 is 101, 1.2.3 is 10203).
+build="${BUILD_NUMBER:-$(echo "$version" | awk -F. '{ print $1 * 10000 + $2 * 100 + $3 }')}"
 
 (cd ../../core && cargo build -p remvanta-ffi ${flag[@]+"${flag[@]}"})
 mkdir -p build/core

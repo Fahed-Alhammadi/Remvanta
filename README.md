@@ -25,9 +25,9 @@ Remvanta is a remote desktop system you host yourself. A small server signs peop
 computers to each other. The screen and input then travel between the two computers, encrypted, directly when
 the networks allow it and through your own relay when they do not.
 
-> **Status:** 0.1.0 is the first public release and it is a preview for testing. Everything in it was built
-> and tested on one Mac and one Linux test machine, with both ends of each session on the same network. It has
-> not been used between two real computers over the internet yet, the Windows app has never been started, and
+> **Status:** 0.1.1 is a preview for testing. It fixes what two reviews of 0.1.0 found. Everything in it was
+> built and tested on one Mac and one Linux test machine, with both ends of each session on the same network. It has
+> not been used between two real computers over the internet yet, the Windows app has only been seen to open, and
 > no independent security review has been done. Do not rely on it for important computers yet. See
 > [What has been tested](#what-has-been-tested).
 
@@ -301,7 +301,7 @@ container whose screen shows only a clock and a pair of eyes.
 | ![The device list in the Linux app](screenshots/desktop/linux/02-devices.png) | ![A session window in the Linux app showing the other computer's screen](screenshots/desktop/linux/03-session.png) |
 | ![The question the Linux app shows before anyone can see the computer](screenshots/desktop/linux/05-request.png) | ![About Remvanta in the Linux app](screenshots/desktop/linux/08-about.png) |
 
-There are no Windows screenshots, because the Windows app has never been started.
+There are no Windows screenshots yet. The Windows app has only been opened by an automated check.
 
 ## What has been tested
 
@@ -322,6 +322,9 @@ Said plainly, because remote control software has to be trusted.
 - A Mac controlling a Linux host with two screens ([`scripts/e2e-linux.sh`](scripts/e2e-linux.sh)), and the
   Linux app itself in both roles on a virtual screen ([`scripts/e2e-linux-app.sh`](scripts/e2e-linux-app.sh)).
 - The Mac app enrolling with a Secure Enclave key, signing in and connecting, as a development build.
+- The Windows app, installed by its installer on GitHub's Windows machine: its window opens and shows its
+  first page ([`apps/windows/scripts/start-check.ps1`](apps/windows/scripts/start-check.ps1)).
+- A restore that is interrupted at each step of replacing the data, then finished or undone at the next start.
 - An update of the Linux AppImage from one version to the next, against a local feed with a test key
   ([`scripts/e2e-appimage.sh`](scripts/e2e-appimage.sh)).
 
@@ -329,11 +332,12 @@ Said plainly, because remote control software has to be trusted.
 
 - Two different computers with the internet between them. Every session so far had both ends on one Mac, in
   containers, or on one LAN.
-- The Windows app. It compiles and its installer is built by CI. Nobody has started it.
+- The Windows app beyond its first page. CI builds it, installs it and checks that "Connect to your server"
+  appears. Enrolling, sessions, the device key in the TPM and updating have not been tried on Windows.
 - The Linux app on a real desktop (GNOME, KDE), on Wayland, or with a real graphics card.
 - The apps moving a real mouse and keyboard by hand, sound heard from real speakers, and a host with two
   screens on macOS or Windows.
-- Updates from the real release feed. 0.1.0 is the first release, so there was nothing to update from.
+- Updates from the real release feed on a Mac and on Windows. 0.1.1 is the first release there is to update to.
 - Safari and Firefox, a screen reader, a reverse proxy in front, a passkey on a real device, an Intel Mac.
 - Load, and upgrades between versions.
 
@@ -428,11 +432,11 @@ your own computer only.
 ## Known limitations
 
 - This is a first preview. It has not been used between two real computers over the internet.
-- The Windows app has never been started. The Linux app has only run in containers.
+- The Windows app has only been seen to open its first page. The Linux app has only run in containers.
 - There is no Mac build for Intel, and no Linux or server build for Arm.
 - Updates: the Mac app uses Sparkle; the Windows and Linux apps update themselves through the core. On Linux
   the whole path was tested with the AppImage against a local feed and a test key. Updating from the real
-  feed will first be proven by the release after 0.1.0. The AppImage needs glibc 2.41 or newer (Debian 13,
+  feed is possible from 0.1.1 on, the first release after 0.1.0. The AppImage needs glibc 2.41 or newer (Debian 13,
   Ubuntu 25.04, Fedora 42).
 - On Linux, a host in a Wayland session is watch only, and Wayland is untested.
 - The apps show one of the other computer's screens at a time, pass clipboard text only (no pictures), send

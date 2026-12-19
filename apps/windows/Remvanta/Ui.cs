@@ -42,9 +42,8 @@ internal static class Ui
 
     public static string AssetPath(string name) => Path.Combine(AppContext.BaseDirectory, "Assets", name);
 
-    /// A resource of the system's look, by name. Asking the app's resources directly does not
-    /// find the ones that differ between light, dark and high contrast (this stopped 0.1.0
-    /// when it started), so the lists are searched here: the one for the theme in use first.
+    /// A resource of the system's look, by name. The lists are searched here, the one for the
+    /// theme in use first, and a name that is not found gives nothing instead of an error.
     public static object? Resource(string key) => Find(Application.Current.Resources, key, ThemeName());
 
     private static string ThemeName()
@@ -80,10 +79,10 @@ internal static class Ui
     }
 
     /// A colour of the system's look. A name the system does not know gives grey, never an error.
-    public static Brush ThemeBrush(string key) => (Remvanta.Core.CrashLog.LeftOut("theme") ? null : Resource(key) as Brush) ?? new SolidColorBrush(Silver);
+    public static Brush ThemeBrush(string key) => Resource(key) as Brush ?? new SolidColorBrush(Silver);
 
     /// The system's style for the main button of a page.
-    public static Style? AccentButton => Remvanta.Core.CrashLog.LeftOut("accent") ? null : Resource("AccentButtonStyle") as Style;
+    public static Style? AccentButton => Resource("AccentButtonStyle") as Style;
 
     public static TextBlock Text(string text, double size = 14, bool bold = false, bool secondary = false) => new()
     {
@@ -97,7 +96,7 @@ internal static class Ui
     public static TextBlock Heading(string text, double size = 20)
     {
         var block = Text(text, size, bold: true);
-        if (!Remvanta.Core.CrashLog.LeftOut("heading")) AutomationProperties.SetHeadingLevel(block, size >= 20 ? Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level1 : Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level2);
+        AutomationProperties.SetHeadingLevel(block, size >= 20 ? Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level1 : Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level2);
         return block;
     }
 

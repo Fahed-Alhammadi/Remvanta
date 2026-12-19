@@ -4,16 +4,21 @@ Newest first.
 
 ## Unreleased
 
-**Fixes from the first review of 0.1.0.**
+Nothing yet.
 
-- Windows: the app stopped as soon as it started. Hiding its navigation bar before a server is known failed
-  with "Element not found". The first page now stands alone, without the bar.
-- Windows: after that it stopped again when it drew its first page, because it could not find the system's
-  colours for the theme in use. It now looks them up in the right place.
-- Windows: the window's icon file was missing from the build. It is included now.
+## 0.1.1 (2026-12-20)
+
+**Fixes from the two reviews of 0.1.0. The Windows app now opens.**
+
+- Windows: the app stopped as soon as it started. The installer of 0.1.0 was built without the app's resource
+  index (`Remvanta.pri`), which Windows' own controls need, and without the window's icon file. Both are
+  included now. The first page also no longer depends on the navigation bar, and a colour of the system's look
+  that cannot be found gives grey instead of an error.
 - Windows: when the app stops unexpectedly it writes the reason to `crash.log` in its data folder
   (`%LOCALAPPDATA%\Remvanta`). The file stays on the PC.
-- CI and the release workflow now install the Windows app and check that its first page appears.
+- CI and the release workflow now install the Windows app, check that those files are there, and check that
+  its first page appears. A release cannot be made without that. With `REMVANTA_START_LOG=1` the app writes
+  its start steps to `start.log` next to `crash.log`.
 - Console: a slow "Load more" could add rows from the filter you had before to the list you see now, in
   Devices, Sessions and the audit log. A late answer for an old filter is now dropped.
 - Server: a restore that is interrupted while it replaces the data can no longer leave a new database with old
@@ -34,6 +39,8 @@ Newest first.
   off, until someone at that computer turns it on.
 - Apps: the device list is no longer cut off at 100 devices.
 - Linux: the other computer's last picture is no longer kept in memory after a session ends.
+- Mac: the build number now grows with the version. 0.1.0 had build 1, and a later release with the same
+  build number would not have been offered as an update.
 - Mac: when the updater cannot start, "Check for updates" says why and tries again, instead of doing nothing.
 - Building the server from source now needs Go 1.27.5 or newer, which has the fixes for four advisories in Go's
   own library. The published image was already built with it.

@@ -35,12 +35,6 @@ internal static class CrashLog
         }
     }
 
-    /// REMVANTA_START_WITHOUT=logo,theme,... leaves parts of the first page out, to find the
-    /// one that Windows ends the app for. Only for finding a start problem.
-    private static readonly string[] Without = (Environment.GetEnvironmentVariable("REMVANTA_START_WITHOUT") ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-
-    public static bool LeftOut(string part) => Array.IndexOf(Without, part) >= 0;
-
     public static void Write(string what) => Write(new InvalidOperationException(what));
 
     public static void Write(Exception? exception)
