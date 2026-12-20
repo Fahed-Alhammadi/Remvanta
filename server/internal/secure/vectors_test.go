@@ -67,6 +67,87 @@ type vectorFile struct {
 		Message         string   `json:"message_hex"`
 		Signature       string   `json:"signature_base64url"`
 	} `json:"peer_binding"`
+	// Added with 0.3.0. Everything above it stays byte for byte what it was.
+	UserStatement *userStatementVector `json:"user_statement,omitempty"`
+}
+
+type userStatementVector struct {
+	SessionID  string `json:"session_id_hex"`
+	UserID     string `json:"user_id_hex"`
+	Role       string `json:"role"`
+	VerifiedAt uint64 `json:"verified_at_unix"`
+	Message    string `json:"message_hex"`
+	Signature  string `json:"signature_base64url"`
+}
+
+// What the file was before the user statement was added to it (SHA-256).
+const olderVectors = "1fbf48c09100971d673543caeec454b518ac1980e1051a09fb672acefdcfb968"
+
+func readVectors(t *testing.T) vectorFile {
+	t.Helper()
+	raw, err := os.ReadFile(vectorsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v vectorFile
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+// The older entries are what installed apps check against: adding a message must never
+// rewrite them. (Their ECDSA signatures differ each time they are made.)
+func TestOlderVectorsAreUntouched(t *testing.T) {
+	v := readVectors(t)
+	v.UserStatement = nil
+	raw, _ := json.MarshalIndent(v, "", "  ")
+	sum := sha256.Sum256(append(raw, '\n'))
+	if hex.EncodeToString(sum[:]) != olderVectors {
+		t.Error("an entry that existed before the user statement has changed")
+	}
+}
+
+func TestUserStatementVector(t *testing.T) {
+	if os.Getenv("REMVANTA_WRITE_USER_VECTOR") != "" {
+		v := readVectors(t)
+		session, user := seq(0xc0, 16), seq(0xe0, 16)
+		m := UserStatementMessage([16]byte(session), [16]byte(user), "admin", 1797000000)
+		server := ed25519.NewKeyFromSeed(unhex(t, v.ServerSeed))
+		v.UserStatement = &userStatementVector{SessionID: hex.EncodeToString(session), UserID: hex.EncodeToString(user), Role: "admin",
+			VerifiedAt: 1797000000, Message: hex.EncodeToString(m), Signature: Encode(ed25519.Sign(server, m))}
+		raw, _ := json.MarshalIndent(v, "", "  ")
+		if err := os.WriteFile(vectorsPath, append(raw, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v := readVectors(t)
+	u := v.UserStatement
+	if u == nil {
+		t.Fatal("the vectors have no user statement")
+	}
+	serverKey, _ := Decode(v.ServerPub)
+	sig, _ := Decode(u.Signature)
+	message := UserStatementMessage(id16(t, u.SessionID), id16(t, u.UserID), u.Role, u.VerifiedAt)
+	// The literal layout, written out once: label, session, user, role, time.
+	want := "0000001072656d76616e74612f757365722f7631" + "00000010" + u.SessionID + "00000010" + u.UserID + "0000000561646d696e" + "00000008000000006b1c0b40"
+	if hex.EncodeToString(message) != want || u.Message != want {
+		t.Errorf("the bytes to sign are %x", message)
+	}
+	if !ed25519.Verify(serverKey, message, sig) {
+		t.Error("the vector's signature does not verify")
+	}
+	for name, other := range map[string][]byte{
+		"another session":  UserStatementMessage(id16(t, v.Authorization.HostID), id16(t, u.UserID), u.Role, u.VerifiedAt),
+		"another user":     UserStatementMessage(id16(t, u.SessionID), id16(t, u.SessionID), u.Role, u.VerifiedAt),
+		"a higher role":    UserStatementMessage(id16(t, u.SessionID), id16(t, u.UserID), "owner", u.VerifiedAt),
+		"a later proof":    UserStatementMessage(id16(t, u.SessionID), id16(t, u.UserID), u.Role, u.VerifiedAt+1),
+		"the grant itself": unhex(t, v.Authorization.Message),
+	} {
+		if ed25519.Verify(serverKey, other, sig) {
+			t.Errorf("the signature still verifies for %s", name)
+		}
+	}
 }
 
 func unhex(t *testing.T, s string) []byte {

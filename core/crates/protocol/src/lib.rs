@@ -18,6 +18,7 @@ pub const LABEL_ENROLL: &str = "remvanta/enroll/v1";
 pub const LABEL_DEVICE_AUTH: &str = "remvanta/device-auth/v1";
 pub const LABEL_PEER_BINDING: &str = "remvanta/peer-binding/v1";
 pub const LABEL_AUTHORIZATION: &str = "remvanta/session-authorization/v1";
+pub const LABEL_USER_STATEMENT: &str = "remvanta/user/v1";
 
 /// Length of an uncompressed P-256 point: 0x04, X, Y.
 pub const PUBLIC_KEY_SIZE: usize = 65;
@@ -118,10 +119,42 @@ impl Grant {
 
     /// Checks the server's Ed25519 signature over this grant.
     pub fn verify(&self, server_signing_key: &str, signature: &str) -> Result<(), Error> {
-        let key: [u8; 32] = decode(server_signing_key)?.try_into().map_err(|_| Error::PublicKey)?;
-        let key = ed25519_dalek::VerifyingKey::from_bytes(&key).map_err(|_| Error::PublicKey)?;
-        let signature: [u8; 64] = decode(signature)?.try_into().map_err(|_| Error::Signature)?;
-        key.verify_strict(&self.message(), &ed25519_dalek::Signature::from_bytes(&signature)).map_err(|_| Error::Signature)
+        verify_server(server_signing_key, &self.message(), signature)
+    }
+}
+
+fn verify_server(server_signing_key: &str, message: &[u8], signature: &str) -> Result<(), Error> {
+    let key: [u8; 32] = decode(server_signing_key)?.try_into().map_err(|_| Error::PublicKey)?;
+    let key = ed25519_dalek::VerifyingKey::from_bytes(&key).map_err(|_| Error::PublicKey)?;
+    let signature: [u8; 64] = decode(signature)?.try_into().map_err(|_| Error::Signature)?;
+    key.verify_strict(message, &ed25519_dalek::Signature::from_bytes(&signature)).map_err(|_| Error::Signature)
+}
+
+/// The server's signed word on who asked for a session: the person, their role, and when
+/// they last proved a second step. It names the session, so it is no use in another one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserStatement {
+    pub session_id: Uuid,
+    pub user_id: Uuid,
+    pub role: String,
+    /// Unix seconds; 0 when the person never proved a second step.
+    pub verified_at: u64,
+}
+
+impl UserStatement {
+    pub fn message(&self) -> Vec<u8> {
+        signed_fields(&[
+            LABEL_USER_STATEMENT.as_bytes(),
+            self.session_id.as_bytes(),
+            self.user_id.as_bytes(),
+            self.role.as_bytes(),
+            &self.verified_at.to_be_bytes(),
+        ])
+    }
+
+    /// Checks the server's Ed25519 signature over this statement.
+    pub fn verify(&self, server_signing_key: &str, signature: &str) -> Result<(), Error> {
+        verify_server(server_signing_key, &self.message(), signature)
     }
 }
 

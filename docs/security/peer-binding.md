@@ -113,6 +113,24 @@ This signature does not protect against a server that has been taken over: that 
 each end keep proof of what it was granted, and it makes both ends sign the same values in their bindings. What
 protects against a hostile server is the binding and the pinned device keys.
 
+### Who asked (from 0.3.0)
+
+With the grant the server also sends a `user_statement`: who asked for the session, their role, and when they
+last proved a second sign-in step. It is signed with the same key, under its own label, so it cannot be mistaken
+for a grant:
+
+| No. | Field | Bytes |
+|---|---|---|
+| 1 | Label | ASCII `remvanta/user/v1` |
+| 2 | Session id | 16 bytes |
+| 3 | User id | 16 bytes |
+| 4 | Role | ASCII: `owner`, `admin`, `technician`, `viewer` or `auditor` |
+| 5 | Second step proved at | Unix seconds, 8 bytes, big-endian; 0 for never |
+
+A host that lets people connect with nobody there decides from this statement: it must be signed for this
+session, and the second step must be recent. Like the grant, it does not protect against a server that has been
+taken over. The grant message itself is unchanged, so older apps keep working.
+
 The server passes `rtc.hello`, the offer, the answer and ICE candidates between the two ends without reading
 them. It checks only that the sender is one of the session's two devices and that the session has a grant.
 

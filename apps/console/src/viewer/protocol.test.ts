@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
   bindingMessage, capabilityHash, deviceAuthMessage, fromBase64Url, fromHex, grantMessage, newDeviceKey, publicKeyBytes, sdpFingerprint, sign,
-  signedFields, toBase64Url, toHex, verificationCode, verifyDevice, verifyServer,
+  signedFields, toBase64Url, toHex, userStatementMessage, verificationCode, verifyDevice, verifyServer,
 } from "./protocol";
 
 // The same vectors the server (Go) and the apps' core (Rust) are held to.
@@ -44,6 +44,16 @@ describe("the signed messages match the shared vectors", () => {
     expect(await verifyServer(vectors.server_signing_key_base64url, message, v.signature_base64url)).toBe(true);
     expect(await verifyServer(vectors.server_signing_key_base64url, await grantMessage({ ...grant(v), capabilities: ["view", "control"] }), v.signature_base64url)).toBe(false);
     expect(await verifyServer("not a key", message, v.signature_base64url)).toBe(false);
+  });
+
+  it("user statement matches the vector", async () => {
+    const v = vectors.user_statement;
+    const said = { sessionId: uuid(v.session_id_hex), userId: uuid(v.user_id_hex), role: v.role, verifiedAt: v.verified_at_unix };
+    const message = userStatementMessage(said);
+    expect(toHex(message)).toBe(v.message_hex);
+    expect(await verifyServer(vectors.server_signing_key_base64url, message, v.signature_base64url)).toBe(true);
+    expect(await verifyServer(vectors.server_signing_key_base64url, userStatementMessage({ ...said, role: "owner" }), v.signature_base64url)).toBe(false);
+    expect(await verifyServer(vectors.server_signing_key_base64url, userStatementMessage({ ...said, verifiedAt: 0 }), v.signature_base64url)).toBe(false);
   });
 
   it("builds the peer binding message, and the vector's signature verifies", async () => {

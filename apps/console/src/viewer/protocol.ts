@@ -103,6 +103,19 @@ export async function grantMessage(grant: Grant): Promise<Bytes> {
   ]);
 }
 
+/** The server's signed word on who asked for a session. A host checks it; the browser only shows it. */
+export interface UserStatement {
+  sessionId: string;
+  userId: string;
+  role: string;
+  /** Unix seconds; 0 when the person never proved a second step. */
+  verifiedAt: number;
+}
+
+export function userStatementMessage(s: UserStatement): Bytes {
+  return signedFields([text.encode("remvanta/user/v1"), uuidBytes(s.sessionId), uuidBytes(s.userId), text.encode(s.role), u64(s.verifiedAt)]);
+}
+
 export interface Binding {
   role: "offer" | "answer";
   grant: Grant;

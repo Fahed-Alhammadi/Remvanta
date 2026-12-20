@@ -218,6 +218,7 @@ const (
 	LabelDeviceAuth    = "remvanta/device-auth/v1"
 	LabelPeerBinding   = "remvanta/peer-binding/v1"
 	LabelAuthorization = "remvanta/session-authorization/v1"
+	LabelUserStatement = "remvanta/user/v1"
 )
 
 // PublicKeySize is the length of an uncompressed P-256 point: 0x04, X, Y.
@@ -285,6 +286,14 @@ func u64(v uint64) []byte { return binary.BigEndian.AppendUint64(nil, v) }
 // AuthorizationMessage is what the server signs when it grants a session.
 func AuthorizationMessage(sessionID, hostID, controllerID [16]byte, capabilities []string, policyRevision, grantExpiry uint64) []byte {
 	return SignedFields([]byte(LabelAuthorization), sessionID[:], hostID[:], controllerID[:], CapabilityHash(capabilities), u64(policyRevision), u64(grantExpiry))
+}
+
+// UserStatementMessage is what the server signs to tell a host who asked for a session:
+// the person, their role, and when they last proved a second step (Unix seconds, 0 for
+// never). It names the session, so it is of no use in another one. A host that lets
+// people in with nobody there decides from this, not from an unsigned field.
+func UserStatementMessage(sessionID, userID [16]byte, role string, verifiedAt uint64) []byte {
+	return SignedFields([]byte(LabelUserStatement), sessionID[:], userID[:], []byte(role), u64(verifiedAt))
 }
 
 // PeerBinding holds the fields one endpoint signs to tie its WebRTC certificate to the

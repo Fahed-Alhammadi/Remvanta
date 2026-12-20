@@ -95,6 +95,31 @@ fn the_servers_grant() {
     assert_eq!(longer.verify(key, signature), Err(Error::Signature));
 }
 
+#[test]
+fn user_statement_matches_the_vector() {
+    let v = vectors();
+    let u = &v["user_statement"];
+    let said = UserStatement {
+        session_id: id(u, "session_id_hex"),
+        user_id: id(u, "user_id_hex"),
+        role: u["role"].as_str().unwrap().to_owned(),
+        verified_at: u["verified_at_unix"].as_u64().unwrap(),
+    };
+    assert_eq!(said.message(), bytes(u, "message_hex"));
+    let key = v["server_signing_key_base64url"].as_str().unwrap();
+    let signature = u["signature_base64url"].as_str().unwrap();
+    said.verify(key, signature).expect("the server's Ed25519 signature");
+
+    let other_session = UserStatement { session_id: id(&v["authorization"], "host_device_id_hex"), ..said.clone() };
+    assert_eq!(other_session.verify(key, signature), Err(Error::Signature));
+    let higher = UserStatement { role: "owner".into(), ..said.clone() };
+    assert_eq!(higher.verify(key, signature), Err(Error::Signature));
+    let later = UserStatement { verified_at: said.verified_at + 1, ..said.clone() };
+    assert_eq!(later.verify(key, signature), Err(Error::Signature));
+    // The signature of a grant says nothing about a person.
+    assert_eq!(said.verify(key, v["authorization"]["signature_base64url"].as_str().unwrap()), Err(Error::Signature));
+}
+
 fn sdp(fingerprint: &[u8]) -> String {
     let pairs: Vec<String> = fingerprint.iter().map(|b| format!("{b:02X}")).collect();
     format!(
