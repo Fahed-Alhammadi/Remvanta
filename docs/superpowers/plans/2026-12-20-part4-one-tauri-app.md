@@ -191,3 +191,23 @@ Done: `autostart.rs` (Linux entry; Windows Run value written but never compiled)
 > a later cleanup. (2) The Linux build image for the core kept its name and lost Qt. (3) No Windows
 > screenshots: the test desktop was in use by another project. (4) The documents say 0.4.0 although nothing
 > is released; they ship with the release.
+
+### Windows session test and the whole-branch review: 2026-12-21
+
+> Windows, with a development copy on the test machine and a test server on the Linux machine: added with the
+> console's line (key in the TPM), seen and controlled by the test agent with nobody asked (mouse moved from
+> 7,20 to 320,599), and as controller it signed in and showed a Linux host in its session window.
+> Found there: Windows' firewall asks at the first session; the session works without an answer.
+> Review by a fresh reviewer: no criticals. Fixed, each with a test seen failing first: Quit while someone is
+> connected hung the app (tray text changed from the core's thread; `e2e-desktop.sh` now quits during a
+> session); closing a running session's window opened a new one; after a pressed Allow the computer did not
+> count as busy; a version put in place alone restarted although a session had begun meanwhile; the banner
+> did not come back when its window went away. The app's own lock files are now audited in CI.
+> Ruling: the service is not built. Its design is `docs/superpowers/specs/2026-12-21-system-service-design.md`
+> and waits for the owner: it cannot be tested without putting the Windows test machine at its sign-in
+> screen. Cost if wrong: 0.4.0 ships without it, and a PC that restarts needs automatic sign-in.
+> Deferred minors: any window may send any command (6); Allow depends on this computer's clock (7); two
+> installs alone at once can put the note away (8); a waiting version hides newer ones (9); the installer
+> trusts an old note (10); a pressed restart does not tell the other side why (11); one failed draw freezes
+> the picture (12); a late replay can overwrite a newer event (13); a request the server forgot stays open
+> (14); the TPM provider handle is closed before the key is used (15). Banner: one screen only.

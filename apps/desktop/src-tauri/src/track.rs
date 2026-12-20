@@ -29,6 +29,8 @@ pub struct Track {
     controlling: Vec<String>,
     /// The other computer's screens of each running session, as the core last sent them.
     screens: BTreeMap<String, String>,
+    /// Requests the person here said yes to, until the core says how their session goes.
+    answered: Vec<String>,
 }
 
 impl Track {
@@ -48,8 +50,11 @@ impl Track {
                 if self.requests.remove(&id).is_some() {
                     actions.push(Action::CloseQuestion(id.clone()));
                 }
+                self.answered.retain(|held| held != &id);
                 let state = field(&event, "state");
-                if field(&event, "role") == "controller" && !self.controlling.contains(&id) {
+                // A session first heard of when it is over gets no window: the person closed
+                // its window, or it ended before one could open.
+                if field(&event, "role") == "controller" && state != "ended" && !self.controlling.contains(&id) {
                     self.controlling.push(id.clone());
                     actions.push(Action::OpenSession(id.clone(), field(&event, "peer_name").to_owned()));
                 }
@@ -87,7 +92,12 @@ impl Track {
     /// Whether anyone is asking for this computer or connected, either way round. The app
     /// does not restart itself for an update while this is so.
     pub fn busy(&self) -> bool {
-        !self.requests.is_empty() || !self.sessions.is_empty()
+        !self.requests.is_empty() || !self.sessions.is_empty() || !self.answered.is_empty()
+    }
+
+    /// The banner's window is gone. While someone is connected it is owed, so it comes back.
+    pub fn banner_gone(&self) -> Vec<Action> {
+        if self.hosting.is_empty() { Vec::new() } else { vec![Action::ShowBanner] }
     }
 
     /// How many sessions show this computer's screen to someone right now.
@@ -96,9 +106,15 @@ impl Track {
     }
 
     /// The person answered a request here. Its question window goes at once.
-    pub fn decided(&mut self, session_id: &str) -> Vec<Action> {
+    /// After a yes the computer stays busy: the session is on its way.
+    pub fn decided(&mut self, session_id: &str, approve: bool) -> Vec<Action> {
         match self.requests.remove(session_id) {
-            Some(_) => vec![Action::CloseQuestion(session_id.to_owned())],
+            Some(_) => {
+                if approve {
+                    self.answered.push(session_id.to_owned());
+                }
+                vec![Action::CloseQuestion(session_id.to_owned())]
+            }
             None => Vec::new(),
         }
     }
@@ -132,8 +148,8 @@ mod tests {
         let mut track = Track::default();
         assert_eq!(track.apply(&asked("s1")), [Action::OpenQuestion("s1".into())]);
         assert_eq!(track.apply(&asked("s1")), [], "the core repeated the request");
-        assert_eq!(track.decided("s1"), [Action::CloseQuestion("s1".into())]);
-        assert_eq!(track.decided("s1"), []);
+        assert_eq!(track.decided("s1", false), [Action::CloseQuestion("s1".into())]);
+        assert_eq!(track.decided("s1", false), []);
     }
 
     #[test]
@@ -196,6 +212,39 @@ mod tests {
         assert_eq!(track.apply(&controlling("c1", "connecting")), []);
         assert_eq!(track.apply(&controlling("c1", "connected")), []);
         assert_eq!(track.apply(&controlling("c1", "ended")), [], "the window stays and says why it ended");
+    }
+
+    #[test]
+    fn closing_the_window_of_a_running_session_opens_no_new_window_when_the_end_arrives() {
+        let mut track = Track::default();
+        track.apply(&controlling("c1", "connected"));
+        track.closed("c1");
+        assert_eq!(track.apply(&controlling("c1", "ended")), [], "the person closed it: nothing comes back");
+        assert!(!track.busy());
+    }
+
+    #[test]
+    fn a_request_answered_with_yes_keeps_the_computer_busy_until_its_session_shows() {
+        let mut track = Track::default();
+        track.apply(&asked("s1"));
+        assert_eq!(track.decided("s1", true), [Action::CloseQuestion("s1".into())]);
+        assert!(track.busy(), "someone is about to connect: no restart for an update now");
+        track.apply(&session("s1", "host", "connecting"));
+        track.apply(&session("s1", "host", "ended"));
+        assert!(!track.busy());
+        track.apply(&asked("s2"));
+        track.decided("s2", false);
+        assert!(!track.busy(), "a refused request holds nothing");
+    }
+
+    #[test]
+    fn a_banner_that_went_away_while_someone_is_connected_comes_back() {
+        let mut track = Track::default();
+        assert_eq!(track.banner_gone(), [], "nobody is connected: no banner is owed");
+        track.apply(&session("s1", "host", "connected"));
+        assert_eq!(track.banner_gone(), [Action::ShowBanner]);
+        track.apply(&session("s1", "host", "ended"));
+        assert_eq!(track.banner_gone(), []);
     }
 
     #[test]

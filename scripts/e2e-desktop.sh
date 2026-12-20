@@ -282,7 +282,8 @@ app_stop
 # ---------------------------------------------------------------- 5. nobody is asked, and Stop
 # The switch is on again (a person gets a confirmation first), the policy of a new server
 # allows it, and the owner signed in with two steps.
-app_start -e REMVANTA_UNATTENDED=1
+a rm -f /work/quit
+app_start -e REMVANTA_UNATTENDED=1 -e REMVANTA_QUIT_FILE=/work/quit
 window "Remvanta Dev" >/dev/null || fail "the app did not open its window"
 this_computer || fail "the app does not open its page about this computer"
 page "On. The people in this computer" || fail "the page does not say that the switch is on"
@@ -315,8 +316,33 @@ until b grep -q '"state":"ended"' /work/unattended.log 2>/dev/null; do
 done
 sleep 1
 a xdotool search --onlyvisible --name '^Remvanta sharing banner$' >/dev/null 2>&1 && fail "the banner is still there after Stop"
-app_stop
 pass "Stop on the banner ends the session, and the banner goes"
+
+# Quit while someone is connected (the file stands in for Quit in the tray menu): the app
+# must stop, and the other computer must hear that the session is over.
+docker exec -d "$B" sh -c "$AGENT --state /work/controller connect $APP_ID --frames 100000 > /work/quit.log 2>&1"
+i=0
+until b grep -q '"state":"connected"' /work/quit.log 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -le 60 ] || fail "the controller did not connect again: $(b grep -v '"event":"state"' /work/quit.log | tail -2 | cut -c1-300)"
+    sleep 0.5
+done
+a touch /work/quit
+i=0
+# shellcheck disable=SC2016  # the container's shell expands this, not this one
+while a sh -c 'kill -0 "$(cat /work/app.pid)" 2>/dev/null'; do
+    i=$((i + 1))
+    [ "$i" -le 30 ] || fail "Quit while someone is connected did not stop the app"
+    sleep 0.5
+done
+i=0
+until b grep -q '"state":"ended"' /work/quit.log 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -le 40 ] || fail "the other computer did not hear that the app was quit"
+    sleep 0.5
+done
+app_stop
+pass "Quit while someone is connected stops the app, and the other computer is told"
 
 # ---------------------------------------------------------------- 6. the app controls
 # The other computer now has two screens, 1280x800 and to its right 1024x768, black, with

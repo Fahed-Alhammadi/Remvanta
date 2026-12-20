@@ -72,6 +72,17 @@ fn main() {
             if !background {
                 windows::main(&handle)?;
             }
+            // Test hook `REMVANTA_QUIT_FILE=<file>`: the app quits, as from its tray menu,
+            // when the file appears.
+            if let Some(file) = hooks::dev_option("QUIT_FILE") {
+                let app = handle.clone();
+                std::thread::spawn(move || {
+                    while !std::path::Path::new(&file).exists() {
+                        std::thread::sleep(std::time::Duration::from_millis(300));
+                    }
+                    app.exit(0);
+                });
+            }
             Ok(())
         })
         .build(context)

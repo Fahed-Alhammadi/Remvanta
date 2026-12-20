@@ -448,6 +448,9 @@ Said plainly, because remote control software has to be trusted.
   appears. The new installer run over the released 0.3.0 app replaced it and started. A test copy updated
   itself to a newer test copy with nobody asked, with no window. The device key in the TPM: made, used to
   sign, removed, and a key made the way the 0.3.0 app made it was read and used by the new app's code.
+  A development copy was added to a test server with the console's line (its key in the TPM), and a test
+  program on another machine of the same network then saw its screen and moved its mouse with nobody
+  answering. The same copy signed a person in and showed another computer's screen in its session window.
 - A restore that is interrupted at each step of replacing the data, then finished or undone at the next start.
 - The AppImage on a machine without a web view of its own, and an update from one version to the next,
   against a local feed with a test key, with and without a person pressing the button
@@ -467,9 +470,9 @@ Said plainly, because remote control software has to be trusted.
 
 - Two different computers with the internet between them. Every session so far had both ends on one Mac, in
   containers, or on one LAN.
-- On Windows: adding the computer in the app, a session in either direction, the tray, and starting with
-  Windows. Only the installer, the first page, updating and the TPM key were tried there. A PC that the
-  0.3.0 app added with a TPM key was not moved over as a whole; the key part was tested alone.
+- On Windows: the tray, starting with Windows, files, the clipboard and sound, and a session with an
+  installed release copy (the sessions there used a development copy). A PC that the 0.3.0 app added with
+  a TPM key was not moved over as a whole; the key part was tested alone.
 - On a Mac: being controlled through the new app, the permission buttons pressed by a person, starting at
   sign-in, and an installed 0.3.0 app updating itself into the new one. The first real release will show
   the last one. If it fails, the old app stays and the new one is downloaded by hand; the Mac stays added.
@@ -589,8 +592,10 @@ your own computer only.
 ## Known limitations
 
 - This is a first preview. It has not been used between two real computers over the internet.
-- On Windows the app was installed, opened and updated on a test machine; no computer was added and no
-  session was run there. On Linux it has only run in containers.
+- On Windows the app was tried on one test machine only. On Linux it has only run in containers.
+- On Windows, the first time someone connects, Windows' firewall asks whether Remvanta may be reached from
+  the network. On the test network the session worked with that question unanswered and after Cancel, but
+  nobody is there to answer it on a far PC, and other networks may differ.
 - A session to a Windows PC can end at once with a black window. The cause is not known yet; see
   [When a session fails](#when-a-session-fails) for the log file that will tell.
 - There is no Mac build for Intel, and no Linux or server build for Arm.

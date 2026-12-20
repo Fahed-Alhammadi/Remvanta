@@ -48,7 +48,7 @@ pub fn perform(app: &AppHandle, actions: Vec<Action>) {
             Action::OpenSession(id, peer) => session(app, &id, &peer),
         };
         if let Err(error) = done {
-            eprintln!("remvanta: a window could not be changed: {error}");
+            remvanta_engine::note(&format!("a window could not be changed: {error}"));
         }
     }
 }
@@ -94,7 +94,19 @@ fn banner(app: &AppHandle) -> tauri::Result<()> {
         .skip_taskbar(true)
         .closable(false)
         .focused(false)
+        .visible_on_all_workspaces(true)
         .build()?;
+    // Should it go away while someone is still connected, it comes back.
+    let handle = app.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::Destroyed = event {
+            let owed = handle.state::<Pipe>().banner_gone();
+            if !owed.is_empty() {
+                let app = handle.clone();
+                let _ = handle.run_on_main_thread(move || perform(&app, owed));
+            }
+        }
+    });
     // Top middle of the screen it opened on.
     if let Some(monitor) = window.current_monitor()? {
         let scale = monitor.scale_factor();

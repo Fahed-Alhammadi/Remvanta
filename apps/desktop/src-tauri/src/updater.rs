@@ -166,7 +166,8 @@ pub async fn check(app: AppHandle) {
         slot.busy = false;
     }
     say(&app, report);
-    install_if_alone(&app);
+    // On a thread of its own: it may wait for a session to end.
+    std::thread::spawn(move || install_if_alone(&app));
 }
 
 /// Installs the version that waits, with nobody asked, when the rules allow it right now.
@@ -194,18 +195,36 @@ pub fn install_if_alone(app: &AppHandle) {
         return;
     }
     remvanta_engine::note(&format!("update: installing version {offered} with nobody asked, then starting again without a window"));
-    install(app);
+    install(app, true);
     // Still here: it could not be installed. The note is put away, so the next start shows
     // its window as usual, and this version is not tried alone again.
     let _ = std::fs::rename(shell.state_dir().join(NOTE), shell.state_dir().join(TRIED));
 }
 
-/// Puts the downloaded version in place and starts it.
-fn install(app: &AppHandle) {
+/// Whether the app starts again right after a version was put in place. One that went in
+/// with nobody asked waits while someone is connected: putting it in place takes seconds,
+/// and a session may have begun in them.
+pub fn restarts_now(alone: bool, busy: bool) -> bool {
+    !alone || !busy
+}
+
+/// Puts the downloaded version in place and starts it. (On Windows the installer ends this
+/// program itself, so nothing after `install` runs there.)
+fn install(app: &AppHandle, alone: bool) {
     let ready = app.state::<Updater>().0.lock().ok().and_then(|mut slot| slot.ready.take());
     let Some((update, bytes)) = ready else { return };
     match update.install(bytes) {
-        Ok(()) => app.restart(),
+        Ok(()) => {
+            if !restarts_now(alone, app.state::<Pipe>().busy()) {
+                remvanta_engine::note("update: the new version is in place; starting again when nobody is connected");
+                while !restarts_now(alone, app.state::<Pipe>().busy()) {
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+                // The note is written again: the next start reads it only while it is fresh.
+                let _ = leave_note(app.state::<Shell>().state_dir(), &update.version);
+            }
+            app.restart()
+        }
         Err(error) => {
             remvanta_engine::note(&format!("update: version {} could not be installed: {error}", update.version));
             say(app, Report { state: "failed", version: update.version.clone(), error: error.to_string(), ..Report::default() });
@@ -249,7 +268,7 @@ pub async fn update_check(app: AppHandle) {
 /// "Restart to update": puts the downloaded version in place and starts it.
 #[tauri::command]
 pub fn update_install(app: AppHandle) {
-    install(&app);
+    install(&app, false);
 }
 
 /// Looks a few seconds after the start and then once a day, while the person's switch for
@@ -270,6 +289,13 @@ pub fn start(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_version_put_in_place_alone_waits_with_its_restart_while_someone_is_connected() {
+        assert!(restarts_now(true, false));
+        assert!(!restarts_now(true, true), "someone connected while it was being put in place");
+        assert!(restarts_now(false, true), "a person pressed the button: that is their call");
+    }
 
     #[test]
     fn a_report_becomes_the_update_event() {

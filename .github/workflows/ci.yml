@@ -316,7 +316,11 @@ jobs:
         run: cargo install cargo-audit --locked
       - name: Rust (cargo audit)
         if: always()
-        run: cargo audit --file core/proof/Cargo.lock && cargo audit --file core/Cargo.lock
+        run: cargo audit --file core/proof/Cargo.lock && cargo audit --file core/Cargo.lock && cargo audit --file apps/desktop/src-tauri/Cargo.lock
+      - name: Desktop app pages (pnpm audit)
+        if: always()
+        working-directory: apps/desktop
+        run: pnpm audit
       - name: Open an issue on a scheduled failure
         if: failure() && github.event_name == 'schedule'
         env:

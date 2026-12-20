@@ -43,6 +43,10 @@ impl Pipe {
     }
 
     /// The window of a session this computer controls was closed.
+    pub fn banner_gone(&self) -> Vec<crate::track::Action> {
+        self.track.lock().map(|track| track.banner_gone()).unwrap_or_default()
+    }
+
     pub fn closed(&self, session_id: &str) {
         if let Ok(mut track) = self.track.lock() {
             track.closed(session_id);
@@ -128,9 +132,14 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
             let pipe = handle.state::<Pipe>();
             let (enrolled, online, hosting) = pipe.reach.lock().map(|known| *known).unwrap_or_default();
             let shared = pipe.track.lock().map(|track| track.shared()).unwrap_or_default();
-            if let Some(tray) = handle.try_state::<Tray>() {
-                tray.say(tray::status(enrolled, online, hosting, shared));
-            }
+            // Not from this thread: changing the tray waits for the app's main thread, and
+            // when the app stops the main thread waits for this one.
+            let app = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                if let Some(tray) = app.try_state::<Tray>() {
+                    tray.say(tray::status(enrolled, online, hosting, shared));
+                }
+            });
         }
         if matches!(event, Event::Session { .. }) && !handle.state::<Pipe>().busy() {
             // The last session ended: a version that waited for that may go in now. Not on
@@ -158,8 +167,8 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub fn core_send(app: AppHandle, pipe: tauri::State<'_, Pipe>, command: String) -> Result<(), String> {
     let command: Command = serde_json::from_str(&command).map_err(|e| format!("not a command: {e}"))?;
-    if let Command::Decide { session_id, .. } = &command {
-        let actions = pipe.track.lock().map(|mut track| track.decided(&session_id.to_string())).unwrap_or_default();
+    if let Command::Decide { session_id, approve, .. } = &command {
+        let actions = pipe.track.lock().map(|mut track| track.decided(&session_id.to_string(), *approve)).unwrap_or_default();
         windows::perform(&app, actions);
     }
     pipe.send(command);
