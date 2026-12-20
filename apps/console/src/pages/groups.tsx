@@ -71,7 +71,7 @@ function EditGroup({ group, policies, onClose, onSaved }: { group?: Group; polic
   const [policy, setPolicy] = useState(group?.policy_id ?? "");
   const { busy, error, run } = useAction();
   useEffect(() => {
-    if (!policy && policies[0]) setPolicy((policies.find((p) => p.name === "Restricted") ?? policies[0]).id);
+    if (!policy && policies[0]) setPolicy((policies.find((p) => p.name === "Standard" || p.name === "Restricted") ?? policies[0]).id);
   }, [policies, policy]);
   const save = async () => {
     const body = { name: name.trim(), description: description.trim(), policy_id: policy };

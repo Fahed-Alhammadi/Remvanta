@@ -24,6 +24,8 @@ export function OverviewPage() {
       : o.sessions.direct + o.sessions.relay ? `${o.sessions.direct} direct, ${o.sessions.relay} relayed` : "Nobody is connected", to: "/sessions" },
     { label: "Needs attention", value: o.devices.needs_permission, sub: o.devices.needs_permission ? "Screen permission is missing" : "No permission problems", to: seesDevices ? "/devices?status=NEEDS_PERMISSION" : undefined },
   ] : [];
+  // Computers reached by RDP or VNC report nothing, so they are neither online nor offline.
+  if (o?.devices.gateway) counts.splice(2, 0, { label: "Through server", value: o.devices.gateway, sub: "Reached by RDP or VNC", to: seesDevices ? "/devices?status=GATEWAY" : undefined });
 
   return (
     <>
@@ -32,7 +34,7 @@ export function OverviewPage() {
       </PageHead>
       <StaleNote show={overview.stale || sessions.stale} retry={() => { overview.reload(); sessions.reload(); }} />
       {overview.error && !o ? <div className="panel"><LoadError error={overview.error} retry={overview.reload} /></div> : (
-        <div className="counts" aria-busy={overview.loading}>
+        <div className={`counts${counts.length > 4 ? " five" : ""}`} aria-busy={overview.loading}>
           {o ? counts.map((c) => {
             const body = <><span className="label">{c.label}</span><span className="value">{c.value}</span><span className="sub">{c.sub}</span></>;
             return c.to ? <Link key={c.label} to={c.to} className="panel count">{body}</Link> : <div key={c.label} className="panel count">{body}</div>;

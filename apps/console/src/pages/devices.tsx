@@ -1,15 +1,16 @@
 import { useEffect, useState } from "react";
 import { api, query } from "../api";
-import type { Device, Enrollment, Group, Page } from "../api";
-import { platformNames, relativeTime } from "../format";
+import type { ApiError, Device, Enrollment, Group, Page } from "../api";
+import { connectionNames, platformNames, relativeTime } from "../format";
 import { useDebounced, useLoad, usePaged } from "../hooks";
 import { Icon } from "../icons";
-import { useQueryState } from "../router";
+import { navigate, useQueryState } from "../router";
 import { useSession } from "../session";
-import { Button, CopyButton, DeviceStatusBadge, Dialog, Empty, Field, FormError, Link, LoadError, MoreRows, PageHead, SearchField, SkeletonRows, StaleNote, deviceStatusNames, useAction } from "../ui";
+import { Button, CopyButton, DeviceStatusBadge, Dialog, Empty, Field, FormError, Link, LoadError, MoreRows, PageHead, SearchField, Segmented, SkeletonRows, StaleNote, deviceStatusNames, useAction, useToast } from "../ui";
+import { GatewayFields, gatewayBody, gatewayValues, portValid } from "./gatewayform";
 
 export function Devices() {
-  const { isAdmin } = useSession();
+  const { isAdmin, user } = useSession();
   const [params, setParams] = useQueryState();
   const [search, setSearch] = useState(params.get("q") ?? "");
   const q = useDebounced(search);
@@ -31,7 +32,7 @@ export function Devices() {
 
   return (
     <>
-      <PageHead title="Devices" sub="Computers enrolled with this server.">
+      <PageHead title="Devices" sub="Computers you can reach through this server.">
         {isAdmin && <Button variant="primary" icon="plus" onClick={() => setAdding(true)}>Add device</Button>}
       </PageHead>
       <StaleNote show={list.stale} retry={list.reload} />
@@ -65,14 +66,19 @@ export function Devices() {
                         <span className="tile"><Icon name={d.platform === "macos" ? "laptop" : "monitor"} /></span>
                         <div className="grow">
                           <Link to={`/devices/${d.id}`} className="link plain primary-text">{d.name}</Link>
-                          <div className="muted small">{platformNames[d.platform]}{d.os_version ? ` ${d.os_version}` : ""}</div>
+                          <div className="muted small">{d.gateway ? `${connectionNames[d.connection]} to ${d.gateway.host}` : `${platformNames[d.platform]}${d.os_version ? ` ${d.os_version}` : ""}`}</div>
                         </div>
                       </div>
                     </td>
                     {isAdmin && <td data-label="Group">{groupName.get(d.group_id) ?? ""}</td>}
                     <td data-label="Status"><DeviceStatusBadge status={d.status} /></td>
-                    <td data-label="Last seen" className="num">{d.status === "OFFLINE" ? relativeTime(d.last_seen_at) : "Just now"}</td>
-                    <td className="actions"><Link to={`/devices/${d.id}`} className="button secondary compact">Details</Link></td>
+                    <td data-label="Last seen" className="num">{d.gateway ? <span className="muted">Not reported</span> : d.status === "OFFLINE" ? relativeTime(d.last_seen_at) : "Just now"}</td>
+                    <td className="actions">
+                      <span className="row end">
+                        {d.gateway && user.role !== "auditor" && <Link to={`/devices/${d.id}/connect`} className="button primary compact">Connect</Link>}
+                        <Link to={`/devices/${d.id}`} className="button secondary compact">Details</Link>
+                      </span>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -86,9 +92,71 @@ export function Devices() {
   );
 }
 
-/** Makes a one-time enrollment code. The person types it into the Remvanta app on the computer to add. */
+type Kind = "app" | "gateway";
+const kinds: [Kind, string][] = [["app", "With the Remvanta app"], ["gateway", "By RDP or VNC"]];
+
+/**
+ * Adds a computer that runs nothing of ours: the server reaches it by RDP or VNC. It asks
+ * for the address and, if it is to be stored, the sign-in.
+ */
+function AddGateway({ groups, groupsError, onKind, onClose }: { groups: Group[]; groupsError: ApiError | undefined; onKind: (k: Kind) => void; onClose: () => void }) {
+  const [name, setName] = useState("");
+  const [group, setGroup] = useState("");
+  const [values, setValues] = useState(gatewayValues);
+  const { busy, error, run } = useAction();
+  const toast = useToast();
+  useEffect(() => {
+    if (!group && groups[0]) setGroup(groups[0].id);
+  }, [groups, group]);
+  const add = () => run(async () => {
+    const stored = values.signIn === "store";
+    const made = await api.post<Device>("/devices", {
+      name: name.trim(), group_id: group, connection: values.connection, ...gatewayBody(values),
+      ...(stored ? { username: values.username.trim(), password: values.password } : {}),
+    });
+    toast(`${made.name} added`);
+    onClose();
+    navigate(`/devices/${made.id}`);
+  });
+  const ready = !!name.trim() && !!group && !!values.host.trim() && portValid(values) && (values.signIn !== "store" || !!values.password);
+  return (
+    <Dialog title="Add device" size="wide" onClose={onClose} onSubmit={() => void add()} footer={
+      <><Button onClick={onClose}>Cancel</Button><Button variant="primary" type="submit" busy={busy} disabled={!ready}>Add computer</Button></>
+    }>
+      <Segmented label="How the computer is reached" value="gateway" options={kinds} onChange={onKind} />
+      <p className="muted">
+        Nothing is installed on that computer. Your server connects to it with Remote Desktop (RDP) or VNC and shows it in the browser.
+        Nobody there is asked first: who may connect is decided by its group, and each person needs two-step sign-in.
+      </p>
+      <FormError error={error ?? groupsError} />
+      <div className="cap-grid">
+        <Field label="Name" error={error?.fields.name}>
+          <input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={128} required data-autofocus />
+        </Field>
+        <Field label="Group" error={error?.fields.group_id}>
+          <select className="select" value={group} onChange={(e) => setGroup(e.target.value)} required>
+            {groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
+          </select>
+        </Field>
+      </div>
+      <Field label="Type" error={error?.fields.connection}>
+        <select className="select" value={values.connection} onChange={(e) => setValues({ ...values, connection: e.target.value as "rdp" | "vnc" })}>
+          <option value="rdp">RDP: Windows Remote Desktop, or xrdp on Linux</option>
+          <option value="vnc">VNC: a VNC server, or Screen Sharing on a Mac</option>
+        </select>
+      </Field>
+      <GatewayFields values={values} onChange={setValues} error={error} />
+    </Dialog>
+  );
+}
+
+/**
+ * Adds a computer. With the Remvanta app: makes a one-time enrollment code that the person
+ * types into the app on that computer. By RDP or VNC: see AddGateway.
+ */
 export function AddDevice({ onClose }: { onClose: () => void }) {
   const groups = useLoad(() => api.all<Group>("/groups"), []);
+  const [kind, setKind] = useState<Kind>("app");
   const [group, setGroup] = useState("");
   const [label, setLabel] = useState("");
   const [made, setMade] = useState<Enrollment>();
@@ -128,10 +196,13 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
       </Dialog>
     );
   }
+  if (kind === "gateway") return <AddGateway groups={groups.data ?? []} groupsError={groups.error} onKind={setKind} onClose={onClose} />;
   return (
-    <Dialog title="Add device" onClose={onClose} onSubmit={() => void create()} footer={
+    <Dialog title="Add device" size="wide" onClose={onClose} onSubmit={() => void create()} footer={
       <><Button onClick={onClose}>Cancel</Button><Button variant="primary" type="submit" busy={busy} disabled={!group}>Create enrollment code</Button></>
     }>
+      <Segmented label="How the computer is reached" value="app" options={kinds} onChange={setKind} />
+      <p className="muted">The Remvanta app is installed on that computer. The person there is asked before anyone connects.</p>
       <FormError error={error ?? groups.error} />
       <Field label="Group" hint="The group decides who may connect and what they may do.">
         <select className="select" value={group} onChange={(e) => setGroup(e.target.value)} required>

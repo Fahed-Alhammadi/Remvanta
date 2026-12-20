@@ -8,6 +8,9 @@ import { Account } from "./pages/account";
 import { Audit } from "./pages/audit";
 import { AuthorizeApp } from "./pages/authorize";
 import { DeviceDetail } from "./pages/device";
+// The page that shows a remote screen brings Apache Guacamole's browser library with it, so
+// it is loaded only when someone connects.
+const ConnectDevice = lazy(() => import("./pages/connect").then((m) => ({ default: m.ConnectDevice })));
 import { WatchDevice } from "./pages/watch";
 import { Devices } from "./pages/devices";
 import { Groups } from "./pages/groups";
@@ -127,6 +130,7 @@ function Shell({ context }: { context: SessionContext }) {
   let title = "Page not found";
   const device = match("/devices/:id", path);
   const watching = match("/devices/:id/watch", path);
+  const connecting = match("/devices/:id/connect", path);
   const routes: [string, string, () => ReactNode][] = [
     ["/", "Overview", () => <OverviewPage />],
     ["/devices", "Devices", () => <Devices />],
@@ -144,6 +148,9 @@ function Shell({ context }: { context: SessionContext }) {
   } else if (watching) {
     title = "Watch";
     page = allowed("/devices") ? <WatchDevice id={watching.id!} /> : <NoAccess />;
+  } else if (connecting) {
+    title = "Connect";
+    page = allowed("/devices") && user.role !== "auditor" ? <Suspense fallback={<div className="panel panel-body" aria-busy="true"><span className="skeleton w2" /></div>}><ConnectDevice id={connecting.id!} /></Suspense> : <NoAccess />;
   } else if (device) {
     title = "Device";
     page = allowed("/devices") ? <DeviceDetail id={device.id!} /> : <NoAccess />;

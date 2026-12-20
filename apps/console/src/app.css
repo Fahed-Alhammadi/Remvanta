@@ -17,6 +17,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .row { display: flex; align-items: center; gap: 8px; }
 .row-wrap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.row.end { justify-content: flex-end; }
 .stack { display: grid; gap: 16px; }
 .stack-sm { display: grid; gap: 8px; }
 .grow { flex: 1; min-width: 0; }
@@ -218,7 +219,7 @@ dialog[open] { display: flex; flex-direction: column; }
   .topbar { padding: 0 16px; }
   .topbar .menu-button { display: inline-flex; }
   .content { padding: 20px 16px; }
-  .counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .counts, .counts.five { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .split { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 600px) {
@@ -267,4 +268,15 @@ dialog[open] { display: flex; flex-direction: column; }
 .stage-note h2 { font-size: 18px; line-height: 26px; color: #ffffff; }
 .stage-note p { max-width: 52ch; }
 .stage-note .button { margin-top: 8px; }
+/* A computer reached by RDP or VNC: the stage has a fixed room, and the remote picture is fitted into it. */
+.stage.remote { height: max(360px, calc(100vh - 300px)); }
+.stage.remote:fullscreen { height: 100vh; border-radius: 0; }
+.stage.remote:focus-visible { outline-offset: -2px; }
+.stage.remote .remote-display { display: none; }
+.stage.remote.live .remote-display { display: block; }
+/* The remote computer draws its own pointer. */
+.stage.remote.live.control .remote-display { cursor: none; }
+.textarea { height: auto; min-height: 120px; padding: 10px 12px; resize: vertical; }
+.address-grid { grid-template-columns: minmax(0, 3fr) minmax(0, 1fr); }
+.counts.five { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .verify-code { font-size: 18px; letter-spacing: 0.04em; }

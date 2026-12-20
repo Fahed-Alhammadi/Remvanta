@@ -1,11 +1,12 @@
 import { Fragment, useState } from "react";
 import { api } from "../api";
 import type { Device, Group, Page, Session } from "../api";
-import { capabilityNames, capabilityOrder, dateTime, duration, platformNames, relativeTime } from "../format";
+import { capabilityNames, capabilityOrder, connectionNames, dateTime, duration, platformNames, relativeTime } from "../format";
 import { useLoad } from "../hooks";
 import { navigate, useTitle } from "../router";
 import { useSession } from "../session";
 import { Badge, Button, Confirm, CopyButton, DeviceStatusBadge, Dialog, Empty, Field, FormError, Link, LoadError, Menu, PageHead, RouteBadge, SessionStateBadge, StaleNote, useAction, useToast } from "../ui";
+import { GatewayFields, gatewayBody, gatewayValues, portValid } from "./gatewayform";
 
 const permission: Record<string, ["success" | "warning" | "neutral", string, string]> = {
   granted: ["success", "check", "Allowed"],
@@ -42,17 +43,38 @@ export function DeviceDetail({ id }: { id: string }) {
   if (!d) return <div className="panel panel-body" aria-busy="true"><span className="skeleton w2" /></div>;
   const group = groups.data?.find((g) => g.id === d.group_id);
   const ready = d.readiness;
+  // A computer reached by RDP or VNC: the server connects to it, and nothing of ours runs there.
+  const g = d.gateway;
+  const kind = connectionNames[d.connection];
 
   return (
     <>
       <nav className="crumbs" aria-label="Breadcrumb"><Link to="/devices">Devices</Link><span aria-hidden="true">/</span><span>{d.name}</span></nav>
-      <PageHead title={d.name} sub={<span className="row"><DeviceStatusBadge status={d.status} /><span>{d.status === "OFFLINE" ? `Last seen ${relativeTime(d.last_seen_at).toLowerCase()}` : "Connected to this server"}</span></span>}>
-        {canWatch && d.status !== "OFFLINE" && <Link to={`/devices/${id}/watch`} className="button secondary">Watch</Link>}
+      <PageHead title={d.name} sub={<span className="row"><DeviceStatusBadge status={d.status} /><span>{g ? (d.status === "BUSY" ? "Someone is connected to it" : `Reached by ${kind} through this server`)
+        : d.status === "OFFLINE" ? `Last seen ${relativeTime(d.last_seen_at).toLowerCase()}` : "Connected to this server"}</span></span>}>
+        {g && user.role !== "auditor" && <Link to={`/devices/${id}/connect`} className="button primary">Connect</Link>}
+        {!g && canWatch && d.status !== "OFFLINE" && <Link to={`/devices/${id}/watch`} className="button secondary">Watch</Link>}
         {isAdmin && <Button icon="edit" onClick={() => setEditing(true)}>Edit</Button>}
-        {isAdmin && <Menu label="More actions" items={[{ label: "Revoke device", icon: "revoke", danger: true, onSelect: () => setRevoking(true) }]} />}
+        {isAdmin && <Menu label="More actions" items={[{ label: g ? "Remove computer" : "Revoke device", icon: "revoke", danger: true, onSelect: () => setRevoking(true) }]} />}
       </PageHead>
       <StaleNote show={device.stale} retry={device.reload} />
       <div className="split">
+        {g ? (
+          <section className="panel" aria-labelledby="about">
+            <div className="panel-head"><h2 id="about">About this computer</h2></div>
+            <dl className="facts">
+              <dt>Device ID</dt><dd><span className="mono">{d.id}</span><CopyButton value={d.id} label="Copy device ID" /></dd>
+              <dt>Reached by</dt><dd>{kind}<span className="muted small">Your server connects to it. No app is installed there.</span></dd>
+              <dt>Address</dt><dd><span className="mono">{g.host}:{g.port}</span><CopyButton value={`${g.host}:${g.port}`} label="Copy address" /></dd>
+              <dt>Sign-in</dt><dd>{g.credentials === "stored" ? "Stored sealed on your server" : "Asked at each connection"}</dd>
+              {d.connection === "rdp" && <><dt>Certificate</dt><dd>{g.ignore_certificate === false ? "Checked" : "Not checked"}
+                {g.ignore_certificate !== false && <span className="muted small">The connection is encrypted, but your server does not check which computer answers. Fine on your own network.</span>}</dd></>}
+              {g.domain && <><dt>Domain</dt><dd>{g.domain}</dd></>}
+              {isAdmin && <><dt>Group</dt><dd>{group ? <Link to={`/devices?group=${group.id}`} className="link">{group.name}</Link> : ""}</dd></>}
+              <dt>Added</dt><dd>{dateTime(d.created_at)}</dd>
+            </dl>
+          </section>
+        ) : (
         <section className="panel" aria-labelledby="about">
           <div className="panel-head"><h2 id="about">About this device</h2></div>
           <dl className="facts">
@@ -62,13 +84,24 @@ export function DeviceDetail({ id }: { id: string }) {
             {isAdmin && <><dt>Group</dt><dd>{group ? <Link to={`/devices?group=${group.id}`} className="link">{group.name}</Link> : ""}</dd></>}
             <dt>Last seen</dt><dd>{d.last_seen_at ? dateTime(d.last_seen_at) : "Never"}</dd>
             <dt>Enrolled</dt><dd>{dateTime(d.created_at)}</dd>
-            <dt>Verification code</dt><dd><span className="mono">{d.verification_code}</span><CopyButton value={d.verification_code} label="Copy verification code" />
+            <dt>Verification code</dt><dd><span className="mono">{d.verification_code}</span><CopyButton value={d.verification_code ?? ""} label="Copy verification code" />
               <span className="muted small">Compare it with the code the device shows to be sure it is the same computer.</span></dd>
-            <dt>Key fingerprint</dt><dd><span className="mono">{d.key_fingerprint}</span><CopyButton value={d.key_fingerprint} label="Copy key fingerprint" /></dd>
+            <dt>Key fingerprint</dt><dd><span className="mono">{d.key_fingerprint}</span><CopyButton value={d.key_fingerprint ?? ""} label="Copy key fingerprint" /></dd>
             <dt>Key storage</dt><dd>{d.key_protection === "hardware" ? "In the computer's secure hardware" : "In software on the computer"}</dd>
           </dl>
         </section>
+        )}
         <div className="stack">
+          {g ? (
+            <section className="panel" aria-labelledby="how">
+              <div className="panel-head"><h2 id="how">Who can connect</h2></div>
+              <div className="panel-body stack-sm">
+                <p>Nobody at this computer is asked before someone connects, and it shows no notice of ours.</p>
+                <p className="muted">The people in its group may connect, when the group's policy allows unattended access. Each of them needs two-step sign-in and a fresh check that it is them. One person at a time. Every connection is in the audit log.</p>
+                <p className="muted small">The computer does not report to your server, so this page cannot tell whether it is switched on. You find out when you connect.</p>
+              </div>
+            </section>
+          ) : (
           <section className="panel" aria-labelledby="permissions">
             <div className="panel-head"><h2 id="permissions">Permissions on the device</h2></div>
             {ready ? (
@@ -81,12 +114,13 @@ export function DeviceDetail({ id }: { id: string }) {
             ) : <div className="panel-body muted">The device has not reported its permissions yet.</div>}
             {ready?.screen === "denied" && <div className="panel-body"><div className="banner warning"><span>Nobody can connect until screen recording is allowed in this computer's system settings.</span></div></div>}
           </section>
+          )}
           <section className="panel" aria-labelledby="supports">
             <div className="panel-head"><h2 id="supports">What it supports</h2></div>
             <div className="panel-body stack-sm">
               {d.capabilities.length ? <div className="chips">{capabilityOrder.filter((c) => d.capabilities.includes(c)).map((c) => <Badge key={c}>{capabilityNames[c]}</Badge>)}</div>
                 : <span className="muted">Not reported yet.</span>}
-              <p className="muted small">The group's policy and the person at the device decide what a session may actually use.</p>
+              <p className="muted small">{g ? "The group's policy and each person's place in the group decide what a session may actually use." : "The group's policy and the person at the device decide what a session may actually use."}</p>
             </div>
           </section>
         </div>
@@ -116,9 +150,10 @@ export function DeviceDetail({ id }: { id: string }) {
       </section>
       {editing && <EditDevice device={d} groups={groups.data ?? []} onClose={() => setEditing(false)} onSaved={() => { device.reload(); toast("Changes saved"); }} />}
       {revoking && (
-        <Confirm title="Revoke device" action="Revoke device" danger onClose={() => setRevoking(false)}
-          onConfirm={async () => { await api.delete(`/devices/${d.id}`); toast(`${d.name} revoked`); navigate("/devices"); }}>
-          Revoke access for <strong>{d.name}</strong> and end its active sessions? The computer must be enrolled again with a new code before anyone can reach it.
+        <Confirm title={g ? "Remove computer" : "Revoke device"} action={g ? "Remove computer" : "Revoke device"} danger onClose={() => setRevoking(false)}
+          onConfirm={async () => { await api.delete(`/devices/${d.id}`); toast(`${d.name} ${g ? "removed" : "revoked"}`); navigate("/devices"); }}>
+          {g ? <>Remove <strong>{d.name}</strong> and end its active session? Nobody can reach it through this server until it is added again. Nothing changes on the computer itself.</>
+            : <>Revoke access for <strong>{d.name}</strong> and end its active sessions? The computer must be enrolled again with a new code before anyone can reach it.</>}
         </Confirm>
       )}
     </>
@@ -128,16 +163,26 @@ export function DeviceDetail({ id }: { id: string }) {
 function EditDevice({ device, groups, onClose, onSaved }: { device: Device; groups: Group[]; onClose: () => void; onSaved: () => void }) {
   const [name, setName] = useState(device.name);
   const [group, setGroup] = useState(device.group_id);
+  const [before] = useState(() => gatewayValues(device));
+  const [values, setValues] = useState(before);
   const { busy, error, run } = useAction();
   const save = async () => {
-    if (await run(async () => { await api.patch(`/devices/${device.id}`, { name: name.trim(), group_id: group }); })) {
+    // Only what changed is sent: a new address or sign-in needs a fresh check that it is you, a new name does not.
+    const body: Record<string, unknown> = { name: name.trim(), group_id: group };
+    if (device.gateway) {
+      Object.assign(body, gatewayBody(values, before));
+      if (values.signIn === "store") body.credentials = { username: values.username.trim(), password: values.password };
+      if (values.signIn === "ask" && device.gateway.credentials === "stored") body.credentials = { username: "", password: "" };
+    }
+    if (await run(async () => { await api.patch(`/devices/${device.id}`, body); })) {
       onSaved();
       onClose();
     }
   };
   return (
-    <Dialog title="Edit device" onClose={onClose} onSubmit={() => void save()} footer={
-      <><Button onClick={onClose}>Cancel</Button><Button variant="primary" type="submit" busy={busy} disabled={!name.trim()}>Save changes</Button></>
+    <Dialog title="Edit device" size={device.gateway ? "wide" : undefined} onClose={onClose} onSubmit={() => void save()} footer={
+      <><Button onClick={onClose}>Cancel</Button><Button variant="primary" type="submit" busy={busy}
+        disabled={!name.trim() || (!!device.gateway && (!values.host.trim() || !portValid(values) || (values.signIn === "store" && !values.password)))}>Save changes</Button></>
     }>
       <FormError error={error} />
       <Field label="Name" error={error?.fields.name}>
@@ -148,6 +193,7 @@ function EditDevice({ device, groups, onClose, onSaved }: { device: Device; grou
           {groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
         </select>
       </Field>
+      {device.gateway && <GatewayFields values={values} onChange={setValues} error={error} editing />}
     </Dialog>
   );
 }

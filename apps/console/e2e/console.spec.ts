@@ -103,7 +103,7 @@ test("the console, from first sign-in to a live session", async ({ page, browser
 
   // ---- a policy and a group
   await page.getByRole("link", { name: "Policies" }).click();
-  await expect(page.getByRole("cell", { name: "Restricted" })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "Standard" })).toBeVisible();
   await page.getByRole("button", { name: "New policy" }).click();
   let dialog = page.getByRole("dialog", { name: "New policy" });
   await dialog.getByLabel("Name").fill("Support");

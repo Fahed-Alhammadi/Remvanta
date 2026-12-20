@@ -19,6 +19,14 @@ describe("why a session ended", () => {
     expect(endText("ended_by_host", "unknown")).toBe("The session ended for a reason this version does not know.");
     expect(endText("ended_by_controller", "something new")).toBe("The session ended for a reason this version does not know.");
   });
+  it("explains a connection through the server that failed", () => {
+    expect(endText("connection_failed", "sign_in_refused")).toBe("The computer refused the user name or password.");
+    expect(endText("connection_failed", "unreachable")).toBe("The computer did not answer at its address.");
+    expect(endText("ended_by_host", "taken_over")).toBe("Someone else signed in to that computer.");
+    expect(endText("connection_failed", "gateway_failed")).toBe("The server could not start the connection.");
+    expect(finalReason("connection_failed", "unreachable")).toBe("unreachable");
+    expect(endText("connection_failed")).toBe("Connection failed");
+  });
   it("rewords a reason it has no text for", () => {
     expect(endText("negotiation_timeout")).toBe("Negotiation timeout");
     expect(endText(undefined)).toBe("");

@@ -2,7 +2,7 @@
 
 export type Role = "owner" | "admin" | "technician" | "viewer" | "auditor";
 export type Capability = "view" | "control" | "clipboard" | "files" | "audio" | "restart";
-export type DeviceStatus = "ONLINE" | "OFFLINE" | "BUSY" | "NEEDS_PERMISSION" | "UPDATE_REQUIRED";
+export type DeviceStatus = "ONLINE" | "OFFLINE" | "BUSY" | "NEEDS_PERMISSION" | "UPDATE_REQUIRED" | "GATEWAY";
 export type SessionState =
   | "REQUESTED" | "AWAITING_APPROVAL" | "AUTHORIZED" | "NEGOTIATING" | "CONNECTED" | "RECONNECTING"
   | "ENDED" | "DECLINED" | "EXPIRED" | "FAILED" | "REVOKED";
@@ -22,14 +22,21 @@ export interface Group { id: string; name: string; description?: string; policy_
 export interface GroupMember { user_id: string; capabilities: Capability[] }
 export interface Readiness { screen: string; control: string; audio: string; note?: string }
 export interface Device {
-  id: string; name: string; group_id: string; platform: "macos" | "windows" | "linux"; os_version?: string; agent_version?: string;
-  status: DeviceStatus; key_fingerprint: string; verification_code: string; key_protection: "hardware" | "software";
+  id: string; name: string; group_id: string; platform: "macos" | "windows" | "linux" | "other"; os_version?: string; agent_version?: string;
+  /** app: the Remvanta app runs on it. rdp, vnc: reached through the server, with nothing of ours on it. */
+  connection: "app" | "rdp" | "vnc"; gateway?: Gateway;
+  status: DeviceStatus; key_fingerprint?: string; verification_code?: string; key_protection?: "hardware" | "software";
   unattended_enabled: boolean; capabilities: Capability[]; readiness?: Readiness; last_seen_at?: string; created_at: string;
+}
+export interface Gateway {
+  host: string; port: number; security?: "any" | "nla" | "tls" | "rdp"; ignore_certificate?: boolean; domain?: string;
+  /** stored: kept sealed on the server. ask: typed at each connection. The sign-in itself is never sent to the console. */
+  credentials: "stored" | "ask";
 }
 export interface Enrollment { id: string; code: string; expires_at: string }
 export interface Session {
-  id: string; state: SessionState; device_id: string; device_name: string; controller_device_id: string; controller_device_name: string; controller_platform?: string;
-  user_id: string; user_name: string; user_display_name?: string; requested_capabilities: Capability[]; granted_capabilities: Capability[]; route?: "direct" | "relay";
+  id: string; state: SessionState; device_id: string; device_name: string; controller_device_id?: string; controller_device_name: string; controller_platform?: string;
+  user_id: string; user_name: string; user_display_name?: string; requested_capabilities: Capability[]; granted_capabilities: Capability[]; route?: "direct" | "relay" | "gateway";
   end_reason?: string; end_detail?: string; created_at: string; authorized_at?: string; connected_at?: string; ended_at?: string; unattended?: boolean;
 }
 export interface AuditEvent {
@@ -37,7 +44,7 @@ export interface AuditEvent {
   device_id?: string; device_name?: string; session_id?: string; metadata?: Record<string, string>;
 }
 export interface Overview {
-  devices: { online: number; busy: number; needs_permission: number; offline: number };
+  devices: { online: number; busy: number; needs_permission: number; offline: number; gateway: number };
   sessions: { active: number; waiting: number; direct: number; relay: number };
   health?: { database: "ok"; relay: "ok" | "unavailable" };
 }

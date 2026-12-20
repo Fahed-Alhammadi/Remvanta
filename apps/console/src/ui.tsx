@@ -74,8 +74,10 @@ const deviceStatuses: Record<DeviceStatus, [Tone, string, string]> = {
   NEEDS_PERMISSION: ["warning", "alert", "Needs permission"],
   UPDATE_REQUIRED: ["warning", "alert", "Update required"],
   OFFLINE: ["offline", "clock", "Offline"],
+  // Reached by RDP or VNC. Such a computer reports nothing, so nobody knows whether it is on.
+  GATEWAY: ["info", "server", "Through server"],
 };
-export const deviceStatusNames: [DeviceStatus, string][] = [["ONLINE", "Online"], ["BUSY", "Busy"], ["NEEDS_PERMISSION", "Needs permission"], ["OFFLINE", "Offline"]];
+export const deviceStatusNames: [DeviceStatus, string][] = [["ONLINE", "Online"], ["BUSY", "Busy"], ["NEEDS_PERMISSION", "Needs permission"], ["OFFLINE", "Offline"], ["GATEWAY", "Through server (RDP, VNC)"]];
 
 export function DeviceStatusBadge({ status }: { status: DeviceStatus }) {
   const [tone, icon, label] = deviceStatuses[status] ?? deviceStatuses.OFFLINE;
@@ -104,6 +106,7 @@ export function SessionStateBadge({ state }: { state: SessionState }) {
 
 export function RouteBadge({ route }: { route: Session["route"] }) {
   if (!route) return <span className="muted">Not connected</span>;
+  if (route === "gateway") return <Badge title="Your server connects to the computer by RDP or VNC and shows it in the browser.">Through server</Badge>;
   return route === "direct"
     ? <Badge title="The two computers are connected to each other directly.">Direct</Badge>
     : <Badge title="The connection goes through this server's relay, still encrypted end to end.">Relay</Badge>;

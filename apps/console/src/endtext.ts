@@ -13,11 +13,19 @@ const details: Record<string, string> = {
   unenrolled: "That computer was removed from the server.",
   unattended_off: "Connections with nobody there were turned off on that computer.",
   unknown: "The session ended for a reason this version does not know.",
+  // Said by the server itself, about a connection it made to a computer by RDP or VNC.
+  sign_in_refused: "The computer refused the user name or password.",
+  unreachable: "The computer did not answer at its address.",
+  taken_over: "Someone else signed in to that computer.",
+  gateway_failed: "The server could not start the connection.",
 };
+
+/** The words only the server says, about a connection through its gateway. They explain a failed connection too. */
+const gatewayDetails = ["sign_in_refused", "unreachable", "taken_over", "gateway_failed"];
 
 /** A word only explains "an endpoint stopped it"; what the server decided itself stands. */
 function explains(reason: string | undefined, detail: string | undefined): detail is string {
-  return !!detail && (reason === "ended_by_host" || reason === "ended_by_controller");
+  return !!detail && (reason === "ended_by_host" || reason === "ended_by_controller" || (reason === "connection_failed" && gatewayDetails.includes(detail)));
 }
 
 /** The one reason for an ended session: the stopping side's word when it gave one, else the server's. */
