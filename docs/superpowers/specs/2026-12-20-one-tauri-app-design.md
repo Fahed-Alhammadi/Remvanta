@@ -1,7 +1,7 @@
 # Remvanta 0.4: one app for Mac, Windows and Linux
 
-Status: written 2026-12-20 after the owner's decision of the same day. The owner confirmed the order (the app
-in 0.4.0, the system service in 0.5.0) the same day.
+Status: written 2026-12-20 after the owner's decision of the same day. The owner decided the same day: the app is built first and the system
+service after it, all locally, and both go out together in one release (0.4.0).
 It replaces "Part 4" of `2026-12-20-browser-first-design.md`.
 
 ## Why
@@ -39,8 +39,6 @@ Behind it, the Rust core (`core/crates/engine`) is linked directly into the app.
 
 ## Non-goals (0.4.0)
 
-- The system service that reaches a computer at its sign-in screen. It is the next release (0.5.0), built
-  on this app. See "Order" below.
 - Mobile apps. Files and sound in the browser. Quick help.
 
 ## Anti-goals
@@ -108,13 +106,15 @@ They stay in Swift, as a small static library built with the app (the existing `
 3. The app as a controller (Devices, session window, keys, clipboard, files, sound, screens).
 4. Settings, About, updates. Packaging: AppImage, NSIS installer, signed Mac app.
 5. Moving installed apps: Sparkle to the new Mac app, 0.3.0 AppImage and installer to the new ones.
-6. Tests moved, old apps removed, documents. Release 0.4.0.
-7. Then 0.5.0: the system service (Windows first, since a Windows Home PC has no RDP to fall back on).
+6. Tests moved, old apps removed, documents.
+7. The system service that reaches a computer at its sign-in screen (Windows first, since a Windows Home PC
+   has no RDP to fall back on). It gets its own design and plan when the app is done.
+8. One push and one release, 0.4.0, with the app and the service, when the owner asks.
 
 ## Calls Claude made, for the owner to check
 
-1. **The service is its own release (0.5.0), after the app (0.4.0).** Reason: each release then does one
-   thing and can be tried by itself. Cost: the sign-in-screen gap stays one release longer.
+1. **Owner's decision, not Claude's:** the app and the service are built locally one after the other and
+   released together as 0.4.0.
 2. **The app keeps the controller side** (device list and session window), not only the tray helper of the
    earlier design. Reason: you said you want to reach computers from the app too, and the app works on
    plain http at home where the browser cannot.
