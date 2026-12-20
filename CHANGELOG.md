@@ -4,6 +4,10 @@ Newest first.
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.1.2 (2026-12-20)
+
 **A session that ends now says why, and every app writes a log file.**
 
 - When one side stops a session it tells the server why, in one of a fixed list of words. The server keeps

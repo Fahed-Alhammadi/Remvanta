@@ -25,9 +25,10 @@ Remvanta is a remote desktop system you host yourself. A small server signs peop
 computers to each other. The screen and input then travel between the two computers, encrypted, directly when
 the networks allow it and through your own relay when they do not.
 
-> **Status:** 0.1.1 is a preview for testing. It fixes what two reviews of 0.1.0 found. Everything in it was
-> built and tested on one Mac and one Linux test machine, with both ends of each session on the same network. It has
-> not been used between two real computers over the internet yet, the Windows app has only been seen to open, and
+> **Status:** 0.1.2 is a preview for testing. It makes a failed session say why and adds a log file to every app.
+> Everything in it was built and tested on one Mac and one Linux test machine, with both ends of each session on the
+> same network. The first try between a Mac and a real Windows PC ended at once with a black window; the cause is
+> not known yet. It has not been used between two real computers over the internet, and
 > no independent security review has been done. Do not rely on it for important computers yet. See
 > [What has been tested](#what-has-been-tested).
 
@@ -356,7 +357,7 @@ Said plainly, because remote control software has to be trusted.
 - The Linux app on a real desktop (GNOME, KDE), on Wayland, or with a real graphics card.
 - The apps moving a real mouse and keyboard by hand, sound heard from real speakers, and a host with two
   screens on macOS or Windows.
-- Updates from the real release feed on a Mac and on Windows. 0.1.1 is the first release there is to update to.
+- Updates from the real release feed on a Mac and on Windows. Nobody has watched an installed app update itself yet.
 - Safari and Firefox, a screen reader, a reverse proxy in front, a passkey on a real device, an Intel Mac.
 - Load, and upgrades between versions.
 
