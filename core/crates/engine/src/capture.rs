@@ -110,6 +110,8 @@ struct Target {
     reported: bool,
     /// The newest picture, kept so that a screen that does not change is still sent.
     latest: Option<(I420Buffer, Instant)>,
+    /// How often the system answered "nothing new yet" before the first picture.
+    waits: u32,
 }
 
 static TARGET: Mutex<Option<Target>> = Mutex::new(None);
@@ -135,7 +137,8 @@ pub fn start(source: NativeVideoSource, stop: Arc<AtomicBool>, on_start: impl Fn
         *wanted = None;
     }
     if let Ok(mut target) = TARGET.lock() {
-        *target = Some(Target { source, stop, on_start: Box::new(on_start), since: Instant::now(), reported: false, latest: None });
+        *target =
+            Some(Target { source, stop, on_start: Box::new(on_start), since: Instant::now(), reported: false, latest: None, waits: 0 });
     }
     WORKER.call_once(|| {
         std::thread::Builder::new().name("remvanta-capture".into()).spawn(worker).expect("the capture thread");
@@ -165,10 +168,17 @@ pub fn shared() -> Option<Shared> {
     SHARED.lock().ok().and_then(|s| *s)
 }
 
-fn report(target: &mut Target, ok: bool) {
+/// Says once whether capture works, and writes why in the log when it does not.
+fn report(target: &mut Target, outcome: Result<(i32, i32), &str>) {
     if !target.reported {
         target.reported = true;
-        (target.on_start)(ok);
+        match outcome {
+            Ok((width, height)) => {
+                log!("screen capture: first picture after {} ms, {width} x {height}", target.since.elapsed().as_millis())
+            }
+            Err(why) => log!("screen capture failed: {why} ({} \"nothing new\" answers before that)", target.waits),
+        }
+        (target.on_start)(outcome.is_ok());
     }
 }
 
@@ -194,8 +204,11 @@ fn begin(mut capturer: DesktopCapturer, source: Option<CaptureSource>, epoch: In
         let frame = match result {
             Ok(frame) => frame,
             // "Nothing new yet": normal while the screen does not change.
-            Err(CaptureError::Temporary) => return,
-            Err(CaptureError::Permanent) => return report(target, false),
+            Err(CaptureError::Temporary) => {
+                target.waits += 1;
+                return;
+            }
+            Err(CaptureError::Permanent) => return report(target, Err("the system's capturer reported a permanent error")),
         };
         let (width, height) = (frame.width(), frame.height());
         if width < 2 || height < 2 {
@@ -221,7 +234,7 @@ fn begin(mut capturer: DesktopCapturer, source: Option<CaptureSource>, epoch: In
         video.timestamp_us = epoch.elapsed().as_micros() as i64;
         target.source.capture_frame(&video);
         target.latest = Some((copy, Instant::now()));
-        report(target, true);
+        report(target, Ok((width, height)));
     });
     capturer
 }
@@ -233,12 +246,13 @@ fn worker() {
             if let Ok(mut target) = TARGET.lock()
                 && let Some(target) = target.as_mut()
             {
-                report(target, false);
+                report(target, Err("the system gave no screen capturer"));
             }
             std::thread::sleep(Duration::from_millis(200));
         }
     };
     let sources = first.get_source_list();
+    log!("screen capture: the system lists {} screen(s)", sources.len());
     if let Ok(mut known) = SOURCES.lock() {
         *known = sources.iter().map(|s| (s.id(), s.title())).collect();
     }
@@ -306,7 +320,7 @@ fn worker() {
             }
             // Nothing at all after five seconds means the system is not letting us look.
             if target.since.elapsed() > Duration::from_secs(5) {
-                report(target, false);
+                report(target, Err("no picture came within 5 seconds"));
             }
         }
         // Outside the lock: the callback runs inside this call and takes it.

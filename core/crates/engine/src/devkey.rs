@@ -59,7 +59,7 @@ impl Key {
                 return Ok(key);
             }
             store.0.delete(&handle);
-            eprintln!("remvanta: this computer's secure hardware did not give a usable key; using a key in a file");
+            log!("this computer's secure hardware did not give a usable key; using a key in a file");
         }
         Ok(Key::Software(DeviceKey::generate().map_err(|_| anyhow!("no random numbers"))?))
     }

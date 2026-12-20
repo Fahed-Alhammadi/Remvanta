@@ -5,6 +5,9 @@
 //! decides for the person: a session request becomes an event, and nothing is shared until
 //! the app answers it.
 
+#[macro_use]
+mod log;
+
 mod api;
 pub mod audio;
 pub mod capture;

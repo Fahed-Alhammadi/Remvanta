@@ -81,7 +81,7 @@ size_t remvanta_key_from_windows(uint16_t scan, int32_t extended, char *out, siz
 
 | Event | Fields |
 |---|---|
-| `state` | `server`, `organization`, `enrolled`, `device_id`, `device_name`, `verification_code`, `signed_in`, `user`, `online`, `hosting`, `unattended` |
+| `state` | `server`, `organization`, `enrolled`, `device_id`, `device_name`, `verification_code`, `signed_in`, `user`, `online`, `hosting`, `unattended`, `key_protection`, `log_file` |
 | `sign_in_url` | `url`: open it in the browser |
 | `devices` | `items` |
 | `session_requested` | `session_id`, `user_name`, `controller_name`, `controller_platform`, `capabilities`, `expires_at`: show the question. `controller_platform` is `browser` when the request comes from the web console, which can only watch; say so. |
@@ -94,6 +94,10 @@ size_t remvanta_key_from_windows(uint16_t scan, int32_t extended, char *out, siz
 | `error` | `code`, `message`, `session_id` |
 
 `state` of a session: `requested`, `connecting`, `connected`, `reconnecting`, `ended`.
+
+`log_file` in `state` is the path of the core's log (`logs/remvanta.log` in the state folder, with the two files
+before it kept as `.1` and `.2`, each at most about 1 MiB). Offer "Show log file" when it is not empty. The log
+says what happened and why; it never holds a token, a key, a password, clipboard text, a file name or a typed key.
 
 `reason` of an ended session is one word, and an `ended` event comes once for each session. It is the most
 specific thing known: the server's reason (`ended_by_host`, `ended_by_controller`, `max_duration`,

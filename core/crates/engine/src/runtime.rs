@@ -246,6 +246,8 @@ pub enum Event {
         unattended: bool,
         /// Where this device's key is kept: `hardware`, `software`, or empty when not enrolled.
         key_protection: String,
+        /// The log file, for "Show log file". Empty when none is being written.
+        log_file: String,
     },
     SignInUrl {
         url: String,
@@ -354,6 +356,8 @@ impl Engine {
     /// thread and its helpers, never from the caller's.
     pub fn start(config: Config, events: impl Fn(Event) + Send + Sync + 'static, frames: Option<FrameSink>) -> Result<Engine> {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        crate::log::init(&config.state_dir);
+        log!("Remvanta {} starting on {} {}", config.app_version, config.platform, config.os_version);
         let store = Store::open(&config.state_dir)?;
         let (commands, receiver) = mpsc::unbounded_channel();
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().thread_name("remvanta-engine").build()?;
@@ -587,6 +591,10 @@ impl Core {
     }
 
     fn error(&self, code: &str, message: &str, session_id: Option<Uuid>) {
+        match session_id {
+            Some(id) => log!("error {code} in session {id}: {message}"),
+            None => log!("error {code}: {message}"),
+        }
         self.emit(Event::Error { code: code.to_owned(), message: message.to_owned(), session_id });
     }
 
@@ -612,6 +620,7 @@ impl Core {
             hosting: self.hosting,
             unattended: self.unattended_on(),
             key_protection: self.key.as_ref().filter(|_| self.enrolled()).map(|k| k.protection().to_owned()).unwrap_or_default(),
+            log_file: crate::log::path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
         });
     }
 
@@ -721,8 +730,9 @@ impl Core {
             loop {
                 let started = Instant::now();
                 let ended = connect_once(&api, &server, &key, device_id, &config, &unattended, &internal, &outbox).await;
-                if ended.is_ok() && cfg!(debug_assertions) {
-                    eprintln!("remvanta: the device token ran out; signing in to the server again");
+                match &ended {
+                    Ok(()) => log!("the device token ran out; signing in to the server again"),
+                    Err(error) => log!("the connection to the server ended after {} s: {error:#}", started.elapsed().as_secs()),
                 }
                 *outbox.lock().expect("outbox") = None;
                 if internal.send(Internal::Online(None)).is_err() {
@@ -1232,6 +1242,7 @@ impl Core {
                 let was = self.device_token.is_some();
                 self.device_token = token;
                 if was != self.device_token.is_some() {
+                    log!("{}", if was { "no longer connected to the server" } else { "connected to the server" });
                     self.emit_state();
                 }
             }
@@ -1329,6 +1340,7 @@ impl Core {
                         since: Instant::now(),
                     },
                 );
+                log!("session {id}: a request to connect arrived");
                 self.emit(Event::SessionRequested {
                     session_id: id,
                     user_name: request.user.name,
@@ -1360,7 +1372,7 @@ impl Core {
                     } else {
                         self.error("PEER_UNVERIFIED", "Identity could not be verified. Connection stopped.", Some(id));
                     }
-                    eprintln!("remvanta: session {id} refused: {reason}");
+                    log!("session {id} refused: {reason}");
                     self.emit(Event::Session {
                         session_id: id,
                         role: String::new(),
@@ -1380,6 +1392,14 @@ impl Core {
                     return;
                 }
                 self.emit_session(id, "");
+                if let Some(s) = self.sessions.get(&id) {
+                    log!(
+                        "session {id} granted: this computer is the {}, with {}{}",
+                        s.role,
+                        s.grant.capabilities.join(" "),
+                        if s.unattended { ", nobody asked here" } else { "" }
+                    );
+                }
                 let nonce = self.sessions[&id].own_nonce;
                 self.send("rtc.hello", id, json!({"nonce": protocol::encode(&nonce)}));
             }
@@ -1662,6 +1682,7 @@ impl Core {
                 }
                 let Some(rtc) = s.rtc.as_mut() else { return };
                 s.route = rtc.route().await;
+                log!("session {id}: the two computers are connected (route {})", if s.route.is_empty() { "unknown" } else { s.route });
                 if s.role == "host" {
                     // Only now, verified and connected, does the screen leave this computer.
                     if !test_pattern && crate::permissions::current().screen == "denied" {
@@ -1677,6 +1698,7 @@ impl Core {
                         });
                         return;
                     }
+                    log!("session {id}: starting to share the {}", if test_pattern { "test picture" } else { "screen" });
                     rtc.start_capture(&emit, test_pattern, audio_mode);
                     if s.grant.capabilities.iter().any(|c| c == "control") && s.sink.is_none() {
                         s.sink = input::sink(&input_mode);
@@ -1696,6 +1718,7 @@ impl Core {
                 }
             }
             RtcEvent::State(PeerConnectionState::Disconnected) => {
+                log!("session {id}: the connection was interrupted");
                 if s.state == "connected" {
                     s.state = "reconnecting";
                     if let Some(sink) = s.sink.as_mut() {
@@ -1716,6 +1739,7 @@ impl Core {
             }
             RtcEvent::State(_) => {}
             RtcEvent::FirstFrame(width, height) => {
+                log!("session {id}: the first picture arrived, {width} x {height}");
                 // The controller is "connected" only once it has really seen the screen.
                 s.size = (width, height);
                 if let Some(rtc) = s.rtc.as_mut() {
@@ -2000,13 +2024,13 @@ impl Core {
     }
 
     fn unverified(&mut self, id: Uuid, why: &str) {
-        eprintln!("remvanta: session {id} stopped: {why}");
+        log!("session {id} stopped: {why}");
         self.error("PEER_UNVERIFIED", "Identity could not be verified. Connection stopped.", Some(id));
         self.end(id, "peer_unverified");
     }
 
     fn fail(&mut self, id: Uuid, why: &str) {
-        eprintln!("remvanta: session {id} failed: {why}");
+        log!("session {id} failed: {why}");
         self.error("RELAY_UNAVAILABLE", "Could not establish a secure connection.", Some(id));
         self.end(id, "connection_failed");
     }
@@ -2036,6 +2060,9 @@ impl Core {
             let _ = &s.user_name;
         }
         self.emit_session(id, reason);
+        if let Some(s) = self.sessions.get(&id) {
+            log!("session {id} ended as {}: {reason} (route {})", s.role, if s.route.is_empty() { "none" } else { s.route });
+        }
         if self.sessions.remove(&id).is_some() {
             self.closed.note(id);
         }
