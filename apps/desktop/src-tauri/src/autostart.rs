@@ -47,6 +47,7 @@ pub fn windows_run_value(program: &str) -> String {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(target_os = "macos", allow(dead_code))] // a Mac asks its system instead
 pub enum Change {
     Write,
     Remove,
@@ -54,6 +55,7 @@ pub enum Change {
 }
 
 /// What to do with the entry: `existing` is what is there now, `text` what should be.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn change(wanted: bool, existing: Option<&str>, text: &str) -> Change {
     match (wanted, existing) {
         (true, Some(now)) if now == text => Change::Nothing,
@@ -161,9 +163,27 @@ mod system {
     }
 }
 
-// On a Mac the app registers itself as a login item through the system's own service,
-// from the small Swift part that is built with the Mac app.
-#[cfg(not(any(target_os = "linux", windows)))]
+// On a Mac the system starts the app at sign-in, as a login item of the app's own bundle.
+// A development build never registers and never removes anything: the entry belongs to
+// the installed app.
+#[cfg(target_os = "macos")]
+mod system {
+    use crate::paths;
+
+    pub fn supported() -> bool {
+        let program = std::env::current_exe().unwrap_or_default();
+        !paths::DEV && program.to_string_lossy().contains(".app/Contents/MacOS/")
+    }
+
+    pub fn apply(wanted: bool) -> std::io::Result<()> {
+        if !supported() {
+            return Ok(());
+        }
+        crate::mac::login_item(wanted)
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 mod system {
     pub fn supported() -> bool {
         false

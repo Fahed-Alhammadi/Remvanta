@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Remvanta connects to your Remvanta server and to your other devices when they are on your local network.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Remvanta sends the sound this Mac plays to a person you allowed to hear it during a session.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Remvanta saves files that are sent to this Mac during a session in the Remvanta folder inside Downloads.</string>
+</dict>
+</plist>

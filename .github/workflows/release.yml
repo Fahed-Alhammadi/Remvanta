@@ -174,8 +174,8 @@ jobs:
       - name: Tools
         run: |
           rustup toolchain install stable --profile minimal && rustup default stable
-          brew install xcodegen
-          cargo install cargo-about --locked --features cli
+          cargo install cargo-about --version 0.9.3 --locked --features cli
+          npm install -g "pnpm@$(sed -n 's/.*"packageManager": *"pnpm@\([^"]*\)".*/\1/p' apps/desktop/package.json)"
       - name: Signing certificate, in a keychain made for this job
         env:
           P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
@@ -195,27 +195,20 @@ jobs:
         env:
           SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
           BUILD_NUMBER: ${{ github.run_number }}
-        run: apps/macos/build.sh release
-      - name: Sign what Xcode leaves as it was (Sparkle's helpers), then the app again
-        env:
-          SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: apps/desktop/build-mac.sh release
+      - name: The app is signed for release and asks for nothing Apple refuses
         run: |
-          app=apps/macos/build/Release/Remvanta.app
-          sparkle="$app/Contents/Frameworks/Sparkle.framework"
-          sign() { codesign --force --timestamp --options runtime --sign "$SIGN_IDENTITY" "$@"; }
-          sign "$sparkle/Versions/B/XPCServices/Installer.xpc"
-          sign --preserve-metadata=entitlements "$sparkle/Versions/B/XPCServices/Downloader.xpc"
-          sign "$sparkle/Versions/B/Autoupdate"
-          sign "$sparkle/Versions/B/Updater.app"
-          sign "$sparkle"
-          sign "$app/Contents/Frameworks/libremvanta_core.dylib"
-          # Without --preserve-metadata: Xcode adds get-task-allow (debugging) to a build that
-          # is not an archive, and Apple refuses to notarize an app that asks for it. The app
-          # needs no entitlements.
-          sign "$app"
+          app=apps/desktop/build/Release/Remvanta.app
           codesign --verify --deep --strict --verbose=2 "$app"
+          signed=$(codesign -d --verbose=2 "$app" 2>&1)
+          case "$signed" in *flags=*runtime*) ;; *) echo "the app is not signed with the hardened runtime" >&2; exit 1 ;; esac
           entitlements=$(codesign -d --entitlements - "$app" 2>/dev/null || true)
-          case "$entitlements" in *get-task-allow*) echo "the app still asks for get-task-allow" >&2; exit 1 ;; esac
+          case "$entitlements" in *get-task-allow*) echo "the app asks for get-task-allow" >&2; exit 1 ;; esac
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = io.remvanta.desktop
+          # Macs with the app before 0.4.0 take this one only when its build number is higher.
+          test "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" = "$BUILD_NUMBER"
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
       - name: Notarize and staple
         env:
           NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
@@ -223,7 +216,7 @@ jobs:
           NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
           VERSION: ${{ needs.check.outputs.version }}
         run: |
-          app=apps/macos/build/Release/Remvanta.app
+          app=apps/desktop/build/Release/Remvanta.app
           key="$RUNNER_TEMP/notary.p8"
           (umask 077 && printf '%s' "$NOTARY_KEY" > "$key")
           ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notarize.zip"
@@ -233,13 +226,20 @@ jobs:
           spctl --assess --type execute --verbose=2 "$app"
           mkdir out
           ditto -c -k --keepParent "$app" "out/Remvanta-$VERSION-macos-$(uname -m).zip"
+          # The same app once more, in the form the new app's own updater takes.
+          # COPYFILE_DISABLE: without it the Mac's tar adds "._" files, and the updater refuses the package.
+          COPYFILE_DISABLE=1 tar -czf "out/Remvanta-$VERSION-macos-$(uname -m).app.tar.gz" -C "$(dirname "$app")" Remvanta.app
+          listed=$(tar -tzf "out/Remvanta-$VERSION-macos-$(uname -m).app.tar.gz")
+          case "$listed" in *"/._"*|"._"*) echo "the update package holds ._ files" >&2; exit 1 ;; esac
       - name: Remove the keychain
         if: always()
         run: security delete-keychain "$RUNNER_TEMP/release.keychain-db" || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos
-          path: out/*.zip
+          path: |
+            out/*.zip
+            out/*.app.tar.gz
           if-no-files-found: error
 
   publish:
@@ -270,24 +270,27 @@ jobs:
           mkdir release mac
           cp in/linux/*.AppImage in/windows/*.exe release/
           cp in/macos/*.zip mac/
+          cp in/macos/*.app.tar.gz release/
       - name: The release tool
         working-directory: server
         run: go build -o "$RUNNER_TEMP/updatesign" ./cmd/remvanta-updatesign
-      - name: Sign the Windows and Linux builds and write latest.json
+      - name: Sign the builds and write latest.json (the feed of the app's own updater)
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
           key="$RUNNER_TEMP/update.pem"
           (umask 077 && printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key")
           # The key the apps hold. A private key that does not fit it is refused.
-          public="$(sed -n 's/^ *REMVANTA_UPDATE_KEY: \(..*\)$/\1/p' apps/macos/project.yml | grep -v '""' | head -1)"
+          public="$(sed -n 's/^pub const PUBLIC_KEY: &str = "\(.*\)";$/\1/p' core/crates/engine/src/update.rs)"
           appimage="Remvanta-$VERSION-x86_64.AppImage"
           setup="Remvanta-$VERSION-x64-Setup.exe"
+          mac="Remvanta-$VERSION-macos-arm64.app.tar.gz"
           "$RUNNER_TEMP/updatesign" sign -key "$key" -public "$public" -version "$VERSION" -notes "$(cat in/notes/notes.md)" \
             -out release/latest.json \
             "linux-x86_64,appimage,$DOWNLOADS/$appimage,release/$appimage" \
-            "windows-x86_64,nsis,$DOWNLOADS/$setup,release/$setup"
-      - name: Sign the Mac build and write appcast.xml (Sparkle's own tool)
+            "windows-x86_64,nsis,$DOWNLOADS/$setup,release/$setup" \
+            "darwin-aarch64,app,$DOWNLOADS/$mac,release/$mac"
+      - name: Sign the Mac build and write appcast.xml (Sparkle's own tool; the Mac app before 0.4.0 reads it)
         run: |
           curl -fsSL -o "$RUNNER_TEMP/Sparkle.tar.xz" https://github.com/sparkle-project/Sparkle/releases/download/2.11.0/Sparkle-2.11.0.tar.xz
           echo "34940e60a4f8a0b1c3bcbb8a6ecc15a0708b55d0b667e9a3bfc732df354bb89e  $RUNNER_TEMP/Sparkle.tar.xz" | shasum -a 256 -c -

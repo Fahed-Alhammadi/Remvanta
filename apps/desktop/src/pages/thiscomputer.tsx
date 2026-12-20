@@ -1,6 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import { quit, send, useCore } from "../bridge";
+import { permissionAsk, permissions, quit, send, useCore } from "../bridge";
+import { permissionRows } from "./thiscomputer-logic";
+import type { Permissions } from "./thiscomputer-logic";
 import type { State } from "../core";
 
 function Row({ title, children }: { title: string; children: React.ReactNode }) {
@@ -54,6 +56,39 @@ function AddWithCode({ state }: { state: State }) {
   );
 }
 
+/**
+ * What the system must allow before this computer can be shared. The system's own
+ * question appears only when the person presses Allow here.
+ */
+function SystemPermissions() {
+  const [held, setHeld] = useState<Permissions | null>(null);
+  useEffect(() => {
+    const look = () => void permissions().then(setHeld).catch(() => undefined);
+    look();
+    // The person answers in the system's own window: look again when they come back.
+    window.addEventListener("focus", look);
+    const timer = window.setInterval(look, 5000);
+    return () => { window.removeEventListener("focus", look); window.clearInterval(timer); };
+  }, []);
+  const rows = held ? permissionRows(held) : [];
+  if (rows.length === 0) return null;
+  return (
+    <>
+      <h2>What this computer's system must allow</h2>
+      <div className="panel card">
+        {rows.map((row) => (
+          <Row key={row.name} title={row.title}>
+            <span className={`status ${row.allowed ? "good" : "off"}`}>{row.allowed ? "Allowed" : "Not allowed"}</span>
+            {!row.allowed && <> <button className="button secondary compact" aria-label={`Allow ${row.title}`} onClick={() => void permissionAsk(row.name).then(() => permissions()).then(setHeld)}>Allow…</button></>}
+          </Row>
+        ))}
+      </div>
+      {rows.filter((row) => !row.allowed).map((row) => <p key={row.name} className="muted small">{row.title}: {row.why}</p>)}
+      {rows.some((row) => !row.allowed) && held?.system === "macos" && <p className="muted small">macOS may ask you to quit and open Remvanta again after you allow screen recording.</p>}
+    </>
+  );
+}
+
 export function ThisComputer() {
   const state = useCore().state;
   const [asking, setAsking] = useState<"" | "unattended" | "remove" | "quit">("");
@@ -90,6 +125,7 @@ export function ThisComputer() {
             : "Off. Every connection is asked on this computer first. Only someone at this computer can turn this on; your server's admin cannot."}
         </p>
       )}
+      {state.hosting && <SystemPermissions />}
       <p className="muted small">Closing this window does not stop Remvanta: this computer stays reachable. Start Remvanta again to see this window.</p>
       <p className="row"><button className="button secondary" onClick={() => setAsking("remove")}>Remove this computer…</button>
         <button className="button secondary" onClick={() => setAsking("quit")}>Quit Remvanta…</button></p>

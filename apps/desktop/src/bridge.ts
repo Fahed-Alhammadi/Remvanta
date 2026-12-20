@@ -103,6 +103,16 @@ export function updateInstall(): void {
   void invoke("update_install");
 }
 
+/** What the system lets the app do on this computer. */
+export function permissions(): Promise<{ system: string; screen: string; control: string }> {
+  return invoke("permissions");
+}
+
+/** Shows the system's own question for one permission, or its settings when it was answered before. */
+export function permissionAsk(name: "screen" | "control"): Promise<void> {
+  return invoke("permission_ask", { name });
+}
+
 /** Stops the app for good. */
 export function quit(): void {
   void invoke("app_quit");

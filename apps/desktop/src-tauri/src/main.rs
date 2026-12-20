@@ -5,6 +5,8 @@ mod autostart;
 mod frames;
 mod hooks;
 mod links;
+#[cfg(target_os = "macos")]
+mod mac;
 mod paths;
 mod pipe;
 mod settings;
@@ -43,6 +45,8 @@ fn main() {
             shell::app_set,
             shell::open_link,
             shell::show_log,
+            shell::permissions,
+            shell::permission_ask,
             shell::app_quit,
             updater::update_check,
             updater::update_install,
@@ -57,6 +61,9 @@ fn main() {
             let state_dir = pipe::state_dir(&handle)?;
             // After an update it installed by itself the app comes back as quietly as it went.
             let background = background || updater::started_after_alone(&state_dir, std::time::SystemTime::now());
+            // A Mac starts its login items without arguments: the system says so instead.
+            #[cfg(target_os = "macos")]
+            let background = background || mac::started_at_login();
             app.manage(shell::Shell::new(state_dir));
             tray::start(&handle);
             pipe::start(&handle)?;

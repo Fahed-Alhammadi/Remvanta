@@ -22,7 +22,16 @@ pub struct Shell {
 
 impl Shell {
     pub fn new(state_dir: PathBuf) -> Self {
-        let settings = settings::load(&state_dir);
+        #[allow(unused_mut)]
+        let mut settings = settings::load(&state_dir);
+        // The Mac app before 0.4.0 kept this switch in the app's defaults: a person who
+        // turned it off there is not signed up again by the move.
+        #[cfg(target_os = "macos")]
+        if !state_dir.join("app.json").exists()
+            && let Some(chosen) = crate::mac::old_start_choice()
+        {
+            settings.start_with_computer = chosen;
+        }
         Shell { state_dir, settings: Mutex::new(settings), enrolled: Mutex::new(false), unattended: Mutex::new(false) }
     }
 
@@ -101,6 +110,44 @@ pub fn app_set(app: AppHandle, shell: tauri::State<'_, Shell>, name: String, on:
     if on && name != "start_with_computer" {
         // A version may already be waiting for exactly this yes.
         std::thread::spawn(move || crate::updater::install_if_alone(&app));
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+pub struct Allowed {
+    system: &'static str,
+    screen: &'static str,
+    control: &'static str,
+}
+
+/// What the system lets the app do: share the screen, use the mouse and keyboard.
+#[tauri::command]
+pub fn permissions() -> Allowed {
+    let now = remvanta_engine::permissions::current();
+    Allowed { system: paths::system(), screen: now.screen, control: now.control }
+}
+
+/// The person pressed Allow: the system's own question is shown. macOS shows its question
+/// for screen recording once per app and stays silent afterwards, so a second press opens
+/// the system's settings at the right place. Its question for Accessibility always comes
+/// and leads there itself.
+#[tauri::command]
+pub fn permission_ask(app: AppHandle, name: String) -> Result<(), String> {
+    static ASKED_SCREEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    match name.as_str() {
+        "screen" => {
+            let granted = remvanta_engine::permissions::request_screen();
+            let again = ASKED_SCREEN.swap(true, std::sync::atomic::Ordering::Relaxed);
+            if !granted && again && cfg!(target_os = "macos") {
+                let address = "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture";
+                app.opener().open_url(address, None::<&str>).map_err(|error| error.to_string())?;
+            }
+        }
+        "control" => {
+            remvanta_engine::permissions::request_control();
+        }
+        _ => return Err(format!("no such permission: {name}")),
     }
     Ok(())
 }

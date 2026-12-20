@@ -178,6 +178,33 @@ jobs:
       - name: Build the app (Debug, signed ad hoc)
         run: apps/macos/build.sh
 
+  desktop-macos:
+    name: Desktop app, the one for 0.4.0, on a Mac (build, checks and the Mac-only code)
+    # Xcode 27 is required; macos-latest only has Xcode 26.
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
+        with:
+          xcode-version: '^27.0'
+      - name: Tools
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+          brew install shellcheck
+          cargo install cargo-about --version 0.9.3 --locked --features cli
+          npm install -g "pnpm@$(sed -n 's/.*"packageManager": *"pnpm@\([^"]*\)".*/\1/p' apps/desktop/package.json)"
+      - run: shellcheck apps/desktop/build-mac.sh
+      - name: Build the app (Debug, signed ad hoc), with the tests, fmt and clippy of the Mac code
+        run: apps/desktop/build-mac.sh check
+      - name: The bundle is a development copy with its own identity
+        run: |
+          app="apps/desktop/build/Debug/Remvanta Dev.app"
+          test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = io.remvanta.desktop.dev
+          codesign --verify --strict "$app"
+
   desktop-app:
     name: Desktop app, the one for 0.4.0 (build and checks on Linux)
     runs-on: ubuntu-latest

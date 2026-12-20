@@ -163,6 +163,16 @@ Done: `autostart.rs` (Linux entry; Windows Run value written but never compiled)
 > to press "Restart to update". Decision and rules in [ADR 0015](../../adr/0015-updates-installed-with-nobody-asked.md).
 > Open: the Mac (with its package), and a roll-back when a new version cannot reach its server.
 
+### Mac part of Tasks 4 and 6: done 2026-12-20
+
+> `src-tauri/macos/Native.swift` (Secure Enclave key, login item) built by `build.rs`; `apps/desktop/build-mac.sh`;
+> the release's Mac job and the `darwin-aarch64` feed entry. Seen on the Mac: the core's end-to-end test with the new
+> app, the old app's key used by the new app, and the app updating itself.
+> Rulings: (1) no key self-test hook; the end-to-end test proves the key. (2) The Sparkle move of an installed
+> old app (Step 2 of Task 6) is not tested by hand: the old Debug app has no updater, so the first real release
+> proves it. If it fails, old Macs stay on 0.3.0 and the person downloads the new app; the computer stays added.
+> (3) The permissions block was added to the This computer page, which the plan's Task 2 listed and was missing.
+
 ### Task 7: Remove the old apps, documents
 
 - [ ] Delete `apps/macos`, `apps/windows`, `apps/linux`, `core/crates/ffi` and their CI steps once Tasks 1 to 6 pass; move what is still used (icons scripts, legal notices) into `apps/desktop`.

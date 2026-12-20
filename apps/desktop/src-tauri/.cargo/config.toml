@@ -5,3 +5,8 @@ rustflags = ["-C", "target-feature=+crt-static"]
 
 [target.aarch64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# The Mac app needs macOS 14.6 (sound of the system for a session). The Swift part and the
+# Rust part are built for the same system, or the linker warns about every object.
+[env]
+MACOSX_DEPLOYMENT_TARGET = "14.6"

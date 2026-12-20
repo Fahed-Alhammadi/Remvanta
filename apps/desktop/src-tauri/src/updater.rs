@@ -105,10 +105,10 @@ fn can_replace() -> bool {
     let program = std::env::current_exe().unwrap_or_default();
     let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from).is_some_and(|file| file.is_file());
     let uninstaller = program.parent().is_some_and(|folder| folder.join("uninstall.exe").is_file());
-    if hooks::dev_option("UPDATE_FEED").is_some() {
-        return appimage || (cfg!(windows) && uninstaller);
-    }
     let bundle = program.to_string_lossy().contains(".app/Contents/MacOS/");
+    if hooks::dev_option("UPDATE_FEED").is_some() {
+        return appimage || (cfg!(windows) && uninstaller) || (cfg!(target_os = "macos") && bundle);
+    }
     replaceable(paths::system(), paths::DEV, appimage, uninstaller, bundle)
 }
 
@@ -195,6 +195,9 @@ pub fn install_if_alone(app: &AppHandle) {
     }
     remvanta_engine::note(&format!("update: installing version {offered} with nobody asked, then starting again without a window"));
     install(app);
+    // Still here: it could not be installed. The note is put away, so the next start shows
+    // its window as usual, and this version is not tried alone again.
+    let _ = std::fs::rename(shell.state_dir().join(NOTE), shell.state_dir().join(TRIED));
 }
 
 /// Puts the downloaded version in place and starts it.

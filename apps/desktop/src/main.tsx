@@ -23,8 +23,17 @@ function Main() {
   // Test hook: the line from the console, as typing it on the first page and pressing Continue does.
   const empty = core.loaded && core.state?.server === "";
   useEffect(() => {
-    if (empty) void devOption("AUTOJOIN").then((line) => { if (line) void send({ cmd: "join", line, name: "", unattended: true }); });
+    // The value is the line, then optionally a space and the name this computer gets.
+    if (empty) void devOption("AUTOJOIN").then((value) => {
+      const [line = "", ...name] = value.split(" ");
+      if (line) void send({ cmd: "join", line, name: name.join(" "), unattended: true });
+    });
   }, [empty]);
+  // Test hook: connect to this computer (its id) as soon as the person is signed in, to look only.
+  const signedIn = core.state?.signed_in === true;
+  useEffect(() => {
+    if (signedIn) void devOption("AUTOCONNECT").then((id) => { if (id) void send({ cmd: "connect", device_id: id, capabilities: ["view"] }); });
+  }, [signedIn]);
   // Test hook: the switch for connecting when nobody is here, set once without its confirmation.
   const enrolled = core.state?.enrolled === true;
   useEffect(() => {

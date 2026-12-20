@@ -42,6 +42,9 @@
     "license": "MIT",
     "category": "Utility",
     "shortDescription": "Remote desktop for your own computers",
-    "longDescription": "Remvanta lets you use your own computers from anywhere, through a server you run yourself."
+    "longDescription": "Remvanta lets you use your own computers from anywhere, through a server you run yourself.",
+    "macOS": {
+      "minimumSystemVersion": "14.6"
+    }
   }
 }
