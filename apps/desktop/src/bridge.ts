@@ -74,6 +74,11 @@ export function input(sessionId: string, message: string | null): void {
   if (message) void invoke("core_send", { command: `{"cmd":"input","session_id":"${sessionId}","input":${message}}` });
 }
 
+/** Stops the app for good. */
+export function quit(): void {
+  void invoke("app_quit");
+}
+
 /** Lets the person choose a file to send. Null when they close the dialog. */
 export function pickFile(): Promise<string | null> {
   return invoke<string | null>("pick_file");

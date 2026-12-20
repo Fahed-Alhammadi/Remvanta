@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { FormEvent } from "react";
-import { send, useCore } from "../bridge";
+import { quit, send, useCore } from "../bridge";
 import type { State } from "../core";
 
 function Row({ title, children }: { title: string; children: React.ReactNode }) {
@@ -56,7 +56,7 @@ function AddWithCode({ state }: { state: State }) {
 
 export function ThisComputer() {
   const state = useCore().state;
-  const [asking, setAsking] = useState<"" | "unattended" | "remove">("");
+  const [asking, setAsking] = useState<"" | "unattended" | "remove" | "quit">("");
   const [copied, setCopied] = useState(false);
   if (!state) return null;
   if (!state.enrolled) return <section className="page"><h1>This computer</h1><AddWithCode state={state} /></section>;
@@ -90,11 +90,16 @@ export function ThisComputer() {
             : "Off. Every connection is asked on this computer first. Only someone at this computer can turn this on; your server's admin cannot."}
         </p>
       )}
-      <p><button className="button secondary" onClick={() => setAsking("remove")}>Remove this computer…</button></p>
+      <p className="muted small">Closing this window does not stop Remvanta: this computer stays reachable. Start Remvanta again to see this window.</p>
+      <p className="row"><button className="button secondary" onClick={() => setAsking("remove")}>Remove this computer…</button>
+        <button className="button secondary" onClick={() => setAsking("quit")}>Quit Remvanta…</button></p>
 
       {asking === "unattended" && <Confirm title="Allow connections when nobody is here?" action="Allow unattended access" onClose={() => setAsking("")}
         text="People your server allows can then see this computer, and control it if the policy lets them, without anyone here saying yes. Who they are is decided by this computer's group on your server."
         onConfirm={() => void send({ cmd: "set_unattended", enabled: true })} />}
+      {asking === "quit" && <Confirm title="Quit Remvanta?" action="Quit" onClose={() => setAsking("")}
+        text="Until Remvanta is started again, nobody can connect to this computer. It starts by itself the next time you sign in to this computer."
+        onConfirm={quit} />}
       {asking === "remove" && <Confirm title="Remove this computer?" action="Remove" danger onClose={() => setAsking("")}
         text="This computer forgets its device key. To use it again you add it again. An admin should also remove it in the web console."
         onConfirm={() => void send({ cmd: "unenroll" })} />}

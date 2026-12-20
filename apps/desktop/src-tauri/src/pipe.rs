@@ -11,17 +11,20 @@ use tauri_plugin_opener::OpenerExt;
 
 use crate::frames::Frames;
 use crate::track::Track;
-use crate::{hooks, paths, windows};
+use crate::tray::{self, Tray};
+use crate::{autostart, hooks, paths, windows};
 
 /// The running core, and what a window that opens later must be told.
 pub struct Pipe {
     engine: Mutex<Option<Engine>>,
     track: Mutex<Track>,
+    /// What the core last said about this computer: added, connected to the server, taking requests.
+    reach: Mutex<(bool, bool, bool)>,
 }
 
 impl Pipe {
     pub fn new() -> Self {
-        Self { engine: Mutex::new(None), track: Mutex::new(Track::default()) }
+        Self { engine: Mutex::new(None), track: Mutex::new(Track::default()), reach: Mutex::new((false, false, true)) }
     }
 
     pub fn send(&self, command: Command) {
@@ -95,11 +98,27 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
     let handle = app.clone();
     let events = move |event: Event| {
         let Ok(json) = serde_json::to_string(&event) else { return };
-        if let Event::SignInUrl { url } = &event {
-            open_sign_in(&handle, url);
+        match &event {
+            Event::SignInUrl { url } => open_sign_in(&handle, url),
+            Event::State { enrolled, online, hosting, .. } => {
+                // The person's own switch for this comes with the Settings page.
+                autostart::apply(*enrolled, true);
+                if let Ok(mut known) = handle.state::<Pipe>().reach.lock() {
+                    *known = (*enrolled, *online, *hosting);
+                }
+            }
+            _ => {}
         }
         let actions = handle.state::<Pipe>().track.lock().map(|mut track| track.apply(&json)).unwrap_or_default();
         let _ = handle.emit("core", json);
+        if matches!(event, Event::State { .. } | Event::Session { .. }) {
+            let pipe = handle.state::<Pipe>();
+            let (enrolled, online, hosting) = pipe.reach.lock().map(|known| *known).unwrap_or_default();
+            let shared = pipe.track.lock().map(|track| track.shared()).unwrap_or_default();
+            if let Some(tray) = handle.try_state::<Tray>() {
+                tray.say(tray::status(enrolled, online, hosting, shared));
+            }
+        }
         if !actions.is_empty() {
             // Windows are made on the app's main thread; the core calls from its own.
             let app = handle.clone();
@@ -157,4 +176,10 @@ pub async fn pick_file(app: AppHandle) -> Option<String> {
     }
     let chosen = app.dialog().file().blocking_pick_file()?;
     chosen.into_path().ok().map(|path| path.to_string_lossy().into_owned())
+}
+
+/// Stops the app for good: this computer can no longer be reached until it is started again.
+#[tauri::command]
+pub fn app_quit(app: AppHandle) {
+    app.exit(0);
 }

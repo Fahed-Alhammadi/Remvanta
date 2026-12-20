@@ -19,6 +19,10 @@
 #      opens a window with that computer's screen. The pointer, a click and a key arrive
 #      there, its second screen can be chosen, clipboard text goes both ways, a file is
 #      sent, End ends it, and when the other computer stops, the window says so.
+#   7. Once added, the app registers itself to start when its user signs in (a
+#      development build only when the test asks, under its own name). Started with
+#      --background it shows no window and still serves. Started a second time, the
+#      second copy leaves and the first one shows its window.
 #
 # Needs: apps/desktop/build.sh, apps/linux/build.sh core (the test agent), the server
 # image, Go.
@@ -104,8 +108,9 @@ app_start() {
     a rm -f /work/page.txt /work/page.txt.session
     docker exec -d -e DISPLAY=:7 -e LANG=C.UTF-8 -e XDG_RUNTIME_DIR=/work/run -e WEBKIT_DISABLE_COMPOSITING_MODE=1 \
         -e REMVANTA_STATE_DIR="/work/$STATE" -e REMVANTA_WINDOW_DUMP=/work/page.txt "$@" \
-        "$A" sh -c "echo \$\$ > /work/app.pid; exec $APP >> /work/app.log 2>&1"
+        "$A" sh -c "echo \$\$ > /work/app.pid; exec $APP $APP_ARGS >> /work/app.log 2>&1"
 }
+APP_ARGS=
 app_stop() {
     # shellcheck disable=SC2016  # the container's shell expands this, not this one
     a sh -c 'kill "$(cat /work/app.pid)" 2>/dev/null; rm -f /work/app.pid' || true
@@ -441,5 +446,66 @@ a grep -q 'The app on that computer was closed\|The connection was lost\|stopped
 shot "$session" 08-session-ended
 app_stop
 pass "a view only session offers no control, and the window says why when the other computer stops"
+
+# ---------------------------------------------------------------- 7. starting with the computer
+# A development build registers nothing: the place is shared with an installed Remvanta.
+# The test turns it on for this build, under the build's own name, in this container only.
+ENTRY=/work/config/autostart/remvanta-dev.desktop
+app_start -e XDG_CONFIG_HOME=/work/config
+id=$(window "Remvanta Dev") || fail "the app did not open its window"
+this_computer || fail "the app does not open its page about this computer"
+page "This computer is added" || fail "the app no longer knows this computer"
+a test ! -e /work/config/autostart || fail "a development build registered itself to start with the computer"
+app_stop
+app_start -e XDG_CONFIG_HOME=/work/config -e REMVANTA_AUTOSTART_TEST=1
+window "Remvanta Dev" >/dev/null || fail "the app did not open its window"
+i=0
+until a test -f "$ENTRY" 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -le 20 ] || fail "the app did not register itself to start with the computer"
+    sleep 0.5
+done
+a grep -q '^Type=Application$' "$ENTRY" || fail "the entry is not an application entry: $(a cat "$ENTRY")"
+a grep -q "^Exec=$APP --background\$" "$ENTRY" || fail "the entry does not start the app in the background: $(a cat "$ENTRY")"
+app_stop
+a test -f "$ENTRY" || fail "the entry went away when the app was closed"
+pass "once added, the app registers itself to start with the computer, and a development build does so only when asked"
+
+# In the background, as the entry starts it: no window, and the computer is reachable.
+# One running copy is kept through the session's message bus, so the test starts one.
+BUS=$(a sh -c 'dbus-daemon --session --fork --print-address' | head -1)
+[ -n "$BUS" ] || fail "no message bus for the test"
+APP_ARGS=--background
+app_start -e DBUS_SESSION_BUS_ADDRESS="$BUS"
+APP_ARGS=
+sleep 5
+a xdotool search --onlyvisible --name '^Remvanta Dev$' >/dev/null 2>&1 && fail "started in the background, the app showed its window"
+# shellcheck disable=SC2016
+a sh -c 'kill -0 "$(cat /work/app.pid)"' || fail "started in the background, the app did not keep running"
+tries=0
+while :; do
+    docker exec -d "$B" sh -c "$AGENT --state /work/controller connect $APP_ID --unattended --frames 20 > /work/background.log 2>&1"
+    sleep 6
+    b grep -q '"result":"frames"' /work/background.log 2>/dev/null && break
+    tries=$((tries + 1))
+    [ "$tries" -le 6 ] || fail "the app in the background could not be reached: $(b grep -v '"event":"state"' /work/background.log | tail -2 | cut -c1-300)"
+done
+pass "started in the background the app shows no window, and the computer is reached with nobody there"
+
+# A second start: that copy leaves, and the first one shows its window.
+docker exec -d -e DISPLAY=:7 -e LANG=C.UTF-8 -e XDG_RUNTIME_DIR=/work/run -e WEBKIT_DISABLE_COMPOSITING_MODE=1 -e DBUS_SESSION_BUS_ADDRESS="$BUS" \
+    -e REMVANTA_STATE_DIR="/work/$STATE" "$A" sh -c "$APP > /work/second.log 2>&1; echo \$? > /work/second.exit"
+i=0
+until a test -s /work/second.exit 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -le 40 ] || fail "the second copy of the app kept running"
+    sleep 0.5
+done
+[ "$(a cat /work/second.exit)" = 0 ] || fail "the second copy did not leave cleanly: $(a cat /work/second.exit) $(a tail -2 /work/second.log)"
+window "Remvanta Dev" 20 >/dev/null || fail "the first copy did not show its window when the app was started again"
+# shellcheck disable=SC2016
+a sh -c 'kill -0 "$(cat /work/app.pid)"' || fail "the first copy is gone"
+app_stop
+pass "started a second time, the second copy leaves and the first one shows its window"
 
 echo "PASS: the desktop app"

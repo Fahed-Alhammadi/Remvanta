@@ -20,11 +20,20 @@ pub fn main(app: &AppHandle) -> tauri::Result<()> {
         window.show()?;
         return window.set_focus();
     }
-    WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+    let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title(paths::app_name(paths::DEV))
         .inner_size(980.0, 680.0)
         .min_inner_size(720.0, 520.0)
         .build()?;
+    // Closing the window does not stop the app: this computer stays reachable. The tray's
+    // menu, or starting the app again, brings the window back.
+    let hidden = window.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            let _ = hidden.hide();
+        }
+    });
     Ok(())
 }
 

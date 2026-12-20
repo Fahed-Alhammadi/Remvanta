@@ -88,7 +88,9 @@ Done differently from the steps below: the test is `scripts/e2e-desktop.sh` (par
 - [ ] Step 4: script passes: picture seen with more than one colour (screenshot of the window), a click lands, typed keys arrive, second screen chosen, clipboard both ways, a file sent, end reason shown.
 - [ ] Step 5: commit.
 
-### Task 4: Tray, start at sign-in, one instance
+### Task 4: Tray, start at sign-in, one instance (Linux part done 2026-12-20)
+
+Done: `autostart.rs` (Linux entry; Windows Run value written but never compiled), `tray.rs`, one running copy (`tauri-plugin-single-instance`), `--background`, closing the main window hides it, Quit on the This computer page and in the tray menu, a development build has its own identifier `io.remvanta.desktop.dev`. The person's switch for starting with the computer comes with Settings (Task 5). STILL OPEN: Step 3, the Mac part (Swift login item and Secure Enclave key, first Mac build), and the Windows registry code on a real Windows machine.
 
 **Files:**
 - Create: `src-tauri/src/{tray.rs,autostart.rs}`; Mac: `src-tauri/macos/{LoginItem.swift,HardwareKey.swift,bridge.h}` built by `build.rs` into a static library

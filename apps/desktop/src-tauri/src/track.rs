@@ -84,6 +84,11 @@ impl Track {
         self.controlling.retain(|held| held != session_id);
     }
 
+    /// How many sessions show this computer's screen to someone right now.
+    pub fn shared(&self) -> usize {
+        self.hosting.len()
+    }
+
     /// The person answered a request here. Its question window goes at once.
     pub fn decided(&mut self, session_id: &str) -> Vec<Action> {
         match self.requests.remove(session_id) {
