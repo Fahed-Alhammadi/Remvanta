@@ -4,7 +4,25 @@ Newest first.
 
 ## Unreleased
 
-Nothing yet.
+**A session that ends now says why, and every app writes a log file.**
+
+- When one side stops a session it tells the server why, in one of a fixed list of words. The server keeps
+  that with the session and passes it to the other side. The apps and the console show it, for example "The
+  other computer could not capture its screen." Before, both sides showed only "The session ended."
+- An app no longer replaces a reason it knows with a plainer one, and an ended session is reported once.
+- Errors that belong to a session are shown in that session's window on the Mac.
+- Each app writes a log in its data folder (`logs/remvanta.log`, at most three files of about 1 MiB). Settings
+  has "Show log file". The log says what happened and why. It holds no password, key, token, clipboard text,
+  file name or typed key, and it stays on the computer.
+- On Windows and Linux a failed screen capture is no longer reported as a missing permission.
+- Console: the session details show why a session was stopped, when the app said.
+- New in the API: `end_detail` on a session, `detail` in `session.ended`, and an optional `{"detail"}` in
+  `session.end`. Older apps and servers work together with newer ones; they show the plain text as before.
+
+Not fixed yet: a session to a Windows PC can end at once with a black window. The cause is not known. With
+this version the Windows PC's log file says which part of screen capture failed; please attach it to a
+[report](https://github.com/Fahed-Alhammadi/Remvanta/issues). The Windows changes in this version were
+compiled but not run on a Windows PC.
 
 ## 0.1.1 (2026-12-20)
 

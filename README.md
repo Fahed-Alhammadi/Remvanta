@@ -48,6 +48,7 @@ the networks allow it and through your own relay when they do not.
 - [How it works](#how-it-works)
 - [Install](#install)
 - [Desktop apps](#desktop-apps)
+- [When a session fails](#when-a-session-fails)
 - [Updating](#updating)
 - [Configuration](#configuration)
 - [Docker secrets](#docker-secrets)
@@ -140,6 +141,24 @@ shows into the app. To control another computer, sign in from the app; your brow
 The Windows app is built by CI and has never been started on a Windows PC. Expect problems, and please
 [report them](https://github.com/Fahed-Alhammadi/Remvanta/issues). [apps/windows/README.md](apps/windows/README.md)
 lists what to try first.
+
+## When a session fails
+
+The session window and the console (Sessions, then the session's details) say why a session ended, for
+example "The other computer could not capture its screen."
+
+Each app also keeps a log. Open Settings and choose "Show log file".
+
+| System | Log file |
+|---|---|
+| macOS | `~/Library/Application Support/Remvanta/logs/remvanta.log` |
+| Windows | `%LOCALAPPDATA%\Remvanta\logs\remvanta.log` |
+| Linux | `~/.local/share/Remvanta/Remvanta/logs/remvanta.log` |
+
+The log says what happened and why. It holds no password, key, token, clipboard text, file name or typed
+key, and it is never sent anywhere. Attach it when you
+[report a problem](https://github.com/Fahed-Alhammadi/Remvanta/issues). The log of the computer that was
+being controlled is usually the useful one.
 
 ## Updating
 
@@ -433,6 +452,8 @@ your own computer only.
 
 - This is a first preview. It has not been used between two real computers over the internet.
 - The Windows app has only been seen to open its first page. The Linux app has only run in containers.
+- A session to a Windows PC can end at once with a black window. The cause is not known yet; see
+  [When a session fails](#when-a-session-fails) for the log file that will tell.
 - There is no Mac build for Intel, and no Linux or server build for Arm.
 - Updates: the Mac app uses Sparkle; the Windows and Linux apps update themselves through the core. On Linux
   the whole path was tested with the AppImage against a local feed and a test key. Updating from the real
