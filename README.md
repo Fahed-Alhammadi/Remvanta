@@ -25,7 +25,8 @@ Remvanta is a remote desktop system you host yourself. A small server signs peop
 computers to each other. The screen and input then travel between the two computers, encrypted, directly when
 the networks allow it and through your own relay when they do not.
 
-> **Status:** 0.1.2 is a preview for testing. It makes a failed session say why and adds a log file to every app.
+> **Status:** 0.2.0 is a preview for testing. It adds RDP and VNC from the browser, tested against Linux test
+> computers only, not against a real Windows PC or a Mac.
 > Everything in it was built and tested on one Mac and one Linux test machine, with both ends of each session on the
 > same network. The first try between a Mac and a real Windows PC ended at once with a black window; the cause is
 > not known yet. It has not been used between two real computers over the internet, and

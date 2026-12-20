@@ -4,6 +4,10 @@ Newest first.
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.2.0 (2026-12-20)
+
 **Use a computer from the browser by RDP or VNC, with nothing installed on it.**
 
 **Before you update:** nothing changes for existing devices. To use the new feature, allow "unattended
