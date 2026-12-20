@@ -95,10 +95,12 @@ fn config(app: &AppHandle) -> Result<Config, String> {
         audio_stats: false,
         // The app updates itself with Tauri's updater, not the core's.
         update: None::<UpdateConfig>,
-        // A Mac keeps the device key in its Secure Enclave. (Windows: not yet.)
+        // A Mac keeps the device key in its Secure Enclave, a Windows PC in its TPM.
         #[cfg(target_os = "macos")]
         hardware: crate::mac::key_store(),
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        hardware: crate::tpm::key_store(),
+        #[cfg(not(any(target_os = "macos", windows)))]
         hardware: None,
     })
 }

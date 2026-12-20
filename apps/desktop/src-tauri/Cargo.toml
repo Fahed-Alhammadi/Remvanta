@@ -32,6 +32,12 @@ os_info = { version = "3.15.0", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.101.0"
+# The TPM, through Windows' own key storage (CNG).
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+sha2 = "0.11.3"
+
+[target.'cfg(windows)'.dev-dependencies]
+remvanta-protocol = { path = "../../../core/crates/protocol" }
 
 [features]
 # Set by `tauri build`: the pages come from inside the app, not from the dev server.

@@ -11,6 +11,7 @@ mod paths;
 mod pipe;
 mod settings;
 mod shell;
+mod tpm;
 mod track;
 mod tray;
 mod updater;

@@ -173,6 +173,13 @@ Done: `autostart.rs` (Linux entry; Windows Run value written but never compiled)
 > proves it. If it fails, old Macs stay on 0.3.0 and the person downloads the new app; the computer stays added.
 > (3) The permissions block was added to the This computer page, which the plan's Task 2 listed and was missing.
 
+### Windows key in the TPM: done 2026-12-21
+
+> `src-tauri/src/tpm.rs`: the same key name the app before 0.4.0 kept, so a PC stays the same computer.
+> Tested on a real TPM, and with a key made the old app's way. Ruling: the old app adding a PC and the new
+> app carrying on was not run end to end on Windows (the test desktop was in use); the key test covers the
+> part that could differ. If wrong, such a PC must be added again once.
+
 ### Task 7: Remove the old apps, documents
 
 - [ ] Delete `apps/macos`, `apps/windows`, `apps/linux`, `core/crates/ffi` and their CI steps once Tasks 1 to 6 pass; move what is still used (icons scripts, legal notices) into `apps/desktop`.
