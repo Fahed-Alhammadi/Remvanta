@@ -2,7 +2,7 @@
 
 <h1 align="center">Remvanta</h1>
 
-<p align="center"><strong>Your devices. Anywhere.</strong><br>Self-hosted remote desktop that asks first: you run the server, the host approves the session.</p>
+<p align="center"><strong>Your devices. Anywhere.</strong><br>Self-hosted remote desktop for your own computers: you run the server, and you decide who gets in.</p>
 
 <p align="center">
   <a href="https://github.com/Fahed-Alhammadi/Remvanta/releases/latest"><img src="https://img.shields.io/github/v/release/Fahed-Alhammadi/Remvanta?label=release&color=171B22" alt="Latest release"></a>
@@ -21,12 +21,14 @@
 
 <p align="center"><img src="screenshots/web/02-overview.png" alt="The Remvanta web console: counts of online and offline computers, one active session and the server's health" width="860"></p>
 
-Remvanta is a remote desktop system you host yourself. A small server signs people in and introduces two
-computers to each other. The screen and input then travel between the two computers, encrypted, directly when
+Remvanta is a remote desktop system you host yourself, for reaching your own computers from a browser or
+from its app. A small server signs people in and introduces the two sides to each other. The screen and input then travel between the two computers, encrypted, directly when
 the networks allow it and through your own relay when they do not.
 
-> **Status:** 0.2.0 is a preview for testing. It adds RDP and VNC from the browser, tested against Linux test
-> computers only, not against a real Windows PC or a Mac.
+> **Status:** 0.3.0 is a preview for testing. It adds control from the browser and adding a computer with one
+> pasted line, so that a computer of yours can be used with nobody sitting at it. This was tested with test
+> programs in place of real computers. RDP and VNC were tested against Linux test computers only, not against
+> a real Windows PC or a Mac.
 > Everything in it was built and tested on one Mac and one Linux test machine, with both ends of each session on the
 > same network. The first try between a Mac and a real Windows PC ended at once with a black window; the cause is
 > not known yet. It has not been used between two real computers over the internet, and
@@ -36,8 +38,11 @@ the networks allow it and through your own relay when they do not.
 ## Why Remvanta
 
 - **You run it.** One Docker container on your own server. Nothing reports to a vendor.
-- **Consent first.** The person at the host sees who is asking and approves view, control, clipboard, files and
-  audio separately. A visible indicator and a Stop button stay on screen for the whole session.
+- **Your computers, from any browser.** Add a computer once and put it in a group. Everyone in that group can
+  then use it from the console, with nobody there to say yes.
+- **Or ask first.** A group's policy, or a switch on the computer itself, makes the person there be asked.
+  They see who is asking and approve view, control, clipboard, files and audio separately.
+- **Always visible.** A banner with a Stop button stays on the computer's screen for the whole session.
 - **No open desktop port.** Hosts connect outward only. There is no reusable remote-access password.
 - **Standard encryption.** WebRTC with DTLS-SRTP, plus device keys so two enrolled computers can check each other
   and not only trust the server.
@@ -52,6 +57,7 @@ the networks allow it and through your own relay when they do not.
 - [How it works](#how-it-works)
 - [Install](#install)
 - [Desktop apps](#desktop-apps)
+- [Set a computer up once](#set-a-computer-up-once)
 - [Computers without the app (RDP and VNC)](#computers-without-the-app-rdp-and-vnc)
 - [When a session fails](#when-a-session-fails)
 - [Updating](#updating)
@@ -77,17 +83,22 @@ the networks allow it and through your own relay when they do not.
 - **Desktop app for macOS, Windows and Linux.** Each one can be a host and a controller.
 - **RDP and VNC from the browser.** Add a computer by its address and use it in the console: screen,
   keyboard, mouse and clipboard text. Nothing is installed on it.
-- **Attended sessions:** the host shows who is asking and approves view, control, clipboard, files and sound
-  one by one. A banner with Stop stays on screen.
-- **Unattended access,** only after a switch on the host itself, a policy that allows it, a fresh two-step
-  proof, and from a computer that host has met before.
+- **Control from the browser.** Open a computer that runs the Remvanta app and choose Connect: its screen, your
+  mouse and keyboard, and clipboard text. Nothing is installed on the computer you sit at.
+- **One line adds a computer.** The console shows a line. Paste it into the app on that computer and it is
+  added, in its group, ready to be used with nobody there.
+- **With nobody there.** Being in a computer's group is the permission, when the group's policy allows
+  unattended access and the computer's own switch is on. Everyone who connects needs two-step sign-in.
+- **Or with someone asked.** Turn either switch off and the person at the computer sees who is asking and
+  approves view, control, clipboard, files and sound one by one. A banner with Stop stays on screen either way.
+- **The apps start with the computer** when its user signs in, and connect again by themselves after the
+  network or the server was away.
 - **In a session:** view and control, choosing which screen to see, clipboard text, file transfer, system
   sound.
 - **Direct when possible, relayed when not.** The relay is inside the same container, also over TLS for
   networks that block everything else.
 - **Sign-in:** password with an authenticator app, recovery codes, and passkeys. Desktop apps sign in through
   the browser.
-- **Watch from a browser** without installing the app. View only, and somebody at the device always says yes.
 - **Device keys in secure hardware** on a Mac (Secure Enclave) and on Windows (TPM).
 - **Backups:** daily, on demand, and restore, from the console or the command line.
 - **Signed updates:** each desktop app updates itself from GitHub Releases and checks the signature first.
@@ -99,12 +110,14 @@ Not planned: remote shell or scripts, hidden monitoring, keystroke logging, cred
 ## How it works
 
 1. Both computers connect outward to your server over HTTPS and sign in.
-2. The controller asks for a session. The host shows the request and the person there approves it.
+2. The controller, a browser or an app, asks for a session. The host shows the request and the person there
+   approves it. Or, when the group's policy and the computer's own switch allow it, nobody is asked: your
+   server signs a statement of who is asking, and the host checks it.
 3. The server tells each side how to reach the other.
 4. The two computers connect to each other. If their networks block that, the traffic goes through the relay in
    your server, still encrypted end to end between the two computers.
 
-Between two Remvanta apps the server never sees the screen. It knows who connected to which device, when and
+Between a browser or an app and a computer that runs the Remvanta app, the server never sees the screen. It knows who connected to which device, when and
 for how long, and keeps that in the audit log.
 
 A computer reached by RDP or VNC is different: your server connects to it and passes the screen on to your
@@ -146,12 +159,47 @@ Download from the [latest release](https://github.com/Fahed-Alhammadi/Remvanta/r
 | Windows 10 or 11, x64 | `Remvanta-<version>-x64-Setup.exe` | Not code signed, so Windows shows a warning: choose "More info", then "Run anyway". **Never started by its author: see below** |
 | Linux, x86-64 | `Remvanta-<version>-x86_64.AppImage` | Needs glibc 2.41 or newer (Debian 13, Ubuntu 25.04, Fedora 42). Make it executable, then run it |
 
-In the app, enter your server's address. In the console, under Devices, choose Add device and type the code it
-shows into the app. To control another computer, sign in from the app; your browser opens for that.
+See [Set a computer up once](#set-a-computer-up-once) for what to do in the app.
 
 The Windows app is built by CI and has never been started on a Windows PC. Expect problems, and please
 [report them](https://github.com/Fahed-Alhammadi/Remvanta/issues). [apps/windows/README.md](apps/windows/README.md)
 lists what to try first.
+
+## Set a computer up once
+
+Do this once at each computer you want to reach. After that nobody needs to be there.
+
+1. In the console, under Devices, choose **Add device**. Download the app for that computer, pick its group
+   and choose **Show the line**.
+2. On that computer, open Remvanta and paste the line. It holds your server's address and a code that works
+   once, for 10 minutes. The computer is added, and its switch "people in this computer's group can connect
+   when nobody is here" is turned on. On a Mac the box for that is ticked and can be cleared first.
+3. Give the permissions the system asks for. A Mac needs Screen Recording and Accessibility (System Settings,
+   Privacy & Security); the app's "This Mac" page shows both and opens the right place.
+4. Leave the app running. Once the computer is added, the app starts by itself when you sign in to the
+   computer (Settings in the app has the switch), and it connects again by itself after the network or the
+   server was away.
+
+Then, in the console, open the computer and choose **Connect**.
+
+What to know:
+
+- **Who can connect.** Everyone in the computer's group, with the rights the group gives them, when the
+  group's policy allows unattended access. Each person needs two-step sign-in. Turn the policy's switch off,
+  or the switch on the computer, and someone there is asked each time.
+- **Your server is trusted for this.** With nobody there, the computer lets in whoever your server says is
+  signed in and in its group. Keep the server safe: HTTPS, two-step sign-in for everyone, updates. See
+  [`docs/adr/0013-unattended-trusts-the-server.md`](docs/adr/0013-unattended-trusts-the-server.md).
+- **After a restart, someone must be signed in.** The app runs in a signed-in desktop session. A computer
+  that restarts and waits at its sign-in screen cannot be reached until someone signs in. For a computer
+  nobody visits, turn on automatic sign-in in the system's settings for now. A system service that works at
+  the sign-in screen is planned for 0.4.0.
+- **Both sides need 0.3.0.** Update the server first, then the apps. A computer with an older app can only
+  be watched from a browser. A computer that was added before 0.3.0 keeps its switch off: turn on "connect
+  when nobody is here" in the app there once.
+- **From a browser** you get the screen, mouse, keyboard and clipboard text. Click the picture to type
+  there. Ctrl+Alt+Shift gives the keyboard back to the page. "Send keys" sends the keys a browser keeps for
+  itself. Files and sound need the app on both sides.
 
 ## Computers without the app (RDP and VNC)
 
@@ -339,7 +387,7 @@ The real console, running in the built image. The devices are simulated by a tes
 | ![The Sessions page with one connected session](screenshots/web/06-sessions.png) | ![The audit log](screenshots/web/08-audit.png) |
 | ![Creating a policy](screenshots/web/07-policy.png) | ![The Devices page in dark appearance](screenshots/web/09-devices-dark.png) |
 | ![Settings: daily backups and the list of backup files](screenshots/web/11-settings.png) | ![The page that asks before a desktop app is signed in](screenshots/web/12-app-sign-in.png) |
-| ![Watching a device from the browser. The picture is a drawn test pattern sent by a test agent, not a real screen](screenshots/web/14-watch.png) | ![The Account page with passkeys, browsers that can watch, and signed-in apps](screenshots/web/13-account.png) |
+| ![Controlling a computer from the browser. The picture is a drawn test pattern sent by a test agent, not a real screen](screenshots/web/14-control.png) | ![The Account page with passkeys, browsers, and signed-in apps](screenshots/web/13-account.png) |
 
 A computer reached by RDP, from the browser. It is a test computer in a container that shows one terminal.
 
@@ -394,6 +442,15 @@ Said plainly, because remote control software has to be trusted.
 - A restore that is interrupted at each step of replacing the data, then finished or undone at the next start.
 - An update of the Linux AppImage from one version to the next, against a local feed with a test key
   ([`scripts/e2e-appimage.sh`](scripts/e2e-appimage.sh)).
+- Control from a headless Chromium, through the image, against three test agents that stand in for computers
+  ([`scripts/e2e-browser-control.sh`](scripts/e2e-browser-control.sh)): the mouse position, keys in order,
+  the wheel, keys from the menu, clipboard text both ways, giving the keyboard back, closing the tab, a
+  computer with nobody there, one with an old app (watch only), a technician inside and outside the group,
+  and the policy's switch. The agents draw a picture and write down the input; no real screen or keyboard
+  was moved.
+- Adding a computer with one pasted line, in the core, the Mac app and the Linux app, and a host that comes
+  back by itself after the server was away for 40 seconds.
+- The Linux app writing and removing its start-up entry.
 - RDP and VNC from a headless Chromium, through the image, against two test computers in containers (xrdp and
   TigerVNC): adding them, connecting, typing there, sending clipboard text, a browser without `ImageDecoder`,
   a computer that does not answer and a wrong password ([`scripts/e2e-gateway.sh`](scripts/e2e-gateway.sh)).
@@ -408,6 +465,10 @@ Said plainly, because remote control software has to be trusted.
 - The apps moving a real mouse and keyboard by hand, sound heard from real speakers, and a host with two
   screens on macOS or Windows.
 - Updates from the real release feed on a Mac and on Windows. Nobody has watched an installed app update itself yet.
+- Control from a browser of a real computer: a real screen, a person's mouse and keyboard, a keyboard layout
+  other than US, a phone or tablet browser.
+- Starting with the computer on a Mac and on Windows. The code is there; nobody has restarted an installed
+  0.3.0 and watched it come back. On Linux only the entry file was checked, not a real sign-in.
 - Safari and Firefox, a screen reader, a reverse proxy in front, a passkey on a real device, an Intel Mac.
 - RDP to a real Windows PC and VNC to a Mac's Screen Sharing. Only xrdp and TigerVNC on Linux were used.
   Checking the RDP certificate, a Windows domain, and keyboards other than US English were not tried.
@@ -526,8 +587,17 @@ your own computer only.
   gives no list of screens there, and the one Mac this was built on has a single display. A Windows host
   with two screens is written and has never been run. The picker in the macOS app, the Windows app and the
   browser has not been seen with a host that has two screens.
-- Watching from a browser is view only, has been tested only in Chromium on the same Mac as the device, and
-  keeps its key in the browser's storage. Clearing the site data means registering that browser again.
+- From a browser: no files and no sound. Tested only in Chromium, against test agents. The browser keeps its
+  key in its storage; clearing the site data registers that browser again. With an app older than 0.3.0 on
+  the computer, a browser can only watch.
+- Ctrl+Alt+Del is in the "Send keys" menu, but a Windows computer does not act on it: Windows takes that
+  key only from a system service, which is planned for 0.4.0.
+- A computer that restarted and waits at its sign-in screen cannot be reached until someone signs in there.
+  The app starts with the user's session, not with the system. Automatic sign-in is the way around it for now.
+- On Windows and Linux the app starts minimized at sign-in, in the taskbar. It has no tray icon yet.
+- With nobody there, a computer trusts your server about who is asking
+  ([ADR 0013](docs/adr/0013-unattended-trusts-the-server.md)). Someone who takes over the server, or the
+  sign-in and second step of a person in a group, can use that group's computers whose switch is on.
 - The device key is kept in secure hardware on a Mac (Secure Enclave, tested) and on Windows (TPM, written
   but never run). On Linux it is a file that only your user account can read. Each app shows which.
 - Passkeys work only over HTTPS, and have been tested only with a browser's built-in test authenticator.
@@ -540,9 +610,8 @@ your own computer only.
 - Sign-in attempts are limited in memory, so a restart clears the counters.
 - Signaling connections are held in memory by one server process. Running two servers on one database is not
   supported.
-- A session can only be started from an enrolled app. Unattended access works only from a computer that has
-  connected to that host before with someone there allowing it, and only while the app is running in a
-  logged-in session (not at the login screen). In the apps it has been compiled, not yet tried by hand.
+- Unattended access works only while the app is running in a signed-in session. The switch in the Mac and
+  Linux apps was driven by tests; in the Windows app it has been compiled, not tried.
 - A policy can keep the clipboard out of unattended sessions ("Let those sessions use the clipboard", on by
   default). Nobody is at the device in such a session to see its clipboard being read.
 - Before a file is received, the app checks that it leaves 256 MB free on the disk. Where the system cannot

@@ -38,7 +38,10 @@ a public issue for a vulnerability.
 
 In scope:
 
-- Bypassing host consent, the session indicator, or the local Stop.
+- Bypassing host consent where a person is to be asked, the session indicator, or the local Stop.
+- Connecting with nobody there without being in the computer's group, without two-step sign-in, against a
+  policy or a computer's switch that is off, or with a forged or replayed statement of who the user is.
+- A browser session doing more than its grant: input in a view-only session, the clipboard without the right.
 - Sign-in, MFA, enrollment, device identity and peer verification.
 - Access to devices, sessions or audit data outside a user's role or group.
 - The relay being used to reach addresses it should not reach.
@@ -61,7 +64,12 @@ Remvanta is a first preview. No independent security audit has been done.
 - Put the server behind a reverse proxy with HTTPS before using it over the internet.
 - Keep the server and the apps on the latest release.
 - Use a long owner password, and keep the recovery codes somewhere safe.
-- Give each person the lowest role that does the job, and allow unattended access only where it is needed.
+- Give each person the lowest role that does the job, and two-step sign-in. Since 0.3.0 everyone in a
+  computer's group can use it with nobody there, when the group's policy allows unattended access and the
+  computer's own switch is on. Put a computer in a group with only the people who should reach it.
+- With nobody there, a computer trusts your server about who is asking. Someone who takes over the server
+  can use every computer whose switch is on. Protect the server as you would the computers themselves.
+- On a computer that other people use, keep its switch off, so that someone there is asked each time.
 - Computers reached by RDP or VNC: nobody there is asked, and your server sees those sessions. Put them in a
   group of their own, with only the people who need them. Use "Ask each time" when the sign-in should not be
   stored. Keep RDP and VNC ports closed to the internet; only your server needs to reach them.

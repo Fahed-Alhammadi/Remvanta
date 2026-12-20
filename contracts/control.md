@@ -140,7 +140,7 @@ grant has no audio track, and a controller opens its speakers only for a session
 grant has `audio`.
 
 The controller plays the track on its own speakers and can stop playing it at any time.
-Stopping is local: nothing is sent to the host. A browser viewer never asks for `audio`.
+Stopping is local: nothing is sent to the host. A browser never asks for `audio`.
 
 If the host cannot record its sound, the session continues without it and the host shows
 `AUDIO_UNAVAILABLE`.

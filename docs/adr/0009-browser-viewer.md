@@ -1,6 +1,8 @@
 # 0009: The browser viewer is a view-only device with its own key
 
-Date: 2026-12-19. Status: accepted (made while building Phase 4; the owner reviewed and accepted it on 2026-12-19).
+Date: 2026-12-19. Status: replaced on 2026-12-20 by [0012](0012-browser-controls.md). Since 0.3.0 a browser
+may control, use the clipboard and connect with nobody there. Points 1, 2 and 5 below still describe how the
+browser's key works; points 3, 4 and 6 no longer hold.
 
 ## Decision
 

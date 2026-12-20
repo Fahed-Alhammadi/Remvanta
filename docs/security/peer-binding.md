@@ -15,8 +15,10 @@ Remvanta's answer: each enrolled installation has its own long-lived key, and it
 The other side checks that signature against a key it already knows. A server that swaps a fingerprint cannot
 produce the signature.
 
-This protects enrolled native apps. A browser cannot do it, because the browser runs code the server sends. The
-browser viewer is therefore labelled "Browser trust" and never "Device verified".
+This protects enrolled native apps fully. A browser makes the same checks with a key of its own (ADR 0012), but
+it runs code the server sends, so a server that was taken over could send code that skips them. Since 0.3.0
+a host also lets a session in with nobody there on the server's signed word about who is asking (ADR 0013).
+Both mean the same thing: with a browser, or with nobody at the host, the server is trusted.
 
 ## Device keys
 
@@ -166,7 +168,8 @@ never a credential.
 
 ## What this does not cover
 
-- A browser controller. It trusts the server's origin.
+- A browser controller. It trusts the server's origin (ADR 0012).
+- A session with nobody at the host. The host trusts the server's signed statement of who the user is (ADR 0013).
 - A compromised endpoint. If the host or controller itself is taken over, its key signs whatever the attacker
   wants.
 - Session metadata. The server knows who connected to what, when, and for how long.

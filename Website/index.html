@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Remvanta: self-hosted remote desktop that asks first</title>
-<meta name="description" content="Remvanta is a self-hosted, consent-based remote desktop system. You run the server, the host approves the session. In development.">
+<title>Remvanta: self-hosted remote desktop for your own computers</title>
+<meta name="description" content="Remvanta is a self-hosted remote desktop system. You run the server, add your computers once, and use them from a browser. A preview for testing.">
 <meta name="color-scheme" content="light dark">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <style>
@@ -93,9 +93,9 @@
 
 <main>
   <div class="wrap hero">
-    <span class="status">0.2.0. A preview for testing.</span>
+    <span class="status">0.3.0. A preview for testing.</span>
     <h1>Your devices. Anywhere.</h1>
-    <p class="lead">Remvanta is remote desktop you host yourself. You run the server. The person at the other computer sees who is asking and approves the session.</p>
+    <p class="lead">Remvanta is remote desktop you host yourself. You run the server, add each computer once, and use it from a browser, with nobody sitting there. Or have the person there asked first.</p>
     <div class="actions">
       <a class="button primary" href="https://github.com/Fahed-Alhammadi/Remvanta/releases/latest">Download the apps</a>
       <a class="button" href="https://github.com/Fahed-Alhammadi/Remvanta#install">Install the server</a>
@@ -108,14 +108,15 @@
 
   <section>
     <div class="wrap">
-      <h2>Built around consent</h2>
-      <p class="sub">Remote control is powerful. Remvanta is designed so it cannot happen quietly.</p>
+      <h2>Yours, and never quiet</h2>
+      <p class="sub">Remote control is powerful. You decide who gets in, and the computer always shows that someone is there.</p>
       <div class="grid">
         <div class="card"><h3>You run it</h3><p>One Docker container on your own server. Nothing reports to a vendor.</p></div>
-        <div class="card"><h3>The host decides</h3><p>View, control, clipboard, files and audio are approved separately, at the host.</p></div>
+        <div class="card"><h3>From any browser</h3><p>Add a computer with one pasted line and put it in a group. Everyone in that group can use it from the console: screen, mouse, keyboard and clipboard text.</p></div>
+        <div class="card"><h3>Nobody there, or someone asked</h3><p>A switch on the computer and one in its group's policy decide. With either off, the person there sees who is asking and approves view, control, clipboard, files and audio separately.</p></div>
         <div class="card"><h3>Always visible</h3><p>An indicator and a Stop button stay on the host's screen for the whole session.</p></div>
         <div class="card"><h3>No open desktop port</h3><p>Hosts connect outward only. There is no reusable remote-access password.</p></div>
-        <div class="card"><h3>Encrypted between the two computers</h3><p>Between two Remvanta apps the server introduces them. It never sees the screen.</p></div>
+        <div class="card"><h3>Encrypted between the two sides</h3><p>Between a browser or an app and a computer that runs the app, the server introduces them. It never sees the screen. With nobody there, the computer trusts your server about who is asking.</p></div>
         <div class="card"><h3>Or nothing to install</h3><p>A computer with Remote Desktop or VNC turned on can be used from the browser, through your server. Nobody there is asked, so a policy must allow it, and the server does see that screen.</p></div>
         <div class="card"><h3>Honest labels</h3><p>"Device verified" appears only when a device was verified. "Relay" appears when a session is relayed.</p></div>
       </div>
@@ -129,7 +130,7 @@
         <p class="sub">The server is a meeting point, not a middleman.</p>
         <ol class="steps">
           <li><span>Both computers connect outward to your server and sign in.</span></li>
-          <li><span>You ask for a session. The host shows the request, and the person there approves it.</span></li>
+          <li><span>You ask for a session, from a browser or the app. The person there approves it, or nobody is asked when the group's policy and the computer's own switch allow that.</span></li>
           <li><span>The server tells each computer how to reach the other.</span></li>
           <li><span>They connect directly. If their networks block that, the encrypted traffic goes through the relay in your server.</span></li>
         </ol>
@@ -140,7 +141,7 @@
   <section id="status">
     <div class="wrap">
       <h2>Status</h2>
-      <p class="sub">0.2.0 is a preview. This table is kept honest.</p>
+      <p class="sub">0.3.0 is a preview. This table is kept honest.</p>
       <div class="table-scroll">
       <table>
         <thead><tr><th>Part</th><th>State</th></tr></thead>
@@ -149,7 +150,9 @@
           <tr><td>macOS app (Apple silicon)</td><td>Released, signed and notarized. Tested as a development build on one Mac.</td></tr>
           <tr><td>Linux app (x86-64 AppImage)</td><td>Released. Tested in containers on a virtual screen, not on a real desktop.</td></tr>
           <tr><td>Windows app (x64 installer)</td><td>Released, not code signed. An automated check installs it and sees its first page. Nothing beyond that has been tried on Windows.</td></tr>
-          <tr><td>Clipboard, files, sound, choosing a screen, unattended access, watching from a browser</td><td>Built. Tested in the core and the server by automated tests.</td></tr>
+          <tr><td>Control from the browser, adding a computer with one line, access with nobody there</td><td>Built. Tested by automated tests with a real browser against test programs that stand in for computers, not by a person on real computers.</td></tr>
+          <tr><td>Clipboard, files, sound, choosing a screen</td><td>Built. Tested in the core and the server by automated tests.</td></tr>
+          <tr><td>Starting with the computer</td><td>Built for the user's own session. Checked on Linux; not yet seen on a Mac or on Windows. A computer waiting at its sign-in screen is not reachable yet.</td></tr>
           <tr><td>RDP and VNC from the browser</td><td>Built. Tested by automated tests against xrdp and TigerVNC on Linux, not against a real Windows PC or a Mac.</td></tr>
           <tr><td>Two real computers over the internet</td><td>Not tested yet.</td></tr>
         </tbody>

@@ -1,6 +1,8 @@
 # 0008: Unattended access needs three separate yeses
 
 Date: 2026-12-19. Status: accepted (made while building Phase 4; the owner reviewed and accepted it on 2026-12-19).
+**Changed on 2026-12-20 by [0013](0013-unattended-trusts-the-server.md):** rule 4 below (a controller the host
+has met before) is gone since 0.3.0, and a browser may connect unattended. The rest stands.
 
 ## Decision
 

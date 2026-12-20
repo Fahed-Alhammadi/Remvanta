@@ -4,7 +4,39 @@ Newest first.
 
 ## Unreleased
 
-Nothing yet.
+**Use your own computers from the browser, with nobody sitting at them.**
+
+**Before you update:**
+
+- Update the server first, then the apps. A 0.3.0 app with an older server refuses sessions with nobody there.
+- A computer needs the 0.3.0 app to be controlled from a browser. With an older app it can only be watched.
+- Who can connect with nobody there has changed. Before, a computer let in only a device it had met once
+  with a person watching. Now everyone in the computer's group can connect, from a browser or an app, when
+  the group's policy allows unattended access and the computer's own switch is on. The computer trusts your
+  server about who is asking. Check your groups and policies before you update. See
+  [ADR 0013](docs/adr/0013-unattended-trusts-the-server.md).
+- A computer that was added before 0.3.0 keeps its switch as it was. To use it with nobody there, turn on
+  "connect when nobody is here" in the app on that computer once.
+
+- Connect from the console to a computer that runs the app: its screen, your mouse and keyboard, clipboard
+  text ("Send text", "Get its clipboard"), and a menu for keys the browser keeps (Alt+Tab, the Windows key).
+  Ctrl+Alt+Shift gives your keyboard back to the page.
+- Add a computer with one line: Devices, Add device, download the app, "Show the line", paste it into the
+  app. The line holds your server's address and a code that works once. It also turns on that computer's
+  switch for connecting when nobody is there; on a Mac a ticked box says so and can be cleared.
+- A request no longer says whether it is unattended. The server decides: nobody is asked when the policy,
+  the computer's switch and the person's two-step sign-in allow it; otherwise someone there is asked.
+- The apps start when you sign in to the computer, once it is added to a server (Settings has the switch),
+  and connect again by themselves after the server was away. On Windows and Linux they start minimized.
+- The devices list says for each computer whether someone there is asked.
+- Registering a browser no longer asks for a second check. The Account page lists your browsers.
+- Not in this release: a computer waiting at its sign-in screen after a restart cannot be reached until
+  someone signs in (planned as a system service in 0.4.0; use automatic sign-in for now). Ctrl+Alt+Del does
+  nothing on a Windows computer for the same reason. No files or sound in the browser.
+- New in the API: `join_line` from `POST /enrollments`; `unattended` in `POST /sessions` is optional;
+  `unattended_allowed` and `control_from_browser` on a device; a signed user statement with each grant
+  (label `remvanta/user/v1`, vectors in `contracts/vectors/signed-messages.json`). The error
+  `BROWSER_VIEW_ONLY` is gone: with an older app on the computer, a browser's session is cut down to `view`.
 
 ## 0.2.0 (2026-12-20)
 
