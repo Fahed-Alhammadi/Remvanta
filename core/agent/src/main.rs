@@ -3,6 +3,8 @@
 //!
 //!   remvanta-agent --state DIR server URL
 //!   remvanta-agent --state DIR enroll CODE [NAME]
+//!   remvanta-agent --state DIR join LINE [NAME] [--ask]   the one line from the console: sets the server,
+//!                                               enrolls, and turns the unattended switch on (not with --ask)
 //!   remvanta-agent --state DIR sign-in            prints "OPEN <url>" and waits
 //!   remvanta-agent --state DIR devices
 //!   remvanta-agent --state DIR host [--approve] [--unattended] [--input-log FILE] [--test-pattern] [--fail-capture]
@@ -86,9 +88,9 @@ fn main() -> Result<()> {
         (flag("--approve"), flag("--control"), flag("--test-pattern"), flag("--system-input"), flag("--unattended"));
     let (clipboard_send, clipboard_fetch, receive_file) = (flag("--clipboard-send"), flag("--clipboard-fetch"), flag("--receive-file"));
     let (audio, audio_tone, hear) = (flag("--audio"), flag("--audio-tone"), flag("--hear"));
-    let fail_capture = flag("--fail-capture");
+    let (fail_capture, ask) = (flag("--fail-capture"), flag("--ask"));
     let action =
-        args.first().cloned().context("an action is required: server, enroll, sign-in, devices, host, connect or capture-check")?;
+        args.first().cloned().context("an action is required: server, enroll, join, sign-in, devices, host, connect or capture-check")?;
     if action == "capture-check" {
         // Says what screen capture gives on this computer, without any server.
         let pick = args.get(1).and_then(|n| n.parse::<usize>().ok());
@@ -238,6 +240,15 @@ fn main() -> Result<()> {
             engine.send(Command::Enroll {
                 code: args.get(1).context("enroll CODE")?.clone(),
                 name: args.get(2).cloned().unwrap_or_default(),
+            });
+            wait("enrollment", 30, Box::new(|e| matches!(e, Event::State { enrolled: true, .. }).then_some(Ok(()))))
+        }
+        "join" => {
+            // The one line from the console. --ask leaves the unattended switch off.
+            engine.send(Command::Join {
+                line: args.get(1).context("join LINE")?.clone(),
+                name: args.get(2).cloned().unwrap_or_default(),
+                unattended: !ask,
             });
             wait("enrollment", 30, Box::new(|e| matches!(e, Event::State { enrolled: true, .. }).then_some(Ok(()))))
         }

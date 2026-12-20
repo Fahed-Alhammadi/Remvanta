@@ -309,7 +309,8 @@ func (s *Server) createEnrollment(q *request) error {
 	if err != nil {
 		return err
 	}
-	return q.json(http.StatusCreated, map[string]any{"id": id, "code": code, "expires_at": expires})
+	// The line a person pastes into the app: where this server is, and the code.
+	return q.json(http.StatusCreated, map[string]any{"id": id, "code": code, "expires_at": expires, "join_line": s.ownAddress(q) + "#" + code})
 }
 
 func (s *Server) agentChallenge(q *request) error {

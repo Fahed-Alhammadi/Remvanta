@@ -51,6 +51,7 @@ size_t remvanta_key_from_windows(uint16_t scan, int32_t extended, char *out, siz
 | `set_server` | `url` | Checks the address and remembers the server and its signing key. |
 | `forget_server` | | Ends sessions, signs out, forgets the enrollment and the server. |
 | `enroll` | `code`, `name` | Adds this installation with a one-time code. Makes the device key. |
+| `join` | `line`, `name`, `unattended` | Adds this computer with the one line the console shows (`<server address>#<one-time code>`): does what `set_server` and `enroll` do, then turns the unattended switch on unless `unattended` is `false`. `name` may be empty (the computer's own name). Errors: `BAD_LINE`, and those of `set_server` and `enroll`. |
 | `add_this_device` | `name` | The same, as the signed-in person, without typing a code. Needs a role that may add devices. |
 | `unenroll` | | Forgets the device key and the pinned keys of other devices. |
 | `sign_in` | | Starts sign-in in the browser. Answered with `sign_in_url`. |

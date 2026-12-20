@@ -1299,6 +1299,11 @@ components:
         id: { $ref: "#/components/schemas/Uuid" }
         code: { type: string, description: "One-time secret. Never logged." }
         expires_at: { $ref: "#/components/schemas/Timestamp" }
+        join_line:
+          type: string
+          description: >
+            The server's address as the person reaches it (REMVANTA_PUBLIC_URL when set), a "#", and the
+            code: one line to paste into the app. As secret as the code.
 
     Challenge:
       type: object

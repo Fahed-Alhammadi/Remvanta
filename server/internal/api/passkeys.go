@@ -48,17 +48,23 @@ func (p passkeyUser) WebAuthnDisplayName() string {
 }
 func (p passkeyUser) WebAuthnCredentials() []webauthn.Credential { return p.credentials }
 
+// ownAddress is this server as the person reaches it: REMVANTA_PUBLIC_URL when that is
+// set, else the address this request came to.
+func (s *Server) ownAddress(q *request) string {
+	if s.cfg.PublicURL != "" {
+		return s.cfg.PublicURL
+	}
+	scheme := "http"
+	if s.secureRequest(q) {
+		scheme = "https"
+	}
+	return scheme + "://" + q.r.Host
+}
+
 // relyingParty is this server as the browser names it: the address in use, or
 // REMVANTA_PUBLIC_URL when that is set.
 func (s *Server) relyingParty(q *request) (*webauthn.WebAuthn, error) {
-	origin := s.cfg.PublicURL
-	if origin == "" {
-		scheme := "http"
-		if s.secureRequest(q) {
-			scheme = "https"
-		}
-		origin = scheme + "://" + q.r.Host
-	}
+	origin := s.ownAddress(q)
 	u, err := url.Parse(origin)
 	if err != nil || u.Hostname() == "" {
 		return nil, errInvalid("Passkeys are not available at this address.", nil)

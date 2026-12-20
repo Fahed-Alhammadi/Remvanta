@@ -626,6 +626,30 @@ func TestPoliciesAndGroups(t *testing.T) {
 	owner.do("DELETE", "/groups/"+empty, nil, 404)
 }
 
+// The line a person pastes into the app: this server's address as they reach it, and the code.
+func TestEnrollmentGivesAJoinLine(t *testing.T) {
+	hn := newHarness(t)
+	owner, _, _ := hn.owner()
+	group := hn.defaultGroup(owner)
+	made := func() (string, string) {
+		t.Helper()
+		body := owner.do("POST", "/enrollments", map[string]any{"group_id": group}, 201).body
+		return body["join_line"].(string), body["code"].(string)
+	}
+	if line, code := made(); line != "http://example.com#"+code {
+		t.Fatalf("join line %q", line)
+	}
+	owner.header = map[string]string{"X-Forwarded-Proto": "https"}
+	if line, code := made(); line != "https://example.com#"+code {
+		t.Fatalf("behind a proxy with TLS: %q", line)
+	}
+	owner.header = nil
+	hn.s.cfg.PublicURL = "https://remvanta.example.org"
+	if line, code := made(); line != "https://remvanta.example.org#"+code {
+		t.Fatalf("with a public address set: %q", line)
+	}
+}
+
 func TestEnrollmentProof(t *testing.T) {
 	hn := newHarness(t)
 	owner, _, _ := hn.owner()

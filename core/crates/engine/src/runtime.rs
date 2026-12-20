@@ -116,6 +116,10 @@ pub struct Config {
     pub hardware: Option<crate::devkey::Hardware>,
 }
 
+fn yes() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Command {
@@ -129,6 +133,17 @@ pub enum Command {
     Enroll {
         code: String,
         name: String,
+    },
+    /// Add this computer with the one line the console shows: the server's address, a `#`
+    /// and a one-time code. Does what `set_server` and `enroll` do, and then sets the switch
+    /// for unattended access: on unless `unattended` is false. Pasting the line here is the
+    /// act of the person at this computer that turns it on.
+    Join {
+        line: String,
+        #[serde(default)]
+        name: String,
+        #[serde(default = "yes")]
+        unattended: bool,
     },
     /// Enroll this installation as the signed-in person, without a typed code. Only an
     /// owner or admin may: the server refuses anyone else, and the app then asks for a code.
@@ -798,6 +813,30 @@ impl Core {
                 }
                 self.emit_state();
             }
+            Command::Join { line, name, unattended } => {
+                let (address, code) = match crate::api::parse_join_line(&line) {
+                    Ok(parts) => parts,
+                    Err((code, message)) => return self.error(code, message, None),
+                };
+                self.set_server(&address).await;
+                // set_server says what went wrong itself; go on only when it took the address.
+                if self.api.is_none() || self.identity.server != address {
+                    return self.emit_state();
+                }
+                match self.enroll(&code, &name).await {
+                    Ok(()) if unattended && self.config.can_host => {
+                        self.identity.unattended = true;
+                        if let Err(error) = self.store.save_identity(&self.identity) {
+                            self.identity.unattended = false;
+                            self.error("STORAGE", &format!("Could not save the setting: {error}"), None);
+                        }
+                        log!("this computer was added with one line; people in its group can connect when nobody is here");
+                    }
+                    Ok(()) => {}
+                    Err(error) => self.api_error(&error, None),
+                }
+                self.emit_state();
+            }
             Command::ForgetServer => {
                 let ids: Vec<Uuid> = self.sessions.keys().copied().collect();
                 for id in ids {
@@ -1095,20 +1134,10 @@ impl Core {
     }
 
     async fn set_server(&mut self, url: &str) {
-        let url = url.trim().trim_end_matches('/').to_owned();
-        let parsed = url::Url::parse(&url);
-        if !parsed.as_ref().is_ok_and(|u| matches!(u.scheme(), "https" | "http") && u.host().is_some()) {
-            return self.error("BAD_ADDRESS", "Enter the server's address, starting with https://", None);
-        }
-        // Sign-in and session traffic over plain http can be read by whoever carries it. On the
-        // person's own network that is their choice; across the internet it is refused.
-        if parsed.as_ref().is_ok_and(|u| u.scheme() == "http" && !u.host().is_some_and(|h| crate::api::is_own_network(&h))) {
-            return self.error(
-                "INSECURE_ADDRESS",
-                "An address that starts with http:// is accepted only for a server on your own network. For this server use https://",
-                None,
-            );
-        }
+        let url = match crate::api::server_address(url) {
+            Ok(url) => url,
+            Err((code, message)) => return self.error(code, message, None),
+        };
         let api = Api::new(&url);
         match api.get("/server/info", &Auth::default()).await {
             Ok(info) if info["name"] == "Remvanta" => {

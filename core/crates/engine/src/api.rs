@@ -112,9 +112,82 @@ pub fn is_own_network(host: &url::Host<&str>) -> bool {
     }
 }
 
+/// A refusal a person can act on: a code for the app and a sentence for the person.
+pub type Refusal = (&'static str, &'static str);
+
+/// A server address as a person types it, cleaned (no spaces, no slash at the end) and
+/// checked: http or https, nothing after the path, and plain http only on the own network.
+/// Sign-in and session traffic over plain http can be read by whoever carries it. On the
+/// person's own network that is their choice; across the internet it is refused.
+pub fn server_address(text: &str) -> Result<String, Refusal> {
+    let url = text.trim().trim_end_matches('/').to_owned();
+    let bad = ("BAD_ADDRESS", "Enter the server's address, starting with https://");
+    let parsed = url::Url::parse(&url).map_err(|_| bad)?;
+    if !matches!(parsed.scheme(), "https" | "http") || parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(bad);
+    }
+    let host = parsed.host().ok_or(bad)?;
+    if parsed.scheme() == "http" && !is_own_network(&host) {
+        return Err((
+            "INSECURE_ADDRESS",
+            "An address that starts with http:// is accepted only for a server on your own network. For this server use https://",
+        ));
+    }
+    Ok(url)
+}
+
+/// The one line the console shows for adding a computer: the server's address, a `#`, and
+/// a one-time code. Gives the address and the code. People paste it with spaces, a line
+/// end, or the quotes a chat program put around it.
+pub fn parse_join_line(line: &str) -> Result<(String, String), Refusal> {
+    let bad = ("BAD_LINE", "Paste the whole line from the console: the server's address, a #, and the code.");
+    let line = line.trim().trim_matches(|c| matches!(c, '"' | '\'' | '`' | '\u{201c}' | '\u{201d}')).trim();
+    let (address, code) = line.rsplit_once('#').ok_or(bad)?;
+    let (address, code) = (address.trim(), code.trim());
+    if address.is_empty() || code.is_empty() {
+        return Err(bad);
+    }
+    Ok((server_address(address)?, code.to_owned()))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_own_network;
+    use super::{is_own_network, parse_join_line, server_address};
+
+    #[test]
+    fn a_pasted_line_gives_the_server_and_the_code() {
+        let good = ("https://remvanta.example.com".to_owned(), "ABCD-EFGH-2345-QRST-UVWX".to_owned());
+        assert_eq!(parse_join_line("https://remvanta.example.com#ABCD-EFGH-2345-QRST-UVWX"), Ok(good.clone()));
+        // As people paste it: spaces, a line end, quotes from a chat, a slash after the name.
+        assert_eq!(parse_join_line("  \"https://remvanta.example.com/#ABCD-EFGH-2345-QRST-UVWX\" \r\n"), Ok(good.clone()));
+        assert_eq!(parse_join_line("'https://remvanta.example.com# ABCD-EFGH-2345-QRST-UVWX '"), Ok(good));
+        // A server on the own network may be plain http, with a port and a path.
+        assert_eq!(parse_join_line("http://192.168.1.7:8080/rv#CODE"), Ok(("http://192.168.1.7:8080/rv".to_owned(), "CODE".to_owned())));
+        // Not a whole line.
+        for bad in [
+            "",
+            "https://remvanta.example.com",
+            "ABCD-EFGH-2345-QRST-UVWX",
+            "https://remvanta.example.com#",
+            "#CODE",
+            "https://remvanta.example.com#  ",
+        ] {
+            assert_eq!(parse_join_line(bad).unwrap_err().0, "BAD_LINE", "{bad}");
+        }
+        // The address part is held to the same rules as a typed address.
+        assert_eq!(parse_join_line("http://remvanta.example.com#CODE").unwrap_err().0, "INSECURE_ADDRESS");
+        assert_eq!(parse_join_line("ftp://remvanta.example.com#CODE").unwrap_err().0, "BAD_ADDRESS");
+        assert_eq!(parse_join_line("https://remvanta.example.com/x#y#CODE").unwrap_err().0, "BAD_ADDRESS");
+        assert_eq!(parse_join_line("https://remvanta.example.com/?a=b#CODE").unwrap_err().0, "BAD_ADDRESS");
+    }
+
+    #[test]
+    fn a_typed_address_is_cleaned_and_checked() {
+        assert_eq!(server_address(" https://remvanta.example.com/ "), Ok("https://remvanta.example.com".to_owned()));
+        assert_eq!(server_address("http://nas:8080"), Ok("http://nas:8080".to_owned()));
+        assert_eq!(server_address("remvanta.example.com").unwrap_err().0, "BAD_ADDRESS");
+        assert_eq!(server_address("http://203.0.113.5").unwrap_err().0, "INSECURE_ADDRESS");
+    }
 
     fn own(address: &str) -> bool {
         let url = url::Url::parse(address).unwrap();
