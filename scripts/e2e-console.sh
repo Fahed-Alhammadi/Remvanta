@@ -51,12 +51,6 @@ mkdir -p "$WORK/data" "$WORK/sim"
 E2E_PASSWORD="e2e-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
 (cd "$ROOT/apps/console" && pnpm install --frozen-lockfile >/dev/null)
 gobuild "$WORK/remvanta-sim" ./cmd/remvanta-sim
-# The real agent lets the test watch a device from the browser. REMVANTA_E2E_NO_AGENT=1 leaves that part out.
-AGENT=""
-if [ -z "${REMVANTA_E2E_NO_AGENT:-}" ]; then
-    (cd "$ROOT/core" && cargo build --quiet -p remvanta-agent)
-    AGENT="$ROOT/core/target/debug/remvanta-agent"
-fi
 
 if [ -n "$IMAGE" ]; then
     echo "starting $IMAGE"
@@ -85,4 +79,4 @@ done
 cd "$ROOT/apps/console"
 # localhost, not 127.0.0.1: browsers offer passkeys on localhost and on HTTPS only.
 REMVANTA_E2E_URL="http://localhost:$PORT" REMVANTA_E2E_PASSWORD="$E2E_PASSWORD" REMVANTA_E2E_SIM="$WORK/remvanta-sim" \
-    REMVANTA_E2E_WORK="$WORK/sim" REMVANTA_E2E_AGENT="$AGENT" pnpm exec playwright test e2e/console.spec.ts --trace off "$@"
+    REMVANTA_E2E_WORK="$WORK/sim" pnpm exec playwright test e2e/console.spec.ts --trace off "$@"

@@ -1,0 +1,344 @@
+// Controlling a computer from the browser, against real hosts: scripts/e2e-browser-control.sh
+// starts the image and three test agents, each added with one pasted line. An agent draws a
+// picture instead of capturing a screen, and writes down the input it is given: that file
+// is this test's proof. The steps share one server, so they run in order in one test.
+//
+//   Front desk PC: someone there is asked (the agent says yes).
+//   Den PC:        nobody is there, and nothing ever says yes.
+//   Old laptop:    runs a version from before browsers could control.
+import { expect, test } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
+import { createHmac } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const env = (name: string) => {
+  const value = process.env[name];
+  if (!value) throw new Error(`${name} is not set: run this test through scripts/e2e-browser-control.sh`);
+  return value;
+};
+const baseURL = env("REMVANTA_E2E_URL");
+const password = env("REMVANTA_E2E_PASSWORD");
+const ownerSecret = env("REMVANTA_E2E_TOTP");
+const work = env("REMVANTA_E2E_WORK");
+const shots = process.env.REMVANTA_E2E_SHOTS ?? "";
+
+/** RFC 6238 code for a base32 secret, for the 30 seconds that hold `at`. */
+function totp(secret: string, at: number): string {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = "";
+  for (const ch of secret.replace(/=+$/, "")) bits += alphabet.indexOf(ch).toString(2).padStart(5, "0");
+  const key = Buffer.from(bits.match(/.{8}/g)!.map((b) => parseInt(b, 2)));
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(at / 30000)));
+  const mac = createHmac("sha1", key).update(counter).digest();
+  const offset = mac[mac.length - 1]! & 15;
+  return String((mac.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).padStart(6, "0");
+}
+
+// The server takes each code once. The script used one just before this test started, so
+// the first code here waits for the next 30 seconds, and so does every later one.
+const lastStep = new Map<string, number>([[ownerSecret, Math.floor(Date.now() / 30000)]]);
+async function freshCode(secret: string): Promise<string> {
+  for (;;) {
+    const step = Math.floor(Date.now() / 30000);
+    if (step > (lastStep.get(secret) ?? 0)) {
+      lastStep.set(secret, step);
+      return totp(secret, Date.now());
+    }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+}
+
+async function shot(page: Page, name: string) {
+  if (!shots) return;
+  await page.evaluate(() => document.fonts.ready);
+  await expect(page.locator(".toast")).toHaveCount(0);
+  await page.screenshot({ path: join(shots, name + ".png") });
+}
+
+/** The input a host wrote down, one message a line. */
+function inputOf(host: string): string[] {
+  const file = join(work, `${host}-input.log`);
+  return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean) : [];
+}
+const clipboardOf = (host: string) => {
+  const file = join(work, `${host}-clipboard.txt`);
+  return existsSync(file) ? readFileSync(file, "utf8") : "";
+};
+
+/** The remote screen once a real picture arrives and keeps arriving. */
+async function picture(page: Page, name: string): Promise<Locator> {
+  const screen = page.locator("video");
+  await expect(screen).toBeVisible({ timeout: 60_000 });
+  await expect(screen).toHaveAttribute("aria-label", `Screen of ${name}`);
+  await expect.poll(() => screen.evaluate((v: HTMLVideoElement) => v.videoWidth), { timeout: 30_000 }).toBeGreaterThan(300);
+  const before = await screen.evaluate((v: HTMLVideoElement) => v.getVideoPlaybackQuality().totalVideoFrames);
+  await expect.poll(() => screen.evaluate((v: HTMLVideoElement) => v.getVideoPlaybackQuality().totalVideoFrames), { timeout: 30_000 }).toBeGreaterThan(before + 5);
+  // More than one colour: the black picture a host sends before it captures would not pass.
+  await expect.poll(() => screen.evaluate((v: HTMLVideoElement) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = v.videoWidth;
+    canvas.height = v.videoHeight;
+    const ctx = canvas.getContext("2d")!;
+    ctx.drawImage(v, 0, 0);
+    const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+    const colours = new Set<number>();
+    for (let i = 0; i < data.length; i += 4 * 499) colours.add(((data[i]! >> 4) << 8) | ((data[i + 1]! >> 4) << 4) | (data[i + 2]! >> 4));
+    return colours.size;
+  }), { timeout: 30_000 }).toBeGreaterThan(1);
+  return screen;
+}
+
+interface Live { controller_platform: string; granted_capabilities: string[]; unattended: boolean; host_device_name?: string }
+const liveSessions = async (page: Page) =>
+  ((await (await page.request.get("/api/v1/sessions?state=CONNECTED")).json()) as { items: Live[] }).items;
+
+test("app computers are controlled from the browser, with nobody there", async ({ page, browser }) => {
+  const problems: string[] = [];
+  const watch = (p: Page) => {
+    // A refused request is logged by the browser as a failed load; anything else, such as a
+    // picture or style the content rules block, is a problem.
+    p.on("console", (m) => { if (m.type() === "error" && !m.text().startsWith("Failed to load resource")) problems.push(m.text()); });
+    p.on("pageerror", (e) => problems.push(String(e)));
+  };
+  watch(page);
+  const signIn = async (p: Page, name: string, pass: string, secret: string) => {
+    await p.getByLabel("Username or email").fill(name);
+    await p.getByLabel("Password").fill(pass);
+    await p.getByRole("button", { name: "Sign in" }).click();
+    await p.getByLabel("Code from your authenticator app").fill(await freshCode(secret));
+    await p.getByRole("button", { name: "Verify" }).click();
+  };
+  /** A browser is registered once. If the server wants a fresh proof for anything, give it. */
+  const settle = async (p: Page, secret: string, done: Locator, timeout = 60_000) => {
+    const confirm = p.getByRole("dialog", { name: "Confirm it is you" });
+    await expect(confirm.or(done).first()).toBeVisible({ timeout });
+    if (await confirm.isVisible()) {
+      await confirm.getByLabel("Code from your authenticator app").fill(await freshCode(secret));
+      await confirm.getByRole("button", { name: "Confirm" }).click();
+      await expect(done.first()).toBeVisible({ timeout });
+    }
+  };
+
+  // ---- the owner signs in and sees the three computers, and who would be asked
+  await page.goto("/devices");
+  await signIn(page, "admin", password, ownerSecret);
+  await expect(page.getByRole("heading", { name: "Devices", level: 1 })).toBeVisible();
+  const row = (name: string) => page.getByRole("row").filter({ hasText: name });
+  await expect(row("Front desk PC")).toContainText("Someone there is asked");
+  await expect(row("Den PC")).toContainText("Nobody is asked");
+  await expect(row("Front desk PC").getByRole("link", { name: "Connect" })).toBeVisible();
+  await expect(row("Old laptop").getByRole("link", { name: "Watch" })).toBeVisible();
+  await expect(row("Old laptop").getByRole("link", { name: "Connect" })).toHaveCount(0);
+
+  // ---- a computer where someone is asked: the picture, then the mouse and the keyboard
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  const remote = await page.context().newPage();
+  watch(remote);
+  await remote.goto(await row("Front desk PC").getByRole("link", { name: "Connect" }).getAttribute("href") ?? "");
+  await expect(remote.getByRole("heading", { name: "Front desk PC", level: 1 })).toBeVisible();
+  await expect(remote.getByText("From this browser. Someone at that computer is asked first.")).toBeVisible();
+  await settle(remote, ownerSecret, remote.getByText("Encrypted · Not yet verified"));
+  let screen = await picture(remote, "Front desk PC");
+  await expect(remote.getByRole("region", { name: "The computer's screen" }).getByText(/^(Direct|Relay)$/)).toBeVisible();
+  await expect(remote.locator(".verify-code")).toHaveText(/^[A-Z2-7]{4}(-[A-Z2-7]{4}){4}$/);
+  expect((await liveSessions(page)).map((s) => [s.controller_platform, s.granted_capabilities, s.unattended]))
+    .toEqual([["browser", ["view", "control", "clipboard"], false]]);
+
+  // A click in the middle of the picture arrives as the middle of that screen.
+  const box = (await screen.boundingBox())!;
+  await remote.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(remote.getByText("Your keyboard is on that computer")).toBeVisible();
+  await expect.poll(() => inputOf("asked").some((l) => l.includes('"t":"button"') && l.includes('"down":false'))).toBe(true);
+  const press = JSON.parse(inputOf("asked").find((l) => l.includes('"t":"button"') && l.includes('"down":true'))!) as { button: string; x: number; y: number };
+  expect(press.button).toBe("left");
+  // The picture keeps its shape inside the page, so the middle is the middle on both axes.
+  expect(Math.abs(press.x - 0.5)).toBeLessThan(0.02);
+  expect(Math.abs(press.y - 0.5)).toBeLessThan(0.02);
+  // A word typed here is typed there, key by key, in order.
+  await remote.keyboard.type("hi", { delay: 40 });
+  await remote.mouse.wheel(0, 120);
+  await expect.poll(() => inputOf("asked").some((l) => l.includes('"t":"scroll"'))).toBe(true);
+  const keys = inputOf("asked").filter((l) => l.includes('"t":"key"')).map((l) => JSON.parse(l) as { code: string; down: boolean }).map((k) => `${k.code}${k.down ? "+" : "-"}`);
+  expect(keys).toEqual(["KeyH+", "KeyH-", "KeyI+", "KeyI-"]);
+  const scroll = JSON.parse(inputOf("asked").find((l) => l.includes('"t":"scroll"'))!) as { dx: number; dy: number };
+  expect(scroll.dx).toBe(0);
+  expect(scroll.dy).toBeLessThan(0);
+  await shot(remote, "14-control");
+
+  // Control, Alt and Shift together give the keyboard back, and every key is let go there.
+  const releases = () => inputOf("asked").filter((l) => l.includes('"release_all"')).length;
+  const releasedBefore = releases();
+  await remote.keyboard.down("Control");
+  await remote.keyboard.down("Alt");
+  await remote.keyboard.down("Shift");
+  await remote.keyboard.up("Shift");
+  await remote.keyboard.up("Alt");
+  await remote.keyboard.up("Control");
+  await expect(remote.getByText("Your keyboard is on that computer")).toHaveCount(0);
+  await expect.poll(releases).toBeGreaterThan(releasedBefore);
+  await remote.keyboard.type("x");
+  await remote.waitForTimeout(500);
+  expect(inputOf("asked").some((l) => l.includes('"KeyX"'))).toBe(false);
+
+  // Keys the browser keeps for itself are sent from the toolbar: down in order, up in reverse.
+  const keysBefore = inputOf("asked").length;
+  await remote.getByLabel("Send keys").selectOption("Alt+Tab");
+  await expect.poll(() => inputOf("asked").slice(keysBefore).filter((l) => l.includes('"t":"key"')).length).toBe(4);
+  expect(inputOf("asked").slice(keysBefore).filter((l) => l.includes('"t":"key"')).map((l) => JSON.parse(l) as { code: string; down: boolean }).map((k) => `${k.code}${k.down ? "+" : "-"}`))
+    .toEqual(["AltLeft+", "Tab+", "Tab-", "AltLeft-"]);
+
+  // The clipboard goes each way only when asked for.
+  await remote.getByRole("button", { name: "Get its clipboard" }).click();
+  await expect(remote.getByText("The text from that computer's clipboard is ready.")).toBeVisible();
+  await remote.getByRole("button", { name: "Copy that text here" }).click();
+  await expect.poll(() => remote.evaluate(() => navigator.clipboard.readText())).toBe("from the front desk");
+  await remote.getByRole("button", { name: "Send text" }).click();
+  const send = remote.getByRole("dialog", { name: "Send text to that computer" });
+  await send.getByLabel("Text").fill("from the browser, ünïcode too");
+  // A host answers two clipboard requests a second at most, and a script is quicker than a person.
+  await remote.waitForTimeout(700);
+  await send.getByRole("button", { name: "Send text" }).click();
+  await expect(remote.getByRole("status").getByText("The text is on that computer's clipboard. Paste it there.")).toBeVisible();
+  await expect.poll(() => clipboardOf("asked")).toBe("from the browser, ünïcode too");
+
+  // Closing the tab ends the session, and every key is let go on that computer.
+  const beforeClose = releases();
+  await remote.close();
+  await expect.poll(async () => (await liveSessions(page)).length, { timeout: 30_000 }).toBe(0);
+  await expect.poll(releases).toBeGreaterThan(beforeClose);
+
+  // ---- the main case: a computer nobody is sitting at
+  await page.reload();
+  await row("Den PC").getByRole("link", { name: "Connect" }).click();
+  await expect(page.getByRole("heading", { name: "Den PC", level: 1 })).toBeVisible();
+  await expect(page.getByText("From this browser. Nobody at that computer is asked.")).toBeVisible();
+  await settle(page, ownerSecret, page.getByText(/^Encrypted · /));
+  screen = await picture(page, "Den PC");
+  const den = (await screen.boundingBox())!;
+  await page.mouse.click(den.x + den.width / 4, den.y + den.height / 4);
+  await page.keyboard.press("Enter");
+  await expect.poll(() => inputOf("den").some((l) => l.includes('"code":"Enter"') && l.includes('"down":false'))).toBe(true);
+  expect((await liveSessions(page)).map((s) => [s.controller_platform, s.granted_capabilities, s.unattended]))
+    .toEqual([["browser", ["view", "control", "clipboard"], true]]);
+  // The session list and the audit log both say that nobody answered.
+  const list = await page.context().newPage();
+  watch(list);
+  await list.goto("/sessions");
+  await expect(list.getByRole("row").filter({ hasText: "Den PC" }).first().getByText("Unattended")).toBeVisible();
+  const audit = (await (await list.request.get("/api/v1/audit?event=session.unattended")).json()) as { items: unknown[] };
+  expect(audit.items.length).toBe(1);
+  await list.close();
+  await page.getByRole("button", { name: "Disconnect" }).click();
+  await expect(page.getByRole("heading", { name: "You disconnected" })).toBeVisible();
+  await expect.poll(async () => (await liveSessions(page)).length).toBe(0);
+
+  // ---- a computer with an old app can be watched, and nothing typed here reaches it
+  await page.goto("/devices");
+  await row("Old laptop").getByRole("link", { name: "Watch" }).click();
+  await expect(page.getByText("View only. Update Remvanta on that computer to control it from a browser.")).toBeVisible();
+  await settle(page, ownerSecret, page.getByText(/^Encrypted · /));
+  screen = await picture(page, "Old laptop");
+  await expect(page.getByText("View only", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Send keys")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Send text" })).toHaveCount(0);
+  const old = (await screen.boundingBox())!;
+  await page.mouse.click(old.x + old.width / 2, old.y + old.height / 2);
+  await page.keyboard.type("no");
+  await page.waitForTimeout(1000);
+  expect(inputOf("old")).toEqual([]);
+  expect((await liveSessions(page)).map((s) => s.granted_capabilities)).toEqual([["view"]]);
+  await page.getByRole("button", { name: "Disconnect" }).click();
+  await expect(page.getByRole("heading", { name: "You disconnected" })).toBeVisible();
+
+  // ---- a technician: outside the group she sees nothing; inside it she connects the same way
+  await page.getByRole("link", { name: "Users" }).click();
+  await page.getByRole("button", { name: "Invite user" }).click();
+  let dialog = page.getByRole("dialog", { name: "Invite user" });
+  await dialog.getByLabel("Username").fill("aisha");
+  await dialog.getByLabel("Display name (optional)").fill("Aisha Rahman");
+  await dialog.getByLabel("Role").selectOption({ label: "Technician" });
+  await dialog.getByRole("button", { name: "Invite user" }).click();
+  const link = (await page.getByTestId("invitation-link").textContent())!;
+  await page.getByRole("button", { name: "Done" }).click();
+
+  // A fresh browser profile: nothing of the owner's is in it.
+  const techContext = await browser.newContext({ baseURL });
+  const tech = await techContext.newPage();
+  watch(tech);
+  await tech.goto(link);
+  await tech.getByLabel("New password", { exact: true }).fill("a-long-technician-password");
+  await tech.getByLabel("New password again").fill("a-long-technician-password");
+  await tech.getByRole("button", { name: "Set password" }).click();
+  await tech.getByRole("button", { name: "Go to sign in" }).click();
+  await tech.getByLabel("Username or email").fill("aisha");
+  await tech.getByLabel("Password").fill("a-long-technician-password");
+  await tech.getByRole("button", { name: "Sign in" }).click();
+  await expect(tech.getByRole("heading", { name: "Overview", level: 1 })).toBeVisible();
+  await tech.goto("/devices");
+  await expect(tech.getByRole("heading", { name: "No devices yet" })).toBeVisible();
+
+  await page.getByRole("link", { name: "Groups" }).click();
+  await page.getByRole("button", { name: /^Actions for / }).first().click();
+  await page.getByRole("menuitem", { name: "Manage members" }).click();
+  dialog = page.getByRole("dialog", { name: /^Members of / });
+  await dialog.getByLabel("User to add").selectOption({ label: "Aisha Rahman (Technician)" });
+  await dialog.getByRole("button", { name: "Add", exact: true }).click();
+  await dialog.getByLabel("Control keyboard and mouse").check();
+  await dialog.getByRole("button", { name: "Save members" }).click();
+  await expect(page.getByRole("status").getByText("Members saved")).toBeVisible();
+
+  // Without two-step sign-in she is not let in where nobody is asked: someone there would be.
+  await tech.reload();
+  const techRow = (name: string) => tech.getByRole("row").filter({ hasText: name });
+  await expect(techRow("Den PC")).toBeVisible();
+  await tech.goto("/account");
+  await tech.getByRole("button", { name: "Set up two-step sign-in" }).click();
+  const techSecret = (await tech.locator(".secret .value").textContent())!;
+  await tech.getByLabel("Code from your authenticator app").fill(await freshCode(techSecret));
+  await tech.getByRole("button", { name: "Turn on two-step sign-in" }).click();
+  await tech.getByLabel("I have saved these codes").check();
+  await tech.getByRole("button", { name: "Done" }).click();
+  await expect(tech.getByRole("status").getByText("Two-step sign-in is on")).toBeVisible();
+
+  await tech.goto("/devices");
+  await techRow("Den PC").getByRole("link", { name: "Connect" }).click();
+  await settle(tech, techSecret, tech.getByText(/^Encrypted · /));
+  await picture(tech, "Den PC");
+  expect((await liveSessions(page)).map((s) => [s.controller_platform, s.unattended])).toEqual([["browser", true]]);
+
+  // ---- the owner turns the policy's switch off: the open session ends, and the next one asks
+  await page.getByRole("link", { name: "Policies" }).click();
+  await page.getByRole("button", { name: "Edit" }).first().click();
+  dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Allow sessions that nobody at the device answers").uncheck();
+  await dialog.getByRole("button", { name: "Save changes" }).click();
+  // The dialog warns that this may end sessions, and asks once more.
+  const again = dialog.getByRole("button", { name: "Save changes" });
+  if (await again.isVisible().catch(() => false)) await again.click();
+  await settle(page, ownerSecret, page.getByRole("status").getByText(/saved/i));
+  await expect(tech.getByRole("heading", { name: "The rules changed" })).toBeVisible({ timeout: 30_000 });
+  await tech.getByRole("button", { name: "Connect again" }).click();
+  await expect(tech.getByRole("heading", { name: "Waiting for someone at that computer" })).toBeVisible({ timeout: 30_000 });
+  await tech.getByRole("button", { name: "Cancel" }).click();
+  await techContext.close();
+
+  // ---- a browser that was removed from the account registers itself again
+  await page.goto("/account");
+  const browsers = page.getByRole("list", { name: "Browsers registered to you" });
+  await expect(browsers.getByRole("listitem")).toHaveCount(1);
+  await browsers.getByRole("button", { name: /^Remove / }).click();
+  await page.getByRole("dialog", { name: "Remove this browser?" }).getByRole("button", { name: "Remove" }).click();
+  await expect(browsers.getByRole("listitem")).toHaveCount(0);
+  await page.goto("/devices");
+  await row("Front desk PC").getByRole("link", { name: "Connect" }).click();
+  await settle(page, ownerSecret, page.getByText(/^Encrypted · /));
+  await picture(page, "Front desk PC");
+  await page.getByRole("button", { name: "Disconnect" }).click();
+  await expect(page.getByRole("heading", { name: "You disconnected" })).toBeVisible();
+  await page.goto("/account");
+  await expect(page.getByRole("list", { name: "Browsers registered to you" }).getByRole("listitem")).toHaveCount(1);
+
+  expect(problems).toEqual([]);
+});
