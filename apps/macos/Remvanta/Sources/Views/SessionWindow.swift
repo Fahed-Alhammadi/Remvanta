@@ -102,13 +102,16 @@ struct SessionView: View {
 
     private func ended(_ session: SessionInfo) -> some View {
         VStack(spacing: 14) {
-            let failed = ["peer_unverified", "connection_failed", "permission_missing", "lease_expired"].contains(session.reason)
+            let failed = !session.endedPlainly
             Image(systemName: failed ? "exclamationmark.triangle.fill" : "checkmark.circle")
                 .font(.system(size: 34)).foregroundStyle(failed ? Color.orange : Color.white.opacity(0.8)).accessibilityHidden(true)
             Text(session.endText).font(.title3.weight(.semibold)).foregroundStyle(.white).multilineTextAlignment(.center).frame(maxWidth: 420)
             if session.reason == "peer_unverified" {
                 Text("The other device did not prove it is the one your server enrolled, or its key changed since you last connected. Nothing was shared.")
                     .foregroundStyle(.white.opacity(0.75)).multilineTextAlignment(.center).frame(maxWidth: 420)
+            }
+            if let detail = model.sessionErrors[session.id], detail != session.endText, session.reason != "peer_unverified" {
+                Text(detail).foregroundStyle(.white.opacity(0.75)).multilineTextAlignment(.center).frame(maxWidth: 420)
             }
             Button("Close", action: close).keyboardShortcut(.defaultAction).controlSize(.large)
         }

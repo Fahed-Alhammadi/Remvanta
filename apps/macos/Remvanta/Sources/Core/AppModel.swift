@@ -15,6 +15,8 @@ final class AppModel {
     private(set) var sessions: [UUID: SessionInfo] = [:]
     /// The last thing that went wrong, shown where the person is looking.
     var error: CoreError?
+    /// The last error of each session, by session, for its window.
+    var sessionErrors: [UUID: String] = [:]
     /// True between "Sign in" and the browser coming back.
     private(set) var signingIn = false
     /// True while a one-click "Add this Mac" or a code is being checked.
@@ -193,7 +195,9 @@ final class AppModel {
             if let protection = event["key_protection"] as? String, !protection.isEmpty { info.keyProtection = protection }
             if let capabilities = event["capabilities"] as? [String], !capabilities.isEmpty { info.capabilities = capabilities }
             info.route = event["route"] as? String ?? info.route
-            info.reason = event["reason"] as? String ?? ""
+            let reason = event["reason"] as? String ?? ""
+            // The first specific reason stays: a later, plainer word for the same end must not hide it.
+            info.reason = known?.state == "ended" ? SessionInfo.keptReason(known: info.reason, new: reason) : reason
             info.unattended = event["unattended"] as? Bool ?? info.unattended
             if let width = event["width"] as? Int, width > 0 { info.width = width; info.height = event["height"] as? Int ?? 0 }
             let wasHost = known?.isHost == true
@@ -263,8 +267,11 @@ final class AppModel {
                 if code == "FORBIDDEN" || code == "ACCESS_DENIED" { needsEnrollmentCode = true; return }
             }
             if code == "SIGNED_OUT" { return }
-            error = CoreError(code: code, message: event["message"] as? String ?? "Something went wrong.",
-                              sessionID: (event["session_id"] as? String).flatMap(UUID.init(uuidString:)))
+            let new = CoreError(code: code, message: event["message"] as? String ?? "Something went wrong.",
+                                sessionID: (event["session_id"] as? String).flatMap(UUID.init(uuidString:)))
+            error = new
+            // An error that belongs to a session is shown in that session's window.
+            if let id = new.sessionID { sessionErrors[id] = new.message }
         default:
             break
         }

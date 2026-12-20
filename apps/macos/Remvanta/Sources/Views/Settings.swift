@@ -43,6 +43,18 @@ struct SettingsPane: View {
                         }
                     }
                 }
+                if let log = model.state.logFile, !log.isEmpty {
+                    Section {
+                        Button {
+                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: log)])
+                        } label: {
+                            Label { Text("Show Log File") } icon: { TileIcon(symbol: "doc.text.magnifyingglass", color: .orange) }
+                        }
+                        .buttonStyle(.plain)
+                    } footer: {
+                        Text("The log says what happened and why. It holds no passwords, keys or anything you typed.")
+                    }
+                }
                 Section {
                     NavigationLink(value: SettingsPage.about) {
                         Label { Text("About Remvanta") } icon: { TileIcon(symbol: "info.circle", color: .gray) }

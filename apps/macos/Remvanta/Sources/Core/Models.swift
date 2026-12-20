@@ -16,10 +16,13 @@ struct CoreState: Decodable, Equatable, Sendable {
     var unattended = false
     /// Where this Mac's device key is kept: "hardware" (the Secure Enclave) or "software" (a file).
     var keyProtection: String?
+    /// The core's log file. Empty or missing when none is being written.
+    var logFile: String?
 
     enum CodingKeys: String, CodingKey {
         case server, organization, enrolled, user, online, hosting, unattended
         case keyProtection = "key_protection"
+        case logFile = "log_file"
         case deviceID = "device_id", deviceName = "device_name", verificationCode = "verification_code", signedIn = "signed_in"
     }
 }
@@ -141,6 +144,18 @@ struct SessionInfo: Identifiable, Equatable, Sendable {
         }
     }
 
+    /// Reasons that only say a person or an app stopped the session. Anything else says why
+    /// it stopped, and is never replaced by one of these.
+    static let plainEndings: Set<String> = ["", "ended", "ended_here", "ended_by_host", "ended_by_controller"]
+
+    /// The reason to keep when another "ended" event arrives for a session that has one.
+    static func keptReason(known: String, new: String) -> String {
+        plainEndings.contains(known) ? new : known
+    }
+
+    /// True when the session was simply stopped, by a person or by closing the app.
+    var endedPlainly: Bool { Self.plainEndings.contains(reason) || ["app_closed", "declined", "denied", "declined_by_host", "cancelled"].contains(reason) }
+
     /// Why a session ended, for the person who was in it.
     var endText: String {
         switch reason {
@@ -150,6 +165,10 @@ struct SessionInfo: Identifiable, Equatable, Sendable {
         case "peer_unverified": "Identity could not be verified. Connection stopped."
         case "unattended_refused": "That computer refused a connection that nobody there approved."
         case "permission_missing": "The remote computer needs permission to share its screen."
+        case "capture_failed": "The other computer could not capture its screen."
+        case "unattended_off": "Connections with nobody there were turned off on that computer."
+        case "unenrolled": "That computer was removed from the server."
+        case "unknown": "The session ended for a reason this version does not know."
         case "connection_failed": "Could not establish a secure connection."
         case "connection_lost": "The connection was lost."
         case "lease_expired": "The connection to your server was lost, so the session was stopped."
