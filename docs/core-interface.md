@@ -147,9 +147,14 @@ copied files leave a device that has to enroll again.
   computer because the person there chose it. A received file is written under a temporary name in
   `files_dir`, checked against its size and SHA-256, and only then named; a name can never leave that
   folder or replace a file. A session that ends removes what is unfinished.
-- A host goes on with a session it did not approve itself only when its own unattended switch is on and it has
-  pinned the controller's key before. Otherwise it ends the session (`UNATTENDED_REFUSED`). It does not trust
-  the server's `unattended` field for this; that field only tells the controller what to show.
+- A host goes on with a session it did not approve itself only when its own unattended switch is on and the
+  server's `user_statement` verifies: signed by the pinned server key for this session and this person, with a
+  second sign-in step proved in the last seven days. Otherwise it ends the session (`UNATTENDED_REFUSED`) and
+  its log says which condition failed. The controller may be an app or a web browser, and need not have been
+  here before. The host does not trust the server's `unattended` field for this; that field only tells the
+  controller what to show. Whether the person may use this computer at all (its group, the policy) is the
+  server's decision: see decision record 0013.
+- A web browser as controller gets what the grant holds (view, control, clipboard), like an app.
 
 ## Files in the state folder
 

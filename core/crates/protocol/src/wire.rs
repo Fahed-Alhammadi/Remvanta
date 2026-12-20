@@ -91,12 +91,26 @@ pub struct IceServer {
     pub credential: String,
 }
 
+/// What is sent of `crate::UserStatement`: the session and the person come from the rest
+/// of the message, so a statement made for another session or person does not verify.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserStatement {
+    pub role: String,
+    /// When the person last proved a second sign-in step (RFC 3339). Absent for never.
+    #[serde(default)]
+    pub verified_at: Option<String>,
+    pub signature: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionAuthorized {
     pub role: String,
     pub authorization: Authorization,
     pub peer: Peer,
     pub user: Person,
+    /// The server's signed word on who `user` is. Absent from a server before 0.3.0.
+    #[serde(default)]
+    pub user_statement: Option<UserStatement>,
     /// True when no person at the host approved this session.
     #[serde(default)]
     pub unattended: bool,

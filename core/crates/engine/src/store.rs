@@ -43,7 +43,8 @@ pub struct Pin {
     /// True once a person compared the verification code.
     pub verified: bool,
     /// True once this device proved its key in a session that a person at this computer
-    /// approved, with this computer as the host. Unattended access asks for it.
+    /// approved, with this computer as the host. A record only: unattended access asked for
+    /// it before 0.3.0.
     #[serde(default)]
     pub hosted: bool,
 }

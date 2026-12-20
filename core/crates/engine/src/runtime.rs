@@ -1655,8 +1655,8 @@ impl Core {
             return Ok(());
         };
         s.verified = true;
-        // This controller has now proved its key in a session a person here approved. Only
-        // that, as the host, counts as "seen before" for unattended access.
+        // This controller has now proved its key in a session a person here approved. Kept
+        // as a record; since 0.3.0 unattended access no longer asks for it.
         if s.role == "host"
             && !s.unattended
             && let Some(pin) = self.pins.get_mut(&s.peer.device_id)
