@@ -28,7 +28,8 @@
 #      out. Updates, against a feed and a key made for this run: a new version is found,
 #      downloaded in the background and put in place only after "Restart to update"; with
 #      the switch off nothing is looked for until asked; a changed download and a release
-#      this app's own key did not sign are refused.
+#      this app's own key did not sign are refused. A computer its group may use when nobody
+#      is here installs the version by itself; one whose person said no waits for them.
 #
 # Needs: apps/desktop/build.sh, apps/linux/build.sh core (the test agent), the server
 # image, Go and openssl. It never reads Keys/.
@@ -205,6 +206,9 @@ until a grep -q '"device_id": *"[0-9a-f-]\{36\}"' /work/joined/identity.json 2>/
     sleep 0.5
 done
 a grep -q '"unattended": *true' /work/joined/identity.json || fail "the line did not turn on the switch for connecting when nobody is here"
+# Once added, the app turns to its list of computers by itself. Wait for that, or the
+# press below can land just before it.
+page 'control "Computers"' || fail "the app does not show the list of computers after this one was added"
 this_computer || fail "the app does not open its page about this computer"
 page "This computer is added" || fail "the page does not say that this computer is added"
 shot "$id" 02-added
@@ -617,6 +621,25 @@ gone() { # the app ended by itself
     done
 }
 
+# The app's own switches, as the file in its state folder holds them. "none" takes the
+# person's choice away again.
+choose() { # name, true|false|none
+    a python3 -c '
+import json, sys
+path, name, value = sys.argv[1:]
+try:
+    held = json.load(open(path))
+except Exception:
+    held = {}
+held.pop(name, None)
+if value != "none":
+    held[name] = value == "true"
+json.dump(held, open(path, "w"))' "/work/$STATE/app.json" "$1" "$2"
+}
+
+# This computer lets its group in when nobody is here, so it would install by itself.
+# First the person who said no to that: the version waits for them.
+choose install_updates_alone false
 old
 update_start -e REMVANTA_UPDATE_KEY="$PUBLIC"
 id=$(window "Remvanta Dev") || fail "the app did not open its window"
@@ -675,5 +698,19 @@ press "$id" /work/page.txt "Sign out" || fail "the Account page has no Sign out"
 page "Not signed in" || fail "Sign out did not sign out"
 app_stop
 pass "the Account page shows the account and signs out"
+
+# Nobody chose anything: a computer that lets its group in when nobody is here installs
+# the version by itself and starts again, with no button pressed.
+choose install_updates_alone none
+choose automatic_updates true
+a test ! -e "/work/$STATE/update-alone.tried" || fail "a version was installed with nobody asked although the person had said no"
+old
+update_start -e REMVANTA_UPDATE_KEY="$PUBLIC"
+gone || fail "a computer nobody sits at did not install the waiting version by itself"
+installed || fail "the app restarted, but the new version is not in place"
+[ "$(a cat "/work/$STATE/update-alone")" = "99.0.0" ] || fail "the app left no note for the copy that starts next"
+a grep -q "installing version 99.0.0 with nobody asked" "/work/$STATE/logs/remvanta.log" || fail "the log does not say that the version was installed with nobody asked"
+a rm -f /work/app.pid
+pass "a computer its group may use when nobody is here installs a new version by itself"
 
 echo "PASS: the desktop app"

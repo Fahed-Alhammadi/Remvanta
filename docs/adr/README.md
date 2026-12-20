@@ -19,3 +19,4 @@ the reason. Where a record and the kit disagree, the record wins.
 | [0011](0011-rdp-vnc-through-the-server.md) | Computers without the app are reached by RDP or VNC through the server, with guacd inside the image |
 | [0012](0012-browser-controls.md) | A browser controls a computer that runs the app: view, control and clipboard |
 | [0013](0013-unattended-trusts-the-server.md) | With nobody there, the host trusts its server's signed word about who is asking; being in the group is the permission |
+| [0015](0015-updates-installed-with-nobody-asked.md) | A computer may install an update with nobody asked, when its switch is on and nobody is connected (0014 is kept for the one desktop app) |

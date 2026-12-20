@@ -157,6 +157,12 @@ Done: `autostart.rs` (Linux entry; Windows Run value written but never compiled)
 - [ ] Step 3: CI builds all three; the Windows job installs and starts it (`start-check.ps1` adapted).
 - [ ] Step 4: commit.
 
+### Added 2026-12-20: install updates without asking
+
+> **Done on Linux and Windows.** The owner asked for it after Task 6: a far computer must not wait for someone
+> to press "Restart to update". Decision and rules in [ADR 0015](../../adr/0015-updates-installed-with-nobody-asked.md).
+> Open: the Mac (with its package), and a roll-back when a new version cannot reach its server.
+
 ### Task 7: Remove the old apps, documents
 
 - [ ] Delete `apps/macos`, `apps/windows`, `apps/linux`, `core/crates/ffi` and their CI steps once Tasks 1 to 6 pass; move what is still used (icons scripts, legal notices) into `apps/desktop`.

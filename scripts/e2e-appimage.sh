@@ -57,7 +57,7 @@ NEW="Remvanta-Dev-99.0.0-$ARCH.AppImage"
 mkdir -p "$WORK/feed" "$WORK/app"
 chmod -R a+rwX "$WORK" # the containers write here as their own user
 docker run --rm -v remvanta-desktop-target:/target:ro -v "$WORK":/out remvanta-desktop-build \
-    sh -c "cp /target/appimage/$OLD /out/app/Remvanta.AppImage && cp /target/appimage/$NEW /out/feed/$NEW && chmod -R a+rwX /out/app /out/feed"
+    sh -c "cp /target/appimage/$OLD /out/app/Remvanta.AppImage && cp /target/appimage/$OLD /out/app/old.AppImage && cp /target/appimage/$NEW /out/feed/$NEW && chmod -R a+rwX /out/app /out/feed"
 "$WORK/updatesign" sign -key "$WORK/test.pem" -public "$PUBLIC" -version 99.0.0 -notes "A test release." -out "$WORK/feed/latest.json" \
     "linux-$ARCH,appimage,http://127.0.0.1:$PORT/$NEW,$WORK/feed/$NEW"
 NEW_SUM=$(sha256sum "$WORK/feed/$NEW" | cut -d' ' -f1)
@@ -176,5 +176,64 @@ c import -window "$id" /work/shots/12-after-update.png
 pass "the new version started by itself after the restart (took $(($(date +%s) - before)) s in all)"
 app_stop
 
+# A computer nobody sits at: the person turns on "Install updates without asking" and the
+# waiting version goes in by itself. The app comes back without a window.
+old_again() {
+    app_stop
+    c cp /work/app/old.AppImage /work/app/Remvanta.AppImage
+    [ "$(sum)" = "$OLD_SUM" ] || fail "the old version could not be put back"
+}
+no_window() { [ -z "$(c xdotool search --onlyvisible --name '^Remvanta Dev$' 2>/dev/null)" ]; }
+old_again
+c test ! -e /work/state/update-alone.tried || fail "something was installed with nobody asked before the switch was on"
+app_start
+id=$(window) || fail "the old version did not start again"
+press "$id" "Settings" || fail "no Settings"
+page "Version 99.0.0 is ready." 80 || fail "the newer version was not downloaded again"
+page "It restarts only when you say so." || fail "Settings does not say that the app waits for the person"
+sleep 3
+[ "$(sum)" = "$OLD_SUM" ] || fail "the app installed the version alone although its switch is off"
+before=$(date +%s)
+press "$id" "Install updates without asking" || fail "Settings has no switch for installing updates without asking"
+i=0
+until [ "$(sum)" = "$NEW_SUM" ]; do
+    i=$((i + 1))
+    [ "$i" -le 60 ] || fail "with the switch on the waiting version was not installed"
+    sleep 1
+done
+i=0
+until c test -e /work/state/update-alone.tried && running; do
+    i=$((i + 1))
+    [ "$i" -le 40 ] || fail "the new version did not start by itself after installing alone"
+    sleep 0.5
+done
+sleep 6
+running || fail "the new version stopped again"
+no_window || fail "the app opened a window after an update nobody asked for"
+[ "$(c cat /work/state/update-alone.tried)" = "99.0.0" ] || fail "the app did not remember which version it installed alone"
+c grep -q "installing version 99.0.0 with nobody asked" /work/state/logs/remvanta.log || fail "the log does not say that the update was installed alone"
+pass "with its switch on the app installs the waiting version by itself and comes back without a window (took $(($(date +%s) - before)) s)"
+app_stop
+app_start
+id=$(window) || fail "the app does not show its window when a person starts it afterwards"
+press "$id" "Settings" || fail "no Settings"
+page "Version 99.0.0" || fail "the version installed alone is not 99.0.0"
+page "starts again by itself, without a window, when nobody is connected" || fail "Settings does not say what the switch does, or forgot it"
+pass "started by a person afterwards the app shows its window, is the new version and kept the switch"
+
+# The same version is never tried alone twice: if it did not take, the app would restart
+# itself for ever. The person can still press the button.
+old_again
+app_start
+id=$(window) || fail "the old version did not start a third time"
+press "$id" "Settings" || fail "no Settings"
+page "Version 99.0.0 is ready." 80 || fail "the newer version was not downloaded a third time"
+sleep 8
+[ "$(sum)" = "$OLD_SUM" ] || fail "a version that was already tried alone was installed alone again"
+running || fail "the app is not running"
+c grep -q '^control "Restart to update" ' /work/page.txt || fail "the person is not offered the restart for a version that did not take"
+pass "a version that was installed alone once and did not take waits for the person"
+app_stop
+
 [ -n "${REMVANTA_E2E_SHOTS:-}" ] && docker cp -q "$NAME:/work/shots/." "$REMVANTA_E2E_SHOTS/"
-echo "PASS: the AppImage runs without WebKitGTK installed and updates itself"
+echo "PASS: the AppImage runs without WebKitGTK installed and updates itself, alone when allowed"

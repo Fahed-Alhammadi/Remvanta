@@ -37,3 +37,9 @@ pub use devkey::{Hardware, KeyStore};
 pub use input::{InputEvent, InputMode};
 pub use runtime::{Command, Config, Engine, Event, Frame, FrameSink};
 pub use update::UpdateConfig;
+
+/// Writes one line to the log file for the app around the core (an update it installs, for
+/// one). The same rule holds: never a secret or anything a person typed.
+pub fn note(text: &str) {
+    log::write(format_args!("{text}"));
+}

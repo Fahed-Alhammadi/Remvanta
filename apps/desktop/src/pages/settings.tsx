@@ -3,7 +3,7 @@ import { Icon } from "../../../console/src/icons";
 import { appInfo, appSet, openLink, send, showLog, updateCheck, updateInstall, useCore } from "../bridge";
 import type { AppInfo } from "../bridge";
 import { hasNotices, license, news, notices } from "../legal";
-import { aboutSections, changelog, updateView } from "./settings-logic";
+import { aboutSections, changelog, updateView, updateHint } from "./settings-logic";
 
 type Page = "" | "account" | "about" | "news" | "license" | "notices";
 
@@ -118,7 +118,7 @@ export function Settings() {
   if (page === "license") return <Text title="Software license" text={license} onBack={() => setPage("about")} />;
   if (page === "notices") return <Notices onBack={() => setPage("about")} />;
 
-  const set = (name: "automatic_updates" | "start_with_computer", on: boolean) => { setInfo({ ...info, [name]: on }); void appSet(name, on).catch(() => void appInfo().then(setInfo)); };
+  const set = (name: "automatic_updates" | "start_with_computer" | "install_updates_alone", on: boolean) => { setInfo({ ...info, [name]: on }); void appSet(name, on).catch(() => void appInfo().then(setInfo)); };
   const user = core.state.signed_in ? core.state.user : null;
   const name = user?.display_name || user?.username || "Not signed in";
   const update = updateView(core.update);
@@ -144,6 +144,10 @@ export function Settings() {
       <div className="panel rows">
         <label className="row-plain"><Tile icon="refresh" tone="green" /><span className="row-title">Update automatically</span>
           <Switch label="Update automatically" checked={info.automatic_updates} onChange={(on) => set("automatic_updates", on)} /></label>
+        {info.automatic_updates && (
+          <label className="row-plain"><Tile icon="download" tone="green" /><span className="row-title">Install updates without asking</span>
+            <Switch label="Install updates without asking" checked={info.install_updates_alone} onChange={(on) => set("install_updates_alone", on)} /></label>
+        )}
         <div className="row-plain"><Tile icon="download" tone="grey" />
           <span className="row-title">Version {info.version}{update.text && <span className={`row-note ${update.bad ? "bad" : ""}`} role="status">{update.text}</span>}</span>
           {update.action === "check" && <button className="button secondary compact" onClick={updateCheck}>Check for updates</button>}
@@ -151,7 +155,7 @@ export function Settings() {
           {update.action === "download" && <button className="button secondary compact" onClick={() => openLink("releases")}>Open the download page</button>}
         </div>
       </div>
-      <p className="muted small">{info.automatic_updates ? `${info.name} looks for a new version once a day and downloads it in the background. It restarts only when you say so.` : `${info.name} looks for a new version only when you ask.`}</p>
+      <p className="muted small">{updateHint(info.name, info.automatic_updates, info.install_updates_alone)}</p>
 
       <div className="panel rows">
         <button className="row-button" onClick={showLog}><Tile icon="clipboard" tone="grey" /><span className="row-title">Show log file</span><span className="row-end" aria-hidden="true">↗</span></button>

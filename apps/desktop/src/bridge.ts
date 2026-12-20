@@ -75,14 +75,14 @@ export function input(sessionId: string, message: string | null): void {
   if (message) void invoke("core_send", { command: `{"cmd":"input","session_id":"${sessionId}","input":${message}}` });
 }
 
-export interface AppInfo { name: string; version: string; automatic_updates: boolean; start_with_computer: boolean; can_start_with_computer: boolean }
+export interface AppInfo { name: string; version: string; automatic_updates: boolean; start_with_computer: boolean; install_updates_alone: boolean; can_start_with_computer: boolean }
 
 /** The app's own name, version and switches. */
 export function appInfo(): Promise<AppInfo> {
   return invoke<AppInfo>("app_info");
 }
 
-export function appSet(name: "automatic_updates" | "start_with_computer", on: boolean): Promise<void> {
+export function appSet(name: "automatic_updates" | "start_with_computer" | "install_updates_alone", on: boolean): Promise<void> {
   return invoke("app_set", { name, on });
 }
 

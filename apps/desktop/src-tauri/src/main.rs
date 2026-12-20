@@ -54,7 +54,10 @@ fn main() {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
-            app.manage(shell::Shell::new(pipe::state_dir(&handle)?));
+            let state_dir = pipe::state_dir(&handle)?;
+            // After an update it installed by itself the app comes back as quietly as it went.
+            let background = background || updater::started_after_alone(&state_dir, std::time::SystemTime::now());
+            app.manage(shell::Shell::new(state_dir));
             tray::start(&handle);
             pipe::start(&handle)?;
             updater::start(&handle);

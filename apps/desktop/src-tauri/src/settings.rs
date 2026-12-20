@@ -1,5 +1,5 @@
-//! The app's own two switches, kept in `app.json` in its state folder. Both are on until
-//! the person turns them off.
+//! The app's own switches, kept in `app.json` in its state folder. The first two are on
+//! until the person turns them off; the third follows this computer's use until they choose.
 
 use std::path::Path;
 
@@ -9,11 +9,22 @@ pub struct Settings {
     pub automatic_updates: bool,
     /// Start the app when the person signs in to this computer.
     pub start_with_computer: bool,
+    /// Install a downloaded version without asking. `None`: the person has not chosen.
+    pub install_updates_alone: Option<bool>,
+}
+
+impl Settings {
+    /// Whether a downloaded version is installed without asking. Until the person chooses,
+    /// that is so on a computer others may use when nobody is there: nobody sits at it to
+    /// press "Restart to update". A computer someone works on waits for them.
+    pub fn installs_alone(&self, unattended: bool) -> bool {
+        self.install_updates_alone.unwrap_or(unattended)
+    }
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { automatic_updates: true, start_with_computer: true }
+        Settings { automatic_updates: true, start_with_computer: true, install_updates_alone: None }
     }
 }
 
@@ -21,11 +32,20 @@ impl Default for Settings {
 pub fn parse(text: &str) -> Settings {
     let value: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
     let on = |name: &str| value.get(name).and_then(serde_json::Value::as_bool).unwrap_or(true);
-    Settings { automatic_updates: on("automatic_updates"), start_with_computer: on("start_with_computer") }
+    Settings {
+        automatic_updates: on("automatic_updates"),
+        start_with_computer: on("start_with_computer"),
+        install_updates_alone: value.get("install_updates_alone").and_then(serde_json::Value::as_bool),
+    }
 }
 
 pub fn text(settings: Settings) -> String {
-    serde_json::json!({"automatic_updates": settings.automatic_updates, "start_with_computer": settings.start_with_computer}).to_string()
+    let mut value =
+        serde_json::json!({"automatic_updates": settings.automatic_updates, "start_with_computer": settings.start_with_computer});
+    if let Some(chosen) = settings.install_updates_alone {
+        value["install_updates_alone"] = chosen.into();
+    }
+    value.to_string()
 }
 
 pub fn load(state_dir: &Path) -> Settings {
@@ -51,8 +71,27 @@ mod tests {
 
     #[test]
     fn a_switch_turned_off_stays_off() {
-        let off = Settings { automatic_updates: false, start_with_computer: true };
+        let off = Settings { automatic_updates: false, ..Settings::default() };
         assert_eq!(parse(&text(off)), off);
-        assert_eq!(parse(r#"{"start_with_computer": false}"#), Settings { automatic_updates: true, start_with_computer: false });
+        assert_eq!(parse(r#"{"start_with_computer": false}"#), Settings { start_with_computer: false, ..Settings::default() });
+    }
+
+    #[test]
+    fn installing_alone_follows_the_unattended_switch_until_the_person_chooses() {
+        let untouched = parse("");
+        assert_eq!(untouched.install_updates_alone, None);
+        assert!(untouched.installs_alone(true), "a computer nobody sits at");
+        assert!(!untouched.installs_alone(false), "a computer someone works on");
+        let off = parse(r#"{"install_updates_alone": false}"#);
+        assert!(!off.installs_alone(true), "the person said no");
+        let on = parse(r#"{"install_updates_alone": true}"#);
+        assert!(on.installs_alone(false), "the person said yes");
+    }
+
+    #[test]
+    fn the_choice_about_installing_alone_is_kept_and_no_choice_stays_no_choice() {
+        let chosen = Settings { install_updates_alone: Some(false), ..Settings::default() };
+        assert_eq!(parse(&text(chosen)), chosen);
+        assert_eq!(parse(&text(Settings::default())).install_updates_alone, None);
     }
 }

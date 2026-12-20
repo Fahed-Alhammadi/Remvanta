@@ -1,22 +1,24 @@
 # Builds the Remvanta desktop app for Windows, on Windows.
 #
-#   pwsh apps/desktop/build.ps1 [-Configuration Debug|Release] [-Installer]
+#   pwsh apps/desktop/build.ps1 [-Configuration Debug|Release] [-Installer] [-TestVersion 99.0.0]
 #
 # Needs: Rust (stable, MSVC), Node with npm, Git for Windows (its bash runs the notices
 # script), cargo-about (`cargo install cargo-about --locked --features cli`) and, for
 # -Installer, NSIS 3 (makensis on PATH).
-# The result is build\app\Remvanta.exe. With -Installer (Release only) it also makes
+# The result is build\app\Remvanta.exe. With -Installer it also makes
 # build\Remvanta-<version>-x64-Setup.exe, which is what people download and what the app
 # updates itself with. -Installer fetches Microsoft's WebView2 setup from Microsoft and
 # checks Microsoft's signature on it before putting it inside the installer.
-# A Debug build is a development copy: "Remvanta Dev", its own data folder.
-#
-# Written on a Mac. It has NEVER run.
+# A Debug build is a development copy: "Remvanta Dev", its own data folder. Its installer
+# (Remvanta-Dev-<version>-x64-Setup.exe) installs it as an app of its own, next to an
+# installed Remvanta and never in its place; tests of the update use it. -TestVersion
+# (Debug only) makes a build that says it is that version.
 param(
     [ValidateSet('Debug', 'Release')] [string] $Configuration = 'Release',
-    [switch] $Installer
+    [switch] $Installer,
+    [string] $TestVersion = ''
 )
-if ($Installer -and $Configuration -ne 'Release') { throw '-Installer needs -Configuration Release: a development copy is never installed.' }
+if ($TestVersion -and $Configuration -ne 'Debug') { throw '-TestVersion needs -Configuration Debug: a release says its own version.' }
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
@@ -28,6 +30,10 @@ function Invoke-Checked([scriptblock] $command) {
     if ($LASTEXITCODE -ne 0) { throw "a build step failed (exit code $LASTEXITCODE)" }
 }
 $version = (Select-String -Path (Join-Path $tauri 'Cargo.toml') -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+if ($TestVersion) {
+    $version = $TestVersion
+    $env:TAURI_CONFIG = (@{ version = $TestVersion } | ConvertTo-Json -Compress)
+}
 $pnpm = (Get-Content (Join-Path $here 'package.json') -Raw | ConvertFrom-Json).packageManager -replace '^pnpm@', ''
 $cargoArgs = @('build', '--locked', '--features', 'custom-protocol')
 if ($Configuration -eq 'Release') { $cargoArgs += '--release' }
@@ -66,10 +72,11 @@ if ($Installer) {
     if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
         throw "the WebView2 setup that was downloaded is not signed by Microsoft ($($signature.Status))"
     }
-    $setup = Join-Path $here "build\Remvanta-$version-x64-Setup.exe"
+    $name = if ($Configuration -eq 'Release') { 'Remvanta' } else { 'Remvanta Dev' }
+    $setup = Join-Path $here "build\$($name -replace ' ', '-')-$version-x64-Setup.exe"
     Invoke-Checked {
         makensis /V2 /WX "/DVERSION=$version" '/DARCH=x64' "/DSOURCE=$app" "/DICON=$(Join-Path $tauri 'icons\icon.ico')" `
-            "/DWEBVIEW2=$webview" "/DOUTFILE=$setup" (Join-Path $here 'windows\remvanta.nsi')
+            "/DWEBVIEW2=$webview" "/DOUTFILE=$setup" "/DAPP=$name" (Join-Path $here 'windows\remvanta.nsi')
     }
     Write-Host "packaged $setup"
 }

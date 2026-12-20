@@ -43,9 +43,13 @@ SetCompressor /SOLID lzma
   !define ARCH "x64"
 !endif
 
-!define APP "Remvanta"
+; A development build is installed as an app of its own, "Remvanta Dev" (/DAPP=...), with
+; its own folder, its own entry in Windows' list and its own data. Tests use it.
+!ifndef APP
+  !define APP "Remvanta"
+!endif
 !define EXE "Remvanta.exe"
-!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Remvanta"
+!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP}"
 
 Name "${APP}"
 OutFile "${OUTFILE}"
@@ -99,6 +103,11 @@ Function .onInit
     StrCpy $Restart 1
   ${EndIf}
   ClearErrors
+  ; The app leaves this note when it installs an update by itself, with nobody at the PC:
+  ; then nothing is shown at all. The app that starts afterwards puts the note away.
+  ${If} ${FileExists} "$LOCALAPPDATA\${APP}\update-alone"
+    SetSilent silent
+  ${EndIf}
 FunctionEnd
 
 Function SkipWhenPassive

@@ -84,6 +84,12 @@ impl Track {
         self.controlling.retain(|held| held != session_id);
     }
 
+    /// Whether anyone is asking for this computer or connected, either way round. The app
+    /// does not restart itself for an update while this is so.
+    pub fn busy(&self) -> bool {
+        !self.requests.is_empty() || !self.sessions.is_empty()
+    }
+
     /// How many sessions show this computer's screen to someone right now.
     pub fn shared(&self) -> usize {
         self.hosting.len()
@@ -201,5 +207,19 @@ mod tests {
         assert_eq!(track.replay().last(), Some(&screens));
         track.apply(&controlling("c1", "ended"));
         assert!(!track.replay().contains(&screens), "an ended session's screens are forgotten");
+    }
+
+    #[test]
+    fn the_computer_is_busy_from_a_request_until_the_last_session_has_ended() {
+        let mut track = Track::default();
+        assert!(!track.busy());
+        track.apply(r#"{"event":"session_requested","session_id":"a","user_name":"Sam"}"#);
+        assert!(track.busy(), "someone is asking");
+        track.apply(r#"{"event":"session","session_id":"a","role":"host","state":"connected"}"#);
+        track.apply(r#"{"event":"session","session_id":"b","role":"controller","state":"connecting","peer_name":"Den"}"#);
+        track.apply(r#"{"event":"session","session_id":"a","role":"host","state":"ended"}"#);
+        assert!(track.busy(), "this computer still controls another one");
+        track.apply(r#"{"event":"session","session_id":"b","role":"controller","state":"ended"}"#);
+        assert!(!track.busy());
     }
 }

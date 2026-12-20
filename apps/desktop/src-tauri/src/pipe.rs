@@ -14,7 +14,7 @@ use crate::shell::Shell;
 use crate::track::Track;
 use crate::tray::{self, Tray};
 use crate::updater::Updater;
-use crate::{hooks, paths, windows};
+use crate::{hooks, paths, updater, windows};
 
 /// The running core, and what a window that opens later must be told.
 pub struct Pipe {
@@ -27,6 +27,11 @@ pub struct Pipe {
 impl Pipe {
     pub fn new() -> Self {
         Self { engine: Mutex::new(None), track: Mutex::new(Track::default()), reach: Mutex::new((false, false, true)) }
+    }
+
+    /// Whether anyone is asking for this computer or connected to or from it.
+    pub fn busy(&self) -> bool {
+        self.track.lock().map(|track| track.busy()).unwrap_or(true)
     }
 
     pub fn send(&self, command: Command) {
@@ -102,8 +107,9 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
         let Ok(json) = serde_json::to_string(&event) else { return };
         match &event {
             Event::SignInUrl { url } => open_sign_in(&handle, url),
-            Event::State { enrolled, online, hosting, .. } => {
+            Event::State { enrolled, online, hosting, unattended, .. } => {
                 handle.state::<Shell>().enrolled(*enrolled);
+                handle.state::<Shell>().unattended(*enrolled && *unattended);
                 if let Ok(mut known) = handle.state::<Pipe>().reach.lock() {
                     *known = (*enrolled, *online, *hosting);
                 }
@@ -119,6 +125,12 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
             if let Some(tray) = handle.try_state::<Tray>() {
                 tray.say(tray::status(enrolled, online, hosting, shared));
             }
+        }
+        if matches!(event, Event::Session { .. }) && !handle.state::<Pipe>().busy() {
+            // The last session ended: a version that waited for that may go in now. Not on
+            // this thread, which is the core's own and must be free when the app stops.
+            let app = handle.clone();
+            std::thread::spawn(move || updater::install_if_alone(&app));
         }
         if !actions.is_empty() {
             // Windows are made on the app's main thread; the core calls from its own.

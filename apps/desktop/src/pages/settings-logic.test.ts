@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aboutSections, changelog, updateView } from "./settings-logic";
+import { aboutSections, changelog, updateView, updateHint } from "./settings-logic";
 
 describe("what Settings says about updates", () => {
   it("offers to look when nothing is known", () => {
@@ -58,5 +58,16 @@ describe("About", () => {
 
   it("never offers to rate an app that is in no store", () => {
     expect(aboutSections({ notices: false }).flatMap((s) => s.rows).some((r) => /rate/i.test(r.title))).toBe(false);
+  });
+});
+
+describe("the line under the update switches", () => {
+  it("says the app restarts only when told, unless it may install alone", () => {
+    expect(updateHint("Remvanta", true, false)).toContain("restarts only when you say so");
+    expect(updateHint("Remvanta", true, true)).toContain("by itself, without a window, when nobody is connected");
+    expect(updateHint("Remvanta", true, true)).not.toContain("only when you say so");
+  });
+  it("promises nothing automatic when updates are off", () => {
+    expect(updateHint("Remvanta", false, true)).toBe("Remvanta looks for a new version only when you ask.");
   });
 });
