@@ -4,6 +4,10 @@ Newest first.
 
 ## Unreleased
 
+Nothing yet.
+
+## 0.3.0 (2026-12-20)
+
 **Use your own computers from the browser, with nobody sitting at them.**
 
 **Before you update:**
