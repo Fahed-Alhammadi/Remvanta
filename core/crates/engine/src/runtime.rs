@@ -99,6 +99,9 @@ pub struct Config {
     pub files_dir: Option<PathBuf>,
     /// Send a drawn picture instead of the real screen. For tests and screenshots.
     pub test_pattern: bool,
+    /// Host: report a failed capture a second after the picture would start. For tests; a
+    /// release build ignores it.
+    pub fail_capture: bool,
     /// Whether this device offers the sound it plays, and which sound.
     pub audio: AudioMode,
     /// Controller: play the other computer's sound on this computer's speakers.
@@ -477,6 +480,8 @@ struct Core {
     pending: HashMap<Uuid, Asked>,
     /// Requests the person at this computer said yes to, until the server's grant arrives.
     approved: HashMap<Uuid, Asked>,
+    /// Sessions closed from here, whose end the server will still announce.
+    closed: crate::ending::Closed,
     hosting: bool,
     /// The local switch for unattended access, as the heartbeat reports it.
     unattended: Arc<std::sync::atomic::AtomicBool>,
@@ -558,6 +563,7 @@ impl Core {
                 config.can_host && identity.unattended && identity.device_id.is_some(),
             )),
             approved: Default::default(),
+            closed: Default::default(),
             config,
             store,
             events,
@@ -685,8 +691,7 @@ impl Core {
         }
         let ids: Vec<Uuid> = self.sessions.keys().copied().collect();
         for id in ids {
-            self.send("session.end", id, json!({}));
-            self.close(id, "ended", "app_closed");
+            self.end(id, "app_closed");
         }
         // Give the last messages a moment to leave before the connection is dropped.
         tokio::time::sleep(Duration::from_millis(150)).await;
@@ -786,8 +791,7 @@ impl Core {
             Command::ForgetServer => {
                 let ids: Vec<Uuid> = self.sessions.keys().copied().collect();
                 for id in ids {
-                    self.send("session.end", id, json!({}));
-                    self.close(id, "ended", "unenrolled");
+                    self.end(id, "unenrolled");
                 }
                 if let (Some(api), Ok(access)) = (self.api.clone(), self.access().await) {
                     let _ =
@@ -826,8 +830,7 @@ impl Core {
             Command::Unenroll => {
                 let ids: Vec<Uuid> = self.sessions.keys().copied().collect();
                 for id in ids {
-                    self.send("session.end", id, json!({}));
-                    self.close(id, "ended", "unenrolled");
+                    self.end(id, "unenrolled");
                 }
                 if let Err(error) = self.store.forget_device() {
                     self.error("STORE", &format!("This computer could not be removed completely: {error}"), None);
@@ -944,8 +947,7 @@ impl Core {
             Command::End { session_id } => {
                 self.pending.remove(&session_id);
                 self.approved.remove(&session_id);
-                self.send("session.end", session_id, json!({}));
-                self.close(session_id, "ended", "ended_here");
+                self.end(session_id, "");
             }
             Command::Input { session_id, input } => {
                 if let Some(s) = self.sessions.get(&session_id)
@@ -1067,8 +1069,7 @@ impl Core {
                     let open: Vec<Uuid> =
                         self.sessions.iter().filter(|(_, s)| s.role == "host" && s.unattended).map(|(id, _)| *id).collect();
                     for id in open {
-                        self.send("session.end", id, json!({}));
-                        self.close(id, "ended", "ended_here");
+                        self.end(id, "unattended_off");
                     }
                 }
             }
@@ -1296,8 +1297,7 @@ impl Core {
         }
         for id in expired {
             // No renewal reached us in time: stop on our own, whatever the peer does.
-            self.send("session.end", id, json!({}));
-            self.close(id, "ended", "lease_expired");
+            self.end(id, "lease_expired");
         }
     }
 
@@ -1352,8 +1352,9 @@ impl Core {
                 // person may have left, is treated as one that nobody here approved.
                 let asked_here = self.approved.remove(&id).filter(|a| a.since.elapsed() < APPROVAL_LIFE);
                 if let Err(reason) = self.authorized(id, authorized, asked_here) {
-                    self.send("session.end", id, json!({}));
                     let unattended = reason.to_string().starts_with(UNATTENDED_REFUSED);
+                    self.send("session.end", id, json!({"detail": if unattended { "unattended_refused" } else { "peer_unverified" }}));
+                    self.closed.note(id);
                     if unattended {
                         self.error("UNATTENDED_REFUSED", "A connection that nobody here approved was refused.", Some(id));
                     } else {
@@ -1436,10 +1437,13 @@ impl Core {
             "session.ended" | "session.revoked" => {
                 self.pending.remove(&id);
                 self.approved.remove(&id);
-                let reason = envelope.payload["reason"].as_str().unwrap_or("ended").to_owned();
+                let reason = crate::ending::final_reason(
+                    envelope.payload["reason"].as_str().unwrap_or("ended"),
+                    envelope.payload["detail"].as_str().unwrap_or(""),
+                );
                 if self.sessions.contains_key(&id) {
                     self.close(id, "ended", &reason);
-                } else {
+                } else if !self.closed.seen(id) {
                     self.emit(Event::Session {
                         session_id: id,
                         role: String::new(),
@@ -1645,6 +1649,7 @@ impl Core {
         let emit = self.rtc_emit(id);
         let input_mode = self.config.input.clone();
         let test_pattern = self.config.test_pattern;
+        let fail_capture = cfg!(debug_assertions) && self.config.fail_capture;
         let (audio_mode, audio_stats) = (self.config.audio, self.config.audio_stats);
         let Some(s) = self.sessions.get_mut(&id) else {
             return;
@@ -1662,6 +1667,14 @@ impl Core {
                     if !test_pattern && crate::permissions::current().screen == "denied" {
                         // Known before trying: say so at once instead of sending nothing.
                         emit(RtcEvent::Capture(false));
+                        return;
+                    }
+                    if fail_capture {
+                        let emit = emit.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                            emit(RtcEvent::Capture(false));
+                        });
                         return;
                     }
                     rtc.start_capture(&emit, test_pattern, audio_mode);
@@ -1696,8 +1709,7 @@ impl Core {
                 // "connected" or "reconnecting" means the two sides did reach each other.
                 if matches!(s.state, "connected" | "reconnecting") {
                     self.error("CONNECTION_LOST", "The connection was lost.", Some(id));
-                    self.send("session.end", id, json!({}));
-                    self.close(id, "ended", "connection_lost");
+                    self.end(id, "connection_lost");
                 } else {
                     self.fail(id, "the connection failed");
                 }
@@ -1739,9 +1751,14 @@ impl Core {
                 }
             }
             RtcEvent::Capture(false) => {
-                self.error("PERMISSION_MISSING", "The remote computer needs permission to share its screen.", Some(id));
-                self.send("session.end", id, json!({}));
-                self.close(id, "ended", "permission_missing");
+                // Only macOS has a permission for this. Elsewhere the capture itself failed.
+                if cfg!(target_os = "macos") {
+                    self.error("PERMISSION_MISSING", "The remote computer needs permission to share its screen.", Some(id));
+                    self.end(id, "permission_missing");
+                } else {
+                    self.error("CAPTURE_FAILED", "This computer could not capture its screen.", Some(id));
+                    self.end(id, "capture_failed");
+                }
             }
             RtcEvent::Clipboard(data) => self.clipboard_message(id, &data),
             RtcEvent::Files(data, binary) => {
@@ -1985,15 +2002,21 @@ impl Core {
     fn unverified(&mut self, id: Uuid, why: &str) {
         eprintln!("remvanta: session {id} stopped: {why}");
         self.error("PEER_UNVERIFIED", "Identity could not be verified. Connection stopped.", Some(id));
-        self.send("session.end", id, json!({}));
-        self.close(id, "ended", "peer_unverified");
+        self.end(id, "peer_unverified");
     }
 
     fn fail(&mut self, id: Uuid, why: &str) {
         eprintln!("remvanta: session {id} failed: {why}");
         self.error("RELAY_UNAVAILABLE", "Could not establish a secure connection.", Some(id));
-        self.send("session.end", id, json!({}));
-        self.close(id, "ended", "connection_failed");
+        self.end(id, "connection_failed");
+    }
+
+    /// Stops a session from this side and tells the server why. No detail means a person
+    /// pressed Stop.
+    fn end(&mut self, id: Uuid, detail: &str) {
+        let payload = if detail.is_empty() { json!({}) } else { json!({"detail": detail}) };
+        self.send("session.end", id, payload);
+        self.close(id, "ended", if detail.is_empty() { "ended_here" } else { detail });
     }
 
     /// Stops everything a session holds on this computer: capture, input, the connection.
@@ -2013,7 +2036,9 @@ impl Core {
             let _ = &s.user_name;
         }
         self.emit_session(id, reason);
-        self.sessions.remove(&id);
+        if self.sessions.remove(&id).is_some() {
+            self.closed.note(id);
+        }
     }
 }
 

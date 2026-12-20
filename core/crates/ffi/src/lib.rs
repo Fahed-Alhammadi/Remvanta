@@ -168,6 +168,7 @@ pub unsafe extern "C" fn remvanta_engine_start(
             },
             audio_playout: json["audio"].as_bool().unwrap_or(true),
             audio_stats: false,
+            fail_capture: false,
             // Only a released Windows or Linux app says "updates": true. `update_feed` is
             // for tests; whatever it serves is still checked against the key in the core.
             hardware: KEYS.lock().ok().and_then(|keys| keys.clone()).map(|keys| Hardware(keys as Arc<dyn KeyStore>)),

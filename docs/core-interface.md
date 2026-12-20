@@ -94,6 +94,14 @@ size_t remvanta_key_from_windows(uint16_t scan, int32_t extended, char *out, siz
 | `error` | `code`, `message`, `session_id` |
 
 `state` of a session: `requested`, `connecting`, `connected`, `reconnecting`, `ended`.
+
+`reason` of an ended session is one word, and an `ended` event comes once for each session. It is the most
+specific thing known: the server's reason (`ended_by_host`, `ended_by_controller`, `max_duration`,
+`device_revoked` and so on), or, when one side stopped the session and said why, that side's own word:
+`lease_expired`, `peer_unverified`, `unattended_refused`, `connection_failed`, `connection_lost`,
+`permission_missing`, `capture_failed`, `app_closed`, `unenrolled`, `unattended_off`, or `unknown` for a word this
+version does not know. `ended_here` means the person at this computer pressed Stop. The error
+`PERMISSION_MISSING` comes with `permission_missing` (macOS only) and `CAPTURE_FAILED` with `capture_failed`.
 `trust`: `unverified` (first time, shown as "Encrypted · Not yet verified"), `pinned`, `verified`.
 `route`: `direct` or `relay`. `key_protection` (of the other device in `session`, of this one in `state`):
 `hardware` when the key was made in the computer's secure hardware and cannot leave it, `software` when it is

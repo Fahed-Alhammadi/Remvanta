@@ -5,7 +5,7 @@
 //!   remvanta-agent --state DIR enroll CODE [NAME]
 //!   remvanta-agent --state DIR sign-in            prints "OPEN <url>" and waits
 //!   remvanta-agent --state DIR devices
-//!   remvanta-agent --state DIR host [--approve] [--unattended] [--input-log FILE] [--test-pattern]
+//!   remvanta-agent --state DIR host [--approve] [--unattended] [--input-log FILE] [--test-pattern] [--fail-capture]
 //!   remvanta-agent --state DIR capture-check [N]  what screen capture gives here, in 8 seconds
 //!                                               (with N: 3 seconds of screen N of the list, from 0)
 //!   remvanta-agent --state DIR connect DEVICE_ID [--control] [--unattended] [--frames N] [--snapshot FILE.png]
@@ -86,6 +86,7 @@ fn main() -> Result<()> {
         (flag("--approve"), flag("--control"), flag("--test-pattern"), flag("--system-input"), flag("--unattended"));
     let (clipboard_send, clipboard_fetch, receive_file) = (flag("--clipboard-send"), flag("--clipboard-fetch"), flag("--receive-file"));
     let (audio, audio_tone, hear) = (flag("--audio"), flag("--audio-tone"), flag("--hear"));
+    let fail_capture = flag("--fail-capture");
     let action =
         args.first().cloned().context("an action is required: server, enroll, sign-in, devices, host, connect or capture-check")?;
     if action == "capture-check" {
@@ -126,6 +127,7 @@ fn main() -> Result<()> {
         // The agent never opens the speakers: it measures what arrives instead.
         audio_playout: false,
         audio_stats: true,
+        fail_capture,
         hardware: None,
         update: update_feed.clone().map(|feed| remvanta_engine::UpdateConfig {
             feed,

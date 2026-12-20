@@ -10,6 +10,7 @@ pub mod audio;
 pub mod capture;
 pub mod clipboard;
 mod devkey;
+mod ending;
 pub mod files;
 mod grant;
 pub mod input;
