@@ -23,6 +23,13 @@ const endings: Record<string, [string, string]> = {
   max_duration: ["The session reached its time limit", "Your organization limits how long one session may last."],
   connection_failed: ["The connection could not be made", "The two sides could not reach each other, directly or through the relay."],
   connection_lost: ["The connection to the server was lost", "Check the network and try again."],
+  capture_failed: ["The device could not capture its screen", "Its screen capture failed, so there was nothing to show. The log file on that device says more."],
+  permission_missing: ["The device may not share its screen", "It needs the permission to record the screen. The person at the device can give it in the system's settings."],
+  lease_expired: ["The device lost contact with the server", "It stopped sharing by itself, as it must when the server cannot be reached."],
+  unattended_refused: ["The device refused the connection", "Nobody there approved it, and it does not accept that."],
+  app_closed: ["The app on the device was closed", "Remvanta was closed there, which ends every session."],
+  unenrolled: ["The device was removed from the server", "It no longer belongs to this server."],
+  unknown: ["The session ended", "The device gave a reason this version does not know."],
 };
 
 export function WatchDevice({ id }: { id: string }) {

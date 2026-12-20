@@ -1,0 +1,33 @@
+import { reasonLabel } from "./format";
+
+/** What the side that stopped a session may say about why. The server sends nothing else. */
+const details: Record<string, string> = {
+  lease_expired: "It lost contact with the server and stopped by itself.",
+  peer_unverified: "The other device could not be verified.",
+  unattended_refused: "That computer refused a connection that nobody there approved.",
+  connection_failed: "The two sides could not reach each other.",
+  connection_lost: "The connection was lost.",
+  permission_missing: "The other computer has no permission to share its screen.",
+  capture_failed: "The other computer could not capture its screen.",
+  app_closed: "The app on that computer was closed.",
+  unenrolled: "That computer was removed from the server.",
+  unattended_off: "Connections with nobody there were turned off on that computer.",
+  unknown: "The session ended for a reason this version does not know.",
+};
+
+/** A word only explains "an endpoint stopped it"; what the server decided itself stands. */
+function explains(reason: string | undefined, detail: string | undefined): detail is string {
+  return !!detail && (reason === "ended_by_host" || reason === "ended_by_controller");
+}
+
+/** The one reason for an ended session: the stopping side's word when it gave one, else the server's. */
+export function finalReason(reason: string | undefined, detail: string | undefined): string {
+  if (!explains(reason, detail)) return reason ?? "";
+  return detail in details ? detail : "unknown";
+}
+
+/** Why a session ended, as a short text for the console. */
+export function endText(reason: string | undefined, detail?: string): string {
+  if (!explains(reason, detail)) return reasonLabel(reason);
+  return details[detail] ?? details.unknown!;
+}

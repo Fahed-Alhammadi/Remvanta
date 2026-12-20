@@ -30,7 +30,7 @@ export interface Enrollment { id: string; code: string; expires_at: string }
 export interface Session {
   id: string; state: SessionState; device_id: string; device_name: string; controller_device_id: string; controller_device_name: string; controller_platform?: string;
   user_id: string; user_name: string; user_display_name?: string; requested_capabilities: Capability[]; granted_capabilities: Capability[]; route?: "direct" | "relay";
-  end_reason?: string; created_at: string; authorized_at?: string; connected_at?: string; ended_at?: string; unattended?: boolean;
+  end_reason?: string; end_detail?: string; created_at: string; authorized_at?: string; connected_at?: string; ended_at?: string; unattended?: boolean;
 }
 export interface AuditEvent {
   id: string; event: string; outcome: "success" | "failure" | "denied"; occurred_at: string; actor_id?: string; actor_name?: string;

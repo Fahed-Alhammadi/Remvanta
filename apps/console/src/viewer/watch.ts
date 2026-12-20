@@ -4,6 +4,7 @@
 // offer passed every check. See docs/adr/0009-browser-viewer.md.
 
 import { ApiError, api, request } from "../api";
+import { finalReason } from "../endtext";
 import { ASK_DISPLAYS, chooseDisplay, parseDisplays } from "./displays";
 import type { RemoteDisplay } from "./displays";
 import {
@@ -214,7 +215,7 @@ export class Watch {
         }
         case "session.ended":
         case "session.revoked":
-          this.finish(String(payload.reason ?? "ended"), "", false);
+          this.finish(finalReason(String(payload.reason ?? "ended"), typeof payload.detail === "string" ? payload.detail : undefined), "", false);
           break;
         case "error":
           if (typeof payload.message === "string") this.finish("refused", payload.message);

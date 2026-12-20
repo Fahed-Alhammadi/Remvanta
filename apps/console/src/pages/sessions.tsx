@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api, query } from "../api";
 import type { Page, Session } from "../api";
+import { endText } from "../endtext";
 import { capabilityNames, capabilityOrder, dateTime, duration, rangeStart, reasonLabel } from "../format";
 import { usePaged } from "../hooks";
 import { useQueryState } from "../router";
@@ -101,6 +102,7 @@ function SessionDetail({ session: s, onClose, showAudit }: { session: Session; o
     <Dialog size="wide" title="Session details" onClose={onClose} footer={<Button variant="primary" onClick={onClose}>Close</Button>}>
       <dl className="facts">
         <dt>State</dt><dd><SessionStateBadge state={s.state} />{s.end_reason && <span className="muted">{reasonLabel(s.end_reason)}</span>}</dd>
+        {s.end_detail && <><dt>Why</dt><dd>{endText(s.end_reason, s.end_detail)}</dd></>}
         <dt>User</dt><dd>{(s.user_display_name || s.user_name)}</dd>
         <dt>Device</dt><dd><Link to={`/devices/${s.device_id}`} className="link">{s.device_name}</Link></dd>
         <dt>Connected from</dt><dd>{s.controller_device_name}{s.controller_platform === "browser" && <Badge>Web browser, view only</Badge>}</dd>
