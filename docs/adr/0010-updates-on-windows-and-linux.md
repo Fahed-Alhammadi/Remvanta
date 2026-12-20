@@ -3,6 +3,10 @@
 Date: 2026-12-19. Status: accepted (made while building Phase 5, after the owner asked for self-updates
 "like the other projects, with a key"; the owner read a summary and accepted it on 2026-12-19).
 
+Changed by [0014](0014-one-desktop-app.md): since 0.4.0 the desktop app uses Tauri's own updater on all three
+systems. The feed, the key and the file names below stay. The updater in the core is still there and is
+used only by the test agent.
+
 ## Decision
 
 1. **One updater for Windows and Linux, in the Rust core.** The core uses the crate

@@ -185,3 +185,9 @@ Done: `autostart.rs` (Linux entry; Windows Run value written but never compiled)
 - [ ] Delete `apps/macos`, `apps/windows`, `apps/linux`, `core/crates/ffi` and their CI steps once Tasks 1 to 6 pass; move what is still used (icons scripts, legal notices) into `apps/desktop`.
 - [ ] README, Website, CHANGELOG (`## Unreleased` with "Before you update"), SECURITY, `docs/core-interface.md`, ADR 0014 (one Tauri app; replaces the app part of 0001 and 0010), screenshots under `screenshots/desktop/`.
 - [ ] Whole suite green; commit.
+
+> Task 7 done 2026-12-21. Rulings: (1) the core's own updater stays, used only by the test agent, because the
+> app takes the project's public key from it and `e2e-update.sh` still guards the feed format; removing it is
+> a later cleanup. (2) The Linux build image for the core kept its name and lost Qt. (3) No Windows
+> screenshots: the test desktop was in use by another project. (4) The documents say 0.4.0 although nothing
+> is released; they ship with the release.

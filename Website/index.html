@@ -93,11 +93,11 @@
 
 <main>
   <div class="wrap hero">
-    <span class="status">0.3.0. A preview for testing.</span>
+    <span class="status">0.4.0. A preview for testing.</span>
     <h1>Your devices. Anywhere.</h1>
     <p class="lead">Remvanta is remote desktop you host yourself. You run the server, add each computer once, and use it from a browser, with nobody sitting there. Or have the person there asked first.</p>
     <div class="actions">
-      <a class="button primary" href="https://github.com/Fahed-Alhammadi/Remvanta/releases/latest">Download the apps</a>
+      <a class="button primary" href="https://github.com/Fahed-Alhammadi/Remvanta/releases/latest">Download the app</a>
       <a class="button" href="https://github.com/Fahed-Alhammadi/Remvanta#install">Install the server</a>
     </div>
     <figure>
@@ -141,18 +141,20 @@
   <section id="status">
     <div class="wrap">
       <h2>Status</h2>
-      <p class="sub">0.3.0 is a preview. This table is kept honest.</p>
+      <p class="sub">0.4.0 is a preview. This table is kept honest.</p>
       <div class="table-scroll">
       <table>
         <thead><tr><th>Part</th><th>State</th></tr></thead>
         <tbody>
           <tr><td>Server and web console</td><td>Released as one Docker image. Tested by automated tests on one machine: sign-in, sessions, the relay, passkeys, backup and restore.</td></tr>
-          <tr><td>macOS app (Apple silicon)</td><td>Released, signed and notarized. Tested as a development build on one Mac.</td></tr>
-          <tr><td>Linux app (x86-64 AppImage)</td><td>Released. Tested in containers on a virtual screen, not on a real desktop.</td></tr>
-          <tr><td>Windows app (x64 installer)</td><td>Released, not code signed. An automated check installs it and sees its first page. Nothing beyond that has been tried on Windows.</td></tr>
+          <tr><td>The desktop app</td><td>One app for Mac, Windows and Linux since 0.4.0. Computers with the older apps move to it by updating and stay added.</td></tr>
+          <tr><td>On a Mac (Apple silicon)</td><td>Signed and notarized. Tested as a development build on one Mac: added with a key in the Secure Enclave, a session, an update.</td></tr>
+          <tr><td>On Linux (x86-64 AppImage)</td><td>Tested in containers on a virtual screen in both roles, not on a real desktop.</td></tr>
+          <tr><td>On Windows (x64 installer)</td><td>Not code signed. Tested on one Windows 11 machine: install, first page, updating, the key in the TPM. No session has been run there yet.</td></tr>
+          <tr><td>Updates</td><td>The app updates itself from a signed feed. A computer used with nobody there installs updates by itself when nobody is connected. Tested with a test feed, not the real one.</td></tr>
           <tr><td>Control from the browser, adding a computer with one line, access with nobody there</td><td>Built. Tested by automated tests with a real browser against test programs that stand in for computers, not by a person on real computers.</td></tr>
           <tr><td>Clipboard, files, sound, choosing a screen</td><td>Built. Tested in the core and the server by automated tests.</td></tr>
-          <tr><td>Starting with the computer</td><td>Built for the user's own session. Checked on Linux; not yet seen on a Mac or on Windows. A computer waiting at its sign-in screen is not reachable yet.</td></tr>
+          <tr><td>Starting with the computer</td><td>Built for the user's own session. Checked on Linux; not yet seen after a real restart on a Mac or on Windows. A computer waiting at its sign-in screen is not reachable yet.</td></tr>
           <tr><td>RDP and VNC from the browser</td><td>Built. Tested by automated tests against xrdp and TigerVNC on Linux, not against a real Windows PC or a Mac.</td></tr>
           <tr><td>Two real computers over the internet</td><td>Not tested yet.</td></tr>
         </tbody>

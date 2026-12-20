@@ -20,7 +20,7 @@
 <main>
   <a href="./">← Remvanta</a>
   <h1>Privacy</h1>
-  <p>Last updated 18 December 2026. Remvanta is not released yet. This page describes this website and how the software is designed to behave. It will be updated when the first release ships.</p>
+  <p>Last updated 21 December 2026. This page describes this website and how the software behaves.</p>
 
   <h2>This website</h2>
   <p>The site is static and hosted on GitHub Pages. It sets no cookies and uses no analytics or tracking. GitHub, as the host, receives your IP address and browser details when you load a page, under GitHub's own privacy statement.</p>
@@ -29,9 +29,9 @@
   <p>Remvanta is self-hosted. The server and its data are run by whoever installs it, not by the developer. By design:</p>
   <ul>
     <li>The software sends nothing to the developer. There is no telemetry.</li>
-    <li>Screen content, keystrokes, clipboard text and files go between the two computers, encrypted. The server does not record them.</li>
+    <li>Screen content, keystrokes, clipboard text and files go between the two computers, encrypted. The server does not see or record them. A computer reached by RDP or VNC is different: that session goes through the server, which sees it and does not record it.</li>
     <li>The server keeps accounts, enrolled devices, and an audit log of who connected to which device, when, for how long, and with which permissions.</li>
-    <li>Checking for updates contacts GitHub, which sees the IP address of the computer that checks.</li>
+    <li>The desktop app looks for a new version once a day and downloads it from GitHub, which sees the IP address of the computer that asks. Nothing else is sent. Settings in the app can turn this off.</li>
   </ul>
   <p>If you use a Remvanta server that someone else runs, that person or organization decides what is kept and for how long. Ask them.</p>
 

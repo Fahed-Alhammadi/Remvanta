@@ -8,7 +8,7 @@
 #   sh scripts/e2e-browser-control.sh remvanta:test
 #
 # Linux only, and Docker must be on this machine: the hosts run in the Linux build image on
-# this machine's network, from the agent that `apps/linux/build.sh core` (or `app`) built.
+# this machine's network, from the agent that `core/build.sh` built.
 # The browser runs on this machine (pnpm and Playwright's Chromium), or in a container when
 # this machine has neither:
 #   REMVANTA_E2E_BROWSER_IMAGE=mcr.microsoft.com/playwright:v1.66.1-noble sh scripts/e2e-browser-control.sh remvanta:test
@@ -62,7 +62,7 @@ docker run -d --name "$SERVER" -p "127.0.0.1:$PORT:8080" \
 # they write into the work folder can be read and removed from here.
 docker run -d --name "$HOSTS" --network host --user "$(id -u):$(id -g)" -e HOME=/work \
     -v "$WORK":/work -v remvanta-linux-target:/target:ro remvanta-linux-build sleep infinity >/dev/null
-docker exec "$HOSTS" test -x "$AGENT" || fail "the test agent is missing: run apps/linux/build.sh core"
+docker exec "$HOSTS" test -x "$AGENT" || fail "the test agent is missing: run core/build.sh"
 i=0
 until curl -fsS "$URL/readyz" >/dev/null 2>&1; do
     i=$((i + 1))

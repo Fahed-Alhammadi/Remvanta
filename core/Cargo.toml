@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/protocol", "crates/engine", "crates/ffi", "agent"]
+members = ["crates/protocol", "crates/engine", "agent"]
 exclude = ["proof"]
 
 [workspace.package]

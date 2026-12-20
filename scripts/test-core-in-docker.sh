@@ -5,12 +5,12 @@
 #   sh scripts/test-core-in-docker.sh
 #
 # It uses the image remvanta-linux-build and the volumes remvanta-linux-target and
-# remvanta-linux-cargo, as apps/linux/build.sh does, and leaves no container behind. The
+# remvanta-linux-cargo, as core/build.sh does, and leaves no container behind. The
 # source is mounted read only. This is the Linux build of the core: what is only compiled
 # on macOS or Windows is not covered here.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-docker build -q -t remvanta-linux-build -f "$ROOT/apps/linux/build.Dockerfile" "$ROOT/apps/linux" >/dev/null
+docker build -q -t remvanta-linux-build -f "$ROOT/core/build.Dockerfile" "$ROOT/core" >/dev/null
 docker volume create remvanta-linux-target >/dev/null
 docker volume create remvanta-linux-cargo >/dev/null
 exec docker run --rm -v "$ROOT":/src:ro -v remvanta-linux-target:/target -v remvanta-linux-cargo:/opt/cargo/registry \

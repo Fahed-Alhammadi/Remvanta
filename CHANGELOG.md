@@ -4,7 +4,37 @@ Newest first.
 
 ## Unreleased
 
-Nothing yet.
+**One desktop app for Mac, Windows and Linux.**
+
+**Before you update:**
+
+- The three separate apps are replaced by one new app. A computer with the 0.3.0 app moves to it by
+  updating and stays added, with the same device key. On Windows and Linux the old app installs it as an
+  ordinary update. On a Mac the old app updates through its own updater; this path could not be tested
+  before the release. If a Mac stays on 0.3.0, download the new app and replace the old one by hand. The
+  Mac stays added.
+- A computer that may be used when nobody is here now installs new versions of the app by itself, when
+  nobody is connected. To keep the old behaviour, turn off "Install updates without asking" in the app's
+  Settings on that computer. See [ADR 0015](docs/adr/0015-updates-installed-with-nobody-asked.md).
+- On Windows the new app needs Microsoft's WebView2. Windows 11 has it. The installer downloads it on a
+  PC that does not.
+- The server has no changes that need a step from you.
+
+- One app, the same on all three systems, built with Tauri around the Rust core
+  ([ADR 0014](docs/adr/0014-one-desktop-app.md)). The Mac app (SwiftUI), the Windows app (WinUI 3) and the
+  Linux app (Qt) are gone.
+- The app stays in the tray or menu bar. Started at sign-in it shows no window. Closing its window does
+  not stop it; Quit does.
+- A second switch under automatic updates: "Install updates without asking". It follows "connect when
+  nobody is here" until you change it. A version is installed this way once; if it does not take, the app
+  waits for a person.
+- The "This computer" page shows the two macOS permissions with an Allow button each.
+- Windows: the device key is kept in the TPM by the new app too, under the same name as before.
+- Settings can be opened before a computer is added.
+- Development: the core's tests now also run on Windows in CI. The C library `core/crates/ffi` is removed.
+
+Not tested: a session with a Windows computer through the new app, the app on a real Linux desktop, and
+updating from the real release feed. See "What has been tested" in the README.
 
 ## 0.3.0 (2026-12-20)
 

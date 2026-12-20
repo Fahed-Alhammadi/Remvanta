@@ -8,39 +8,24 @@ and input. A desktop app is the windows around it.
 |---|---|
 | `crates/protocol` | Signed messages, codes and checks. No network. Tested against `contracts/vectors/`. |
 | `crates/engine` | The running core: one background task per installation. |
-| `crates/ffi` | The C interface an app links (`libremvanta_core`, header `include/remvanta_core.h`). |
 | `agent` | A command-line program over the same engine, for tests and development. |
 
-## The C interface
+## How the app holds it
 
-Small on purpose. Everything else is JSON, so that three apps in three languages share one description.
+The desktop app (`apps/desktop`, decision record 0014) links `crates/engine` as a Rust crate.
 
-```c
-RemvantaEngine *remvanta_engine_start(const char *config_json, void *context,
-                                      remvanta_event_fn on_event, remvanta_frame_fn on_frame);
-int  remvanta_engine_send(RemvantaEngine *engine, const char *command_json);
-void remvanta_engine_stop(RemvantaEngine *engine);
-void remvanta_set_key_store(remvanta_key_fn function, void *context);  /* secure hardware, see below */
-int  remvanta_permission_screen(void);   /* 1 allowed, 0 not, -1 not known */
-int  remvanta_permission_control(void);
-void remvanta_request_screen(void);      /* shows the system's own prompt */
-void remvanta_request_control(void);
-/* The control channel's name of a physical key ("KeyA"). Returns its length, or 0. 33 bytes are enough. */
-size_t remvanta_key_from_evdev(uint16_t number, char *out, size_t capacity);                  /* Linux */
-size_t remvanta_key_from_windows(uint16_t scan, int32_t extended, char *out, size_t capacity); /* Windows */
-```
+- `Engine::start(Config, on_event, on_frame)` starts the core, and `Engine::send(Command)` talks to it. `apps/desktop/src-tauri/src/pipe.rs`
+  fills the `Config`: the state folder, the system and app version, the computer's name, where received
+  files go, sound, and the key store for secure hardware (see below).
+- The pages send a command with the Tauri command `core_send` and get every event as the Tauri event
+  `core`. Both are the JSON described below, unchanged. A window that opens late asks `core_ready` for
+  what it missed.
+- The remote screen arrives in `on_frame` and goes to the session window through a Tauri channel as raw
+  I420, one picture on its way at a time (`frames.rs`); the page draws it with WebGL.
+- The core's own updater (`Config.update`) is off in the app, which uses Tauri's updater. Only the test
+  agent uses the core's.
 
-- `config_json`: `state_dir`, `platform`, `os_version`, `app_version`, `computer_name`, `can_host`,
-  `system_input`, `clipboard` (false makes the core never touch the clipboard; default true), `files_dir` (the folder
-  received files go to; without it the device passes no files), `audio` (false makes the core neither offer this
-  computer's sound nor play another computer's; default true), `updates` (true only in a released Windows or Linux
-  app: the core then looks for updates, see ADR 0010; default false), `update_feed` (another feed address, for tests;
-  what it serves is still checked against the key in the core).
-- `on_event` gets one JSON event at a time, on a core thread. Copy it and return; do not block.
-- `on_frame` gets the remote screen as BGRA rows with a stride and the session id. The memory is valid only
-  during the call.
-- A Rust panic never crosses into the app: the call returns an error instead.
-- `REMVANTA_ABI_VERSION` changes when a call changes. An app refuses a library with another number.
+Until 0.3.0 three separate apps linked the core as a C library (`crates/ffi`). That library is gone.
 
 ## Commands (app to core)
 
@@ -114,15 +99,15 @@ a file only the user can read. The apps say which.
 
 ### The device key in secure hardware
 
-An app that can reach the computer's secure hardware calls `remvanta_set_key_store` once, before it starts an
-engine, with one function that can make a P-256 key, give its public key, sign with it and delete it (the
-four operations are in the header). The core then makes the device key there at enrollment and keeps only a
-handle (`device.hwkey`). The function must never ask the person for anything: sessions start while nobody is
+An app that can reach the computer's secure hardware gives the core a key store in `Config.hardware`: the
+trait `KeyStore`, which can make a P-256 key, give its public key, sign with it and delete it. The core then makes the device key there at enrollment and keeps only a
+handle (`device.hwkey`). The store must never ask the person for anything: sessions start while nobody is
 at the computer.
 
-- macOS: the Secure Enclave, through CryptoKit. The handle is a sealed copy only that Mac's Secure Enclave can
-  use; nothing goes in a keychain. Tested on one Apple silicon Mac.
-- Windows: the TPM, through the Microsoft Platform Crypto Provider. The handle is the key's name. Never run.
+- macOS: the Secure Enclave, through CryptoKit, in the app's small Swift part. The handle is a sealed copy
+  only that Mac's Secure Enclave can use; nothing goes in a keychain. Tested on one Apple silicon Mac.
+- Windows: the TPM, through the Microsoft Platform Crypto Provider (`apps/desktop/src-tauri/src/tpm.rs`). The
+  handle is the key's name. Tested on one Windows 11 machine's TPM.
 - Linux: none. The key is a file.
 
 The core tries a new hardware key once before it relies on it, and checks every signature the hardware gives
@@ -179,10 +164,9 @@ The folder is mode 0700 and the files 0600.
 - **Linux input is X11 only.** XTEST moves the pointer and presses keys by key number (the kernel's number
   plus 8). A Wayland session has no such call for a normal program, so there the core says "control not
   available" and a host is watch only. The remote-desktop portal would be the way; it is not built.
-- **Windows is unproven.** `engine/src/windows.rs` (SendInput with scan codes) type-checks for the Windows
-  target and has never run. Capture on Windows has never run either.
-- **Quitting a Qt app with a signal.** `QCoreApplication::quit()` first asks every window, and the main window
-  asks the person. The signal handler uses `exit()` so that logout and shutdown are not held up.
+- **Windows is unproven.** `engine/src/windows.rs` (SendInput with scan codes) compiles and its unit tests
+  pass on Windows, but no session has been run with a Windows computer as host in a test. Capture on
+  Windows has not been seen working either.
 
 ## Tests
 
@@ -194,5 +178,6 @@ The folder is mode 0700 and the files 0600.
 - `remvanta-agent --state DIR capture-check` says what screen capture gives on this computer.
 - `scripts/e2e-linux.sh <image> <LAN address>`: this computer controls a Linux container with a virtual X11
   screen. The pointer position, a click and a key are read back from the Linux X server.
-- `scripts/e2e-linux-app.sh <image>`: the Qt app on a virtual screen, as controller and as host.
-- `apps/windows/scripts/check-on-linux.sh`: compiles the Windows app's C# code. It runs nothing.
+- `scripts/e2e-desktop.sh <image>`: the desktop app on a virtual screen, as controller and as host.
+- `scripts/e2e-core.sh` with `REMVANTA_E2E_MAC_APP=<the built app>`: the desktop app on a Mac with its
+  Secure Enclave key.

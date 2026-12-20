@@ -2,7 +2,7 @@
 # Runs inside a container of the Linux build image: starts an X server on display :7 with
 # two screens side by side, 1280x800 and to its right 1024x768, a blue background and a
 # few windows. Xvfb cannot do this; the dummy video driver can. Makes /work/ready when
-# the screens are up. Used by scripts/e2e-linux.sh and scripts/e2e-linux-app.sh.
+# the screens are up. Used by scripts/e2e-linux.sh.
 set -eu
 mkdir -p /work
 cat > /work/x.conf <<'CONF'

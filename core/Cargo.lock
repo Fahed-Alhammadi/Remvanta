@@ -2109,16 +2109,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "remvanta-ffi"
-version = "0.3.0"
-dependencies = [
- "libwebrtc",
- "remvanta-engine",
- "serde_json",
- "uuid",
-]
-
-[[package]]
 name = "remvanta-protocol"
 version = "0.3.0"
 dependencies = [

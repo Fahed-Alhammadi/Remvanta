@@ -5,7 +5,7 @@
 #   sh scripts/e2e-update.sh
 #
 # Needs Docker, Go and openssl, and the core built for Linux first
-# (`apps/linux/build.sh core`): it uses the image remvanta-linux-build and the volume
+# (`core/build.sh`): it uses the image remvanta-linux-build and the volume
 # remvanta-linux-target. Starts one container named remvanta-e2e-update and removes it.
 # It never reads Keys/ and never reaches the internet.
 set -eu

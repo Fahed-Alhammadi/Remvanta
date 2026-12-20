@@ -13,8 +13,6 @@ Looked up at the source on 2026-12-18; every entry was checked again on 2026-12-
 | reqwest / rustls | 0.13.5 / 0.23.49 | Core: API calls |
 | core-graphics | 0.25.0 | Core on macOS: input and permission checks |
 | serde / serde_json / uuid | 1.0.230 / 1.0.157 / 1.29.3 | Core |
-| cargo-about | newest at build time | Third-party license texts in the macOS app |
-| XcodeGen | newest at build time | macOS project file |
 | maxim-lobanov/setup-xcode | 1.7.0 | CI |
 | PostgreSQL | 17.12 | Server image |
 | pgx | 5.13.0 | Server |
@@ -40,16 +38,15 @@ Looked up at the source on 2026-12-18; every entry was checked again on 2026-12-
 | Playwright | 1.66.1 | Console end-to-end test |
 | Inter (`@fontsource-variable/inter`) | 5.3.2 | Console typeface, served by the server itself |
 | qrcode-generator | 2.0.4 | Console, the two-step setup code |
-| Sparkle | 2.11.0 | macOS updates |
-| Xcode | 27.3 on the development Mac, `^27.0` in CI | macOS app |
+| Xcode | 27.2 on the development Mac, `^27.0` in CI | Desktop app on a Mac (its Swift part) |
+| Sparkle (tools only) | 2.11.0 | The release writes `appcast.xml` for Mac apps before 0.4.0 |
 | x11rb | 0.14.0 | Core on Linux: mouse and keyboard through XTEST |
-| windows-sys | 0.101.0 | Core on Windows: mouse and keyboard through SendInput |
-| Qt | 6.8.2 (Debian 13 packages; 6.5 is the oldest the app accepts) | Linux app. Used under the LGPL, loaded from the system. |
+| windows-sys | 0.101.0 | Core on Windows: mouse and keyboard through SendInput. Desktop app on Windows: the device key in the TPM |
 | clang and lld | 21.1 (apt.llvm.org) | Linux build: the prebuilt libwebrtc needs clang 21 or newer |
-| CMake | 3.31 (Debian 13) | Linux app build |
-| cargo-about | 0.9.3 | Third-party license texts in the apps |
-| .NET | 10.0 (LTS) | Windows app |
-| Windows App SDK | 2.7.2 | Windows app (WinUI 3) |
-| Microsoft.Windows.SDK.BuildTools | 10.0.28000.3231 | Windows app build |
+| cargo-about | 0.9.3 | Third-party license texts in the desktop app |
+| Tauri | 2.13.1 (`@tauri-apps/cli` 2.13.1) | Desktop app |
+| Tauri plugins | updater 2.14.1, dialog 2.9.0, opener 2.7.3, single-instance 2.5.5 | Desktop app |
+| windows-registry | 0.101.0 | Desktop app on Windows: the start-up entry |
+| NSIS | 3.13 on the Windows test machine; what `choco` gives in CI | Windows installer |
 
 GitHub Actions are pinned by commit in the workflow files, with the version in a comment.

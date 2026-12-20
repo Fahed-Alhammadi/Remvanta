@@ -1,6 +1,7 @@
 # 0007: The apps link the core as a C library and talk to it in JSON
 
-Date: 2026-12-19. Status: accepted.
+Date: 2026-12-19. Status: replaced by [0014](0014-one-desktop-app.md) on 2026-12-20. The one desktop app links
+the core as a Rust crate; the C library is gone. The commands and events are the same.
 
 ## Decision
 

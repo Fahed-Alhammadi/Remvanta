@@ -10,7 +10,7 @@
 # other directly; the test prints which way the pictures went. Input is applied to the
 # virtual screen for real (XTEST) and then read back from the X server.
 #
-# Needs: the Linux build (apps/linux/build.sh core), the server image, Go and Rust.
+# Needs: the Linux build (core/build.sh), the server image, Go and Rust.
 # Starts the containers remvanta-e2e-linux and remvanta-e2e-linux-host and the network
 # remvanta-e2e-linux, on port 18084, and removes them afterwards. For the length of the test
 # it publishes the relay ports (3478 and 49160-49179/udp) on every address of this computer.
@@ -86,7 +86,7 @@ until linux test -f /work/ready 2>/dev/null; do
     sleep 0.5
 done
 [ "$(linux xrandr --listmonitors | sed -n 's/^Monitors: //p')" = "2" ] || fail "the Linux computer does not have two screens"
-linux test -x /target/debug/remvanta-agent || fail "the Linux build is missing: run apps/linux/build.sh core"
+linux test -x /target/debug/remvanta-agent || fail "the Linux build is missing: run core/build.sh"
 linux /target/debug/remvanta-agent --state /work/host server "http://$NAME:8080" >/dev/null 2>&1 || fail "the Linux computer could not reach the server"
 linux /target/debug/remvanta-agent --state /work/host enroll "$(owner code)" "Linux test host" >/dev/null 2>&1 || fail "the Linux computer could not enroll"
 HOST_ID=$(linux sed -n 's/.*"device_id": *"\([0-9a-f-]*\)".*/\1/p' /work/host/identity.json)

@@ -1,7 +1,5 @@
 #!/bin/sh
 # End-to-end test of the desktop app (Tauri), in containers, on a virtual X11 screen.
-# It grows with the app until it covers what e2e-linux-app.sh covers for the Qt app,
-# and then replaces it.
 #
 #   sh scripts/e2e-desktop.sh remvanta:test
 #
@@ -31,7 +29,7 @@
 #      this app's own key did not sign are refused. A computer its group may use when nobody
 #      is here installs the version by itself; one whose person said no waits for them.
 #
-# Needs: apps/desktop/build.sh, apps/linux/build.sh core (the test agent), the server
+# Needs: apps/desktop/build.sh, core/build.sh (the test agent), the server
 # image, Go and openssl. It never reads Keys/.
 # image, Go.
 # Starts the containers remvanta-e2e-desk, remvanta-e2e-desk-a and -b and the network
@@ -97,7 +95,7 @@ docker run -d --name "$A" --network "$NAME" -v remvanta-desktop-target:/target:r
 docker cp -q "$WORK/testowner" "$A:/work/testowner"
 docker run -d --name "$B" --network "$NAME" -v remvanta-linux-target:/target:ro remvanta-linux-build sh -c 'mkdir -p /work && sleep infinity' >/dev/null
 docker cp -q "$WORK/testowner" "$B:/work/testowner"
-b test -x "$AGENT" || fail "the test agent is missing: run apps/linux/build.sh core"
+b test -x "$AGENT" || fail "the test agent is missing: run core/build.sh"
 a test -x "$APP" || fail "the desktop app is missing: run apps/desktop/build.sh"
 i=0
 until a curl -fsS "$URL/readyz" >/dev/null 2>&1; do

@@ -497,32 +497,12 @@ pass "a device whose key changed is refused (PEER_UNVERIFIED)"
 # The Mac app itself, with its key in the Secure Enclave (only when asked for: it opens a
 # window). It enrolls, signs in to the server and connects to the test host, so the server
 # and another device both check signatures that the Secure Enclave made.
-#   REMVANTA_E2E_MAC_APP=apps/macos/build/Debug/Remvanta.app
-#   REMVANTA_E2E_MAC_SHOT=<file.png>   also saves a picture of the app's "This Mac" pane
-#   REMVANTA_E2E_MAC_SHOT_ADD=<file.png>   and one of its first page, where the console's line is pasted
-#   REMVANTA_E2E_MAC_NAME, REMVANTA_E2E_ORGANIZATION   the names that picture shows
+#   REMVANTA_E2E_MAC_APP="$PWD/apps/desktop/build/Debug/Remvanta Dev.app"
+#   REMVANTA_E2E_MAC_NAME   the name the Mac gets
 if [ -n "${REMVANTA_E2E_MAC_APP:-}" ]; then
-    APP_BIN="$REMVANTA_E2E_MAC_APP/Contents/MacOS/Remvanta"
-    [ -x "$APP_BIN" ] || fail "no app at $REMVANTA_E2E_MAC_APP (build it with apps/macos/build.sh)"
+    APP_BIN="$REMVANTA_E2E_MAC_APP/Contents/MacOS/remvanta"
+    [ -x "$APP_BIN" ] || fail "no app at $REMVANTA_E2E_MAC_APP (build it with apps/desktop/build-mac.sh)"
     start_host --approve
-    if [ -n "${REMVANTA_E2E_MAC_SHOT_ADD:-}" ]; then
-        # The first page of a new installation, before anything is typed.
-        REMVANTA_STATE_DIR="$WORK/macapp" REMVANTA_WINDOW_IDS="$WORK/windows.ids" "$APP_BIN" >"$WORK/macapp.log" 2>&1 &
-        APP_PID=$!
-        i=0
-        until [ -s "$WORK/windows.ids" ]; do
-            i=$((i + 1))
-            [ "$i" -le 40 ] || { kill "$APP_PID" 2>/dev/null; fail "the app showed no window"; }
-            sleep 0.5
-        done
-        sleep 2
-        screencapture -x -o -l "$(head -1 "$WORK/windows.ids" | cut -f2)" "$REMVANTA_E2E_MAC_SHOT_ADD" || fail "the window could not be captured"
-        kill "$APP_PID" 2>/dev/null || true
-        wait "$APP_PID" 2>/dev/null || true
-        rm -f "$WORK/windows.ids"
-        sips -Z 900 "$REMVANTA_E2E_MAC_SHOT_ADD" >/dev/null
-        pass "saved a picture of the app's first page"
-    fi
     # The app is added as a person does it: the console's line, pasted into its first page.
     REMVANTA_STATE_DIR="$WORK/macapp" REMVANTA_AUTOJOIN="$URL#$(owner code) ${REMVANTA_E2E_MAC_NAME:-Test Mac app}" "$APP_BIN" >>"$WORK/macapp.log" 2>&1 &
     APP_PID=$!
@@ -569,23 +549,6 @@ if [ -n "${REMVANTA_E2E_MAC_APP:-}" ]; then
     grep '"state":"connected"' "$WORK/host.log" | tail -1 | grep -q '"key_protection":"hardware"' \
         || fail "the host was not told the app's key is in hardware: $(grep '"state":"connected"' "$WORK/host.log" | tail -1)"
     pass "the server and the host both accepted signatures from the Secure Enclave key (sign-in to the server, and the session)"
-
-    if [ -n "${REMVANTA_E2E_MAC_SHOT:-}" ]; then
-        REMVANTA_STATE_DIR="$WORK/macapp" REMVANTA_OPEN_PANE=thisMac REMVANTA_WINDOW_IDS="$WORK/windows.ids" "$APP_BIN" >>"$WORK/macapp.log" 2>&1 &
-        APP_PID=$!
-        i=0
-        until [ -s "$WORK/windows.ids" ]; do
-            i=$((i + 1))
-            [ "$i" -le 40 ] || { kill "$APP_PID" 2>/dev/null; fail "the app showed no window"; }
-            sleep 0.5
-        done
-        sleep 4 # the pane fills in once the app has reached the server
-        screencapture -x -o -l "$(head -1 "$WORK/windows.ids" | cut -f2)" "$REMVANTA_E2E_MAC_SHOT" || fail "the window could not be captured"
-        kill "$APP_PID" 2>/dev/null || true
-        wait "$APP_PID" 2>/dev/null || true
-        sips -Z 900 "$REMVANTA_E2E_MAC_SHOT" >/dev/null
-        pass "saved a picture of the This Mac pane"
-    fi
 fi
 
 echo "all checks passed"

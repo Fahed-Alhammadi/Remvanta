@@ -25,15 +25,13 @@ Remvanta is a remote desktop system you host yourself, for reaching your own com
 from its app. A small server signs people in and introduces the two sides to each other. The screen and input then travel between the two computers, encrypted, directly when
 the networks allow it and through your own relay when they do not.
 
-> **Status:** 0.3.0 is a preview for testing. It adds control from the browser and adding a computer with one
-> pasted line, so that a computer of yours can be used with nobody sitting at it. This was tested with test
-> programs in place of real computers. RDP and VNC were tested against Linux test computers only, not against
-> a real Windows PC or a Mac.
-> Everything in it was built and tested on one Mac and one Linux test machine, with both ends of each session on the
-> same network. The first try between a Mac and a real Windows PC ended at once with a black window; the cause is
-> not known yet. It has not been used between two real computers over the internet, and
-> no independent security review has been done. Do not rely on it for important computers yet. See
-> [What has been tested](#what-has-been-tested).
+> **Status:** 0.4.0 is a preview for testing. Its desktop app is new: one app for Mac, Windows and Linux,
+> in place of the three separate apps before it. Computers with the old app move to it by updating.
+> The app was tested on one Mac, one Windows 11 test machine and one Linux test machine, mostly with test
+> programs in place of the other computer, and with both ends of each session on the same network. RDP and
+> VNC were tested against Linux test computers only. It has not been used between two real computers over
+> the internet, and no independent security review has been done. Do not rely on it for important computers
+> yet. See [What has been tested](#what-has-been-tested).
 
 ## Why Remvanta
 
@@ -156,14 +154,18 @@ Download from the [latest release](https://github.com/Fahed-Alhammadi/Remvanta/r
 | System | File | Notes |
 |---|---|---|
 | macOS 14.6 or newer, Apple silicon | `Remvanta-<version>-macos-arm64.zip` | Signed with a Developer ID and notarized by Apple. Unzip and move to Applications |
-| Windows 10 or 11, x64 | `Remvanta-<version>-x64-Setup.exe` | Not code signed, so Windows shows a warning: choose "More info", then "Run anyway". **Never started by its author: see below** |
+| Windows 10 or 11, x64 | `Remvanta-<version>-x64-Setup.exe` | Not code signed, so Windows shows a warning: choose "More info", then "Run anyway". Installs for your user account, no administrator needed |
 | Linux, x86-64 | `Remvanta-<version>-x86_64.AppImage` | Needs glibc 2.41 or newer (Debian 13, Ubuntu 25.04, Fedora 42). Make it executable, then run it |
+
+It is the same app on all three: one program written in Rust with its pages in a web view
+([Tauri](https://tauri.app)). On Windows it uses the system's WebView2 (the installer fetches it when it is
+missing), on a Mac the system's WebKit; the AppImage carries its own.
 
 See [Set a computer up once](#set-a-computer-up-once) for what to do in the app.
 
-The Windows app is built by CI and has never been started on a Windows PC. Expect problems, and please
-[report them](https://github.com/Fahed-Alhammadi/Remvanta/issues). [apps/windows/README.md](apps/windows/README.md)
-lists what to try first.
+**Coming from 0.3.0 or older:** the old app updates itself into the new one (Mac and Linux), or run the new
+installer over it (Windows; the old app's updater does this too). The computer stays added, with the same
+device key. Nothing has to be done at the server.
 
 ## Set a computer up once
 
@@ -173,11 +175,11 @@ Do this once at each computer you want to reach. After that nobody needs to be t
    and choose **Show the line**.
 2. On that computer, open Remvanta and paste the line. It holds your server's address and a code that works
    once, for 10 minutes. The computer is added, and its switch "people in this computer's group can connect
-   when nobody is here" is turned on. On a Mac the box for that is ticked and can be cleared first.
+   when nobody is here" is turned on. The box for that is ticked and can be cleared first.
 3. Give the permissions the system asks for. A Mac needs Screen Recording and Accessibility (System Settings,
-   Privacy & Security); the app's "This Mac" page shows both and opens the right place.
+   Privacy & Security); the app's "This computer" page shows both, each with an Allow button.
 4. Leave the app running. Once the computer is added, the app starts by itself when you sign in to the
-   computer (Settings in the app has the switch), and it connects again by itself after the network or the
+   computer (Settings in the app has the switch) and stays in the menu bar or tray without a window. It connects again by itself after the network or the
    server was away.
 
 Then, in the console, open the computer and choose **Connect**.
@@ -193,18 +195,11 @@ What to know:
 - **After a restart, someone must be signed in.** The app runs in a signed-in desktop session. A computer
   that restarts and waits at its sign-in screen cannot be reached until someone signs in. For a computer
   nobody visits, turn on automatic sign-in in the system's settings for now. A system service that works at
-  the sign-in screen is planned for 0.4.0.
-- **Both sides need 0.3.0.** Update the server first, then the apps. A computer with an older app can only
-  be watched from a browser. A computer that was added before 0.3.0 keeps its switch as it was. If it was
-  off, turn on "connect when nobody is here" in the app there once. If it was on, the computer now lets in
-  everyone in its group, not only controllers it had met.
-- **A browser needs HTTPS.** Connecting from the console to a computer that runs the app works only when
-  the console is opened by an `https://` address, or on `localhost`. Browsers give a page its key storage
-  only there. Over plain `http://` on your home network the console says so and shows no Connect button;
-  the Remvanta app connects either way. Put the server behind a reverse proxy with a certificate.
-- **From a browser** you get the screen, mouse, keyboard and clipboard text. Click the picture to type
-  there. Ctrl+Alt+Shift gives the keyboard back to the page. "Send keys" sends the keys a browser keeps for
-  itself. Files and sound need the app on both sides.
+  the sign-in screen is planned.
+- **Both sides need 0.3.0 or newer.** Update the server first, then the apps. A computer with an older app
+  can only be watched from a browser.
+- **Updates with nobody there.** A computer whose group may use it when nobody is here installs a new
+  version of the app by itself, when nobody is connected. See [Updating](#updating).
 
 ## Computers without the app (RDP and VNC)
 
@@ -268,10 +263,19 @@ docker compose up -d
 
 Read [the changelog](CHANGELOG.md) first: an entry says "Before you update" when you have to do something.
 
-**Desktop apps:** each app looks for a new version once a day, downloads it in the background, checks its
-signature, and then offers "Restart to update". It never restarts by itself. Settings has a switch for
-automatic updates, and "Check for updates" always works. A copy that cannot replace itself (not an AppImage,
-not installed with the installer) only links to the release page.
+**Desktop app:** it looks for a new version once a day, downloads it in the background and checks its
+signature. Then:
+
+- At a computer someone sits at, it offers "Restart to update" and waits. It does not restart by itself.
+- A computer that may be used when nobody is here installs the version by itself, when nobody is connected
+  or asking, and starts again without a window. Otherwise such a computer would never update. Settings has
+  the switch "Install updates without asking"; it follows "connect when nobody is here" until you change it.
+  A version that failed to install this way is not tried alone again
+  ([ADR 0015](docs/adr/0015-updates-installed-with-nobody-asked.md)).
+
+Settings also has a switch for automatic updates, and "Check for updates" always works. A copy that cannot
+replace itself (not an AppImage, not installed with the installer) only links to the release page. If a new
+version is broken, nothing goes back to the old one by itself: install the older release by hand.
 
 ## Configuration
 
@@ -401,27 +405,20 @@ A computer reached by RDP, from the browser. It is a test computer in a containe
 | ![Adding a computer that is reached by RDP: name, group, address and sign-in](screenshots/web/15-add-rdp-computer.png) | ![The page of a computer reached by RDP, with its address and who can connect](screenshots/web/16-rdp-computer.png) |
 | ![The screen of a computer reached by RDP, shown in the console](screenshots/web/17-rdp-connected.png) | ![The screen of a computer reached by VNC, shown in the console](screenshots/web/18-vnc-connected.png) |
 
-The macOS app, a development build. The remote computer is simulated: it sends a drawn picture, not a real
-screen.
+The desktop app, a development build on a virtual screen in a Linux container. The other computer is a
+test program that sends a drawn picture, not a real screen. The app looks the same on a Mac and on Windows.
 
 | | |
 |---|---|
-| ![The device list in the macOS app](screenshots/desktop/macos/01-devices.png) | ![A session window showing the remote screen, with the connection labels](screenshots/desktop/macos/02-session.png) |
-| ![The question a Mac shows before anyone can see it](screenshots/desktop/macos/03-consent.png) | ![This Mac: its verification code, the sharing switch and the two permissions](screenshots/desktop/macos/05-this-mac.png) |
+| ![The first page of the app, where the line from the console is pasted](screenshots/desktop/linux/01-first-page.png) | ![The list of computers with Connect and View only](screenshots/desktop/linux/02-computers.png) |
+| ![A session window showing the other computer's screen](screenshots/desktop/linux/03-session.png) | ![This computer: its name, the switch for connecting when nobody is here, and its key](screenshots/desktop/linux/04-this-computer.png) |
+| ![The question a computer shows when someone asks to connect and its switch is off](screenshots/desktop/linux/05-request.png) | ![Settings with the update switches](screenshots/desktop/linux/06-settings.png) |
 
-While someone is connected, this stays on screen:
+On a Mac:
 
-![The banner that says who is viewing this Mac, with a Stop button](screenshots/desktop/macos/04-banner.png)
+![The first page of the app on a Mac](screenshots/desktop/macos/01-first-page.png)
 
-The Linux app, a development build on a virtual screen in a container. The remote computer is another
-container whose screen shows only a clock and a pair of eyes.
-
-| | |
-|---|---|
-| ![The device list in the Linux app](screenshots/desktop/linux/02-devices.png) | ![A session window in the Linux app showing the other computer's screen](screenshots/desktop/linux/03-session.png) |
-| ![The question the Linux app shows before anyone can see the computer](screenshots/desktop/linux/05-request.png) | ![About Remvanta in the Linux app](screenshots/desktop/linux/08-about.png) |
-
-There are no Windows screenshots yet. The Windows app has only been opened by an automated check.
+There are no Windows screenshots yet.
 
 ## What has been tested
 
@@ -439,13 +436,21 @@ Said plainly, because remote control software has to be trusted.
 - The core: real WebRTC sessions between two cores at about 30 pictures a second, direct and relayed, with the
   first-time code, input, view only, clipboard, files, sound, a device with a changed key being refused, and
   a server that lies about a grant ([`scripts/e2e-core.sh`](scripts/e2e-core.sh)).
-- A Mac controlling a Linux host with two screens ([`scripts/e2e-linux.sh`](scripts/e2e-linux.sh)), and the
-  Linux app itself in both roles on a virtual screen ([`scripts/e2e-linux-app.sh`](scripts/e2e-linux-app.sh)).
-- The Mac app enrolling with a Secure Enclave key, signing in and connecting, as a development build.
-- The Windows app, installed by its installer on GitHub's Windows machine: its window opens and shows its
-  first page ([`apps/windows/scripts/start-check.ps1`](apps/windows/scripts/start-check.ps1)).
+- A Mac controlling a Linux host with two screens ([`scripts/e2e-linux.sh`](scripts/e2e-linux.sh)).
+- The desktop app on Linux, on a virtual screen, driven like a person (the test reads the window's text and
+  moves the mouse to its buttons), in both roles: adding the computer with one pasted line, the question
+  and the banner, sign-in, the list, a session with mouse, keys, clipboard and a file, Settings, Account,
+  About, the start-up entry, the tray, and updates ([`scripts/e2e-desktop.sh`](scripts/e2e-desktop.sh)).
+- The desktop app on this one Mac, as a development build: added with a key made in the Secure Enclave,
+  signed in, connected to another computer. The old Mac app added the Mac and the new app carried on with
+  the same key. A test copy updated itself to a newer test copy with nobody asked.
+- The desktop app on one Windows 11 test machine: built, installed without questions, its first page
+  appears. The new installer run over the released 0.3.0 app replaced it and started. A test copy updated
+  itself to a newer test copy with nobody asked, with no window. The device key in the TPM: made, used to
+  sign, removed, and a key made the way the 0.3.0 app made it was read and used by the new app's code.
 - A restore that is interrupted at each step of replacing the data, then finished or undone at the next start.
-- An update of the Linux AppImage from one version to the next, against a local feed with a test key
+- The AppImage on a machine without a web view of its own, and an update from one version to the next,
+  against a local feed with a test key, with and without a person pressing the button
   ([`scripts/e2e-appimage.sh`](scripts/e2e-appimage.sh)).
 - Control from a headless Chromium, through the image, against three test agents that stand in for computers
   ([`scripts/e2e-browser-control.sh`](scripts/e2e-browser-control.sh)): the mouse position, keys in order,
@@ -453,9 +458,7 @@ Said plainly, because remote control software has to be trusted.
   computer with nobody there, one with an old app (watch only), a technician inside and outside the group,
   and the policy's switch. The agents draw a picture and write down the input; no real screen or keyboard
   was moved.
-- Adding a computer with one pasted line, in the core, the Mac app and the Linux app, and a host that comes
-  back by itself after the server was away for 40 seconds.
-- The Linux app writing and removing its start-up entry.
+- A host that comes back by itself after the server was away for 40 seconds.
 - RDP and VNC from a headless Chromium, through the image, against two test computers in containers (xrdp and
   TigerVNC): adding them, connecting, typing there, sending clipboard text, a browser without `ImageDecoder`,
   a computer that does not answer and a wrong password ([`scripts/e2e-gateway.sh`](scripts/e2e-gateway.sh)).
@@ -464,16 +467,20 @@ Said plainly, because remote control software has to be trusted.
 
 - Two different computers with the internet between them. Every session so far had both ends on one Mac, in
   containers, or on one LAN.
-- The Windows app beyond its first page. CI builds it, installs it and checks that "Add this PC to Remvanta"
-  appears. Enrolling, sessions, the device key in the TPM and updating have not been tried on Windows.
-- The Linux app on a real desktop (GNOME, KDE), on Wayland, or with a real graphics card.
-- The apps moving a real mouse and keyboard by hand, sound heard from real speakers, and a host with two
+- On Windows: adding the computer in the app, a session in either direction, the tray, and starting with
+  Windows. Only the installer, the first page, updating and the TPM key were tried there. A PC that the
+  0.3.0 app added with a TPM key was not moved over as a whole; the key part was tested alone.
+- On a Mac: being controlled through the new app, the permission buttons pressed by a person, starting at
+  sign-in, and an installed 0.3.0 app updating itself into the new one. The first real release will show
+  the last one. If it fails, the old app stays and the new one is downloaded by hand; the Mac stays added.
+- The app on a real Linux desktop (GNOME, KDE), on Wayland, or with a real graphics card.
+- A new version that is broken. Nothing rolls back by itself.
+- The app moving a real mouse and keyboard by hand, sound heard from real speakers, and a host with two
   screens on macOS or Windows.
-- Updates from the real release feed on a Mac and on Windows. Nobody has watched an installed app update itself yet.
+- Updates from the real release feed. Every update so far came from a test feed with a test key.
 - Control from a browser of a real computer: a real screen, a person's mouse and keyboard, a keyboard layout
   other than US, a phone or tablet browser.
-- Starting with the computer on a Mac and on Windows. The code is there; nobody has restarted an installed
-  0.3.0 and watched it come back. On Linux only the entry file was checked, not a real sign-in.
+- Starting with the computer after a real restart. On Linux only the entry file was checked.
 - A browser reaching a computer through the relay. In the browser test both sides were on one machine and
   connected directly.
 - Safari and Firefox, a screen reader, a reverse proxy in front, a passkey on a real device, an Intel Mac.
@@ -490,20 +497,18 @@ No independent security review has been done.
 | Server | Go, PostgreSQL 17, coturn, Apache Guacamole's guacd (RDP and VNC) |
 | Web console | React, TypeScript, Vite. No interface framework; the console is compiled into the server |
 | Shared core | Rust, libwebrtc |
-| macOS | SwiftUI and AppKit over the core; capture and video through libwebrtc; Sparkle for updates |
-| Windows | WinUI 3 (C#), Windows Graphics Capture, Media Foundation, Direct3D 11 |
-| Linux | Qt 6 and QML (C++), PipeWire and the desktop portals, X11 |
+| Desktop app | One app for Mac, Windows and Linux: Tauri 2 (Rust) around the core, pages in React and TypeScript drawn by the system's web view, the picture drawn with WebGL. Tauri's updater. A small Swift part on a Mac (Secure Enclave, login item) |
 
 ## Project structure
 
 ```
-apps/        console (the web console); macos, linux, windows (the desktop apps)
+apps/        console (the web console); desktop (the app for Mac, Windows and Linux)
 contracts/   openapi.yaml (API and signaling messages) and vectors/ (signed-message test vectors)
-core/        Rust core: crates/protocol, crates/engine, crates/ffi (the C library the apps link), agent
-             (a command-line device for tests); core/proof is the Phase 0 test program
+core/        Rust core: crates/protocol, crates/engine, agent (a command-line device for tests);
+             core/proof is the Phase 0 test program
 server/      Go server: cmd/remvanta, internal/api, internal/secure, internal/console (the built console)
 docker/      entrypoint and start script of the image
-scripts/     link check, the image smoke test, and the end-to-end tests (console, core, Linux, Linux app)
+scripts/     link check, the image smoke test, and the end-to-end tests (console, core, browser, desktop app)
 docs/adr/    recorded decisions
 docs/security/  security designs
 docs/versions.md  dependency versions in use
@@ -543,22 +548,34 @@ cd core && cargo test
 sh scripts/e2e-core.sh remvanta:test
 ```
 
-The macOS app needs Xcode 27, Rust, [XcodeGen](https://github.com/yonaskolb/XcodeGen) and `cargo-about`. This
-builds a development copy with its own name ("Remvanta Dev"), its own data folder and no updater:
+The desktop app is in `apps/desktop`. A debug build is a development copy with its own name
+("Remvanta Dev") and its own data folder, and it never registers itself to start with the computer.
+
+On Linux it builds in a container, from any computer with Docker. `check` also runs its tests:
 
 ```bash
-apps/macos/build.sh
+apps/desktop/build.sh check
 ```
 
-The Linux app builds in a container, from any computer with Docker (see [apps/linux](apps/linux/README.md)):
+On a Mac it needs Xcode's command line tools, Rust, Node.js with pnpm and `cargo-about`:
 
 ```bash
-apps/linux/build.sh
+apps/desktop/build-mac.sh
 ```
 
-The Windows app needs a Windows PC (see [apps/windows](apps/windows/README.md)). CI builds it; it has never been started.
+On Windows it needs Rust (MSVC), Node.js with pnpm, `cargo-about` and NSIS, in PowerShell 7:
 
-How the apps and the core talk is in [docs/core-interface.md](docs/core-interface.md).
+```
+apps\desktop\build.ps1 -Configuration Debug
+```
+
+Its end-to-end test runs in containers and needs the server image and the test agent (`core/build.sh`):
+
+```bash
+sh scripts/e2e-desktop.sh remvanta:test
+```
+
+How the app and the core talk is in [docs/core-interface.md](docs/core-interface.md).
 
 The Phase 0 screen-capture test program needs a Mac and Rust.
 
@@ -572,16 +589,15 @@ your own computer only.
 ## Known limitations
 
 - This is a first preview. It has not been used between two real computers over the internet.
-- The Windows app has only been seen to open its first page. The Linux app has only run in containers.
+- On Windows the app was installed, opened and updated on a test machine; no computer was added and no
+  session was run there. On Linux it has only run in containers.
 - A session to a Windows PC can end at once with a black window. The cause is not known yet; see
   [When a session fails](#when-a-session-fails) for the log file that will tell.
 - There is no Mac build for Intel, and no Linux or server build for Arm.
 - RDP and VNC: your server sees those sessions. No files, sound or printing. The remote keyboard layout is US
   English. Windows Home has no Remote Desktop service.
-- Updates: the Mac app uses Sparkle; the Windows and Linux apps update themselves through the core. On Linux
-  the whole path was tested with the AppImage against a local feed and a test key. Updating from the real
-  feed is possible from 0.1.1 on, the first release after 0.1.0. The AppImage needs glibc 2.41 or newer (Debian 13,
-  Ubuntu 25.04, Fedora 42).
+- Updates were tested against a test feed on all three systems, never from the real release feed. A broken
+  version is not rolled back. The AppImage needs glibc 2.41 or newer (Debian 13, Ubuntu 25.04, Fedora 42).
 - On Linux, a host in a Wayland session is watch only, and Wayland is untested.
 - The apps show one of the other computer's screens at a time, pass clipboard text only (no pictures), send
   single files but no folders, and the remote picture is at most 1920 wide.
@@ -590,24 +606,26 @@ your own computer only.
   Windows host record their sound through the same library, and neither was tried. On Linux the host needs
   PulseAudio, or PipeWire with its PulseAudio layer. The browser viewer has no sound.
 - Choosing which screen to show was tested with a Linux host that has two screens (X11), from the test
-  agent on a Mac and from the Linux app. A Mac host always shares its main screen: the capture library
+  agent on a Mac. A Mac host always shares its main screen: the capture library
   gives no list of screens there, and the one Mac this was built on has a single display. A Windows host
-  with two screens is written and has never been run. The picker in the macOS app, the Windows app and the
-  browser has not been seen with a host that has two screens.
+  with two screens is written and has never been run. The picker in the app and in the browser has not
+  been seen with a host that has two screens.
 - From a browser: no files and no sound. Tested only in Chromium, against test agents. The browser keeps its
   key in its storage; clearing the site data registers that browser again. With an app older than 0.3.0 on
   the computer, a browser can only watch.
 - From a browser, connecting to a computer that runs the app needs the console on HTTPS or localhost.
 - "Send keys" has no Ctrl+Alt+Del for a Windows computer: Windows takes that key only from a system
-  service, which is planned for 0.4.0.
+  service, which is planned.
 - A computer that restarted and waits at its sign-in screen cannot be reached until someone signs in there.
   The app starts with the user's session, not with the system. Automatic sign-in is the way around it for now.
-- On Windows and Linux the app starts minimized at sign-in, in the taskbar. It has no tray icon yet.
+- Started at sign-in, the app shows no window and sits in the tray or menu bar. A Linux desktop without a
+  tray shows nothing then; start the app again to get its window.
 - With nobody there, a computer trusts your server about who is asking
   ([ADR 0013](docs/adr/0013-unattended-trusts-the-server.md)). Someone who takes over the server, or the
   sign-in and second step of a person in a group, can use that group's computers whose switch is on.
-- The device key is kept in secure hardware on a Mac (Secure Enclave, tested) and on Windows (TPM, written
-  but never run). On Linux it is a file that only your user account can read. Each app shows which.
+- The device key is kept in secure hardware on a Mac (Secure Enclave) and on Windows (TPM), both tested on
+  one machine each. On Linux, and on a PC without a TPM, it is a file that only your user account can read.
+  The app shows which.
 - Passkeys work only over HTTPS, and have been tested only with a browser's built-in test authenticator.
 - A passkey is an extra way to sign in. Owners and admins still set up an authenticator app first.
 - Backups are not encrypted. Protect the file yourself.
@@ -618,8 +636,8 @@ your own computer only.
 - Sign-in attempts are limited in memory, so a restart clears the counters.
 - Signaling connections are held in memory by one server process. Running two servers on one database is not
   supported.
-- Unattended access works only while the app is running in a signed-in session. The switch in the Mac and
-  Linux apps was driven by tests; in the Windows app it has been compiled, not tried.
+- Unattended access works only while the app is running in a signed-in session. Its switch was driven by
+  tests on Linux and on a Mac, not on Windows.
 - A policy can keep the clipboard out of unattended sessions ("Let those sessions use the clipboard", on by
   default). Nobody is at the device in such a session to see its clipboard being read.
 - Before a file is received, the app checks that it leaves 256 MB free on the disk. Where the system cannot
@@ -657,7 +675,9 @@ LibVNCClient (GPL 2.0 or later), from Debian's packages. guacd runs as a separat
 The web console uses React (MIT), qrcode-generator (MIT), guacamole-common-js (Apache 2.0) and the Inter
 typeface (SIL Open Font License).
 
-It builds on libwebrtc (BSD 3-Clause) through the LiveKit `libwebrtc` crate (Apache 2.0). The Linux app uses
-Qt 6 under the LGPL (it loads the system's Qt, it does not carry it). The interface uses the Inter typeface (SIL Open Font License) on the web and on Linux.
+It builds on libwebrtc (BSD 3-Clause) through the LiveKit `libwebrtc` crate (Apache 2.0). The desktop app is
+built with Tauri (MIT or Apache 2.0) and React (MIT). Its AppImage carries WebKitGTK and GTK (LGPL) and the
+libraries they need; on Windows and on a Mac it uses the system's web view. About, Third-party licenses in
+the app lists everything inside it. The interface uses the Inter typeface (SIL Open Font License).
 
 © 2026 Fahed Alhammadi. All rights reserved.

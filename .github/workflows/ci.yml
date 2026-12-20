@@ -117,7 +117,7 @@ jobs:
         working-directory: apps/console
         run: pnpm install --frozen-lockfile && pnpm exec playwright install --with-deps chromium-headless-shell
       - name: Console end to end, in a browser, against the image
-        # Controlling a computer from the browser is tested in the linux-app job, which builds the agent.
+        # Controlling a computer from the browser is tested in the core-linux job, which builds the agent.
         run: REMVANTA_E2E_IMAGE=remvanta:ci sh scripts/e2e-console.sh
       - name: RDP and VNC from a browser, against the image and two real test computers
         run: sh scripts/e2e-gateway.sh remvanta:ci
@@ -157,29 +157,8 @@ jobs:
       - name: Tests (signed messages against the shared vectors)
         run: cargo test --locked
 
-  macos-app:
-    name: macOS app (build)
-    # Xcode 27 is required; macos-latest only has Xcode 26.
-    runs-on: xcode-27
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: maxim-lobanov/setup-xcode@ed7a3b1fda3918c0306d1b724322adc0b8cc0a90 # v1.7.0
-        with:
-          xcode-version: '^27.0'
-      - name: Tools
-        run: |
-          rustup toolchain install stable --profile minimal && rustup default stable
-          brew install xcodegen shellcheck
-          cargo install cargo-about --locked --features cli
-      - run: shellcheck apps/macos/build.sh apps/macos/legal/notices.sh
-      - name: Build the app (Debug, signed ad hoc)
-        run: apps/macos/build.sh
-
   desktop-macos:
-    name: Desktop app, the one for 0.4.0, on a Mac (build, checks and the Mac-only code)
+    name: Desktop app on a Mac (build, checks and the Mac-only code)
     # Xcode 27 is required; macos-latest only has Xcode 26.
     runs-on: xcode-27
     timeout-minutes: 90
@@ -206,7 +185,7 @@ jobs:
           codesign --verify --strict "$app"
 
   desktop-app:
-    name: Desktop app, the one for 0.4.0 (build and checks on Linux)
+    name: Desktop app on Linux (build, checks and end-to-end tests)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -217,7 +196,7 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
-      - run: shellcheck -x apps/desktop/build.sh apps/desktop/build-inner.sh apps/desktop/package.sh apps/desktop/legal/notices.sh apps/desktop/windows/check-installer-on-linux.sh scripts/e2e-desktop.sh scripts/e2e-appimage.sh scripts/e2e-appimage-move.sh
+      - run: shellcheck -x apps/desktop/build.sh apps/desktop/build-inner.sh apps/desktop/package.sh apps/desktop/legal/notices.sh apps/desktop/windows/check-installer-on-linux.sh scripts/e2e-desktop.sh scripts/e2e-appimage.sh
       - name: The Windows installer script is valid NSIS
         run: sh apps/desktop/windows/check-installer-on-linux.sh
       - name: Formatter, clippy, Rust and page tests, and a build, in the build image
@@ -225,14 +204,14 @@ jobs:
       - name: Build the server image
         run: docker build -t remvanta:ci .
       - name: Build the test agent (the other computer in the test)
-        run: REMVANTA_BUILD_JOBS=4 apps/linux/build.sh core
+        run: REMVANTA_BUILD_JOBS=4 core/build.sh
       - name: The app on a virtual screen, against the server and another computer
         run: sh scripts/e2e-desktop.sh remvanta:ci
       - name: The AppImage on a machine without WebKitGTK, and a whole update, with a key made for this run
         run: REMVANTA_BUILD_JOBS=4 sh scripts/e2e-appimage.sh
 
   desktop-windows:
-    name: Desktop app, the one for 0.4.0, on Windows (build, installer and first start)
+    name: Desktop app on Windows (build, installer and first start)
     # Builds the app and its installer on Windows, as the release does, then installs it
     # and checks that its first page appears. No session is tried here.
     runs-on: windows-latest
@@ -262,8 +241,8 @@ jobs:
         working-directory: apps/desktop/src-tauri
         run: cargo test --locked
 
-  linux-app:
-    name: Linux app (build and end-to-end test)
+  core-linux:
+    name: Core on Linux (the test agent, a browser controlling it, the core's updater)
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -274,65 +253,37 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
-      - run: shellcheck -x apps/linux/build.sh apps/linux/build-inner.sh scripts/lib/go.sh scripts/e2e-linux.sh scripts/e2e-linux-app.sh scripts/e2e-update.sh scripts/e2e-browser-control.sh
-      - name: Build the core and the Qt app in the build image
-        run: REMVANTA_BUILD_JOBS=4 apps/linux/build.sh app
+      - run: shellcheck -x core/build.sh scripts/lib/go.sh scripts/e2e-linux.sh scripts/e2e-update.sh scripts/e2e-browser-control.sh scripts/test-core-in-docker.sh
+      - name: Build the core and the test agent in the build image
+        run: REMVANTA_BUILD_JOBS=4 core/build.sh
       - name: Build the server image
         run: docker build -t remvanta:ci .
-      - name: The app on a virtual screen, as controller and as host
-        run: sh scripts/e2e-linux-app.sh remvanta:ci
-      - name: A browser controls computers that run the app, with nobody there
+      - name: A browser controls computers that run the core, with nobody there
         # The browser runs in Playwright's own image, the version the console's tests are pinned to.
         run: |
           version=$(sed -n 's/.*"@playwright\/test": *"[^0-9]*\([0-9.]*\)".*/\1/p' apps/console/package.json)
           REMVANTA_E2E_BROWSER_IMAGE="mcr.microsoft.com/playwright:v$version-noble" sh scripts/e2e-browser-control.sh remvanta:ci
-      - name: The updater against a local feed, signed with a key made for this run
+      - name: The core's updater against a local feed, signed with a key made for this run
         run: sh scripts/e2e-update.sh
 
-  windows-app:
-    name: Windows app (C# compile check only)
-    # The app has never been built whole or run. This only keeps its C# code compiling.
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: shellcheck apps/windows/scripts/check-on-linux.sh
-      - run: sh apps/windows/scripts/check-on-linux.sh
-
-  windows-build:
-    name: Windows app (build, installer and first start)
-    # Builds the core, the app and its installer on Windows, as the release does, then
-    # installs it and checks that its first page appears. No session is tried here.
+  core-windows:
+    name: Core on Windows (tests)
+    # Paths, file locks and line endings differ on Windows; the core's tests run there too.
     runs-on: windows-latest
-    timeout-minutes: 120
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: core
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          dotnet-version: "10.0.x"
-      - name: Tools
+      - name: Rust toolchain
         shell: pwsh
-        run: |
-          rustup toolchain install stable --profile minimal; rustup default stable
-          cargo install cargo-about --locked --features cli
-          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) { choco install nsis -y --no-progress; Add-Content $env:GITHUB_PATH 'C:\Program Files (x86)\NSIS' }
-      - name: Build the app and its installer
+        run: rustup toolchain install stable --profile minimal; rustup default stable
+      - name: Tests
         shell: pwsh
-        run: ./apps/windows/build.ps1 -Configuration Release -Platform x64 -Installer
-      - name: The installer exists
-        shell: pwsh
-        run: Get-ChildItem apps/windows/build/Remvanta-*-x64-Setup.exe | ForEach-Object { "{0} {1:N1} MB" -f $_.Name, ($_.Length / 1MB) }
-      - name: Install it and open it
-        shell: powershell
-        run: |
-          $setup = (Get-ChildItem apps/windows/build/Remvanta-*-x64-Setup.exe).FullName
-          $done = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
-          if ($done.ExitCode -ne 0) { throw "the installer ended with $($done.ExitCode)" }
-          ./apps/windows/scripts/start-check.ps1 -Exe "$env:LOCALAPPDATA/Programs/Remvanta/Remvanta.exe"
+        run: cargo test --locked
 
   audit:
     name: Dependency audit
