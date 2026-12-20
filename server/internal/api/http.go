@@ -225,6 +225,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok\n")) }) //nolint:errcheck
 	mux.HandleFunc("GET /readyz", s.ready)
 	mux.Handle("GET /ws/v1", s.signalingRoute())
+	mux.Handle("GET /ws/v1/gateway/{id}", s.wrap(signedIn, []string{"owner", "admin", "technician", "viewer"}, s.gatewayTunnel))
 	mux.Handle("/api/", s.wrap(public, nil, func(*request) error { return errNotFound }))
 	mux.HandleFunc("/", s.serveConsole)
 	return mux

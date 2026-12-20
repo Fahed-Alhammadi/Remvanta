@@ -563,9 +563,10 @@ func TestPoliciesAndGroups(t *testing.T) {
 	hn := newHarness(t)
 	owner, _, _ := hn.owner()
 
-	// First start made one restricted policy and one group.
+	// First start made one policy and one group. The policy lets a new server be used at
+	// once: watch, control, copy text.
 	policies := owner.do("GET", "/policies", nil, 200).body["items"].([]any)
-	if len(policies) != 1 || fmt.Sprint(policies[0].(map[string]any)["allowed_capabilities"]) != "[view]" {
+	if len(policies) != 1 || fmt.Sprint(policies[0].(map[string]any)["allowed_capabilities"]) != "[view control clipboard]" {
 		t.Fatalf("default policy: %v", policies)
 	}
 

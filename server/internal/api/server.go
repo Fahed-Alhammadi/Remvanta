@@ -59,6 +59,7 @@ type Config struct {
 	TrustedProxies []netip.Prefix
 	RelayHost      string // optional: the name or address endpoints use to reach the relay
 	RelayTLS       bool   // the relay also listens with TLS on 5349 (set by docker/run.sh when it has a certificate)
+	Guacd          string // where guacd listens: it speaks RDP and VNC for the server. In the image, the container's loopback.
 	PasswordParams secure.PasswordParams
 }
 
@@ -72,6 +73,7 @@ func ConfigFromEnv() (Config, error) {
 		Organization:   envOr("REMVANTA_ORGANIZATION", "Remvanta"),
 		RelayHost:      os.Getenv("REMVANTA_RELAY_HOST"),
 		RelayTLS:       os.Getenv("REMVANTA_RELAY_TLS") == "1",
+		Guacd:          envOr("REMVANTA_GUACD", "127.0.0.1:4822"),
 		AdminUsername:  strings.ToLower(strings.TrimSpace(os.Getenv("REMVANTA_ADMIN_USERNAME"))),
 		AdminPassword:  os.Getenv("REMVANTA_ADMIN_PASSWORD"),
 		PasswordParams: secure.DefaultPasswordParams,
@@ -109,6 +111,7 @@ type Server struct {
 	tenantID uuid.UUID
 	limiter  *limiter
 	hub      *hub
+	tunnels  *tunnels
 	console  fs.FS
 	relayUp  func(context.Context) bool
 	// settings is the copy of the console's settings in force now. backupMu keeps two
@@ -138,7 +141,7 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("database: %w", err)
 	}
-	s := &Server{cfg: cfg, db: pool, log: log, hub: newHub(), now: time.Now,
+	s := &Server{cfg: cfg, db: pool, log: log, hub: newHub(), tunnels: newTunnels(), now: time.Now,
 		console: console.Files(), relayUp: (&relayProbe{}).check}
 	defaults := s.defaultSettings()
 	s.settings.Store(&defaults)
@@ -179,6 +182,11 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*Server, error) {
 	if err := s.loadSettings(ctx, s.db); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("settings: %w", err)
+	}
+	// Connections through the gateway that a stopped server left open in the database.
+	if err := s.endOrphanTunnels(ctx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("sessions: %w", err)
 	}
 	// Started on a restored database and its keys: the restore is done, the old database can go.
 	if err := ConfirmRestore(ctx, cfg.DatabaseURL, cfg.DataDir); err != nil {
@@ -308,8 +316,11 @@ func (s *Server) bootstrap(ctx context.Context) error {
 				return err
 			}
 			policyID, groupID := uuid.Must(uuid.NewV7()), uuid.Must(uuid.NewV7())
-			if _, err := tx.Exec(ctx, `INSERT INTO policies (id, tenant_id, name, allowed_capabilities, max_session_seconds, approval_timeout_seconds)
-				VALUES ($1, $2, 'Restricted', '{view}', 28800, 60)`, policyID, s.tenantID); err != nil {
+			// The first policy lets the people of a new server use it at once: watch, control and
+			// copy text, and reach computers nobody sits at. An app still needs its own switch
+			// for that last one, and every such connection needs two-step sign-in.
+			if _, err := tx.Exec(ctx, `INSERT INTO policies (id, tenant_id, name, allowed_capabilities, unattended_allowed, max_session_seconds, approval_timeout_seconds)
+				VALUES ($1, $2, 'Standard', '{view,control,clipboard}', true, 28800, 60)`, policyID, s.tenantID); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO groups (id, tenant_id, name, description, policy_id)

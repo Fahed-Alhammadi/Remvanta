@@ -601,6 +601,13 @@ paths:
       description: >
         Sent by an enrolled controller app: the cookie says who is asking, the device token
         says from which installation. The answer comes over signaling.
+
+        A computer reached by RDP or VNC (connection rdp or vnc) is different: the request comes from the
+        browser with the cookie alone. Nobody at that computer is asked, so the rules of unattended access
+        apply (UNATTENDED_NOT_ALLOWED, MFA_REQUIRED, STEP_UP_REQUIRED). The session is created AUTHORIZED
+        with route gateway. The same browser then opens the WebSocket `/ws/v1/gateway/{session id}`
+        (subprotocol `guacamole`, query `width`, `height`, `dpi`) within 20 seconds; it carries the
+        Guacamole protocol. The session is CONNECTED at the first picture. One connection per computer (BUSY).
       security: [{ browserSession: [], deviceToken: [] }]
       requestBody:
         required: true
@@ -1413,7 +1420,10 @@ components:
     SessionState:
       type: string
       enum: [REQUESTED, AWAITING_APPROVAL, AUTHORIZED, NEGOTIATING, CONNECTED, RECONNECTING, ENDED, DECLINED, EXPIRED, FAILED, REVOKED]
-    Route: { type: string, enum: [direct, relay] }
+    Route:
+      type: string
+      enum: [direct, relay, gateway]
+      description: "direct, relay: between two apps. gateway: from the browser through this server to a computer reached by RDP or VNC."
     SessionRequest:
       type: object
       additionalProperties: false
@@ -1432,17 +1442,29 @@ components:
             means the app was signed in within the last 7 days). The session is then created as AUTHORIZED
             with every offered capability granted. The host checks its own switch again and only accepts a
             controller whose key it has seen before.
+        credentials:
+          type: object
+          additionalProperties: false
+          required: [username, password]
+          description: >
+            Only for a computer reached by RDP or VNC that has no sign-in stored (CREDENTIALS_REQUIRED
+            without it). Used for this one connection, kept in memory until the tunnel opens, never stored.
+          properties:
+            username: { type: string, maxLength: 256 }
+            password: { type: string, maxLength: 1024 }
     Session:
       type: object
       additionalProperties: false
-      required: [id, state, device_id, device_name, controller_device_id, controller_device_name, user_id, user_name, requested_capabilities, granted_capabilities, created_at]
+      required: [id, state, device_id, device_name, controller_device_name, user_id, user_name, requested_capabilities, granted_capabilities, created_at]
       properties:
         id: { $ref: "#/components/schemas/Uuid" }
         state: { $ref: "#/components/schemas/SessionState" }
         device_id: { $ref: "#/components/schemas/Uuid" }
         device_name: { type: string }
-        controller_device_id: { $ref: "#/components/schemas/Uuid" }
-        controller_device_name: { type: string }
+        controller_device_id:
+          allOf: [{ $ref: "#/components/schemas/Uuid" }]
+          description: The app that controls. Absent with route gateway, where the browser itself connects through the server.
+        controller_device_name: { type: string, description: "\"Browser\" with route gateway." }
         controller_platform: { $ref: "#/components/schemas/PeerPlatform" }
         user_id: { $ref: "#/components/schemas/Uuid" }
         user_name: { type: string, description: "The username." }
@@ -1452,7 +1474,9 @@ components:
         route: { $ref: "#/components/schemas/Route" }
         end_reason: { type: string }
         end_detail:
-          description: Why the endpoint that stopped the session did so, when it said. One of a fixed list of words, or "unknown".
+          description: >
+            Why the endpoint that stopped the session did so, when it said. One of a fixed list of words, or "unknown".
+            With route gateway the server says it: sign_in_refused, unreachable, taken_over or gateway_failed.
           type: string
         created_at: { $ref: "#/components/schemas/Timestamp" }
         authorized_at: { $ref: "#/components/schemas/Timestamp" }

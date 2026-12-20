@@ -35,11 +35,13 @@ const (
 var transitions = map[string][]string{
 	"REQUESTED":         {"AWAITING_APPROVAL", "AUTHORIZED", "DECLINED", "EXPIRED", "FAILED", "REVOKED"},
 	"AWAITING_APPROVAL": {"AUTHORIZED", "DECLINED", "EXPIRED", "FAILED", "REVOKED"},
-	"AUTHORIZED":        {"NEGOTIATING", "ENDED", "EXPIRED", "FAILED", "REVOKED"},
-	"NEGOTIATING":       {"CONNECTED", "ENDED", "EXPIRED", "FAILED", "REVOKED"},
-	"CONNECTED":         {"RECONNECTING", "ENDED", "FAILED", "REVOKED"},
-	"RECONNECTING":      {"CONNECTED", "ENDED", "FAILED", "REVOKED"},
-	"ENDED":             {}, "DECLINED": {}, "EXPIRED": {}, "FAILED": {}, "REVOKED": {},
+	// Straight to CONNECTED only through the server's own gateway (RDP, VNC): there is no
+	// second endpoint to negotiate with.
+	"AUTHORIZED":   {"NEGOTIATING", "CONNECTED", "ENDED", "EXPIRED", "FAILED", "REVOKED"},
+	"NEGOTIATING":  {"CONNECTED", "ENDED", "EXPIRED", "FAILED", "REVOKED"},
+	"CONNECTED":    {"RECONNECTING", "ENDED", "FAILED", "REVOKED"},
+	"RECONNECTING": {"CONNECTED", "ENDED", "FAILED", "REVOKED"},
+	"ENDED":        {}, "DECLINED": {}, "EXPIRED": {}, "FAILED": {}, "REVOKED": {},
 }
 
 func terminal(state string) bool { return len(transitions[state]) == 0 }
@@ -55,7 +57,7 @@ type session struct {
 	State                 string     `json:"state"`
 	DeviceID              uuid.UUID  `json:"device_id"`
 	DeviceName            string     `json:"device_name"`
-	ControllerDeviceID    uuid.UUID  `json:"controller_device_id"`
+	ControllerDeviceID    uuid.UUID  `json:"controller_device_id,omitzero"` // none when the browser connects through the server (route gateway)
 	ControllerDeviceName  string     `json:"controller_device_name"`
 	ControllerPlatform    string     `json:"controller_platform"`
 	UserID                uuid.UUID  `json:"user_id"`
@@ -84,12 +86,12 @@ type session struct {
 	UserDisplayName string `json:"user_display_name,omitempty"`
 }
 
-const sessionColumns = `s.id, s.state, s.host_device_id, h.name, s.controller_device_id, c.name, s.user_id, u.username, u.display_name,
+const sessionColumns = `s.id, s.state, s.host_device_id, h.name, COALESCE(s.controller_device_id, '00000000-0000-0000-0000-000000000000'), COALESCE(c.name, 'Browser'), s.user_id, u.username, u.display_name,
 	s.requested_capabilities, s.granted_capabilities, s.route, s.end_reason, s.created_at, s.authorized_at, s.connected_at, s.ended_at,
 	s.offered_capabilities, s.policy_revision, s.max_session_seconds, s.event_version, s.grant_expires_at,
-	s.host_lease_expires_at, s.controller_lease_expires_at, s.host_connected, s.controller_connected, s.unattended, c.platform, COALESCE(s.end_detail, '')`
+	s.host_lease_expires_at, s.controller_lease_expires_at, s.host_connected, s.controller_connected, s.unattended, COALESCE(c.platform, 'browser'), COALESCE(s.end_detail, '')`
 
-const sessionFrom = ` FROM sessions s JOIN devices h ON h.id = s.host_device_id JOIN devices c ON c.id = s.controller_device_id
+const sessionFrom = ` FROM sessions s JOIN devices h ON h.id = s.host_device_id LEFT JOIN devices c ON c.id = s.controller_device_id
 	JOIN users u ON u.id = s.user_id `
 
 func scanSession(row pgx.Row) (*session, error) {
@@ -201,7 +203,13 @@ func (s *Server) inTx(ctx context.Context, fn func(pgx.Tx, *outbox) error) error
 		return err
 	}
 	for _, m := range out {
-		s.hub.send(m.to, s.envelope(m.typ, m.sessionID, m.version, m.payload))
+		// A gateway session has no endpoint to tell: its end stops the tunnel that carries it.
+		if m.typ == "session.ended" || m.typ == "session.revoked" {
+			s.tunnels.end(m.sessionID)
+		}
+		if m.to != uuid.Nil {
+			s.hub.send(m.to, s.envelope(m.typ, m.sessionID, m.version, m.payload))
+		}
 	}
 	return nil
 }
@@ -302,6 +310,8 @@ func (s *Server) requestSession(q *request) error {
 		DeviceID     uuid.UUID `json:"device_id"`
 		Capabilities []string  `json:"capabilities"`
 		Unattended   bool      `json:"unattended"`
+		// Credentials is the sign-in for a computer reached by RDP or VNC that has none stored.
+		Credentials *gatewaySecret `json:"credentials"`
 	}
 	if err := q.decode(&body); err != nil {
 		return err
@@ -309,6 +319,22 @@ func (s *Server) requestSession(q *request) error {
 	requested, ok := cleanCapabilities(body.Capabilities)
 	if !ok || !slices.Contains(requested, "view") {
 		return errField("capabilities", "Ask for view, plus any of control, clipboard, files, audio, restart.")
+	}
+	// A computer reached by RDP or VNC is connected to from the browser itself, through this
+	// server: no app, and so no device token.
+	var connection string
+	if err := s.db.QueryRow(q.ctx(), `SELECT connection FROM devices WHERE id=$1 AND tenant_id=$2 AND revoked_at IS NULL`, body.DeviceID, s.tenantID).
+		Scan(&connection); err != nil && !isNoRows(err) {
+		return err
+	}
+	if connection == "rdp" || connection == "vnc" {
+		if c := body.Credentials; c != nil && (len(c.Username) > 256 || len(c.Password) > 1024) {
+			return errField("credentials", "The user name or password is too long.")
+		}
+		return s.requestGateway(q, body.DeviceID, requested, body.Credentials)
+	}
+	if body.Credentials != nil {
+		return errField("credentials", "Only for a computer reached by RDP or VNC.")
 	}
 	// The request must come from an enrolled controller app: the user's session says who
 	// is asking, the device token says from which installation.
@@ -594,8 +620,8 @@ func (s *Server) listSessions(q *request) error {
 		add("s.state = $%d", raw)
 	}
 	if raw := query.Get("route"); raw != "" {
-		if raw != "direct" && raw != "relay" {
-			return errField("route", "Must be direct or relay.")
+		if raw != "direct" && raw != "relay" && raw != "gateway" {
+			return errField("route", "Must be direct, relay or gateway.")
 		}
 		add("s.route = $%d", raw)
 	}
@@ -909,6 +935,10 @@ func (s *Server) renewLease(ctx context.Context, device deviceAuth, id uuid.UUID
 // kept as "unknown": the word is shown to people and must never be free text from a device.
 var endDetails = []string{"lease_expired", "peer_unverified", "unattended_refused", "connection_failed", "connection_lost",
 	"permission_missing", "capture_failed", "app_closed", "unenrolled", "unattended_off", "unknown"}
+
+// gatewayDetails are the server's own words for why a connection through its gateway (RDP,
+// VNC) failed or ended. No endpoint may send them.
+var gatewayDetails = []string{"sign_in_refused", "unreachable", "taken_over", "gateway_failed"}
 
 // endDetail reads the optional {"detail": "..."} of a session.end message. A missing or
 // empty one means a person pressed Stop. It never fails: an app from before details
