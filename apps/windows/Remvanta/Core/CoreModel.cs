@@ -550,6 +550,7 @@ public sealed unsafe class CoreModel
                 Server = Text(e, "server");
                 Organization = Text(e, "organization");
                 Enrolled = Flag(e, "enrolled");
+                StartWithWindows.Apply(Enrolled);
                 DeviceId = Text(e, "device_id");
                 DeviceName = Text(e, "device_name");
                 VerificationCode = Text(e, "verification_code");

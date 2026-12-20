@@ -7,7 +7,7 @@ ApplicationWindow {
     id: window
     width: 920; height: 620
     minimumWidth: 720; minimumHeight: 480
-    visible: true
+    visibility: startInBackground ? Window.Minimized : Window.Windowed
     title: devBuild ? "Remvanta Dev" : "Remvanta"
 
     property string pane: "devices"
@@ -41,6 +41,7 @@ ApplicationWindow {
         // Test hook (development builds only): turns this computer's unattended switch on
         // without the confirmation a person gets.
         function onStateChanged() {
+            if (core.devOption("AUTOSTART_OFF") === "1") core.setAutostart(false)
             if (core.devOption("UNATTENDED") === "1" && core.state.enrolled && core.state.hosting && !core.state.unattended && !window.unattendedSet) {
                 window.unattendedSet = true
                 core.setUnattended(true)

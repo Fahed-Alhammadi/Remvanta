@@ -49,5 +49,7 @@ public partial class App : Application
         };
         window.Activate();
         CrashLog.Step("activated");
+        // Started by Windows at sign-in: the window stays out of the way until it is wanted.
+        if (StartWithWindows.StartedInBackground && window.AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter presenter) presenter.Minimize();
     }
 }

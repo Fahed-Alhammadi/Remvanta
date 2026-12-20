@@ -414,6 +414,28 @@ unattended spare || fail "a controller the host has never met could not connect 
 if grep -q 'UNATTENDED_REFUSED' "$WORK/host.log"; then fail "the host refused a controller it has not met: $(grep UNATTENDED_REFUSED "$WORK/host.log" | tail -1)"; fi
 pass "a controller the host has never met connects with nobody answering, on the server's signed word about the person"
 
+# The server goes away for a while (a restart, an update, the network). The host comes back
+# by itself: nobody starts anything on it, and it can be connected to again.
+if [ -z "$BASE_DB" ]; then
+    docker stop "$NAME" >/dev/null
+    sleep 40
+    docker start "$NAME" >/dev/null
+    i=0
+    until curl -fsS "$URL/readyz" >/dev/null 2>&1; do
+        i=$((i + 1))
+        [ "$i" -le 120 ] || fail "the server did not come back"
+        sleep 0.5
+    done
+    i=0
+    until unattended controller; do
+        i=$((i + 1))
+        [ "$i" -le 45 ] || fail "the host did not come back by itself: $(tail -3 "$WORK/unattended.log")"
+        grep -q 'OFFLINE' "$WORK/unattended.log" || fail "connecting after the server came back failed: $(tail -3 "$WORK/unattended.log")"
+        sleep 1
+    done
+    pass "after the server was away for 40 seconds the host is back by itself and is connected to with nobody there"
+fi
+
 # The switch goes off at the host: the server learns it at once and refuses.
 start_host
 i=0

@@ -179,6 +179,7 @@ final class AppModel {
             if new.signedIn && new.user != nil { signingIn = false }
             state = new
             loaded = true
+            LoginItem.apply(enrolled: new.enrolled)
             if !wasReady && new.signedIn && new.enrolled && new.online { refreshDevices() }
         case "sign_in_url":
             if let text = event["url"] as? String, let url = URL(string: text) { NSWorkspace.shared.open(url) }

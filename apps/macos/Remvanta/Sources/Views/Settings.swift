@@ -5,6 +5,7 @@ struct SettingsPane: View {
     @Bindable var model: AppModel
     @ObservedObject private var updater = Updater.shared
     @AppStorage("automaticUpdates") private var automaticUpdates = true
+    @State private var startAtLogin = LoginItem.wanted
     @State private var path: [SettingsPage] = []
 
     enum SettingsPage: Hashable { case account, about }
@@ -22,6 +23,16 @@ struct SettingsPane: View {
                     } label: {
                         Label { Text("Server") } icon: { TileIcon(symbol: "server.rack", color: .blue) }
                         Text(model.state.server).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
+                }
+                if LoginItem.supported {
+                    Section {
+                        Toggle(isOn: $startAtLogin) {
+                            Label { Text("Start Remvanta when I sign in to this Mac") } icon: { TileIcon(symbol: "power", color: .orange) }
+                            Text("So this Mac can be reached again after a restart, once you are signed in. It starts in the menu bar, without a window. It works once this Mac is added to your server.")
+                                .foregroundStyle(.secondary)
+                        }
+                        .onChange(of: startAtLogin) { _, on in LoginItem.set(on, enrolled: model.state.enrolled) }
                     }
                 }
                 if updater.isAvailable {

@@ -77,6 +77,19 @@ StackView {
                     }
                 }
                 Card {
+                    visible: core.autostartSupported
+                    SettingRow {
+                        title: qsTr("Start Remvanta when I sign in to this computer")
+                        detail: qsTr("So this computer can be reached again after a restart, once you are signed in. It starts minimized. It works once this computer is added to your server.")
+                        divider: false
+                        Switch {
+                            checked: core.autostart
+                            Accessible.name: qsTr("Start Remvanta when I sign in to this computer")
+                            onToggled: core.setAutostart(checked)
+                        }
+                    }
+                }
+                Card {
                     visible: core.updatesSupported
                     SettingRow {
                         title: qsTr("Update automatically")

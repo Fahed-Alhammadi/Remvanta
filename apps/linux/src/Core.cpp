@@ -12,6 +12,7 @@
 #include <QLocale>
 #include <QMutexLocker>
 #include <QProcess>
+#include <QSettings>
 #include <QStandardPaths>
 #include <QSysInfo>
 #include <QUrl>
@@ -204,6 +205,67 @@ void Core::connectTo(const QString &deviceId, bool control, bool unattended, boo
     send({{"cmd", "connect"}, {"device_id", deviceId}, {"capabilities", capabilities}, {"unattended", unattended}});
 }
 
+// ---------------------------------------------------------------- starting with the computer
+// An entry in the user's autostart folder (the XDG autostart specification) starts the app
+// when that user signs in. It is written once this computer is added to a server, so that
+// it is reachable again after a restart without anyone opening the app.
+
+namespace {
+QString autostartEntry() {
+#ifdef REMVANTA_DEV
+    // The folder is shared with an installed Remvanta: a development build has its own name.
+    const QString name = QStringLiteral("remvanta-dev.desktop");
+#else
+    const QString name = QStringLiteral("remvanta.desktop");
+#endif
+    return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/autostart/" + name;
+}
+
+/// The program as one quoted argument of an Exec line (Desktop Entry Specification).
+QString execArgument(QString path) {
+    path.replace('\\', "\\\\").replace('"', "\\\"").replace('`', "\\`").replace('$', "\\$");
+    return '"' + path.replace('%', "%%") + '"';
+}
+}  // namespace
+
+bool Core::autostartSupported() const {
+#ifdef REMVANTA_DEV
+    // Only when a test asks for it. A development build never registers itself otherwise.
+    return qEnvironmentVariable("REMVANTA_AUTOSTART_TEST") == "1";
+#else
+    return true;
+#endif
+}
+
+bool Core::autostart() const { return QSettings().value("autostart", true).toBool(); }
+
+void Core::setAutostart(bool enabled) {
+    if (enabled == autostart()) return;
+    QSettings().setValue("autostart", enabled);
+    applyAutostart();
+    emit autostartChanged();
+}
+
+void Core::applyAutostart() {
+    if (!autostartSupported() || !m_loaded) return;
+    const QString entry = autostartEntry();
+    if (!autostart() || !m_state.value("enrolled").toBool()) {
+        QFile::remove(entry);
+        return;
+    }
+    // An AppImage is started through its own file, which stays the same across updates.
+    const QString appImage = qEnvironmentVariable("APPIMAGE");
+    const QByteArray wanted = QStringLiteral("[Desktop Entry]\nType=Application\nName=%1\nComment=Remote desktop for your own computers\nExec=%2 --background\n"
+                                             "Icon=io.remvanta.desktop\nTerminal=false\nX-GNOME-Autostart-enabled=true\n")
+                                  .arg(QCoreApplication::applicationName(), execArgument(appImage.isEmpty() ? QCoreApplication::applicationFilePath() : appImage))
+                                  .toUtf8();
+    QFile file(entry);
+    if (file.open(QIODevice::ReadOnly) && file.readAll() == wanted) return;
+    file.close();
+    QDir().mkpath(QFileInfo(entry).absolutePath());
+    if (file.open(QIODevice::WriteOnly | QIODevice::Truncate)) file.write(wanted);
+}
+
 void Core::checkForUpdates() { send({{"cmd", "update_check"}}); }
 void Core::setAutomaticUpdates(bool enabled) { send({{"cmd", "update_automatic"}, {"enabled", enabled}}); }
 void Core::restartToUpdate() {
@@ -304,7 +366,8 @@ QString Core::devOption(const QString &name) const {
 #ifdef REMVANTA_DEV
     // REMVANTA_OPEN_PANE, REMVANTA_OPEN_PAGE, REMVANTA_AUTOCONNECT, REMVANTA_AUTOCONTROL, REMVANTA_AUTOAPPROVE,
     // REMVANTA_AUTODISPLAY (the place, from 0, of the screen a session changes to once).
-    // Read elsewhere: REMVANTA_UPDATE_FEED, REMVANTA_UPDATE_KEY, REMVANTA_AUTOUPDATE (updates).
+    // Read elsewhere: REMVANTA_UPDATE_FEED, REMVANTA_UPDATE_KEY, REMVANTA_AUTOUPDATE (updates),
+    // REMVANTA_AUTOSTART_TEST (lets this build register itself to start with the computer; AUTOSTART_OFF turns the switch off).
     return qEnvironmentVariable(("REMVANTA_" + name).toLatin1().constData());
 #else
     Q_UNUSED(name);
@@ -333,6 +396,7 @@ void Core::handle(const QJsonObject &event) {
         if (m_state.value("signed_in").toBool() && !m_state.value("user").isNull()) m_signingIn = false;
         emit busyChanged();
         emit stateChanged();
+        applyAutostart();
         if (!wasReady && m_state.value("signed_in").toBool() && m_state.value("enrolled").toBool() && m_state.value("online").toBool()) refreshDevices();
     } else if (kind == "sign_in_url") {
         QDesktopServices::openUrl(QUrl(event.value("url").toString()));

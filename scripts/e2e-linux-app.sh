@@ -282,6 +282,36 @@ pass "with the switch on, a known controller connects without a question, and th
 sleep 2
 app_stop
 
+# ---------------------------------------------------------------- starting with the computer
+# The app registers itself to start when its user signs in, once this computer is added.
+# A development build never does: the entry would be shared with an installed Remvanta.
+# The test turns it on for this build, under the build's own name, in this container only.
+ENTRY=/work/config/autostart/remvanta-dev.desktop
+settled() { # waits until the app has shown its window and read its state
+    window "Remvanta Dev" >/dev/null || fail "the app did not open its window"
+    sleep 3
+}
+app_start -e XDG_CONFIG_HOME=/work/config
+settled
+a test ! -e /work/config/autostart || fail "a development build registered itself to start with the computer"
+app_stop
+app_start -e XDG_CONFIG_HOME=/work/config -e REMVANTA_AUTOSTART_TEST=1
+settled
+a test -f "$ENTRY" || fail "the app did not register itself to start with the computer"
+a grep -q '^Type=Application$' "$ENTRY" || fail "the entry is not an application entry: $(a cat "$ENTRY")"
+a grep -q '^Exec="[^"]*remvanta" --background$' "$ENTRY" || fail "the entry does not start the app in the background: $(a cat "$ENTRY")"
+app_stop
+a test -f "$ENTRY" || fail "the entry went away when the app was closed"
+app_start -e XDG_CONFIG_HOME=/work/config -e REMVANTA_AUTOSTART_TEST=1 -e REMVANTA_AUTOSTART_OFF=1
+settled
+a test ! -e "$ENTRY" || fail "turning the switch off left the entry in place"
+app_stop
+app_start -e XDG_CONFIG_HOME=/work/config -e REMVANTA_AUTOSTART_TEST=1
+settled
+a test ! -e "$ENTRY" || fail "the switch was not remembered: the entry came back"
+app_stop
+pass "the app registers itself to start with the computer once it is added, the switch removes the entry, and a development build writes none"
+
 # ---------------------------------------------------------------- the other pages
 # A development build looks for updates only when a test gives it a feed. This one is a
 # file served inside the app's own container: first it names a version no newer than the

@@ -60,6 +60,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.onHostSessionsChanged = { HostingPresenter.shared.hostSessionsChanged() }
         model.start()
         Updater.shared.start()
+        // Started by the system at sign-in: stay in the menu bar and open no window.
+        if LoginItem.supported && LoginItem.startedAtLogin {
+            DispatchQueue.main.async { NSApp.windows.filter(\.canBecomeMain).forEach { $0.close() } }
+        }
         #if DEBUG
         DebugHooks.start()
         #endif

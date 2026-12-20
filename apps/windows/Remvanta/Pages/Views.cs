@@ -316,6 +316,14 @@ internal static class Views
             Ui.Card(account),
             Ui.Card(Ui.Row("Server", core.Server, Ui.Status(core.Online ? "Connected" : core.Enrolled ? "Not reachable" : "This PC is not added yet", core.Online ? Ui.Good : null))),
         };
+        if (StartWithWindows.Supported)
+        {
+            var start = new ToggleSwitch { IsOn = StartWithWindows.Wanted, OnContent = "", OffContent = "", MinWidth = 0 };
+            AutomationProperties.SetName(start, "Start Remvanta when I sign in to this PC");
+            start.Toggled += (_, _) => StartWithWindows.Set(start.IsOn, core.Enrolled);
+            parts.Add(Ui.Card(Ui.Row("Start Remvanta when I sign in to this PC",
+                "So this PC can be reached again after a restart, once you are signed in. It starts minimized. It works once this PC is added to your server.", start)));
+        }
         if (core.UpdatesSupported)
         {
             var automatic = new ToggleSwitch { IsOn = core.UpdateAutomatic, OnContent = "", OffContent = "", MinWidth = 0 };

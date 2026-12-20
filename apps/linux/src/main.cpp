@@ -57,6 +57,8 @@ int main(int argc, char *argv[]) {
     Core core;
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty(QStringLiteral("core"), &core);
+    // Started by the system at sign-in: the window stays out of the way until it is wanted.
+    engine.rootContext()->setContextProperty(QStringLiteral("startInBackground"), app.arguments().contains(QStringLiteral("--background")));
 #ifdef REMVANTA_DEV
     engine.rootContext()->setContextProperty(QStringLiteral("devBuild"), true);
 #else

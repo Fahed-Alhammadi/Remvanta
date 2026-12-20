@@ -37,6 +37,8 @@ class Core : public QObject {
     Q_PROPERTY(QVariantMap update READ update NOTIFY updateChanged)
     // False in a development build, which never updates itself.
     Q_PROPERTY(bool updatesSupported READ updatesSupported CONSTANT)
+    Q_PROPERTY(bool autostartSupported READ autostartSupported CONSTANT)
+    Q_PROPERTY(bool autostart READ autostart NOTIFY autostartChanged)
     Q_PROPERTY(QString computerName READ computerName CONSTANT)
     Q_PROPERTY(QString screenPermission READ screenPermission NOTIFY permissionsChanged)
     Q_PROPERTY(QString controlPermission READ controlPermission NOTIFY permissionsChanged)
@@ -48,6 +50,8 @@ public:
     QVariantMap state() const { return m_state; }
     QVariantMap update() const { return m_update; }
     bool updatesSupported() const { return m_updates; }
+    bool autostartSupported() const;
+    bool autostart() const;
     bool loaded() const { return m_loaded; }
     QVariantList devices() const { return m_devices; }
     bool devicesLoaded() const { return m_devicesLoaded; }
@@ -95,6 +99,8 @@ public:
     Q_INVOKABLE void setUnattended(bool enabled);
     Q_INVOKABLE void checkForUpdates();
     Q_INVOKABLE void setAutomaticUpdates(bool enabled);
+    /// Whether Remvanta starts when this user signs in to the computer. Takes effect once the computer is added.
+    Q_INVOKABLE void setAutostart(bool enabled);
     // Puts the downloaded version in place and starts the app again.
     Q_INVOKABLE void restartToUpdate();
     Q_INVOKABLE void openReleasePage();
@@ -130,6 +136,7 @@ signals:
     void busyChanged();
     void permissionsChanged();
     void updateChanged();
+    void autostartChanged();
     /// A session this computer controls has started: open its window.
     void controllerSessionOpened(const QString &sessionId);
     void frameReady(const QString &sessionId);
@@ -137,6 +144,8 @@ signals:
 private:
     void send(const QJsonObject &command);
     void handle(const QJsonObject &event);
+    /// Writes or removes the entry that starts the app at sign-in, to fit the switch and whether this computer is added.
+    void applyAutostart();
     static void onEvent(void *context, const char *json);
     static void onFrame(void *context, const unsigned char *sessionId, unsigned width, unsigned height, const unsigned char *bgra, unsigned stride);
 
