@@ -408,6 +408,41 @@ while unattended controller; do
 done
 refused_with UNATTENDED_OFF
 pass "turning the host's switch off stops unattended access"
+
+# A host that cannot capture its screen says so, and both sides and the server name it. On
+# macOS the core takes a failed capture for the missing permission, which is the usual cause
+# there; everywhere else it is a failed capture.
+want_end=capture_failed
+[ "$(uname)" = Darwin ] && want_end=permission_missing
+start_host --approve --fail-capture
+# The controller stays: black pictures arrive before any real one, so counting pictures
+# alone would not notice that the host never showed its screen.
+if "$AGENT" --state "$WORK/controller" connect "$HOST_ID" --frames 1 --stay 8 >"$WORK/nocapture.log" 2>&1; then fail "a session with no picture counted as working"; fi
+[ "$(grep -c '"state":"ended"' "$WORK/nocapture.log")" = 1 ] || fail "the controller saw the end $(grep -c '"state":"ended"' "$WORK/nocapture.log") times: $(tail -3 "$WORK/nocapture.log")"
+grep '"state":"ended"' "$WORK/nocapture.log" | grep -q "\"reason\":\"$want_end\"" || fail "the controller was not told why: $(grep '"state":"ended"' "$WORK/nocapture.log")"
+[ "$(owner lastend)" = "ended_by_host $want_end" ] || fail "the server recorded: $(owner lastend)"
+for device in host controller; do
+    [ -s "$WORK/$device/logs/remvanta.log" ] || fail "$device wrote no log file"
+done
+grep -q "session .* ended as host: $want_end" "$WORK/host/logs/remvanta.log" || fail "the host's log does not name the failed capture"
+grep -q "session .* ended as controller: $want_end" "$WORK/controller/logs/remvanta.log" || fail "the controller's log does not name the failed capture"
+pass "a failed capture is named on both sides, on the server and in both logs ($want_end)"
+
+# The logs hold no secret. The ones this test can know by value: the owner's password and
+# each refresh token. The device key is raw bytes and the other tokens only ever live in
+# memory, so the usual wrappings of such things are searched for instead.
+for device in host controller; do
+    for log in "$WORK/$device"/logs/remvanta.log*; do
+        if grep -qF "$PASSWORD" "$log"; then fail "$log holds the owner's password"; fi
+        if [ -s "$WORK/$device/refresh.token" ] && grep -qF "$(tr -d '\n' <"$WORK/$device/refresh.token")" "$log"; then
+            fail "$log holds the refresh token"
+        fi
+        if grep -qiE 'bearer |"credential"|refresh_token|access_token|password|BEGIN [A-Z ]*PRIVATE KEY' "$log"; then
+            fail "$log holds something that looks like a secret: $(grep -iE 'bearer |"credential"|refresh_token|access_token|password|BEGIN [A-Z ]*PRIVATE KEY' "$log" | head -1 | cut -c1-80)"
+        fi
+    done
+done
+pass "the log files hold no password, key or token"
 start_host --approve
 
 # A pinned key that changes must stop the connection before any media.

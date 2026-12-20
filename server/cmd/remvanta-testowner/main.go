@@ -171,6 +171,18 @@ func main() {
 			meta, _ := item.(map[string]any)["metadata"].(map[string]any)
 			fmt.Println(meta["direction"], meta["bytes"])
 		}
+	case "lastend":
+		// Prints "end_reason end_detail" of the newest session ("-" when there is no detail).
+		items := must("GET", "/sessions?limit=1", nil, 200)["items"].([]any)
+		if len(items) == 0 {
+			fail(errors.New("there is no session"))
+		}
+		last := items[0].(map[string]any)
+		detail, _ := last["end_detail"].(string)
+		if detail == "" {
+			detail = "-"
+		}
+		fmt.Println(last["end_reason"], detail)
 	case "approve":
 		asked, err := url.Parse(flag.Arg(1))
 		if err != nil || asked.Path != "/authorize" {
