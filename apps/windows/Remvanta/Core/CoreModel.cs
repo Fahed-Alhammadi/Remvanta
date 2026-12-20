@@ -390,7 +390,16 @@ public sealed unsafe class CoreModel
         if (engine != IntPtr.Zero) Native.remvanta_engine_send(engine, command.ToJsonString());
     }
 
-    public void SetServer(string url) => Send(new JsonObject { ["cmd"] = "set_server", ["url"] = url.Trim() });
+    // The first page takes either the server's address, or the one line the console shows for
+    // adding a computer: address, a # and a one-time code. The line also adds this computer and
+    // lets the people of its group connect when nobody is here (This PC has the switch).
+    public void SetServer(string url)
+    {
+        if (url.Contains('#'))
+            Send(new JsonObject { ["cmd"] = "join", ["line"] = url.Trim(), ["name"] = "", ["unattended"] = true });
+        else
+            Send(new JsonObject { ["cmd"] = "set_server", ["url"] = url.Trim() });
+    }
 
     public void ForgetServer()
     {

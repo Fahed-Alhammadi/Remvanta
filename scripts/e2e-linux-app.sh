@@ -257,7 +257,7 @@ app_stop
 
 # ---------------------------------------------------------------- 3. unattended
 # The policy allows it, the app's own switch is on (set through a test option, a person
-# gets a confirmation first), and the controller has connected here before, just now.
+# gets a confirmation first), and the person signed in with two steps.
 owner unattended on
 app_start -e REMVANTA_OPEN_PANE=thisComputer -e REMVANTA_UNATTENDED=1
 id=$(window "Remvanta Dev") || fail "the app did not open its window"

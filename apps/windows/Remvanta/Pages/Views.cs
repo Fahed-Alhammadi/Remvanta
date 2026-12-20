@@ -57,7 +57,7 @@ internal static class Views
 
     public static UIElement Setup(CoreModel core)
     {
-        var address = Field("server", "Server address", "https://remvanta.example.com");
+        var address = Field("server", "Line from the console, or the server's address", "https://remvanta.example.com#ABCD-EFGH-2345-QRST-UVWX");
         void Go()
         {
             if (address.Text.Trim().Length > 0) core.SetServer(address.Text);
@@ -68,8 +68,8 @@ internal static class Views
         };
         return Centered(
             Ui.Logo(64),
-            Ui.Heading("Connect to your server", 22),
-            Ui.Text("Remvanta works with a server that you or your organization run. Enter its address.", secondary: true),
+            Ui.Heading("Add this PC to Remvanta", 22),
+            Ui.Text("In your Remvanta console choose Add a computer, copy the line it shows and paste it here. People in this PC's group can then connect when nobody is here. To only use other computers from this PC, type just the server's address.", secondary: true),
             address,
             Primary("Continue", true, Go));
     }
@@ -240,7 +240,7 @@ internal static class Views
             };
             parts.Add(Ui.Card(Ui.Row("Allow connections when nobody is here", null, unattended)));
             parts.Add(Ui.Text(core.Unattended
-                ? "On. A computer that has connected here before, with you allowing it, can connect without asking. Your server's policy must allow it too, and the person must have signed in with two steps. The banner still shows. Turning this off ends such sessions at once."
+                ? "On. The people in this PC's group on your server can connect without asking, from the app or a browser. Your server's policy must allow it too, and the person must have signed in with two steps in the last 7 days. The banner still shows. Turning this off ends such sessions at once."
                 : "Off. Every connection is asked on this PC first. Only someone at this PC can turn this on; your server's admin cannot.", 12, secondary: true));
         }
         parts.Add(Plain("Remove this PC…", () => ConfirmRemove(core, window)));
@@ -253,7 +253,7 @@ internal static class Views
         {
             XamlRoot = window.Content.XamlRoot,
             Title = "Allow connections when nobody is here?",
-            Content = Ui.Text("People your server allows can then see this PC, and control it if the policy lets them, without anyone here saying yes. Only computers that have connected here before can do this."),
+            Content = Ui.Text("People your server allows can then see this PC, and control it if the policy lets them, without anyone here saying yes. Who they are is decided by this PC's group on your server."),
             PrimaryButtonText = "Allow unattended access",
             CloseButtonText = "Cancel",
             DefaultButton = ContentDialogButton.Close,

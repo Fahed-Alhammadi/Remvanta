@@ -143,7 +143,7 @@ ScrollView {
                 visible: !!core.state.hosting
                 Layout.fillWidth: true; wrapMode: Text.WordWrap; opacity: 0.7; font.pixelSize: 12
                 text: core.state.unattended
-                    ? qsTr("On. A computer that has connected here before, with you allowing it, can connect without asking. Your server's policy must allow it too, and the person must have signed in with two steps. The banner still shows. Turning this off ends such sessions at once.")
+                    ? qsTr("On. The people in this computer's group on your server can connect without asking, from the app or a browser. Your server's policy must allow it too, and the person must have signed in with two steps in the last 7 days. The banner still shows. Turning this off ends such sessions at once.")
                     : qsTr("Off. Every connection is asked on this computer first. Only someone at this computer can turn this on; your server's admin cannot.")
             }
             Button { text: qsTr("Remove this computer…"); Layout.topMargin: 8; onClicked: removeDialog.open() }
@@ -176,7 +176,7 @@ ScrollView {
         title: qsTr("Allow connections when nobody is here?")
         Label {
             anchors.fill: parent; wrapMode: Text.WordWrap
-            text: qsTr("People your server allows can then see this computer, and control it if the policy lets them, without anyone here saying yes. Only computers that have connected here before can do this.")
+            text: qsTr("People your server allows can then see this computer, and control it if the policy lets them, without anyone here saying yes. Who they are is decided by this computer's group on your server.")
         }
         footer: DialogButtonBox {
             Button { text: qsTr("Cancel"); DialogButtonBox.buttonRole: DialogButtonBox.RejectRole }

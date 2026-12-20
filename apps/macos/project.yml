@@ -14,7 +14,7 @@ packages:
     from: "2.11.0"
 settings:
   base:
-    MARKETING_VERSION: "0.2.0"
+    MARKETING_VERSION: "0.3.0"
     CURRENT_PROJECT_VERSION: "1"
     MACOSX_DEPLOYMENT_TARGET: "14.0"
     # Local builds are signed ad hoc. A release is signed with the Developer ID by build.sh.

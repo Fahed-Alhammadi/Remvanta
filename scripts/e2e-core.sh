@@ -114,12 +114,19 @@ owner -server "$URL" -password "$PASSWORD" setup
 # A new server's policy allows viewing only. The owner allows control, as in the console.
 owner allow view control clipboard files
 
+# The host is added the way a person does it: one pasted line with the server's address and
+# the code. That also turns on its switch for connecting when nobody is there. The
+# controller goes the older way, address first and then the code.
+"$AGENT" --state "$WORK/host" join " \"$URL#$(owner code)\" " "Test host" >>"$WORK/host.log" 2>&1 || fail "host: the pasted line was not accepted"
+grep -q '"unattended": *true' "$WORK/host/identity.json" || fail "the pasted line did not turn on the host's switch for unattended access"
+if "$AGENT" --state "$WORK/spare3" join "$URL" >"$WORK/join.log" 2>&1; then fail "a line without a code was accepted"; fi
+grep -q 'BAD_LINE' "$WORK/join.log" || fail "a line without a code failed for another reason: $(tail -2 "$WORK/join.log")"
+"$AGENT" --state "$WORK/controller" server "$URL" >>"$WORK/controller.log" 2>&1 || fail "controller: the server was not accepted"
+"$AGENT" --state "$WORK/controller" enroll "$(owner code)" "Test controller" >>"$WORK/controller.log" 2>&1 || fail "controller: enrollment failed"
 for device in host controller; do
-    "$AGENT" --state "$WORK/$device" server "$URL" >>"$WORK/$device.log" 2>&1 || fail "$device: the server was not accepted"
-    "$AGENT" --state "$WORK/$device" enroll "$(owner code)" "Test $device" >>"$WORK/$device.log" 2>&1 || fail "$device: enrollment failed"
     [ "$(stat -f '%Lp' "$WORK/$device/device.key" 2>/dev/null || stat -c '%a' "$WORK/$device/device.key")" = "600" ] || fail "$device: the device key is readable by others"
 done
-pass "both devices enrolled with a one-time code and keep their key private"
+pass "one pasted line adds a computer and turns on its unattended switch; both devices keep their key private"
 
 # A second use of a code must fail.
 used=$(owner code)
@@ -359,11 +366,13 @@ grep -q 'SOUND_NOT_GRANTED' "$WORK/sound.log" || fail "asking a host without sou
 pass "a host that offers no sound cannot be asked for it"
 owner allow view control clipboard files
 
-# Unattended access: nobody answers at the host. Three things must all say yes: the policy
-# (the owner), the host's own switch (someone at that computer), and the host must have
-# seen this controller before. From here on the host runs WITHOUT --approve.
+# Unattended access: nobody answers at the host. The policy (the owner) and the host's own
+# switch (someone at that computer) must both say yes, and the person must have proved a
+# second sign-in step recently. From here on the host runs WITHOUT --approve.
 unattended() { "$AGENT" --state "$WORK/$1" connect "$HOST_ID" --unattended --frames 20 >"$WORK/unattended.log" 2>&1; }
 refused_with() { grep -q "$1" "$WORK/unattended.log" || fail "expected $1, got: $(tail -2 "$WORK/unattended.log")"; }
+# A new server's first policy allows it, so the owner first takes that away.
+owner unattended off
 if unattended controller; then fail "an unattended session started although the policy does not allow it"; fi
 refused_with UNATTENDED_NOT_ALLOWED
 owner unattended on
@@ -381,9 +390,15 @@ until unattended controller; do
 done
 grep '"state":"connected"' "$WORK/unattended.log" | grep -q '"unattended":true' || fail "the controller does not show the session as unattended"
 grep '"state":"connected"' "$WORK/host.log" | tail -1 | grep -q '"unattended":true' || fail "the host does not show the session as unattended"
-pass "with both switches on, a controller the host has seen before connects with nobody answering"
+pass "with both switches on, a member of the group connects with nobody answering"
 
-# A controller this host has never seen is refused by the host itself, whatever the server says.
+# Left to the server, nobody is asked either: the app does not have to say "unattended".
+"$AGENT" --state "$WORK/controller" connect "$HOST_ID" --frames 20 >"$WORK/unattended.log" 2>&1 || fail "a plain connect did not work: $(tail -3 "$WORK/unattended.log")"
+grep '"state":"connected"' "$WORK/unattended.log" | grep -q '"unattended":true' || fail "a plain connect asked someone although nobody had to be asked"
+pass "a plain connect goes straight in when the policy and the computer allow it"
+
+# A controller this host has never met is let in too: what counts since 0.3.0 is who the
+# person is, which the server signs, not which computer they sit at.
 "$AGENT" --state "$WORK/spare" sign-in >"$WORK/signin2.log" 2>&1 &
 SIGNIN_PID=$!
 i=0
@@ -395,9 +410,9 @@ done
 owner approve "$(sed -n 's/^OPEN //p' "$WORK/signin2.log")"
 wait "$SIGNIN_PID" || fail "the second sign-in did not finish"
 SIGNIN_PID=""
-if unattended spare; then fail "a controller the host has never seen connected unattended"; fi
-grep -q 'UNATTENDED_REFUSED' "$WORK/host.log" || fail "the host did not refuse the unknown controller: $(tail -3 "$WORK/host.log")"
-pass "the host itself refuses an unattended session from a controller it has never seen"
+unattended spare || fail "a controller the host has never met could not connect unattended: $(tail -3 "$WORK/unattended.log")"
+if grep -q 'UNATTENDED_REFUSED' "$WORK/host.log"; then fail "the host refused a controller it has not met: $(grep UNATTENDED_REFUSED "$WORK/host.log" | tail -1)"; fi
+pass "a controller the host has never met connects with nobody answering, on the server's signed word about the person"
 
 # The switch goes off at the host: the server learns it at once and refuses.
 start_host
@@ -462,12 +477,32 @@ pass "a device whose key changed is refused (PEER_UNVERIFIED)"
 # and another device both check signatures that the Secure Enclave made.
 #   REMVANTA_E2E_MAC_APP=apps/macos/build/Debug/Remvanta.app
 #   REMVANTA_E2E_MAC_SHOT=<file.png>   also saves a picture of the app's "This Mac" pane
+#   REMVANTA_E2E_MAC_SHOT_ADD=<file.png>   and one of its first page, where the console's line is pasted
 #   REMVANTA_E2E_MAC_NAME, REMVANTA_E2E_ORGANIZATION   the names that picture shows
 if [ -n "${REMVANTA_E2E_MAC_APP:-}" ]; then
     APP_BIN="$REMVANTA_E2E_MAC_APP/Contents/MacOS/Remvanta"
     [ -x "$APP_BIN" ] || fail "no app at $REMVANTA_E2E_MAC_APP (build it with apps/macos/build.sh)"
     start_host --approve
-    REMVANTA_STATE_DIR="$WORK/macapp" REMVANTA_AUTOENROLL="$URL $(owner code) ${REMVANTA_E2E_MAC_NAME:-Test Mac app}" "$APP_BIN" >"$WORK/macapp.log" 2>&1 &
+    if [ -n "${REMVANTA_E2E_MAC_SHOT_ADD:-}" ]; then
+        # The first page of a new installation, before anything is typed.
+        REMVANTA_STATE_DIR="$WORK/macapp" REMVANTA_WINDOW_IDS="$WORK/windows.ids" "$APP_BIN" >"$WORK/macapp.log" 2>&1 &
+        APP_PID=$!
+        i=0
+        until [ -s "$WORK/windows.ids" ]; do
+            i=$((i + 1))
+            [ "$i" -le 40 ] || { kill "$APP_PID" 2>/dev/null; fail "the app showed no window"; }
+            sleep 0.5
+        done
+        sleep 2
+        screencapture -x -o -l "$(head -1 "$WORK/windows.ids" | cut -f2)" "$REMVANTA_E2E_MAC_SHOT_ADD" || fail "the window could not be captured"
+        kill "$APP_PID" 2>/dev/null || true
+        wait "$APP_PID" 2>/dev/null || true
+        rm -f "$WORK/windows.ids"
+        sips -Z 900 "$REMVANTA_E2E_MAC_SHOT_ADD" >/dev/null
+        pass "saved a picture of the app's first page"
+    fi
+    # The app is added as a person does it: the console's line, pasted into its first page.
+    REMVANTA_STATE_DIR="$WORK/macapp" REMVANTA_AUTOJOIN="$URL#$(owner code) ${REMVANTA_E2E_MAC_NAME:-Test Mac app}" "$APP_BIN" >>"$WORK/macapp.log" 2>&1 &
     APP_PID=$!
     i=0
     until [ -s "$WORK/macapp/device.hwkey" ] && grep -q '"device_id": *"' "$WORK/macapp/identity.json" 2>/dev/null; do
@@ -476,9 +511,15 @@ if [ -n "${REMVANTA_E2E_MAC_APP:-}" ]; then
         sleep 0.5
     done
     [ ! -e "$WORK/macapp/device.key" ] || { kill "$APP_PID" 2>/dev/null; fail "the app also left a key in a file"; }
+    i=0
+    until grep -q '"unattended": *true' "$WORK/macapp/identity.json"; do
+        i=$((i + 1))
+        [ "$i" -le 10 ] || { kill "$APP_PID" 2>/dev/null; fail "the pasted line did not turn on the app's switch for unattended access"; }
+        sleep 0.5
+    done
     kill "$APP_PID" 2>/dev/null || true
     wait "$APP_PID" 2>/dev/null || true
-    pass "the Mac app enrolled with a key made in the Secure Enclave; only a sealed handle is on disk"
+    pass "the Mac app was added with one pasted line, with a key made in the Secure Enclave; only a sealed handle is on disk"
 
     # A person signs in on that installation (the agent stands in for the app's sign-in page).
     "$AGENT" --state "$WORK/macapp" sign-in >"$WORK/signin2.log" 2>&1 &

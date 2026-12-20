@@ -51,6 +51,8 @@ struct MainWindow: View {
             }
         }
         .frame(minWidth: 760, minHeight: 480)
+        // Just added with the pasted line: show This Mac, where the permissions it needs are.
+        .onChange(of: model.state.enrolled) { if model.joined && model.state.enrolled { pane = .thisMac } }
         #if DEBUG
         .onAppear { if let start = ProcessInfo.processInfo.environment["REMVANTA_OPEN_PANE"].flatMap(Pane.init(rawValue:)) { pane = start } }
         #endif
@@ -77,35 +79,43 @@ private struct ConnectionFooter: View {
     }
 }
 
-/// First run: which server does this app belong to?
+/// First run: add this Mac with the one line from the console, or only name the server.
 struct ServerSetup: View {
     @Bindable var model: AppModel
-    @State private var address = ""
+    @State private var text = ""
+    @State private var unattended = true
     @State private var checking = false
     @FocusState private var focused: Bool
+
+    /// The line from the console has the server's address, a # and a one-time code.
+    private var isLine: Bool { text.contains("#") }
 
     var body: some View {
         VStack(spacing: 18) {
             Image("Mark").resizable().frame(width: 72, height: 72).accessibilityHidden(true)
             VStack(spacing: 6) {
-                Text("Connect to your Remvanta server").font(.title2.weight(.semibold))
-                Text("Remvanta works with a server that you or your organization runs. Enter its address to begin.")
-                    .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 420)
+                Text("Add this Mac to Remvanta").font(.title2.weight(.semibold))
+                Text("In your Remvanta console choose Add a computer, copy the line it shows and paste it here.")
+                    .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: 440)
             }
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Server address").font(.callout.weight(.medium))
-                TextField("https://remote.example.com", text: $address)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Line from the console").font(.callout.weight(.medium))
+                TextField("https://remote.example.com#ABCD-EFGH-2345-QRST-UVWX", text: $text)
                     .textFieldStyle(.roundedBorder).focused($focused).onSubmit(submit)
-                    .textContentType(.URL).autocorrectionDisabled()
-                    .accessibilityLabel("Server address")
+                    .autocorrectionDisabled()
+                    .accessibilityLabel("Line from the console")
+                Toggle("People in this Mac's group can connect when nobody is here", isOn: $unattended)
+                    .disabled(!isLine && !text.isEmpty)
+                Text("You can change this later under This Mac. To only use other computers from this Mac, type just the server's address.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            .frame(maxWidth: 420)
-            ErrorBanner(model: model).frame(maxWidth: 420)
+            .frame(maxWidth: 440)
+            ErrorBanner(model: model).frame(maxWidth: 440)
             Button(action: submit) {
-                if checking { ProgressView().controlSize(.small) } else { Text("Continue") }
+                if checking { ProgressView().controlSize(.small) } else { Text(isLine || text.isEmpty ? "Add this Mac" : "Continue") }
             }
             .buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.defaultAction)
-            .disabled(address.trimmingCharacters(in: .whitespaces).isEmpty || checking)
+            .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty || checking)
         }
         .padding(40)
         .onAppear { focused = true }
@@ -113,12 +123,16 @@ struct ServerSetup: View {
     }
 
     private func submit() {
-        var text = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        if !text.contains("://") { text = "https://" + text }
+        var entered = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !entered.isEmpty else { return }
         model.error = nil
         checking = true
-        model.setServer(text)
+        if isLine {
+            model.join(line: entered, unattended: unattended)
+        } else {
+            if !entered.contains("://") { entered = "https://" + entered }
+            model.setServer(entered)
+        }
     }
 }
 
@@ -369,14 +383,14 @@ struct ThisMacPane: View {
                 Text("Unattended access")
             } footer: {
                 Text(model.state.unattended
-                    ? "On. A computer that has connected here before, with you allowing it, can connect without asking. Your server's policy must allow it too, and the person must have signed in with two steps. The banner still shows. Turning this off ends such sessions at once."
+                    ? "On. The people in this Mac's group on your server can connect without asking, from the app or a browser. Your server's policy must allow it too, and the person must have signed in with two steps in the last 7 days. The banner still shows. Turning this off ends such sessions at once."
                     : "Off. Every connection is asked on this Mac first. Only someone at this Mac can turn this on; your server's admin cannot.")
             }
             .confirmationDialog("Allow connections when nobody is here?", isPresented: $confirmUnattended) {
                 Button("Allow unattended access") { model.setUnattended(true) }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("People your server allows can then see this Mac, and control it if the policy lets them, without anyone here saying yes. Only computers that have connected here before can do this.")
+                Text("People your server allows can then see this Mac, and control it if the policy lets them, without anyone here saying yes. Who they are is decided by this Mac's group on your server.")
             }
         }
         Section {

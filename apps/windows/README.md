@@ -7,7 +7,7 @@ anyone can see this PC, the banner with Stop, Settings, Account and About.
 
 > **Status: opens, nothing more is tested.** This code was written on a Mac. GitHub's Windows runner builds
 > the core, the app and the installer on every push (the `windows-build` job), installs it and checks that the
-> first page, "Connect to your server", appears. 0.1.0 did not get that far: it stopped when it started.
+> first page, "Add this PC to Remvanta", appears. 0.1.0 did not get that far: it stopped when it started.
 > Every other screen, screen capture, input, sound, the TPM key and updates still have to be tried by hand.
 > If the app stops, `%LOCALAPPDATA%\Remvanta\crash.log` says why.
 
@@ -27,7 +27,7 @@ real name, and `-Platform ARM64` for Windows on Arm.
 ## First things to try on a Windows PC
 
 1. Does `build.ps1` finish? The most likely trouble is linking libwebrtc and the notices step.
-2. Does the window open and show "Connect to your server"?
+2. Does the window open and show "Add this PC to Remvanta"?
 3. Enroll, sign in, and connect to a Mac or Linux host. Is the picture shown? Do mouse, wheel and keys arrive?
 4. Connect from another device to this PC. Does the question appear on top, is Decline focused, does the banner
    stay on top, does Stop end the session?

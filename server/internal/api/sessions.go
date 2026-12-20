@@ -259,9 +259,12 @@ func (s *Server) userStatement(ctx context.Context, db querier, sess *session) (
 // watch, and that lets a person in alone without having met their controller before.
 const browserControlSince = "0.3.0"
 
-// versionAtLeast compares two versions of the form 1.2.3. Anything else is older.
+// versionAtLeast compares two versions of the form 1.2.3. What follows a dash is a note
+// about the build ("0.3.0-agent" is the test agent of 0.3.0) and is left out. Anything
+// else is older.
 func versionAtLeast(have, want string) bool {
 	parse := func(v string) (out [3]int, ok bool) {
+		v, _, _ = strings.Cut(v, "-")
 		parts := strings.Split(v, ".")
 		if len(parts) != 3 {
 			return out, false

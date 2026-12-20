@@ -8,6 +8,7 @@ import AppKit
 ///   REMVANTA_OPEN_PANE      devices, thisMac or settings (MainWindow.swift)
 ///   REMVANTA_OPEN_PAGE      about (Settings.swift)
 ///   REMVANTA_AUTOENROLL     "<server address> <enrollment code> [name]": choose that server and enroll, once
+///   REMVANTA_AUTOJOIN       "<line from the console> [name]": add this Mac with that line, as pasting it does, once
 ///   REMVANTA_AUTOCONNECT    a device id: connect to it as soon as the list has it
 ///   REMVANTA_AUTOCONTROL=1  ask for control too
 ///   REMVANTA_AUTOAPPROVE=1  allow every request, view only (the test's own controller)
@@ -32,6 +33,11 @@ enum DebugHooks {
                         enrolling = 2
                         model.enroll(code: wanted[1], name: wanted.count > 2 ? wanted[2...].joined(separator: " ") : "Test Mac app")
                     }
+                }
+                if let wanted = environment["REMVANTA_AUTOJOIN"]?.split(separator: " ").map(String.init), let line = wanted.first,
+                   enrolling == 0, model.loaded, model.state.server.isEmpty {
+                    enrolling = 2
+                    model.join(line: line, unattended: true, name: wanted.dropFirst().joined(separator: " "))
                 }
                 if !connected, let wanted = environment["REMVANTA_AUTOCONNECT"].flatMap(UUID.init(uuidString:)),
                    let device = model.devices.first(where: { $0.id == wanted && $0.isOnline }) {

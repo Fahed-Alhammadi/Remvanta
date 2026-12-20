@@ -2,7 +2,7 @@
 #
 #   powershell -File apps/windows/scripts/start-check.ps1 -Exe <path to Remvanta.exe> [-Seconds 60]
 #
-# It looks for the heading "Connect to your server" through UI Automation, the interface a
+# It looks for the heading "Add this PC to Remvanta" through UI Automation, the interface a
 # screen reader uses. That page is what a fresh install shows, so run this where Remvanta
 # has no saved server (CI's runner). When the page does not appear it prints the app's
 # crash.log and what Windows logged, and fails. It stops only the process it started.
@@ -10,7 +10,7 @@
 param(
     [Parameter(Mandatory = $true)] [string] $Exe,
     [int] $Seconds = 60,
-    [string] $Heading = 'Connect to your server'
+    [string] $Heading = 'Add this PC to Remvanta'
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient

@@ -114,7 +114,8 @@ fn main() -> Result<()> {
         os_version: String::new(),
         app_version: update_version.clone().unwrap_or_else(|| concat!(env!("CARGO_PKG_VERSION"), "-agent").to_owned()),
         computer_name: std::env::var("REMVANTA_AGENT_NAME").unwrap_or_else(|_| "Remvanta agent".into()),
-        can_host: action == "host",
+        // A computer that is added with the console's line is one to connect to.
+        can_host: action == "host" || action == "join",
         input: if system_input { InputMode::System } else { input_log.map(|p| InputMode::Log(p.into())).unwrap_or_default() },
         clipboard: clipboard_file.as_ref().map(|p| remvanta_engine::ClipboardMode::File(p.into())).unwrap_or_default(),
         files_dir: files_dir.as_ref().map(Into::into),
@@ -250,7 +251,12 @@ fn main() -> Result<()> {
                 name: args.get(2).cloned().unwrap_or_default(),
                 unattended: !ask,
             });
-            wait("enrollment", 30, Box::new(|e| matches!(e, Event::State { enrolled: true, .. }).then_some(Ok(()))))
+            // Enrolled, and the switch is as it was asked for: the core saves it right after enrolling.
+            wait(
+                "enrollment",
+                30,
+                Box::new(move |e| matches!(e, Event::State { enrolled: true, unattended, .. } if *unattended != ask).then_some(Ok(()))),
+            )
         }
         "sign-in" => {
             engine.send(Command::SignIn);

@@ -148,7 +148,17 @@ void Core::send(const QJsonObject &command) {
     if (m_engine) remvanta_engine_send(m_engine, QJsonDocument(command).toJson(QJsonDocument::Compact).constData());
 }
 
-void Core::setServer(const QString &url) { send({{"cmd", "set_server"}, {"url", url.trimmed()}}); }
+// The first page takes either the server's address, or the one line the console shows for
+// adding a computer: address, a # and a one-time code. The line also adds this computer
+// and lets the people of its group connect when nobody is here (the switch on This computer
+// turns that off again).
+void Core::setServer(const QString &url) {
+    if (url.contains('#')) {
+        send({{"cmd", "join"}, {"line", url.trimmed()}, {"name", ""}, {"unattended", true}});
+        return;
+    }
+    send({{"cmd", "set_server"}, {"url", url.trimmed()}});
+}
 
 void Core::forgetServer() {
     m_devices.clear();

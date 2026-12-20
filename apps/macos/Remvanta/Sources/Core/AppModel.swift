@@ -24,6 +24,8 @@ final class AppModel {
     /// Set when the server says only an admin can add a device without a code.
     private(set) var needsEnrollmentCode = false
     private(set) var coreFailed = false
+    /// True once this Mac was added with the pasted line in this run of the app.
+    private(set) var joined = false
 
     /// Called when a session this Mac controls gets its first state, to open its window.
     var onControllerSession: ((UUID) -> Void)?
@@ -53,6 +55,13 @@ final class AppModel {
     // ---------------------------------------------------------------- commands
 
     func setServer(_ url: String) { engine?.send(["cmd": "set_server", "url": url]) }
+
+    /// Adds this Mac with the one line the console shows. `joined` lets the window open on
+    /// This Mac afterwards, where the permissions it still needs are.
+    func join(line: String, unattended: Bool, name: String = "") {
+        joined = true
+        engine?.send(["cmd": "join", "line": line, "name": name, "unattended": unattended])
+    }
 
     func signIn() {
         signingIn = true

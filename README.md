@@ -402,7 +402,7 @@ Said plainly, because remote control software has to be trusted.
 
 - Two different computers with the internet between them. Every session so far had both ends on one Mac, in
   containers, or on one LAN.
-- The Windows app beyond its first page. CI builds it, installs it and checks that "Connect to your server"
+- The Windows app beyond its first page. CI builds it, installs it and checks that "Add this PC to Remvanta"
   appears. Enrolling, sessions, the device key in the TPM and updating have not been tried on Windows.
 - The Linux app on a real desktop (GNOME, KDE), on Wayland, or with a real graphics card.
 - The apps moving a real mouse and keyboard by hand, sound heard from real speakers, and a host with two

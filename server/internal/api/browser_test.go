@@ -281,7 +281,7 @@ func TestViewerRegistersWithoutAPromptAndTheOldestGoes(t *testing.T) {
 
 func TestVersionAtLeast(t *testing.T) {
 	for have, want := range map[string]bool{"0.3.0": true, "0.3.1": true, "0.10.0": true, "1.0.0": true, "0.2.9": false, "0.2.0": false,
-		"": false, "dev": false, "0.3": false, "0.3.0-beta": false, "v0.3.0": false} {
+		"": false, "dev": false, "0.3": false, "0.3.0-agent": true, "0.2.0-agent": false, "v0.3.0": false, "0.3.x": false, "-0.3.0": false} {
 		if versionAtLeast(have, "0.3.0") != want {
 			t.Errorf("%q at least 0.3.0: want %v", have, want)
 		}

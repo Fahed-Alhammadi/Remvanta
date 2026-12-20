@@ -195,18 +195,18 @@ ApplicationWindow {
                 width: 420
                 spacing: Theme.gap
                 Image { source: "qrc:/qt/qml/Remvanta/resources/remvanta.svg"; sourceSize: Qt.size(64, 64); Layout.alignment: Qt.AlignHCenter; Accessible.ignored: true }
-                Label { text: qsTr("Connect to your server"); font.pixelSize: 22; font.bold: true; Layout.alignment: Qt.AlignHCenter }
+                Label { text: qsTr("Add this computer to Remvanta"); font.pixelSize: 22; font.bold: true; Layout.alignment: Qt.AlignHCenter }
                 Label {
                     textFormat: Text.PlainText
-                    text: qsTr("Remvanta works with a server that you or your organization run. Enter its address.")
+                    text: qsTr("In your Remvanta console choose Add a computer, copy the line it shows and paste it here. People in this computer's group can then connect when nobody is here. To only use other computers from this one, type just the server's address.")
                     wrapMode: Text.WordWrap; horizontalAlignment: Text.AlignHCenter; Layout.fillWidth: true; opacity: 0.8
                 }
                 TextField {
                     id: address
                     Layout.fillWidth: true
-                    placeholderText: "https://remvanta.example.com"
-                    inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase
-                    Accessible.name: qsTr("Server address")
+                    placeholderText: "https://remvanta.example.com#ABCD-EFGH-2345-QRST-UVWX"
+                    inputMethodHints: Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
+                    Accessible.name: qsTr("Line from the console, or the server's address")
                     focus: true
                     onAccepted: if (text.trim() !== "") core.setServer(text)
                 }
