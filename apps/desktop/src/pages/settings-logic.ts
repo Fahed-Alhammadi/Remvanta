@@ -60,12 +60,12 @@ export interface AboutRow { title: string; icon: string; link?: string; page?: "
 export interface AboutSection { title: string; rows: AboutRow[] }
 
 /** The rows of About. A row with nothing behind it is left out. The app is in no store, so there is no row to rate it. */
-export function aboutSections(have: { notices: string }): AboutSection[] {
+export function aboutSections(have: { notices: boolean }): AboutSection[] {
   const legal: AboutRow[] = [
     { title: "Privacy policy", icon: "shield", link: "privacy" },
     { title: "Software license", icon: "clipboard", page: "license", detail: "MIT" },
   ];
-  if (have.notices.trim()) legal.push({ title: "Third-party licenses", icon: "layers", page: "notices" });
+  if (have.notices) legal.push({ title: "Third-party licenses", icon: "layers", page: "notices" });
   return [
     { title: "Support", rows: [{ title: "Help and documentation", icon: "info", link: "help" }, { title: "Send feedback", icon: "edit", link: "feedback" }] },
     { title: "Project", rows: [{ title: "Official website", icon: "monitor", link: "website" }, { title: "Source code", icon: "server", link: "source" }, { title: "What's new", icon: "activity", page: "news" }] },

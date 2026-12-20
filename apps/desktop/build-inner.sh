@@ -4,10 +4,12 @@
 set -eu
 profile=debug
 check=
+package=
 for word in "$@"; do
     case "$word" in
         release) profile=release ;;
         check) check=1 ;;
+        package) package=1 ;;
         *) echo "unknown word: $word" >&2; exit 64 ;;
     esac
 done
@@ -22,8 +24,25 @@ if [ -n "$check" ]; then
     pnpm exec tsc --noEmit
     pnpm test
 fi
+# A test may ask for a build that calls itself another version (never in a release).
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -1)
+if [ -n "${REMVANTA_TEST_VERSION:-}" ]; then
+    [ "$profile" = debug ] || { echo "REMVANTA_TEST_VERSION is for development builds only" >&2; exit 64; }
+    version=$REMVANTA_TEST_VERSION
+    export TAURI_CONFIG="{\"version\":\"$version\"}"
+fi
+flag=
+[ "$profile" = release ] && flag=--release
+if [ -n "$package" ]; then
+    # The notices list what the program links, so its parts are fetched and built first.
+    # shellcheck disable=SC2086  # one word or none
+    (cd src-tauri && mkdir -p ../dist && cargo build --locked $flag --features custom-protocol)
+    sh legal/notices.sh
+fi
 pnpm exec vite build >/dev/null
 cd src-tauri
+# The pages are part of the program: make sure it is put together again with these.
+touch src/main.rs
 if [ -n "$check" ]; then
     cargo fmt --check
     cargo clippy --locked --features custom-protocol -- -D warnings
@@ -37,3 +56,28 @@ else
     cargo build --locked --features custom-protocol
 fi
 echo "built /target/$profile/remvanta"
+[ -n "$package" ] || exit 0
+
+# The AppImage, made by Tauri's own packager. Its tools are AppImages themselves and a
+# container has no FUSE, so they run unpacked.
+export APPIMAGE_EXTRACT_AND_RUN=1
+cd /work/apps/desktop
+debug=
+[ "$profile" = debug ] && debug=--debug
+# WebKitGTK loads libGLESv2 by name. The packager leaves it out as "every desktop has it",
+# and some do not (found with scripts/e2e-appimage.sh), so it is put in by name. It only
+# passes calls on to the system's own graphics libraries.
+gles=$(ldconfig -p | sed -n 's/.*libGLESv2\.so\.2 .*=> //p' | head -1)
+[ -n "$gles" ] || { echo "error: libGLESv2.so.2 is not on this machine" >&2; exit 1; }
+# shellcheck disable=SC2086  # one word or none
+pnpm exec tauri bundle $debug --bundles appimage \
+    --config "{\"version\":\"$version\",\"bundle\":{\"linux\":{\"appimage\":{\"files\":{\"/usr/lib/libGLESv2.so.2\":\"$gles\"}}}}}" >/tmp/bundle.log 2>&1 || { tail -40 /tmp/bundle.log >&2; exit 1; }
+made=$(find "/target/$profile/bundle/appimage" -maxdepth 1 -name '*.AppImage' -newer /tmp/bundle.log -print -quit)
+[ -n "$made" ] || made=$(find "/target/$profile/bundle/appimage" -maxdepth 1 -name "*_${version}_*.AppImage" -print -quit)
+[ -n "$made" ] || { tail -40 /tmp/bundle.log >&2; echo "no AppImage was made" >&2; exit 1; }
+name="Remvanta-$version-$(uname -m).AppImage"
+[ "$profile" = debug ] && name="Remvanta-Dev-$version-$(uname -m).AppImage"
+mkdir -p /target/appimage
+mv -f "$made" "/target/appimage/$name"
+chmod 755 "/target/appimage/$name"
+echo "packaged /target/appimage/$name ($(du -h "/target/appimage/$name" | cut -f1))"

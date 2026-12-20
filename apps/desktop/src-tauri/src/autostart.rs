@@ -9,6 +9,7 @@
 /// One argument of an `Exec` line. A plain path stays as it is; anything else is put in
 /// double quotes with the four characters the specification names escaped. A backslash is
 /// doubled once more, because the whole value is a string of the desktop file.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // tested on every system, used on one
 pub fn exec_argument(program: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+:@,".contains(c);
     if !program.is_empty() && program.chars().all(plain) {
@@ -31,6 +32,7 @@ pub fn exec_argument(program: &str) -> String {
 }
 
 /// The text of the autostart entry.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // tested on every system, used on one
 pub fn entry(name: &str, program: &str) -> String {
     format!(
         "[Desktop Entry]\nType=Application\nName={name}\nComment=Remote desktop for your own computers\nExec={} --background\nIcon=io.remvanta.desktop\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
@@ -145,7 +147,9 @@ mod system {
         if !installed() {
             return Ok(());
         }
-        let other = |error: windows_registry::Error| std::io::Error::other(error.to_string());
+        fn other(error: impl std::fmt::Display) -> std::io::Error {
+            std::io::Error::other(error.to_string())
+        }
         let key = windows_registry::CURRENT_USER.create(RUN).map_err(other)?;
         let text = windows_run_value(&program.to_string_lossy());
         let existing = key.get_string(NAME).ok();

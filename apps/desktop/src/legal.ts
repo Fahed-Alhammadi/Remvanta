@@ -4,7 +4,13 @@
 import news from "../../../CHANGELOG.md?raw";
 import license from "../../../LICENSE?raw";
 
-const made = import.meta.glob("./legal/notices.txt", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
-const notices = Object.values(made)[0] ?? "";
+const made = import.meta.glob("./legal/notices.txt", { query: "?raw", import: "default" }) as Record<string, () => Promise<string>>;
+const load = Object.values(made)[0];
 
-export { license, news, notices };
+/** Whether this build carries the notices. They are long, so they are read only when asked for. */
+const hasNotices = load !== undefined;
+function notices(): Promise<string> {
+  return load ? load() : Promise.resolve("");
+}
+
+export { hasNotices, license, news, notices };

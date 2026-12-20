@@ -4,6 +4,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { connect, devOption, send, useCore, watchWindow } from "./bridge";
+import { pagesFor } from "./frame-logic";
+import type { PageName } from "./frame-logic";
 import { Devices } from "./pages/devices";
 import { First } from "./pages/first";
 import { Settings } from "./pages/settings";
@@ -29,27 +31,31 @@ function Main() {
     if (enrolled) void devOption("UNATTENDED").then((value) => { if (value === "0" || value === "1") void send({ cmd: "set_unattended", enabled: value === "1" }); });
   }, [enrolled]);
   if (!core.loaded || !core.state) return <p className="muted">Starting</p>;
-  if (!core.state.server) return <First />;
-  if (!core.state.enrolled) return <ThisComputer />;
-  return <Frame />;
+  return <Frame enrolled={enrolled} server={core.state.server} />;
 }
 
-/** The main window once this computer is added: the other computers, and this one. */
-function Frame() {
+const TITLES: Record<PageName, string> = { devices: "Computers", this: "This computer", settings: "Settings" };
+
+/** The main window: the other computers once this one is added, this computer, and Settings. */
+function Frame({ enrolled, server }: { enrolled: boolean; server: string }) {
   const core = useCore();
-  const [page, setPage] = useState<"devices" | "this" | "settings">("devices");
+  const pages = pagesFor(enrolled);
+  const [chosen, setPage] = useState<PageName>(pages[0]!);
+  // Once this computer is added the other computers are what the person came for.
+  useEffect(() => setPage(pagesFor(enrolled)[0]!), [enrolled]);
+  const page = pages.includes(chosen) ? chosen : pages[0]!;
   // A version that waits for a restart is worth a dot on Settings.
   const waiting = core.update?.state === "ready" || core.update?.state === "manual";
   return (
     <div className="frame">
       <nav className="frame-nav" aria-label="Pages">
-        <button className="nav-item" aria-current={page === "devices" ? "page" : undefined} onClick={() => setPage("devices")}>Computers</button>
-        <button className="nav-item" aria-current={page === "this" ? "page" : undefined} onClick={() => setPage("this")}>This computer</button>
-        <button className="nav-item" aria-current={page === "settings" ? "page" : undefined} onClick={() => setPage("settings")}>
-          Settings{waiting && <span className="nav-dot" role="img" aria-label="A new version is waiting" />}
-        </button>
+        {pages.map((name) => (
+          <button key={name} className="nav-item" aria-current={page === name ? "page" : undefined} onClick={() => setPage(name)}>
+            {TITLES[name]}{name === "settings" && waiting && <span className="nav-dot" role="img" aria-label="A new version is waiting" />}
+          </button>
+        ))}
       </nav>
-      <div className="frame-page">{page === "devices" ? <Devices /> : page === "this" ? <ThisComputer /> : <Settings />}</div>
+      <div className="frame-page">{page === "devices" ? <Devices /> : page === "settings" ? <Settings /> : server ? <ThisComputer /> : <First />}</div>
     </div>
   );
 }

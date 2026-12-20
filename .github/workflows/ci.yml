@@ -190,7 +190,9 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
-      - run: shellcheck -x apps/desktop/build.sh apps/desktop/build-inner.sh scripts/e2e-desktop.sh
+      - run: shellcheck -x apps/desktop/build.sh apps/desktop/build-inner.sh apps/desktop/package.sh apps/desktop/legal/notices.sh apps/desktop/windows/check-installer-on-linux.sh scripts/e2e-desktop.sh scripts/e2e-appimage.sh scripts/e2e-appimage-move.sh
+      - name: The Windows installer script is valid NSIS
+        run: sh apps/desktop/windows/check-installer-on-linux.sh
       - name: Formatter, clippy, Rust and page tests, and a build, in the build image
         run: REMVANTA_BUILD_JOBS=4 apps/desktop/build.sh check
       - name: Build the server image
@@ -199,6 +201,39 @@ jobs:
         run: REMVANTA_BUILD_JOBS=4 apps/linux/build.sh core
       - name: The app on a virtual screen, against the server and another computer
         run: sh scripts/e2e-desktop.sh remvanta:ci
+      - name: The AppImage on a machine without WebKitGTK, and a whole update, with a key made for this run
+        run: REMVANTA_BUILD_JOBS=4 sh scripts/e2e-appimage.sh
+
+  desktop-windows:
+    name: Desktop app, the one for 0.4.0, on Windows (build, installer and first start)
+    # Builds the app and its installer on Windows, as the release does, then installs it
+    # and checks that its first page appears. No session is tried here.
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tools
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal; rustup default stable
+          cargo install cargo-about --version 0.9.3 --locked --features cli
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) { choco install nsis -y --no-progress; Add-Content $env:GITHUB_PATH 'C:\Program Files (x86)\NSIS' }
+      - name: Build the app and its installer
+        shell: pwsh
+        run: ./apps/desktop/build.ps1 -Configuration Release -Installer
+      - name: Install it and open it
+        shell: powershell
+        run: |
+          $setup = (Get-ChildItem apps/desktop/build/Remvanta-*-x64-Setup.exe).FullName
+          $done = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+          if ($done.ExitCode -ne 0) { throw "the installer ended with $($done.ExitCode)" }
+          ./apps/desktop/windows/start-check.ps1 -Exe "$env:LOCALAPPDATA/Programs/Remvanta/Remvanta.exe"
+      - name: The Rust tests, on Windows
+        shell: pwsh
+        working-directory: apps/desktop/src-tauri
+        run: cargo test --locked
 
   linux-app:
     name: Linux app (build and end-to-end test)

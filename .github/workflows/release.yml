@@ -39,6 +39,8 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           core="$(sed -n 's/^version = "\(.*\)"/\1/p' core/Cargo.toml | head -1)"
           if [ "$version" != "$core" ]; then echo "tag $version, core/Cargo.toml $core" >&2; exit 1; fi
+          app="$(sed -n 's/^version = "\(.*\)"/\1/p' apps/desktop/src-tauri/Cargo.toml | head -1)"
+          if [ "$version" != "$app" ]; then echo "tag $version, apps/desktop/src-tauri/Cargo.toml $app" >&2; exit 1; fi
           if ! grep -q "^## $version " CHANGELOG.md; then echo "CHANGELOG.md has no entry for $version" >&2; exit 1; fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Release notes (this version's part of the changelog)
@@ -102,17 +104,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: The whole update, with a key made for this run
+        run: REMVANTA_BUILD_JOBS=4 sh scripts/e2e-appimage.sh
       - name: Build and package in the build image
-        run: REMVANTA_BUILD_JOBS=4 apps/linux/package.sh
+        run: REMVANTA_BUILD_JOBS=4 apps/desktop/package.sh
       - name: Copy the AppImage out of the build volume
         env:
           VERSION: ${{ needs.check.outputs.version }}
         run: |
           mkdir out
-          docker run --rm -v remvanta-linux-target:/target:ro -v "$PWD/out":/out remvanta-linux-build \
+          docker run --rm -v remvanta-desktop-target:/target:ro -v "$PWD/out":/out remvanta-desktop-build \
             cp "/target/appimage/Remvanta-$VERSION-x86_64.AppImage" /out/
-      - name: The whole update, with a key made for this run
-        run: sh scripts/e2e-appimage.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux
@@ -129,29 +135,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          dotnet-version: "10.0.x"
       - name: Tools
         shell: pwsh
         run: |
           rustup toolchain install stable --profile minimal; rustup default stable
-          cargo install cargo-about --locked --features cli
+          cargo install cargo-about --version 0.9.3 --locked --features cli
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) { choco install nsis -y --no-progress; Add-Content $env:GITHUB_PATH 'C:\Program Files (x86)\NSIS' }
       - name: Build the app and its installer
         shell: pwsh
-        run: ./apps/windows/build.ps1 -Configuration Release -Platform x64 -Installer
+        run: ./apps/desktop/build.ps1 -Configuration Release -Installer
       - name: Install it and open it
         shell: powershell
         run: |
-          $setup = (Get-ChildItem apps/windows/build/Remvanta-*-x64-Setup.exe).FullName
+          $setup = (Get-ChildItem apps/desktop/build/Remvanta-*-x64-Setup.exe).FullName
           $done = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
           if ($done.ExitCode -ne 0) { throw "the installer ended with $($done.ExitCode)" }
-          ./apps/windows/scripts/start-check.ps1 -Exe "$env:LOCALAPPDATA/Programs/Remvanta/Remvanta.exe"
+          ./apps/desktop/windows/start-check.ps1 -Exe "$env:LOCALAPPDATA/Programs/Remvanta/Remvanta.exe"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows
-          path: apps/windows/build/Remvanta-*-x64-Setup.exe
+          path: apps/desktop/build/Remvanta-*-x64-Setup.exe
           if-no-files-found: error
 
   macos:

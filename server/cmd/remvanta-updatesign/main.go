@@ -9,7 +9,7 @@
 //	    base64), for `generate_appcast --ed-key-file -`. Pipe it; never save or show it.
 //
 //	remvanta-updatesign sign -key KEY.pem -public BASE64 -version 0.2.0 [-notes TEXT] -out latest.json \
-//	    linux-x86_64,appimage,URL,FILE [windows-x86_64,nsis,URL,FILE ...]
+//	    linux-x86_64,appimage,URL,FILE [windows-x86_64,nsis,URL,FILE] [darwin-aarch64,app,URL,FILE]
 //	    signs each FILE and writes the feed. -public is the key the apps hold: a private key
 //	    that does not fit it is refused, because the apps would refuse its updates.
 //
@@ -141,8 +141,10 @@ func sign(args []string) error {
 			return fmt.Errorf("%q is not TARGET,FORMAT,URL,FILE", item)
 		}
 		target, format, url, file := parts[0], parts[1], parts[2], parts[3]
-		if format != "appimage" && format != "nsis" {
-			return fmt.Errorf("format %q: only appimage and nsis are used", format)
+		// What an app can put in its own place: an AppImage (Linux), the installer (Windows),
+		// the app bundle as a .tar.gz (Mac).
+		if format != "appimage" && format != "nsis" && format != "app" {
+			return fmt.Errorf("format %q: only appimage, nsis and app are used", format)
 		}
 		if !strings.HasPrefix(url, "https://") && !strings.HasPrefix(url, "http://127.0.0.1") && !strings.HasPrefix(url, "http://localhost") {
 			return fmt.Errorf("%s: the address must be https", target)

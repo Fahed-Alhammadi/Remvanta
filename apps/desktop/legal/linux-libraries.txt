@@ -1,0 +1,13 @@
+--------------------------------------------------------------------------------
+WebKitGTK, GTK and the other system libraries inside the Linux package
+
+The AppImage of Remvanta carries copies of the libraries a Linux desktop normally has, so
+it runs where they are missing or older: WebKitGTK (which draws the app's pages), GTK 3,
+GLib, Pango, Cairo, libsoup and the libraries they need. They are used under the GNU
+Lesser General Public License, version 2.1 or later, and some smaller ones under the MIT
+and BSD licenses. They are not built into the program: they are separate files inside the
+package (run the AppImage with --appimage-extract to see them in usr/lib) and you can
+replace them with your own builds. Their source code is at https://webkitgtk.org,
+https://www.gtk.org and in Debian's source packages (https://sources.debian.org).
+The full text of the license is at https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html
+and, on most systems, in /usr/share/common-licenses/LGPL-2.1.

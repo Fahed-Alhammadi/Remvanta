@@ -22,6 +22,8 @@ ENV CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=remvanta-link CARGO_TARGET_X86
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --component rustfmt,clippy --default-toolchain stable \
     && chmod -R a+rwX /opt/rustup /opt/cargo
+# For the third-party notices of a package (legal/notices.sh).
+RUN cargo install cargo-about --version 0.9.3 --locked --features cli && chmod -R a+rwX /opt/cargo
 # Node for the pages, the same version as the server image builds the console with.
 COPY --from=node:26.15.1-trixie-slim /usr/local/bin/node /usr/local/bin/node
 COPY --from=node:26.15.1-trixie-slim /usr/local/lib/node_modules /usr/local/lib/node_modules

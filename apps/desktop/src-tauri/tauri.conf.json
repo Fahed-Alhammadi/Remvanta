@@ -17,8 +17,31 @@
   "plugins": {
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBFMUNFM0I3MkI5OTU2QjYKUldTMlZwa3J0K01jRHBoQVd6YjJoaCtDYTl1TzluTkovOU14dXJtOVFEay9UaC8xUmtmVFRwU2sK",
-      "endpoints": ["https://github.com/Fahed-Alhammadi/Remvanta/releases/latest/download/latest.json"]
+      "endpoints": [
+        "https://github.com/Fahed-Alhammadi/Remvanta/releases/latest/download/latest.json"
+      ]
     }
   },
-  "bundle": { "active": false, "icon": ["icons/icon.png"] }
+  "bundle": {
+    "active": true,
+    "targets": [
+      "appimage",
+      "nsis",
+      "app"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ],
+    "publisher": "Fahed Alhammadi",
+    "copyright": "© 2026 Fahed Alhammadi",
+    "license": "MIT",
+    "category": "Utility",
+    "shortDescription": "Remote desktop for your own computers",
+    "longDescription": "Remvanta lets you use your own computers from anywhere, through a server you run yourself."
+  }
 }

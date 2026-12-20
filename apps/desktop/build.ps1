@@ -1,0 +1,75 @@
+# Builds the Remvanta desktop app for Windows, on Windows.
+#
+#   pwsh apps/desktop/build.ps1 [-Configuration Debug|Release] [-Installer]
+#
+# Needs: Rust (stable, MSVC), Node with npm, Git for Windows (its bash runs the notices
+# script), cargo-about (`cargo install cargo-about --locked --features cli`) and, for
+# -Installer, NSIS 3 (makensis on PATH).
+# The result is build\app\Remvanta.exe. With -Installer (Release only) it also makes
+# build\Remvanta-<version>-x64-Setup.exe, which is what people download and what the app
+# updates itself with. -Installer fetches Microsoft's WebView2 setup from Microsoft and
+# checks Microsoft's signature on it before putting it inside the installer.
+# A Debug build is a development copy: "Remvanta Dev", its own data folder.
+#
+# Written on a Mac. It has NEVER run.
+param(
+    [ValidateSet('Debug', 'Release')] [string] $Configuration = 'Release',
+    [switch] $Installer
+)
+if ($Installer -and $Configuration -ne 'Release') { throw '-Installer needs -Configuration Release: a development copy is never installed.' }
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+$here = $PSScriptRoot
+$tauri = Join-Path $here 'src-tauri'
+$profileFolder = if ($Configuration -eq 'Release') { 'release' } else { 'debug' }
+function Invoke-Checked([scriptblock] $command) {
+    & $command
+    if ($LASTEXITCODE -ne 0) { throw "a build step failed (exit code $LASTEXITCODE)" }
+}
+$version = (Select-String -Path (Join-Path $tauri 'Cargo.toml') -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+$pnpm = (Get-Content (Join-Path $here 'package.json') -Raw | ConvertFrom-Json).packageManager -replace '^pnpm@', ''
+$cargoArgs = @('build', '--locked', '--features', 'custom-protocol')
+if ($Configuration -eq 'Release') { $cargoArgs += '--release' }
+
+Push-Location $here
+try {
+    $have = if (Get-Command pnpm -ErrorAction SilentlyContinue) { (pnpm --version) } else { '' }
+    if ($have -ne $pnpm) { Invoke-Checked { npm install -g --silent "pnpm@$pnpm" } }
+    Invoke-Checked { pnpm install --frozen-lockfile }
+    # The notices list what the program links, so its parts are fetched and built first.
+    New-Item -ItemType Directory -Force -Path (Join-Path $here 'dist') | Out-Null
+    Push-Location $tauri
+    try { Invoke-Checked { cargo @cargoArgs } } finally { Pop-Location }
+    # Git's own bash, by its place: a plain "bash" can be the one of WSL, which is not this.
+    $bash = Join-Path (Split-Path (Split-Path (Get-Command git).Source)) 'bin\bash.exe'
+    Invoke-Checked { & $bash legal/notices.sh }
+    Invoke-Checked { pnpm exec tsc --noEmit }
+    Invoke-Checked { pnpm exec vite build }
+    # The pages are part of the program: make sure it is put together again with these.
+    (Get-Item (Join-Path $tauri 'src\main.rs')).LastWriteTime = Get-Date
+    Push-Location $tauri
+    try { Invoke-Checked { cargo @cargoArgs } } finally { Pop-Location }
+} finally { Pop-Location }
+
+$app = Join-Path $here 'build\app'
+if (Test-Path $app) { Remove-Item $app -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $app | Out-Null
+Copy-Item (Join-Path $tauri "target\$profileFolder\remvanta.exe") (Join-Path $app 'Remvanta.exe') -Force
+Write-Host "built $(Join-Path $app 'Remvanta.exe') ($version, $Configuration)"
+
+if ($Installer) {
+    $webview = Join-Path $here 'build\MicrosoftEdgeWebview2Setup.exe'
+    # Microsoft's own address for the small WebView2 setup ("Evergreen Bootstrapper").
+    Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $webview -UseBasicParsing
+    $signature = Get-AuthenticodeSignature $webview
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+        throw "the WebView2 setup that was downloaded is not signed by Microsoft ($($signature.Status))"
+    }
+    $setup = Join-Path $here "build\Remvanta-$version-x64-Setup.exe"
+    Invoke-Checked {
+        makensis /V2 /WX "/DVERSION=$version" '/DARCH=x64' "/DSOURCE=$app" "/DICON=$(Join-Path $tauri 'icons\icon.ico')" `
+            "/DWEBVIEW2=$webview" "/DOUTFILE=$setup" (Join-Path $here 'windows\remvanta.nsi')
+    }
+    Write-Host "packaged $setup"
+}

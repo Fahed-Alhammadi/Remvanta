@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Icon } from "../../../console/src/icons";
 import { appInfo, appSet, openLink, send, showLog, updateCheck, updateInstall, useCore } from "../bridge";
 import type { AppInfo } from "../bridge";
-import { license, news, notices } from "../legal";
+import { hasNotices, license, news, notices } from "../legal";
 import { aboutSections, changelog, updateView } from "./settings-logic";
 
 type Page = "" | "account" | "about" | "news" | "license" | "notices";
@@ -45,6 +45,12 @@ function Text({ title, text, onBack }: { title: string; text: string; onBack: ()
   return <section className="page narrow"><Back to="About" onBack={onBack} title={title} /><pre className="panel legal" tabIndex={0}>{text}</pre></section>;
 }
 
+function Notices({ onBack }: { onBack: () => void }) {
+  const [text, setText] = useState("");
+  useEffect(() => { void notices().then(setText); }, []);
+  return <Text title="Third-party licenses" text={text} onBack={onBack} />;
+}
+
 /** Bold between two pairs of stars; everything else as it is. */
 function Line({ text }: { text: string }) {
   return <>{text.split("**").map((part, index) => (index % 2 ? <strong key={index}>{part}</strong> : part))}</>;
@@ -77,7 +83,7 @@ function About({ info, go }: { info: AppInfo; go: (page: Page) => void }) {
         <span className="sr-only" role="status">{copied ? "Version copied" : ""}</span>
         <p className="brand-by">{copied ? "Version copied" : "Developed by Fahed Alhammadi"}</p>
       </div>
-      {aboutSections({ notices }).map((section) => (
+      {aboutSections({ notices: hasNotices }).map((section) => (
         <div key={section.title}>
           <h2 className="section-title">{section.title}</h2>
           <div className="panel rows">
@@ -110,7 +116,7 @@ export function Settings() {
   if (page === "about") return <About info={info} go={setPage} />;
   if (page === "news") return <News onBack={() => setPage("about")} />;
   if (page === "license") return <Text title="Software license" text={license} onBack={() => setPage("about")} />;
-  if (page === "notices") return <Text title="Third-party licenses" text={notices} onBack={() => setPage("about")} />;
+  if (page === "notices") return <Notices onBack={() => setPage("about")} />;
 
   const set = (name: "automatic_updates" | "start_with_computer", on: boolean) => { setInfo({ ...info, [name]: on }); void appSet(name, on).catch(() => void appInfo().then(setInfo)); };
   const user = core.state.signed_in ? core.state.user : null;
@@ -119,11 +125,13 @@ export function Settings() {
   return (
     <section className="page narrow">
       <h1>Settings</h1>
-      <button className="panel account-card" onClick={() => setPage("account")} aria-label={`Account: ${name}`}>
+{core.state.server && (
+              <button className="panel account-card" onClick={() => setPage("account")} aria-label={`Account: ${name}`}>
         <span className="avatar" aria-hidden="true">{user ? name.slice(0, 1).toUpperCase() : "?"}</span>
         <span className="account-text"><strong>{name}</strong><span className="muted small">{[user?.username, core.state.server].filter(Boolean).join(" · ")}</span></span>
         <span className="row-end" aria-hidden="true">›</span>
       </button>
+      )}
 
       {info.can_start_with_computer && (
         <div className="panel rows">

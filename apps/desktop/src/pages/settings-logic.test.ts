@@ -45,7 +45,7 @@ describe("What's new", () => {
 
 describe("About", () => {
   it("has the sections of every app of this developer, in their order", () => {
-    const sections = aboutSections({ notices: "x" });
+    const sections = aboutSections({ notices: true });
     expect(sections.map((s) => s.title)).toEqual(["Support", "Project", "Legal"]);
     expect(sections[2]!.rows.map((r) => r.title)).toEqual(["Privacy policy", "Software license", "Third-party licenses"]);
     expect(sections[2]!.rows[1]).toMatchObject({ detail: "MIT", page: "license" });
@@ -53,10 +53,10 @@ describe("About", () => {
   });
 
   it("leaves out a row that has nothing to show", () => {
-    expect(aboutSections({ notices: "" })[2]!.rows.map((r) => r.title)).toEqual(["Privacy policy", "Software license"]);
+    expect(aboutSections({ notices: false })[2]!.rows.map((r) => r.title)).toEqual(["Privacy policy", "Software license"]);
   });
 
   it("never offers to rate an app that is in no store", () => {
-    expect(aboutSections({ notices: "" }).flatMap((s) => s.rows).some((r) => /rate/i.test(r.title))).toBe(false);
+    expect(aboutSections({ notices: false }).flatMap((s) => s.rows).some((r) => /rate/i.test(r.title))).toBe(false);
   });
 });

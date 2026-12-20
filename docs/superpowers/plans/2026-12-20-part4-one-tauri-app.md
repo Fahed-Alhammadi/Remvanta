@@ -133,6 +133,17 @@ Done: `autostart.rs` (Linux entry; Windows Run value written but never compiled)
 
 ### Task 6: Packages and moving installed apps
 
+> **Linux and Windows done 2026-12-20; the Mac part is open.** Linux: `apps/desktop/package.sh` (Tauri's
+> packager), `scripts/e2e-appimage.sh` (a real AppImage updates itself) and `scripts/e2e-appimage-move.sh` (the
+> Qt 0.3.0 AppImage moves to the new app and the computer stays added) pass. Windows: `apps/desktop/build.ps1`
+> and `windows/remvanta.nsi` built on the Windows test VM; installed, started, and run over the released 0.3.0
+> with `/P /R`. `remvanta-updatesign` takes format `app` for the Mac.
+> Rulings: (1) the Windows installer stays our own NSIS script instead of Tauri's, because Tauri's would install
+> into `%LOCALAPPDATA%\Remvanta`, which is the app's data folder, and the old apps start it with `/P /R`.
+> (2) The Qt-to-new move is tested with development builds of both (a released build cannot read a test feed),
+> by hand, not in CI. (3) Step 2 (Mac) waits for the Swift part of Task 4.
+> Open: hardware keys (TPM on Windows, Secure Enclave on a Mac) are not carried over yet; see the notes.
+
 **Files:**
 - Create: `apps/desktop/package.sh` (AppImage), NSIS settings in `tauri.conf.json`, Mac signing in `apps/desktop/build.sh release`
 - Modify: `.github/workflows/{ci,release}.yml`, `server/cmd/remvanta-updatesign` only if the feed needs a new entry kind
