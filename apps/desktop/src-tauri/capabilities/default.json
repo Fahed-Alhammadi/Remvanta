@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "What the app's own pages may ask the app to do.",
+  "windows": ["main", "allow-*", "banner", "session-*"],
+  "permissions": ["core:default"]
+}

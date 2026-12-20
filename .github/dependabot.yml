@@ -69,6 +69,32 @@ updates:
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
 
+  # The desktop app (Tauri): its Rust side, its pages, its Linux build image
+  - package-ecosystem: cargo
+    directory: /apps/desktop/src-tauri
+    schedule: { interval: weekly, day: monday }
+    open-pull-requests-limit: 5
+    commit-message: { prefix: "Desktop deps" }
+    groups:
+      desktop-cargo-minor:
+        update-types: [minor, patch]
+  - package-ecosystem: npm
+    directory: /apps/desktop
+    schedule: { interval: weekly, day: monday }
+    open-pull-requests-limit: 5
+    commit-message: { prefix: "Desktop pages deps" }
+    groups:
+      desktop-pages-minor:
+        update-types: [minor, patch]
+    ignore:
+      # Kept at the major of the Node.js that builds the pages.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+  - package-ecosystem: docker
+    directory: /apps/desktop
+    schedule: { interval: weekly, day: monday }
+    commit-message: { prefix: "Desktop build image" }
+
   # Docker: the base images of the server image
   - package-ecosystem: docker
     directory: /

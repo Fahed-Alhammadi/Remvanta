@@ -178,6 +178,18 @@ jobs:
       - name: Build the app (Debug, signed ad hoc)
         run: apps/macos/build.sh
 
+  desktop-app:
+    name: Desktop app, the one for 0.4.0 (build and checks on Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: shellcheck apps/desktop/build.sh apps/desktop/build-inner.sh
+      - name: Formatter, clippy, Rust and page tests, and a build, in the build image
+        run: REMVANTA_BUILD_JOBS=4 apps/desktop/build.sh check
+
   linux-app:
     name: Linux app (build and end-to-end test)
     runs-on: ubuntu-latest
