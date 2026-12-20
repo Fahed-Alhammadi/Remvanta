@@ -94,7 +94,7 @@ if [ -n "${REMVANTA_E2E_BROWSER_IMAGE:-}" ]; then
         -v "$ROOT":/src:ro -v remvanta-pnpm-store:/store
     if [ -n "${REMVANTA_E2E_SHOTS:-}" ]; then
         mkdir -p "$REMVANTA_E2E_SHOTS"
-        set -- "$@" -v "$REMVANTA_E2E_SHOTS":/shots -e REMVANTA_E2E_SHOTS=/shots -e SHOTS_OWNER="$(id -u):$(id -g)"
+        set -- "$@" -v "$REMVANTA_E2E_SHOTS":/shots -e REMVANTA_E2E_SHOTS=/shots -e REMVANTA_SCREENSHOTS=1 -e SHOTS_OWNER="$(id -u):$(id -g)"
     fi
     # The source is mounted read only and copied inside, so nothing is written into the project.
     docker run "$@" "$REMVANTA_E2E_BROWSER_IMAGE" sh -c '
@@ -118,6 +118,7 @@ else
     # shellcheck source=/dev/null
     . "$LOGS/env"
     set +a
-    pnpm exec playwright test e2e/gateway.spec.ts --trace off
+    # With screenshots asked for, they are taken at twice the size, as for the console's own.
+    REMVANTA_SCREENSHOTS=${REMVANTA_E2E_SHOTS:+1} pnpm exec playwright test e2e/gateway.spec.ts --trace off
 fi
 echo "RDP and VNC from the browser: passed"

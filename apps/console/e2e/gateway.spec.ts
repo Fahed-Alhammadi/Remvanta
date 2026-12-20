@@ -133,7 +133,7 @@ test("RDP and VNC computers, from the browser", async ({ page, browser }) => {
   await dialog.getByLabel("Address").fill("127.0.0.1");
   await dialog.getByLabel(/^User name/).fill("tester");
   await dialog.getByLabel("Password").fill(rdp.password);
-  await shot(page, "13-add-rdp-computer");
+  await shot(page, "15-add-rdp-computer");
   // The server itself is not a computer to connect to.
   await dialog.getByRole("button", { name: "Add computer" }).click();
   await expect(dialog.getByRole("alert").filter({ hasText: "server itself" })).toBeVisible();
@@ -144,7 +144,7 @@ test("RDP and VNC computers, from the browser", async ({ page, browser }) => {
   await expect(page.getByText(`${rdp.host}:3389`)).toBeVisible();
   // The password is nowhere on the page.
   expect(await page.content()).not.toContain(rdp.password);
-  await shot(page, "14-rdp-computer");
+  await shot(page, "16-rdp-computer");
   const rdpPage = page.url();
 
   // ---- connect: the remote screen appears, and what is typed arrives there
@@ -152,7 +152,7 @@ test("RDP and VNC computers, from the browser", async ({ page, browser }) => {
   await connected(page);
   await typeLine(page, "hello42 from the browser");
   await expect.poll(() => proof(rdp.proof, "typed.txt"), { timeout: 20_000 }).toContain("hello42 from the browser");
-  await shot(page, "15-rdp-connected");
+  await shot(page, "17-rdp-connected");
 
   // ---- the keyboard can be taken back without the mouse
   await page.keyboard.down("Control");
@@ -224,7 +224,7 @@ test("RDP and VNC computers, from the browser", async ({ page, browser }) => {
   await connected(page);
   await typeLine(page, "hello from vnc");
   await expect.poll(() => proof(vnc.proof, "typed.txt"), { timeout: 20_000 }).toContain("hello from vnc");
-  await shot(page, "16-vnc-connected");
+  await shot(page, "18-vnc-connected");
   await page.getByRole("button", { name: "Disconnect" }).click();
   await expect(page.getByRole("heading", { name: "You disconnected" })).toBeVisible();
 

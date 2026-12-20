@@ -5,7 +5,8 @@
 #   REMVANTA_TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55432/remvanta_test sh scripts/e2e-console.sh
 #
 # It makes and drops its own database (remvanta_e2e) on that PostgreSQL server, uses port
-# 18081, and stops everything it started. REMVANTA_SCREENSHOTS=1 also writes screenshots/web.
+# 18081 (REMVANTA_E2E_PORT changes it), and stops everything it started. REMVANTA_SCREENSHOTS=1
+# also writes screenshots/web.
 #
 # To test a built image instead (with its own database and relay inside):
 #   REMVANTA_E2E_IMAGE=remvanta:test sh scripts/e2e-console.sh
@@ -18,7 +19,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck source=scripts/lib/go.sh
 . "$ROOT/scripts/lib/go.sh"
 WORK=$(mktemp -d)
-PORT=18081
+PORT=${REMVANTA_E2E_PORT:-18081}
 BASE_DB=${REMVANTA_TEST_DATABASE_URL:-}
 BASE_DB=${BASE_DB%/*}
 SERVER_PID=""

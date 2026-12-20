@@ -340,6 +340,13 @@ The real console, running in the built image. The devices are simulated by a tes
 | ![Settings: daily backups and the list of backup files](screenshots/web/11-settings.png) | ![The page that asks before a desktop app is signed in](screenshots/web/12-app-sign-in.png) |
 | ![Watching a device from the browser. The picture is a drawn test pattern sent by a test agent, not a real screen](screenshots/web/14-watch.png) | ![The Account page with passkeys, browsers that can watch, and signed-in apps](screenshots/web/13-account.png) |
 
+A computer reached by RDP, from the browser. It is a test computer in a container that shows one terminal.
+
+| | |
+|---|---|
+| ![Adding a computer that is reached by RDP: name, group, address and sign-in](screenshots/web/15-add-rdp-computer.png) | ![The page of a computer reached by RDP, with its address and who can connect](screenshots/web/16-rdp-computer.png) |
+| ![The screen of a computer reached by RDP, shown in the console](screenshots/web/17-rdp-connected.png) | ![The screen of a computer reached by VNC, shown in the console](screenshots/web/18-vnc-connected.png) |
+
 The macOS app, a development build. The remote computer is simulated: it sends a drawn picture, not a real
 screen.
 
