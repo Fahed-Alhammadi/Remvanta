@@ -1,0 +1,8 @@
+/* The app looks like the console: the same tokens and components. Only what the app has
+   and the console does not is written here. */
+@import "../../console/src/app.css";
+
+.first { min-height: 100vh; display: grid; place-items: center; padding: 24px; }
+.first-card { width: min(560px, 100%); padding: 28px; display: grid; gap: 14px; }
+.first-card h1 { margin: 0; font-size: 1.35rem; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }

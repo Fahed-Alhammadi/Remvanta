@@ -14,6 +14,7 @@ export interface Session {
   session_id: string; role: "host" | "controller" | string; state: string; peer_device_id: string | null; peer_name: string; verification_code: string;
   trust: string; key_protection: string; capabilities: string[]; route: string; reason: string; width: number; height: number; unattended: boolean;
 }
+export interface CoreError { code: string; message: string; session_id: string }
 export interface Update { state: string; version?: string; notes?: string; error?: string; automatic?: boolean }
 
 export type CoreEvent =
@@ -23,15 +24,18 @@ export type CoreEvent =
   | ({ event: "session_requested" } & Request)
   | ({ event: "session" } & Session)
   | ({ event: "update" } & Update)
+  | ({ event: "error" } & CoreError)
+  // Made by the pages themselves: a command was sent, so an older error no longer applies.
+  | { event: "sent" }
   // Made by the pages themselves: the person closed the note about an ended session.
   | { event: "dismiss"; session_id: string };
 
 export interface Snapshot {
   loaded: boolean; state: State | null; devices: Device[]; devicesLoaded: boolean; requests: Request[];
-  sessions: Record<string, Session>; update: Update | null; signInUrl: string;
+  sessions: Record<string, Session>; update: Update | null; signInUrl: string; error: CoreError | null;
 }
 
-export const empty: Snapshot = { loaded: false, state: null, devices: [], devicesLoaded: false, requests: [], sessions: {}, update: null, signInUrl: "" };
+export const empty: Snapshot = { loaded: false, state: null, devices: [], devicesLoaded: false, requests: [], sessions: {}, update: null, signInUrl: "", error: null };
 
 /** The next snapshot after one event. Never changes the one it is given. */
 export function reduce(snapshot: Snapshot, incoming: CoreEvent): Snapshot {
@@ -56,6 +60,12 @@ export function reduce(snapshot: Snapshot, incoming: CoreEvent): Snapshot {
       const { event: _, ...update } = incoming;
       return { ...snapshot, update };
     }
+    case "error": {
+      const { event: _, ...error } = incoming;
+      return { ...snapshot, error };
+    }
+    case "sent":
+      return snapshot.error ? { ...snapshot, error: null } : snapshot;
     case "dismiss": {
       const { [incoming.session_id]: _, ...sessions } = snapshot.sessions;
       return { ...snapshot, sessions };

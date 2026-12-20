@@ -24,6 +24,7 @@ export async function connect(): Promise<void> {
 
 /** One command for the core, as docs/core-interface.md names it. */
 export function send(command: { cmd: string; [key: string]: unknown }): Promise<void> {
+  take({ event: "sent" });
   return invoke("core_send", { command: JSON.stringify(command) });
 }
 
