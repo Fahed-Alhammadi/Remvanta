@@ -18,8 +18,7 @@ function take(event: CoreEvent) {
 /** Starts listening. Called once, before the first page is drawn. */
 export async function connect(): Promise<void> {
   await listen<string>("core", (message) => take(JSON.parse(message.payload) as CoreEvent));
-  const last = await invoke<string | null>("core_ready");
-  if (last) take(JSON.parse(last) as CoreEvent);
+  for (const event of await invoke<string[]>("core_ready")) take(JSON.parse(event) as CoreEvent);
 }
 
 /** One command for the core, as docs/core-interface.md names it. */

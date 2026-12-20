@@ -1,0 +1,103 @@
+import { useState } from "react";
+import type { FormEvent } from "react";
+import { send, useCore } from "../bridge";
+import type { State } from "../core";
+
+function Row({ title, children }: { title: string; children: React.ReactNode }) {
+  return <div className="setting"><span className="setting-title">{title}</span><span className="setting-value">{children}</span></div>;
+}
+
+function Switch({ label, checked, onChange }: { label: string; checked: boolean; onChange: (on: boolean) => void }) {
+  return <input type="checkbox" role="switch" className="switch" aria-label={label} checked={checked} onChange={(e) => onChange(e.target.checked)} />;
+}
+
+function Confirm({ title, text, action, danger, onConfirm, onClose }: { title: string; text: string; action: string; danger?: boolean; onConfirm: () => void; onClose: () => void }) {
+  return (
+    <div className="dialog-backdrop" role="presentation">
+      <div className="dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-text">
+        <h2 id="confirm-title">{title}</h2>
+        <p id="confirm-text">{text}</p>
+        <div className="row end">
+          <button className="button secondary" autoFocus onClick={onClose}>Cancel</button>
+          <button className={`button ${danger ? "danger" : "primary"}`} onClick={() => { onConfirm(); onClose(); }}>{action}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** A server is chosen but this computer is not added: add it with a one-time code. */
+function AddWithCode({ state }: { state: State }) {
+  const { error } = useCore();
+  const [name, setName] = useState("");
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    void send({ cmd: "enroll", code: code.trim(), name: name.trim() });
+  };
+  return (
+    <form className="panel card" onSubmit={submit}>
+      <p>Add this computer to {state.organization || "your server"} so that you can reach it, and so that it can connect to your other computers.</p>
+      <label className="field"><span className="label">Name of this computer</span>
+        <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Leave empty to use this computer's own name" /></label>
+      <label className="field"><span className="label">One-time code</span>
+        <input className="input mono" value={code} onChange={(e) => { setCode(e.target.value); setBusy(false); }} placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" spellCheck={false} autoComplete="off" /></label>
+      <p className="muted small">An admin of your server makes the code in the web console: Devices, Add device.</p>
+      {busy && error && <p className="banner danger" role="alert">{error.message}</p>}
+      <div className="row end">
+        <button className="button secondary" type="button" onClick={() => void send({ cmd: "forget_server" })}>Use another server</button>
+        <button className="button primary" type="submit" disabled={!code.trim() || (busy && !error)}>Add with code</button>
+      </div>
+    </form>
+  );
+}
+
+export function ThisComputer() {
+  const state = useCore().state;
+  const [asking, setAsking] = useState<"" | "unattended" | "remove">("");
+  const [copied, setCopied] = useState(false);
+  if (!state) return null;
+  if (!state.enrolled) return <section className="page"><h1>This computer</h1><AddWithCode state={state} /></section>;
+  const copy = () => void navigator.clipboard.writeText(state.verification_code).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 2000); });
+  return (
+    <section className="page">
+      <h1>This computer</h1>
+      <p className="muted">This computer is added to {state.organization || "your server"}.</p>
+      <div className="panel card">
+        <Row title="Name">{state.device_name}</Row>
+        <Row title="Server"><span className={`status ${state.online ? "good" : "off"}`}>{state.online ? "Connected" : "Not connected"}</span> <span className="muted small">{state.server}</span></Row>
+        <Row title="Verification code"><code>{state.verification_code}</code> <button className="button secondary compact" onClick={copy}>{copied ? "Copied" : "Copy"}</button></Row>
+        <Row title="Device key">{state.key_protection === "hardware" ? "In this computer's security chip" : "In a file on this computer"}</Row>
+      </div>
+      <p className="muted small">When someone connects to this computer for the first time, they see this code. If you both see the same code, nobody is in between.</p>
+
+      <h2>Sharing this computer</h2>
+      <div className="panel card">
+        <Row title="Allow requests to connect to this computer"><Switch label="Allow requests to connect to this computer" checked={state.hosting} onChange={(on) => void send({ cmd: "set_hosting", enabled: on })} /></Row>
+        {state.hosting && (
+          <Row title="Allow connections when nobody is here">
+            {/* Turning it on is asked once more; turning it off is immediate. */}
+            <Switch label="Allow connections when nobody is here" checked={state.unattended} onChange={(on) => (on ? setAsking("unattended") : void send({ cmd: "set_unattended", enabled: false }))} />
+          </Row>
+        )}
+      </div>
+      {state.hosting && (
+        <p className="muted small">
+          {state.unattended
+            ? "On. The people in this computer's group on your server can connect without asking, from the app or a browser. Your server's policy must allow it too, and the person must have signed in with two steps in the last 7 days. The banner still shows while someone is connected."
+            : "Off. Every connection is asked on this computer first. Only someone at this computer can turn this on; your server's admin cannot."}
+        </p>
+      )}
+      <p><button className="button secondary" onClick={() => setAsking("remove")}>Remove this computer…</button></p>
+
+      {asking === "unattended" && <Confirm title="Allow connections when nobody is here?" action="Allow unattended access" onClose={() => setAsking("")}
+        text="People your server allows can then see this computer, and control it if the policy lets them, without anyone here saying yes. Who they are is decided by this computer's group on your server."
+        onConfirm={() => void send({ cmd: "set_unattended", enabled: true })} />}
+      {asking === "remove" && <Confirm title="Remove this computer?" action="Remove" danger onClose={() => setAsking("")}
+        text="This computer forgets its device key. To use it again you add it again. An admin should also remove it in the web console."
+        onConfirm={() => void send({ cmd: "unenroll" })} />}
+    </section>
+  );
+}

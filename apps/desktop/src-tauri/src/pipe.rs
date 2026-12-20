@@ -7,17 +7,18 @@ use std::sync::Mutex;
 use remvanta_engine::{AudioMode, ClipboardMode, Command, Config, Engine, Event, InputMode, UpdateConfig};
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::{hooks, paths};
+use crate::track::Track;
+use crate::{hooks, paths, windows};
 
-/// The running core and the last `state` it reported, for a page that opens later.
+/// The running core, and what a window that opens later must be told.
 pub struct Pipe {
     engine: Mutex<Option<Engine>>,
-    last_state: Mutex<Option<String>>,
+    track: Mutex<Track>,
 }
 
 impl Pipe {
     pub fn new() -> Self {
-        Self { engine: Mutex::new(None), last_state: Mutex::new(None) }
+        Self { engine: Mutex::new(None), track: Mutex::new(Track::default()) }
     }
 
     pub fn send(&self, command: Command) {
@@ -80,12 +81,13 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
     let handle = app.clone();
     let events = move |event: Event| {
         let Ok(json) = serde_json::to_string(&event) else { return };
-        if matches!(event, Event::State { .. })
-            && let Ok(mut last) = handle.state::<Pipe>().last_state.lock()
-        {
-            *last = Some(json.clone());
-        }
+        let actions = handle.state::<Pipe>().track.lock().map(|mut track| track.apply(&json)).unwrap_or_default();
         let _ = handle.emit("core", json);
+        if !actions.is_empty() {
+            // Windows are made on the app's main thread; the core calls from its own.
+            let app = handle.clone();
+            let _ = handle.run_on_main_thread(move || windows::perform(&app, actions));
+        }
     };
     let engine = Engine::start(config, events, None).map_err(|e| e.to_string())?;
     if let Ok(mut slot) = app.state::<Pipe>().engine.lock() {
@@ -96,15 +98,18 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
 
 /// One command for the core, as JSON.
 #[tauri::command]
-pub fn core_send(pipe: tauri::State<'_, Pipe>, command: String) -> Result<(), String> {
+pub fn core_send(app: AppHandle, pipe: tauri::State<'_, Pipe>, command: String) -> Result<(), String> {
     let command: Command = serde_json::from_str(&command).map_err(|e| format!("not a command: {e}"))?;
+    if let Command::Decide { session_id, .. } = &command {
+        let actions = pipe.track.lock().map(|mut track| track.decided(&session_id.to_string())).unwrap_or_default();
+        windows::perform(&app, actions);
+    }
     pipe.send(command);
     Ok(())
 }
 
-/// A page is ready to listen. It gets the last `state` at once and a fresh one soon after.
+/// A page is ready to listen. It gets the events that bring it up to date.
 #[tauri::command]
-pub fn core_ready(pipe: tauri::State<'_, Pipe>) -> Option<String> {
-    pipe.send(Command::State);
-    pipe.last_state.lock().ok().and_then(|last| last.clone())
+pub fn core_ready(pipe: tauri::State<'_, Pipe>) -> Vec<String> {
+    pipe.track.lock().map(|track| track.replay()).unwrap_or_default()
 }

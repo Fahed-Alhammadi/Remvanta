@@ -4,8 +4,10 @@
 mod hooks;
 mod paths;
 mod pipe;
+mod track;
+mod windows;
 
-use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::Manager;
 
 fn main() {
     tauri::Builder::default()
@@ -14,11 +16,7 @@ fn main() {
         .setup(|app| {
             let handle = app.handle().clone();
             pipe::start(&handle)?;
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                .title(paths::app_name(paths::DEV))
-                .inner_size(980.0, 680.0)
-                .min_inner_size(720.0, 520.0)
-                .build()?;
+            windows::main(&handle)?;
             Ok(())
         })
         .build(tauri::generate_context!())

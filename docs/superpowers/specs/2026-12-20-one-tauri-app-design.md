@@ -1,6 +1,7 @@
 # Remvanta 0.4: one app for Mac, Windows and Linux
 
-Status: DRAFT, written 2026-12-20 after the owner's decision of the same day. The owner has not read it yet.
+Status: written 2026-12-20 after the owner's decision of the same day. The owner confirmed the order (the app
+in 0.4.0, the system service in 0.5.0) the same day.
 It replaces "Part 4" of `2026-12-20-browser-first-design.md`.
 
 ## Why

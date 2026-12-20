@@ -1,0 +1,157 @@
+//! Which small windows should be open, worked out from the core's events: one question
+//! window for each request that waits for an answer, and one banner while this computer
+//! is shared. Also what a window that opens later must be told to catch up.
+
+use std::collections::BTreeMap;
+
+use serde_json::Value;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Action {
+    OpenQuestion(String),
+    CloseQuestion(String),
+    ShowBanner,
+    HideBanner,
+}
+
+#[derive(Default)]
+pub struct Track {
+    state: Option<String>,
+    /// Requests nobody has answered, by session id, as the core sent them.
+    requests: BTreeMap<String, String>,
+    /// Sessions that have not ended, by session id, as the core last described them.
+    sessions: BTreeMap<String, String>,
+    /// Sessions in which this computer is the one being seen.
+    hosting: Vec<String>,
+}
+
+impl Track {
+    /// Takes one event (its JSON text) and says what to do with the windows.
+    pub fn apply(&mut self, json: &str) -> Vec<Action> {
+        let Ok(event) = serde_json::from_str::<Value>(json) else { return Vec::new() };
+        let id = field(&event, "session_id").to_owned();
+        let mut actions = Vec::new();
+        match field(&event, "event") {
+            "state" => self.state = Some(json.to_owned()),
+            "session_requested" if !id.is_empty() => {
+                if self.requests.insert(id.clone(), json.to_owned()).is_none() {
+                    actions.push(Action::OpenQuestion(id));
+                }
+            }
+            "session" if !id.is_empty() => {
+                if self.requests.remove(&id).is_some() {
+                    actions.push(Action::CloseQuestion(id.clone()));
+                }
+                let state = field(&event, "state");
+                if state == "ended" {
+                    self.sessions.remove(&id);
+                } else {
+                    self.sessions.insert(id.clone(), json.to_owned());
+                }
+                let was = !self.hosting.is_empty();
+                let shared = field(&event, "role") == "host" && matches!(state, "connecting" | "connected" | "reconnecting");
+                self.hosting.retain(|held| held != &id);
+                if shared {
+                    self.hosting.push(id);
+                }
+                match (was, !self.hosting.is_empty()) {
+                    (false, true) => actions.push(Action::ShowBanner),
+                    (true, false) => actions.push(Action::HideBanner),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        actions
+    }
+
+    /// The person answered a request here. Its question window goes at once.
+    pub fn decided(&mut self, session_id: &str) -> Vec<Action> {
+        match self.requests.remove(session_id) {
+            Some(_) => vec![Action::CloseQuestion(session_id.to_owned())],
+            None => Vec::new(),
+        }
+    }
+
+    /// The events that bring a newly opened window up to date, oldest kind first.
+    pub fn replay(&self) -> Vec<String> {
+        self.state.iter().chain(self.requests.values()).chain(self.sessions.values()).cloned().collect()
+    }
+}
+
+fn field<'a>(event: &'a Value, name: &str) -> &'a str {
+    event.get(name).and_then(Value::as_str).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn asked(id: &str) -> String {
+        json!({"event": "session_requested", "session_id": id, "user_name": "Owner", "controller_name": "Chrome", "controller_platform": "browser",
+            "capabilities": ["view"], "expires_at": ""})
+        .to_string()
+    }
+    fn session(id: &str, role: &str, state: &str) -> String {
+        json!({"event": "session", "session_id": id, "role": role, "state": state}).to_string()
+    }
+
+    #[test]
+    fn a_request_opens_one_question_and_the_answer_closes_it() {
+        let mut track = Track::default();
+        assert_eq!(track.apply(&asked("s1")), [Action::OpenQuestion("s1".into())]);
+        assert_eq!(track.apply(&asked("s1")), [], "the core repeated the request");
+        assert_eq!(track.decided("s1"), [Action::CloseQuestion("s1".into())]);
+        assert_eq!(track.decided("s1"), []);
+    }
+
+    #[test]
+    fn a_request_that_moves_on_by_itself_closes_its_question() {
+        let mut track = Track::default();
+        track.apply(&asked("s1"));
+        assert_eq!(track.apply(&session("s1", "host", "ended")), [Action::CloseQuestion("s1".into())]);
+    }
+
+    #[test]
+    fn the_banner_shows_while_this_computer_is_shared_and_only_then() {
+        let mut track = Track::default();
+        assert_eq!(track.apply(&session("s1", "host", "requested")), []);
+        assert_eq!(track.apply(&session("s1", "host", "connecting")), [Action::ShowBanner]);
+        assert_eq!(track.apply(&session("s1", "host", "connected")), []);
+        assert_eq!(track.apply(&session("s2", "host", "connected")), []);
+        assert_eq!(track.apply(&session("s1", "host", "ended")), []);
+        assert_eq!(track.apply(&session("s2", "host", "ended")), [Action::HideBanner]);
+    }
+
+    #[test]
+    fn controlling_another_computer_shows_no_banner() {
+        let mut track = Track::default();
+        assert_eq!(track.apply(&session("s1", "controller", "connected")), []);
+    }
+
+    #[test]
+    fn an_unattended_session_shows_the_banner_with_no_question() {
+        let mut track = Track::default();
+        assert_eq!(track.apply(&session("s1", "host", "connected")), [Action::ShowBanner]);
+    }
+
+    #[test]
+    fn a_new_window_is_told_the_state_the_open_requests_and_the_live_sessions() {
+        let mut track = Track::default();
+        let state = json!({"event": "state", "server": "x"}).to_string();
+        track.apply(&state);
+        track.apply(&asked("s1"));
+        track.apply(&session("s2", "host", "connected"));
+        track.apply(&session("s3", "host", "connected"));
+        track.apply(&session("s3", "host", "ended"));
+        assert_eq!(track.replay(), [state, asked("s1"), session("s2", "host", "connected")]);
+    }
+
+    #[test]
+    fn text_that_is_not_an_event_changes_nothing() {
+        let mut track = Track::default();
+        assert_eq!(track.apply("not json"), []);
+        assert_eq!(track.replay(), Vec::<String>::new());
+    }
+}

@@ -31,7 +31,7 @@
 
 ---
 
-### Task 1: The shell and the pipe
+### Task 1: The shell and the pipe (done 2026-12-20)
 
 **Files:**
 - Create: `apps/desktop/package.json`, `vite.config.ts`, `tsconfig.json`, `index.html`, `src/main.tsx`, `src/core.ts`, `src/core.test.ts`
@@ -51,7 +51,7 @@
 - [ ] Step 6: `apps/desktop/build.sh` builds on the VM; `xvfb-run` the dev build with `REMVANTA_STATE_DIR=/tmp/s` and `REMVANTA_WINDOW_DUMP=/tmp/page.txt` (a debug-only hook that writes the page's text after 5 s); expected: the file names the state `not_configured` (or the engine's word for it).
 - [ ] Step 7: commit.
 
-### Task 2: This computer (the host side)
+### Task 2: This computer (the host side) (done 2026-12-20; test is `scripts/e2e-desktop.sh`, which replaces `e2e-linux-app.sh` when it covers all of it)
 
 **Files:**
 - Create: `apps/desktop/src/pages/{first,thiscomputer}.tsx`, `src/windows/{allow,banner}.tsx`, `src/ui.tsx`, `src/tokens.css` (copied from the console, one source later), `src/hooks.ts`
