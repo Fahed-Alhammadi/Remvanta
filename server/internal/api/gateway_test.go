@@ -229,3 +229,33 @@ func TestOverviewCountsGatewayComputersApart(t *testing.T) {
 		t.Fatalf("filter: %v", list)
 	}
 }
+
+// The stored sign-in belongs to the address it was stored for. A new address without a new
+// sign-in would hand the old computer's password to another machine.
+func TestGatewayNewAddressNeedsTheSignInAgain(t *testing.T) {
+	hn := newHarness(t)
+	owner, secret, _ := hn.owner()
+	policy := owner.do("POST", "/policies", policyBody("Remote"), 201).body["id"].(string)
+	group := owner.do("POST", "/groups", map[string]any{"name": "Office", "policy_id": policy}, 201).body["id"].(string)
+	id := owner.do("POST", "/devices", rdpBody(group), 201).body["id"].(string)
+	hn.stepUp(owner, secret)
+	for _, change := range []map[string]any{{"host": "192.0.2.99"}, {"port": 3391}} {
+		res := owner.do("PATCH", "/devices/"+id, change, 400)
+		if fields, _ := res.body["error"].(map[string]any)["fields"].(map[string]any); fields["credentials"] == nil {
+			t.Fatalf("%v: no word about the sign-in: %v", change, res.body)
+		}
+	}
+	if g := gatewayOf(t, owner.do("GET", "/devices/"+id, nil, 200).body); g["host"] != "192.0.2.10" {
+		t.Fatalf("the address changed anyway: %v", g)
+	}
+	owner.do("PATCH", "/devices/"+id, map[string]any{"host": "192.0.2.99", "credentials": map[string]any{"username": "u2", "password": "p2-secret"}}, 200)
+	g := gatewayOf(t, owner.do("PATCH", "/devices/"+id, map[string]any{"host": "192.0.2.100", "credentials": map[string]any{"username": "", "password": ""}}, 200).body)
+	if g["credentials"] != "ask" {
+		t.Fatalf("gateway: %v", g)
+	}
+	// Nothing is stored now, so the address may change freely.
+	owner.do("PATCH", "/devices/"+id, map[string]any{"host": "192.0.2.101"}, 200)
+	// Other settings never needed the sign-in again.
+	owner.do("PATCH", "/devices/"+id, map[string]any{"credentials": map[string]any{"username": "u3", "password": "p3-secret"}}, 200)
+	owner.do("PATCH", "/devices/"+id, map[string]any{"security": "tls", "name": "Reception"}, 200)
+}

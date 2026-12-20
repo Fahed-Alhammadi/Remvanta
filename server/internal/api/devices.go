@@ -208,7 +208,7 @@ func (s *Server) updateDevice(q *request) error {
 		body.Name = &trimmed
 	}
 	var updated device
-	err = s.tx(q.ctx(), func(tx pgx.Tx) error {
+	err = s.inTx(q.ctx(), func(tx pgx.Tx, out *outbox) error {
 		current, err := s.visibleDevice(q, tx, id, " FOR UPDATE OF d")
 		if err != nil {
 			return err
@@ -220,6 +220,10 @@ func (s *Server) updateDevice(q *request) error {
 				return errField("group_id", "No such group.")
 			}
 			meta["moved_to"] = name
+			// Another group means other people and another policy: what runs now ends.
+			if err := s.revokeSessions(q.ctx(), tx, out, "policy_changed", `s.host_device_id=$2`, id); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.Exec(q.ctx(), `UPDATE devices SET name=COALESCE($2, name), group_id=COALESCE($3, group_id) WHERE id=$1`, id, body.Name, body.GroupID); err != nil {
 			return err

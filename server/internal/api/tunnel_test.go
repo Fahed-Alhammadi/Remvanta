@@ -560,6 +560,18 @@ func TestGatewayVNCRefusalIsASignInProblem(t *testing.T) {
 	id := g.ask(g.owner, 201, nil).body["id"].(string)
 	g.closed(g.tunnel(g.owner, id))
 	g.ended(id, "FAILED", "connection_failed", "sign_in_refused")
+	// That holds only for "could not connect" before the first picture. A computer that is
+	// too slow, or that drops a running session, did not refuse a sign-in.
+	g.guacd.afterReady = guac.Encode("error", "Timed out", "514")
+	id = g.ask(g.owner, 201, nil).body["id"].(string)
+	g.closed(g.tunnel(g.owner, id))
+	g.ended(id, "FAILED", "connection_failed", "unreachable")
+	g.guacd.afterReady, g.guacd.thenClose = firstPicture, false
+	id, ws := g.connected()
+	g.guacd.send(guac.Encode("error", "Connection lost", "519"))
+	g.guacd.hangUp()
+	g.closed(ws)
+	g.ended(id, "ENDED", "ended_by_host", "unreachable")
 }
 
 // A browser hangs up as soon as it is told of an error, before guacd does. What is recorded
@@ -572,6 +584,49 @@ func TestGatewayErrorWinsOverTheBrowserLeaving(t *testing.T) {
 	g.read(ws, "error")
 	ws.Close(websocket.StatusNormalClosure, "")
 	g.ended(id, "FAILED", "connection_failed", "unreachable")
+}
+
+// A session can end in the instant its tunnel is being opened. Such a tunnel must not live
+// on with nothing to stop it: it is cut when the computer shows its first picture.
+func TestGatewayTunnelOnADeadSessionIsCut(t *testing.T) {
+	g := newGatewayWorld(t)
+	g.guacd.afterReady = ""
+	id := g.ask(g.owner, 201, nil).body["id"].(string)
+	ws := g.tunnel(g.owner, id)
+	g.until("guacd is asked", func() bool { return g.guacd.arg("hostname") != "" })
+	// Ended behind the tunnel's back, as if the end had slipped in between its two checks.
+	if _, err := g.hn.s.db.Exec(context.Background(), `UPDATE sessions SET state='ENDED', end_reason='ended_by_admin', ended_at=now() WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	g.guacd.send(firstPicture)
+	g.closed(ws)
+	g.ended(id, "ENDED", "ended_by_admin", "")
+}
+
+// Swapping the group's policy, or moving the computer to another group, changes who may
+// connect. Nobody at the computer can step in, so the open session ends.
+func TestGatewayEndsWhenGroupOrPolicyIsSwapped(t *testing.T) {
+	g := newGatewayWorld(t)
+	other := g.owner.do("POST", "/groups", map[string]any{"name": "Workshop", "policy_id": g.policy}, 201).body["id"].(string)
+	id, ws := g.connected()
+	g.owner.do("PATCH", "/devices/"+g.device, map[string]any{"group_id": other}, 200)
+	g.closed(ws)
+	g.ended(id, "REVOKED", "policy_changed", "")
+
+	strict := g.owner.do("POST", "/policies", policyBody("Strict"), 201).body["id"].(string)
+	id, ws = g.connected()
+	g.owner.do("PATCH", "/groups/"+other, map[string]any{"name": "Workshop", "policy_id": strict}, 200)
+	g.closed(ws)
+	g.ended(id, "REVOKED", "policy_changed", "")
+	// The same policy again changes nothing for a session.
+	g.owner.do("PATCH", "/groups/"+other, map[string]any{"name": "Workshop", "policy_id": g.policy}, 200)
+	id, ws = g.connected()
+	g.owner.do("PATCH", "/groups/"+other, map[string]any{"name": "Workshop 2", "policy_id": g.policy}, 200)
+	g.owner.do("PATCH", "/devices/"+g.device, map[string]any{"name": "Renamed PC"}, 200)
+	if state := g.session(id)["state"]; state != "CONNECTED" {
+		t.Fatalf("a rename ended the session: %v", state)
+	}
+	ws.Close(websocket.StatusNormalClosure, "")
 }
 
 func TestGatewayFailuresAreNamed(t *testing.T) {

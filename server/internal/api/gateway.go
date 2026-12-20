@@ -336,6 +336,10 @@ func (s *Server) updateGateway(q *request, tx pgx.Tx, current device, in gateway
 	var sealed []byte
 	if signIn != nil {
 		sealed = s.sealSignIn(signIn.Username, signIn.Password, fields)
+	} else if g.Credentials == "stored" && (host != g.Host || port != g.Port) {
+		// The stored sign-in belongs to the address it was stored for. Kept with a new
+		// address, the old computer's password would be handed to another machine.
+		fields["credentials"] = "Enter the sign-in for the new address, or choose to be asked each time. The stored one belongs to the old address."
 	}
 	if len(fields) > 0 {
 		return errInvalid("Some values are not valid.", fields)

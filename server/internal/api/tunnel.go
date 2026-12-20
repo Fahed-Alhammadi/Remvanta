@@ -218,6 +218,14 @@ func (s *Server) gatewayTunnel(q *request) error {
 		return busy
 	}
 	defer s.tunnels.end(id)
+	// The session can have ended between the look above and the claim. From here on an end
+	// cuts this tunnel, so one more look closes that gap.
+	var state string
+	if err := s.db.QueryRow(q.ctx(), `SELECT state FROM sessions WHERE id=$1`, id).Scan(&state); err != nil {
+		return err
+	} else if state != "AUTHORIZED" {
+		return busy
+	}
 
 	ws, err := websocket.Accept(q.w, q.r, &websocket.AcceptOptions{Subprotocols: []string{tunnelProtocol}})
 	if err != nil {
@@ -285,13 +293,14 @@ func (s *Server) carry(ctx context.Context, ws *websocket.Conn, sess *session, t
 	}
 	// A VNC server gives guacd no reason when it turns a password down: guacd only says that
 	// it could not connect. The computer has just answered, so it is the sign-in.
+	// That holds only for "could not connect" before the first picture, not for a computer
+	// that is too slow or that drops a running session.
 	vnc := target.Protocol == "vnc"
-	named := func(code int) string {
-		detail := guac.Detail(code)
-		if vnc && detail == "unreachable" {
+	named := func(code int, connected bool) string {
+		if vnc && !connected && (code == 0x0207 || code == 0x0208) {
 			return "sign_in_refused"
 		}
-		return detail
+		return guac.Detail(code)
 	}
 	control, clipboard := slices.Contains(sess.GrantedCapabilities, "control"), slices.Contains(sess.GrantedCapabilities, "clipboard")
 	target.ReadOnly, target.NoClipboard = !control, !clipboard
@@ -309,7 +318,7 @@ func (s *Server) carry(ctx context.Context, ws *websocket.Conn, sess *session, t
 	if err != nil {
 		var status *guac.StatusError
 		if errors.As(err, &status) {
-			return fail(named(status.Code), status.Message, status.Code)
+			return fail(named(status.Code, false), status.Message, status.Code)
 		}
 		s.log.Error("guacd handshake failed", "session_id", sess.ID, "error", err.Error())
 		return fail("gateway_failed", "The connection could not be started.", serverError)
@@ -331,12 +340,13 @@ func (s *Server) carry(ctx context.Context, ws *websocket.Conn, sess *session, t
 				end = tunnelEnd{"ENDED", "ended_by_host", ""}
 			}
 			if status != nil {
-				end.detail = named(status.Code)
+				end.detail = named(status.Code, connected)
 			}
 			return end
 		}
 		var status *guac.StatusError
 		var batch strings.Builder
+		over := false
 		for {
 			raw, parts, err := reader.Next()
 			if err != nil {
@@ -351,11 +361,17 @@ func (s *Server) carry(ctx context.Context, ws *websocket.Conn, sess *session, t
 					reported.Store(&end)
 				case "sync":
 					if !connected {
-						connected = true
+						// A session that is over by now gets no picture: this tunnel stops.
 						if err := s.tunnelConnected(ctx, sess.ID); err != nil {
-							s.log.Error("gateway session not marked connected", "session_id", sess.ID, "error", err.Error())
+							s.log.Warn("gateway session not marked connected", "session_id", sess.ID, "error", err.Error())
+							over = true
+							break
 						}
+						connected = true
 					}
+				}
+				if over {
+					break
 				}
 				batch.WriteString(raw)
 				if !reader.Buffered() || batch.Len() > 64<<10 {
@@ -365,7 +381,7 @@ func (s *Server) carry(ctx context.Context, ws *websocket.Conn, sess *session, t
 					break
 				}
 			}
-			if say(batch.String()) != nil || err != nil {
+			if over || say(batch.String()) != nil || err != nil {
 				break
 			}
 		}
@@ -428,8 +444,11 @@ func (s *Server) carry(ctx context.Context, ws *websocket.Conn, sess *session, t
 func (s *Server) tunnelConnected(ctx context.Context, id uuid.UUID) error {
 	return s.inTx(ctx, func(tx pgx.Tx, out *outbox) error {
 		sess, err := s.lockSession(ctx, tx, id)
-		if err != nil || sess.State != "AUTHORIZED" {
+		if err != nil {
 			return err
+		}
+		if sess.State != "AUTHORIZED" {
+			return fmt.Errorf("the session is %s", sess.State)
 		}
 		// While connected, the only deadline is the end of the grant.
 		if err := s.move(ctx, tx, sess, "CONNECTED", change{deadline: sess.grantExpires, set: `connected_at=$8, host_connected=true, controller_connected=true`, args: []any{s.now()}}); err != nil {

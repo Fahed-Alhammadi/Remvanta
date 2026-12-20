@@ -166,6 +166,9 @@ function EditDevice({ device, groups, onClose, onSaved }: { device: Device; grou
   const [before] = useState(() => gatewayValues(device));
   const [values, setValues] = useState(before);
   const { busy, error, run } = useAction();
+  // The stored sign-in belongs to the address it was stored for, so a new address needs a new one.
+  const needsSignIn = device.gateway?.credentials === "stored" && values.signIn === "keep"
+    && (values.host.trim() !== before.host || values.port !== before.port);
   const save = async () => {
     // Only what changed is sent: a new address or sign-in needs a fresh check that it is you, a new name does not.
     const body: Record<string, unknown> = { name: name.trim(), group_id: group };
@@ -182,7 +185,7 @@ function EditDevice({ device, groups, onClose, onSaved }: { device: Device; grou
   return (
     <Dialog title="Edit device" size={device.gateway ? "wide" : undefined} onClose={onClose} onSubmit={() => void save()} footer={
       <><Button onClick={onClose}>Cancel</Button><Button variant="primary" type="submit" busy={busy}
-        disabled={!name.trim() || (!!device.gateway && (!values.host.trim() || !portValid(values) || (values.signIn === "store" && !values.password)))}>Save changes</Button></>
+        disabled={!name.trim() || (!!device.gateway && (needsSignIn || !values.host.trim() || !portValid(values) || (values.signIn === "store" && !values.password)))}>Save changes</Button></>
     }>
       <FormError error={error} />
       <Field label="Name" error={error?.fields.name}>
@@ -194,6 +197,7 @@ function EditDevice({ device, groups, onClose, onSaved }: { device: Device; grou
         </select>
       </Field>
       {device.gateway && <GatewayFields values={values} onChange={setValues} error={error} editing />}
+      {needsSignIn && <div className="banner warning" role="status"><span>The stored sign-in belongs to the old address. Store a new one for this address, or choose "Ask each time".</span></div>}
     </Dialog>
   );
 }

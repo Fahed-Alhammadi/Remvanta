@@ -314,9 +314,21 @@ func (s *Server) updateGroup(q *request) error {
 		return err
 	}
 	var updated group
-	err = s.tx(q.ctx(), func(tx pgx.Tx) error {
+	err = s.inTx(q.ctx(), func(tx pgx.Tx, out *outbox) error {
 		if err := s.policyExists(q, tx, in.PolicyID); err != nil {
 			return err
+		}
+		// Another policy for the group changes the rules of what runs now, so that ends.
+		var before uuid.UUID
+		if err := tx.QueryRow(q.ctx(), `SELECT policy_id FROM groups WHERE id=$1 AND tenant_id=$2 FOR UPDATE`, id, s.tenantID).Scan(&before); isNoRows(err) {
+			return errNotFound
+		} else if err != nil {
+			return err
+		}
+		if before != in.PolicyID {
+			if err := s.revokeSessions(q.ctx(), tx, out, "policy_changed", `s.host_device_id IN (SELECT d.id FROM devices d WHERE d.group_id=$2)`, id); err != nil {
+				return err
+			}
 		}
 		var err error
 		updated, err = scanGroup(tx.QueryRow(q.ctx(), `UPDATE groups AS g SET name=$3, description=$4, policy_id=$5 WHERE g.id=$1 AND g.tenant_id=$2 RETURNING `+groupColumns,
