@@ -76,8 +76,10 @@ func TestTheFirstEndWins(t *testing.T) {
 	w := newWorld(t)
 	id := w.connected()
 	w.host.send("session.end", id, map[string]any{"detail": "capture_failed"})
-	w.ctrl.send("session.end", id, map[string]any{"detail": "connection_failed"})
+	// The two ends use two connections, so wait until the host's end has arrived: only
+	// then is the controller's the second one.
 	w.ctrl.expect("session.ended")
+	w.ctrl.send("session.end", id, map[string]any{"detail": "connection_failed"})
 	w.ctrl.quiet() // the second end is neither an error nor a second ending
 	if s := w.state(id); s["end_reason"] != "ended_by_host" || s["end_detail"] != "capture_failed" {
 		t.Fatalf("the session shows %v / %v", s["end_reason"], s["end_detail"])
