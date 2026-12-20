@@ -1,12 +1,15 @@
-// Watching a device from the browser. The page is a view-only controller: it registers this
-// browser as a viewer, proves its key, asks for a session, and then goes through the same
-// signed exchange with the host as a Remvanta app does. Nothing is shown until the host's
-// offer passed every check. See docs/adr/0009-browser-viewer.md.
+// Using a computer from the browser. The page is a controller like a Remvanta app: it
+// registers this browser, proves its key, asks for a session, and then goes through the
+// same signed exchange with the computer. Nothing is shown and nothing is sent until the
+// computer's offer passed every check. See docs/adr/0012-browser-control.md.
 
 import { ApiError, api, request } from "../api";
 import { finalReason } from "../endtext";
+import { GET_CLIPBOARD, clipboardAnswer, setClipboard } from "./clipboard";
+import type { ClipboardAnswer } from "./clipboard";
 import { ASK_DISPLAYS, chooseDisplay, parseDisplays } from "./displays";
 import type { RemoteDisplay } from "./displays";
+import { RELEASE } from "./input";
 import {
   bindingMessage, deviceAuthMessage, fromBase64Url, grantMessage, newDeviceKey, publicKeyBytes, randomBytes, sameBytes, sdpFingerprint, sign,
   toBase64Url, verificationCode, verifyDevice, verifyServer,
@@ -18,7 +21,7 @@ import type { Identity } from "./store";
 
 export type Phase = "preparing" | "waiting" | "connecting" | "connected" | "reconnecting" | "ended";
 
-export interface WatchState {
+export interface SessionState {
   phase: Phase;
   peerName: string;
   /** Empty until the host's identity was checked. */
@@ -30,12 +33,26 @@ export interface WatchState {
   reason: string;
   /** A message for the person when it ended with an error from the server. */
   message: string;
+  /** The server's error code when it refused the request: `MFA_REQUIRED`, `OFFLINE`, … */
+  refusal: string;
   stream?: MediaStream;
   /** The device's screens, in its own order. Empty when it offers no choice. */
   displays: RemoteDisplay[];
   /** The id of the screen that is shown. */
   currentDisplay: string;
+  /** True when nobody at the computer is asked: the server said so when the session was made. */
+  unattended: boolean;
+  /** What this session may do, from the server's signed grant. Empty until it arrived. */
+  control: boolean;
+  /** True once the computer opened the clipboard channel, which it does only when that was granted. */
+  clipboard: boolean;
 }
+
+/** What the page starts from, and what a new try goes back to. */
+export const idle: SessionState = {
+  phase: "preparing", peerName: "", trust: "", code: "", keyProtection: "", route: "", reason: "", message: "", refusal: "", displays: [], currentDisplay: "",
+  unattended: false, control: false, clipboard: false,
+};
 
 interface Envelope { v: number; type: string; session_id?: string; payload?: Record<string, unknown> }
 interface SignalBinding { v: number; device_id: string; nonce: string; signature: string }
@@ -62,10 +79,14 @@ class Refused extends Error {
   constructor(readonly reason: string) { super(reason); }
 }
 
-export class Watch {
-  private state: WatchState = { phase: "preparing", peerName: "", trust: "", code: "", keyProtection: "", route: "", reason: "", message: "", displays: [], currentDisplay: "" };
+export class Session {
+  private state: SessionState = idle;
   private ws?: WebSocket;
   private control?: RTCDataChannel;
+  private pointer?: RTCDataChannel;
+  private clipboard?: RTCDataChannel;
+  /** The one clipboard request that waits for its answer. */
+  private asked?: { kind: "set" | "get"; done: (answer: ClipboardAnswer | null) => void; timer: ReturnType<typeof setTimeout> };
   private pc?: RTCPeerConnection;
   private identity?: Identity;
   private signingKey = "";
@@ -81,9 +102,10 @@ export class Watch {
   private queue: Promise<void> = Promise.resolve();
   private early: Envelope[] = [];
 
-  constructor(private readonly userId: string, private readonly hostId: string, private readonly onChange: (state: WatchState) => void) {}
+  /** `want` is what to ask for. The server gives what the policy, the role and the computer allow. */
+  constructor(private readonly userId: string, private readonly hostId: string, private readonly want: string[], private readonly onChange: (state: SessionState) => void) {}
 
-  private set(change: Partial<WatchState>) {
+  private set(change: Partial<SessionState>) {
     this.state = { ...this.state, ...change };
     this.onChange(this.state);
   }
@@ -95,17 +117,18 @@ export class Watch {
       const token = await this.deviceToken();
       await this.openSignaling(token);
       if (this.over) return;
-      const session = await request<{ id: string }>("POST", "/sessions", { device_id: this.hostId, capabilities: ["view"] }, { Authorization: `Bearer ${token}` });
+      // `unattended` is left out: the server goes straight in when nobody has to be asked.
+      const session = await request<{ id: string; unattended?: boolean }>("POST", "/sessions", { device_id: this.hostId, capabilities: this.want }, { Authorization: `Bearer ${token}` });
       this.sessionId = session.id;
+      if (!this.over) this.set({ phase: this.grant ? this.state.phase : "waiting", unattended: session.unattended === true });
       for (const envelope of this.early.splice(0)) this.queue = this.queue.then(() => this.receive(envelope));
-      if (!this.over) this.set({ phase: "waiting" });
     } catch (e) {
       const error = e instanceof ApiError ? e : undefined;
-      this.finish(error?.code === "STEP_UP_REQUIRED" ? "not_confirmed" : error ? "refused" : "failed", error?.message ?? "");
+      this.finish(error ? "refused" : "failed", error?.message ?? "", true, error?.code ?? "");
     }
   }
 
-  /** This browser's viewer registration, made on first use. Making it asks for a fresh check that it is you. */
+  /** This browser's registration, made on first use without a question. */
   private async ensureIdentity(): Promise<Identity> {
     const saved = await store.identity(this.userId);
     if (saved) {
@@ -238,8 +261,9 @@ export class Watch {
     const signed = await verifyServer(this.signingKey, await grantMessage(grant), auth.signature);
     const fits = auth.v === 1 && a.role === "controller" && grant.sessionId === this.sessionId && grant.controllerDeviceId === identity.deviceId
       && grant.hostDeviceId === this.hostId && a.peer.device_id === this.hostId && grant.grantExpiry > Date.now() / 1000
-      // A browser only watches. A grant for anything more is not one this page asked for.
-      && grant.capabilities.length === 1 && grant.capabilities[0] === "view";
+      // Seeing comes first, and a grant for more than this page asked for is not its grant.
+      && grant.capabilities.includes("view") && grant.capabilities.every((c) => this.want.includes(c))
+      && new Set(grant.capabilities).size === grant.capabilities.length;
     const peerKey = fromBase64Url(a.peer.public_key);
     if (!signed || !fits || peerKey.length !== 65 || peerKey[0] !== 4) throw new Refused("peer_unverified");
 
@@ -251,29 +275,40 @@ export class Watch {
     this.peerKey = peerKey;
     this.set({
       phase: "connecting", peerName: a.peer.name, trust: pin?.verified ? "verified" : "unverified",
-      code: await verificationCode(peerKey), keyProtection: a.peer.key_protection,
+      code: await verificationCode(peerKey), keyProtection: a.peer.key_protection, control: grant.capabilities.includes("control"),
     });
 
     const pc = new RTCPeerConnection({ iceServers: a.ice_servers.map((s) => ({ urls: s.urls, username: s.username, credential: s.credential })) });
     this.pc = pc;
-    this.control = undefined;
+    this.control = this.pointer = this.clipboard = undefined;
     pc.onicecandidate = (event) => {
       if (event.candidate) this.send("rtc.ice", { candidate: event.candidate.candidate, sdp_mid: event.candidate.sdpMid ?? undefined, sdp_mline_index: event.candidate.sdpMLineIndex ?? undefined });
     };
     pc.ontrack = (event) => {
       if (event.track.kind === "video") this.set({ stream: event.streams[0] ?? new MediaStream([event.track]) });
     };
-    // The host opens input channels for every session. A browser never sends input on
-    // them. It uses `control` only to ask which screens there are and to choose one.
+    // The computer opens the channels. `control` also carries the questions about its
+    // screens, which every session may ask. `pointer` is used only by a session that may
+    // control, and `clipboard` exists only when the clipboard was granted.
     pc.ondatachannel = (event) => {
       const channel = event.channel;
-      if (channel.label !== "control" || this.control) return channel.close();
-      this.control = channel;
-      channel.onopen = () => channel.send(ASK_DISPLAYS);
-      channel.onmessage = (message) => {
-        const list = typeof message.data === "string" ? parseDisplays(message.data) : null;
-        if (list && this.pc === pc) this.set({ displays: list.displays, currentDisplay: list.current });
-      };
+      if (channel.label === "control" && !this.control) {
+        this.control = channel;
+        channel.onopen = () => channel.send(ASK_DISPLAYS);
+        channel.onmessage = (message) => {
+          const list = typeof message.data === "string" ? parseDisplays(message.data) : null;
+          if (list && this.pc === pc) this.set({ displays: list.displays, currentDisplay: list.current });
+        };
+      } else if (channel.label === "pointer" && !this.pointer && grant.capabilities.includes("control")) {
+        this.pointer = channel;
+      } else if (channel.label === "clipboard" && !this.clipboard && grant.capabilities.includes("clipboard")) {
+        this.clipboard = channel;
+        channel.onopen = () => { if (this.pc === pc) this.set({ clipboard: true }); };
+        channel.onclose = () => { if (this.pc === pc && !this.over) this.set({ clipboard: false }); };
+        channel.onmessage = (message) => this.answered(typeof message.data === "string" ? clipboardAnswer(message.data) : null);
+      } else {
+        channel.close();
+      }
     };
     pc.onconnectionstatechange = () => void this.connectionChanged();
     const seconds = Math.min(60, Math.max(2, a.lease_renew_seconds || 10));
@@ -338,6 +373,64 @@ export class Watch {
     this.set({ trust: "verified" });
   }
 
+  /**
+   * Sends one message of `./input`. Moves may be lost when the network is slow (the next
+   * one replaces them), so they take the channel that never waits, and are left out while
+   * the other one is behind.
+   */
+  input(message: string | null, move = false) {
+    if (!message || this.state.phase !== "connected" || !this.state.control || !this.verified) return;
+    const control = this.control?.readyState === "open" ? this.control : undefined;
+    if (move) {
+      if (this.pointer?.readyState === "open") this.pointer.send(message);
+      else if (control && control.bufferedAmount < 16_384) control.send(message);
+    } else {
+      control?.send(message);
+    }
+  }
+
+  /** Lets go of every key and button on the computer. Sent when the page loses the keyboard. */
+  release() {
+    if (this.state.control && this.control?.readyState === "open") this.control.send(RELEASE);
+  }
+
+  /** Puts text on the computer's clipboard. Answers "ok", or why not as a code. */
+  async sendClipboard(text: string): Promise<string> {
+    const message = setClipboard(text);
+    if (!message) return text === "" ? "not_text" : "too_large";
+    const answer = await this.ask("set", message);
+    return answer?.t === "ok" ? "ok" : answer?.t === "error" ? answer.code : "failed";
+  }
+
+  /** Asks for the text on the computer's clipboard. */
+  async fetchClipboard(): Promise<{ text: string } | { error: string }> {
+    const answer = await this.ask("get", GET_CLIPBOARD);
+    return answer?.t === "text" ? { text: answer.text } : { error: answer?.t === "error" ? answer.code : "failed" };
+  }
+
+  private ask(kind: "set" | "get", message: string): Promise<ClipboardAnswer | null> {
+    const channel = this.clipboard;
+    if (this.asked) return Promise.resolve({ t: "error", code: "busy" });
+    if (this.state.phase !== "connected" || channel?.readyState !== "open") return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const done = (answer: ClipboardAnswer | null) => {
+        if (this.asked?.done !== done) return;
+        clearTimeout(this.asked.timer);
+        this.asked = undefined;
+        resolve(answer);
+      };
+      this.asked = { kind, done, timer: setTimeout(() => done(null), 10_000) };
+      channel.send(message);
+    });
+  }
+
+  /** The computer's message on the clipboard channel. Only the answer to this page's own request counts. */
+  private answered(answer: ClipboardAnswer | null) {
+    const asked = this.asked;
+    if (!asked || !answer) return;
+    if (answer.t === "error" || (asked.kind === "set" && answer.t === "ok") || (asked.kind === "get" && answer.t === "text")) asked.done(answer);
+  }
+
   /** Ends the session from this side. */
   end() {
     this.finish("ended_by_controller", "");
@@ -350,15 +443,16 @@ export class Watch {
     }
   }
 
-  private finish(reason: string, message: string, tell = true) {
+  private finish(reason: string, message: string, tell = true, refusal = "") {
     if (this.over) return;
     this.over = true;
+    this.asked?.done(null);
     if (tell) this.send("session.end", {});
     if (this.renew) clearInterval(this.renew);
     this.pc?.close();
     const ws = this.ws;
     // Give the last message a moment to leave before the connection closes.
     if (ws) setTimeout(() => ws.close(), 200);
-    this.set({ phase: "ended", reason, message, stream: undefined });
+    this.set({ phase: "ended", reason, message, refusal, stream: undefined, clipboard: false });
   }
 }

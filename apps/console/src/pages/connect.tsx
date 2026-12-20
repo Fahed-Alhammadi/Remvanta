@@ -7,7 +7,8 @@ import { Remote } from "../gateway/remote";
 import type { RemoteState, SignIn } from "../gateway/remote";
 import { useLoad } from "../hooks";
 import { navigate, useTitle } from "../router";
-import { Badge, Button, CopyButton, Dialog, Empty, Field, Link, LoadError, PageHead, useToast } from "../ui";
+import { Badge, Button, CopyButton, Empty, Field, Link, LoadError, PageHead, useToast } from "../ui";
+import { SendText } from "./sendtext";
 
 /** Shows and controls a computer that is reached by RDP or VNC through the server. */
 export function ConnectDevice({ id }: { id: string }) {
@@ -64,15 +65,6 @@ export function ConnectDevice({ id }: { id: string }) {
             : <LoadError error={device.error} retry={device.reload} />}
         </div>
       </>
-    );
-  }
-  if (d && d.connection === "app") {
-    return (
-      <div className="panel">
-        <Empty icon="monitor" title="This computer uses the Remvanta app" action={<Link to={`/devices/${id}`} className="button secondary">Back to the device</Link>}>
-          Connect to it from the Remvanta app on your own computer.
-        </Empty>
-      </div>
     );
   }
 
@@ -175,23 +167,5 @@ function SignInForm({ device, failed, onConnect }: { device: Device; failed: boo
         <div><Button variant="primary" type="submit">Connect</Button></div>
       </div>
     </form>
-  );
-}
-
-/** Text typed or pasted here is put on the remote computer's clipboard. */
-function SendText({ onClose, onSend }: { onClose: () => void; onSend: (text: string) => void }) {
-  const [text, setText] = useState("");
-  useEffect(() => {
-    // Where the browser allows it, start with what is on this computer's clipboard.
-    navigator.clipboard?.readText?.().then((t) => setText((now) => now || t), () => {});
-  }, []);
-  return (
-    <Dialog title="Send text to that computer" onClose={onClose} onSubmit={() => { onSend(text); onClose(); }} footer={
-      <><Button onClick={onClose}>Cancel</Button><Button variant="primary" type="submit" disabled={!text}>Send text</Button></>
-    }>
-      <Field label="Text" hint="It goes on that computer's clipboard. Paste it there with Ctrl+V.">
-        <textarea className="input textarea" rows={6} value={text} onChange={(e) => setText(e.target.value)} maxLength={262144} data-autofocus />
-      </Field>
-    </Dialog>
   );
 }

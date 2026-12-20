@@ -26,14 +26,17 @@ export interface Device {
   /** app: the Remvanta app runs on it. rdp, vnc: reached through the server, with nothing of ours on it. */
   connection: "app" | "rdp" | "vnc"; gateway?: Gateway;
   status: DeviceStatus; key_fingerprint?: string; verification_code?: string; key_protection?: "hardware" | "software";
-  unattended_enabled: boolean; capabilities: Capability[]; readiness?: Readiness; last_seen_at?: string; created_at: string;
+  /** unattended_enabled: the switch on the computer. unattended_allowed: its group's policy. Both are needed. */
+  unattended_enabled: boolean; unattended_allowed?: boolean;
+  /** True when the app on it is new enough to be controlled from a browser (0.3.0). */
+  control_from_browser?: boolean; capabilities: Capability[]; readiness?: Readiness; last_seen_at?: string; created_at: string;
 }
 export interface Gateway {
   host: string; port: number; security?: "any" | "nla" | "tls" | "rdp"; ignore_certificate?: boolean; domain?: string;
   /** stored: kept sealed on the server. ask: typed at each connection. The sign-in itself is never sent to the console. */
   credentials: "stored" | "ask";
 }
-export interface Enrollment { id: string; code: string; expires_at: string }
+export interface Enrollment { id: string; code: string; expires_at: string; join_line?: string }
 export interface Session {
   id: string; state: SessionState; device_id: string; device_name: string; controller_device_id?: string; controller_device_name: string; controller_platform?: string;
   user_id: string; user_name: string; user_display_name?: string; requested_capabilities: Capability[]; granted_capabilities: Capability[]; route?: "direct" | "relay" | "gateway";

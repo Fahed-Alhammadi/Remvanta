@@ -114,7 +114,7 @@ function ChangePassword({ onChanged }: { onChanged: () => void }) {
   );
 }
 
-/** The browsers this person registered to watch devices from. */
+/** The browsers this person connects to computers from. */
 function Browsers() {
   const toast = useToast();
   const list = useLoad(() => api.get<{ items: Viewer[] }>("/viewer/devices"), []);
@@ -122,9 +122,9 @@ function Browsers() {
   const items = list.data?.items ?? [];
   return (
     <section className="panel" aria-labelledby="browsers">
-      <div className="panel-head"><h2 id="browsers">Browsers that can watch</h2></div>
+      <div className="panel-head"><h2 id="browsers">Browsers</h2></div>
       {items.length === 0 ? (
-        <div className="panel-body"><p className="muted">No browser is registered. One is added the first time you choose Watch on a device. A browser can only watch, and somebody at the device is always asked.</p></div>
+        <div className="panel-body"><p className="muted">No browser is registered. One is added by itself the first time you connect to a computer from it.</p></div>
       ) : (
         <ul className="rows" aria-label="Browsers registered to you">
           {items.map((v) => (
@@ -138,7 +138,7 @@ function Browsers() {
       {removing && (
         <Confirm title="Remove this browser?" action="Remove" danger onClose={() => setRemoving(undefined)}
           onConfirm={async () => { await api.delete(`/viewer/devices/${removing.id}`); list.reload(); toast("Browser removed"); }}>
-          <strong>{removing.name}</strong> will no longer be able to watch devices, and a session it has open ends now. It can be registered again from that browser.
+          <strong>{removing.name}</strong> is forgotten, and a session it has open ends now. It is added again the next time you connect from that browser.
         </Confirm>
       )}
     </section>

@@ -67,6 +67,7 @@ export function Devices() {
                         <div className="grow">
                           <Link to={`/devices/${d.id}`} className="link plain primary-text">{d.name}</Link>
                           <div className="muted small">{d.gateway ? `${connectionNames[d.connection]} to ${d.gateway.host}` : `${platformNames[d.platform]}${d.os_version ? ` ${d.os_version}` : ""}`}</div>
+                          {user.role !== "auditor" && <div className="muted small">{asked(d)}</div>}
                         </div>
                       </div>
                     </td>
@@ -76,6 +77,9 @@ export function Devices() {
                     <td className="actions">
                       <span className="row end">
                         {d.gateway && user.role !== "auditor" && <Link to={`/devices/${d.id}/connect`} className="button primary compact">Connect</Link>}
+                        {!d.gateway && user.role !== "auditor" && d.status !== "OFFLINE" && typeof RTCPeerConnection !== "undefined" && window.isSecureContext && (
+                          <Link to={`/devices/${d.id}/connect`} className="button primary compact">{user.role !== "viewer" && d.control_from_browser ? "Connect" : "Watch"}</Link>
+                        )}
                         <Link to={`/devices/${d.id}`} className="button secondary compact">Details</Link>
                       </span>
                     </td>
@@ -154,6 +158,11 @@ function AddGateway({ groups, groupsError, onKind, onClose }: { groups: Group[];
  * Adds a computer. With the Remvanta app: makes a one-time enrollment code that the person
  * types into the app on that computer. By RDP or VNC: see AddGateway.
  */
+/** Whether someone at the computer is asked before a connection, in a few words. */
+export function asked(d: Device): string {
+  return d.gateway || (d.unattended_allowed && d.unattended_enabled) ? "Nobody is asked" : "Someone there is asked";
+}
+
 export function AddDevice({ onClose }: { onClose: () => void }) {
   const groups = useLoad(() => api.all<Group>("/groups"), []);
   const [kind, setKind] = useState<Kind>("app");

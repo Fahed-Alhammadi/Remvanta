@@ -264,6 +264,11 @@ dialog[open] { display: flex; flex-direction: column; }
 .stage { position: relative; background: #0d1014; border-radius: 0 0 var(--radius-panel) var(--radius-panel); min-height: 320px; display: grid; place-items: center; overflow: hidden; }
 .stage video { display: block; width: 100%; max-height: max(240px, calc(100vh - 340px)); object-fit: contain; background: #0d1014; }
 .stage video.hidden { display: none; }
+/* A computer with the Remvanta app: the picture is a video, and the stage takes the keyboard while it is controlled. */
+.stage.screen:focus-visible { outline-offset: -2px; }
+.stage.screen:fullscreen { border-radius: 0; }
+.stage.screen:fullscreen video { height: 100vh; max-height: 100vh; }
+.stage.screen.control video { touch-action: none; }
 .stage-note { display: grid; justify-items: center; gap: 8px; padding: 48px 24px; text-align: center; color: #c6ccd4; }
 .stage-note h2 { font-size: 18px; line-height: 26px; color: #ffffff; }
 .stage-note p { max-width: 52ch; }
