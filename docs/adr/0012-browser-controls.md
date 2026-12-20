@@ -26,9 +26,9 @@ caution cost the main use of the product.
 5. **Registering a browser no longer asks for a second check.** The person already signed in with their
    second step. A person keeps at most five browsers; they are listed on the Account page and removing one
    ends its session at once.
-6. **Keys are always let go.** When the page loses the keyboard, the tab is hidden or closed, or the session
-   ends, the page sends `release` and the host lets go of every key and button it holds. The host does the
-   same by itself when the channel closes.
+6. **Keys are always let go.** When the page loses the keyboard (another window, another field, Ctrl+Alt+Shift)
+   it sends `release` and the host lets go of every key and button it holds. When the tab is closed or the
+   session ends, the page closes the connection and the host lets go by itself.
 7. **The clipboard moves only when asked.** "Send text" puts text on that computer's clipboard. "Get its
    clipboard" fetches it and shows a Copy button. Nothing is synchronised by itself.
 8. **The keyboard can always be taken back.** Control, Alt and Shift together return the keyboard to the
@@ -40,8 +40,10 @@ caution cost the main use of the product.
   session of whoever is signed in there. The strict content rules of the console (no inline script, no
   outside sources) are what stands in the way.
 - A person's browser is now as strong as their desktop app. Two-step sign-in matters more than before.
-- Ctrl+Alt+Del is offered, but a Windows host cannot inject it without a system service. That comes with the
-  service in 0.4.0.
+- Ctrl+Alt+Del is not offered for a Windows host, which cannot inject it without a system service. That
+  comes with the service in 0.4.0.
+- The browser's key needs WebCrypto, so the console must be opened over HTTPS or on localhost. Over plain
+  http on a home network the page says so and offers no Connect.
 
 ## Tested
 

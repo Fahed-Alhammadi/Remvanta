@@ -490,7 +490,10 @@ func (s *Server) requestSession(q *request) error {
 		}
 		// Being in the computer's group is the permission. When nothing is said, nobody is
 		// asked if the policy, the computer's own switch and the person's sign-in allow it.
-		unattended := policyUnattended && hostUnattended && me.MFAEnabled && current
+		// A desktop app whose sign-in is too old to vouch for the person is not turned away:
+		// the person there is asked, as before. (A browser is asked for its code instead.)
+		proven := !q.sess.Native || (q.sess.VerifiedAt != nil && s.now().Sub(*q.sess.VerifiedAt) <= unattendedProofMaxAge)
+		unattended := policyUnattended && hostUnattended && me.MFAEnabled && current && proven
 		if body.Unattended != nil {
 			unattended = *body.Unattended
 		}

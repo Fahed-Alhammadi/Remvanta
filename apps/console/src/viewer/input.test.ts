@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { RELEASE, chord, keyMessage, pictureBox, pointerMessage, wheelMessage } from "./input";
+import { RELEASE, chord, keyMessage, keysToSend, pictureBox, pointerMessage, wheelMessage } from "./input";
 
 const box = { left: 100, top: 50, width: 800, height: 400 };
 const read = (text: string | null) => JSON.parse(text ?? "null") as Record<string, unknown>;
@@ -98,5 +98,19 @@ describe("key messages", () => {
 
   it("has one message that lets go of everything", () => {
     expect(read(RELEASE)).toEqual({ t: "release" });
+  });
+});
+
+describe("the keys offered in the menu", () => {
+  it("leaves Ctrl+Alt+Del out for a Windows computer, which ignores it from an app", () => {
+    expect(keysToSend("windows").map(([label]) => label)).toEqual(["Windows or Command key", "Alt+Tab", "Escape", "Print Screen"]);
+  });
+
+  it("offers it everywhere else", () => {
+    for (const platform of ["linux", "macos", ""]) expect(keysToSend(platform)[0], platform).toEqual(["Ctrl+Alt+Del", ["ControlLeft", "AltLeft", "Delete"]]);
+  });
+
+  it("offers only keys the contract accepts", () => {
+    for (const [label, codes] of keysToSend("linux")) expect(chord(codes).length, label).toBe(codes.length * 2);
   });
 });

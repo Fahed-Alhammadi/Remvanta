@@ -195,8 +195,13 @@ What to know:
   nobody visits, turn on automatic sign-in in the system's settings for now. A system service that works at
   the sign-in screen is planned for 0.4.0.
 - **Both sides need 0.3.0.** Update the server first, then the apps. A computer with an older app can only
-  be watched from a browser. A computer that was added before 0.3.0 keeps its switch off: turn on "connect
-  when nobody is here" in the app there once.
+  be watched from a browser. A computer that was added before 0.3.0 keeps its switch as it was. If it was
+  off, turn on "connect when nobody is here" in the app there once. If it was on, the computer now lets in
+  everyone in its group, not only controllers it had met.
+- **A browser needs HTTPS.** Connecting from the console to a computer that runs the app works only when
+  the console is opened by an `https://` address, or on `localhost`. Browsers give a page its key storage
+  only there. Over plain `http://` on your home network the console says so and shows no Connect button;
+  the Remvanta app connects either way. Put the server behind a reverse proxy with a certificate.
 - **From a browser** you get the screen, mouse, keyboard and clipboard text. Click the picture to type
   there. Ctrl+Alt+Shift gives the keyboard back to the page. "Send keys" sends the keys a browser keeps for
   itself. Files and sound need the app on both sides.
@@ -469,6 +474,8 @@ Said plainly, because remote control software has to be trusted.
   other than US, a phone or tablet browser.
 - Starting with the computer on a Mac and on Windows. The code is there; nobody has restarted an installed
   0.3.0 and watched it come back. On Linux only the entry file was checked, not a real sign-in.
+- A browser reaching a computer through the relay. In the browser test both sides were on one machine and
+  connected directly.
 - Safari and Firefox, a screen reader, a reverse proxy in front, a passkey on a real device, an Intel Mac.
 - RDP to a real Windows PC and VNC to a Mac's Screen Sharing. Only xrdp and TigerVNC on Linux were used.
   Checking the RDP certificate, a Windows domain, and keyboards other than US English were not tried.
@@ -590,8 +597,9 @@ your own computer only.
 - From a browser: no files and no sound. Tested only in Chromium, against test agents. The browser keeps its
   key in its storage; clearing the site data registers that browser again. With an app older than 0.3.0 on
   the computer, a browser can only watch.
-- Ctrl+Alt+Del is in the "Send keys" menu, but a Windows computer does not act on it: Windows takes that
-  key only from a system service, which is planned for 0.4.0.
+- From a browser, connecting to a computer that runs the app needs the console on HTTPS or localhost.
+- "Send keys" has no Ctrl+Alt+Del for a Windows computer: Windows takes that key only from a system
+  service, which is planned for 0.4.0.
 - A computer that restarted and waits at its sign-in screen cannot be reached until someone signs in there.
   The app starts with the user's session, not with the system. Automatic sign-in is the way around it for now.
 - On Windows and Linux the app starts minimized at sign-in, in the taskbar. It has no tray icon yet.

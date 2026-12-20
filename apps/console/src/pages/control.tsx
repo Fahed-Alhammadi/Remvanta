@@ -4,7 +4,7 @@ import { navigate, useTitle } from "../router";
 import { useSession } from "../session";
 import { Badge, Button, CopyButton, Link, PageHead, RouteBadge, useToast } from "../ui";
 import { displayLabel } from "../viewer/displays";
-import { chord, keyMessage, pictureBox, pointerMessage, wheelMessage } from "../viewer/input";
+import { chord, keyMessage, keysToSend, pictureBox, pointerMessage, wheelMessage } from "../viewer/input";
 import { Session, idle } from "../viewer/session";
 import type { SessionState } from "../viewer/session";
 import { SendText } from "./sendtext";
@@ -41,14 +41,6 @@ const refusals: Record<string, [string, string]> = {
   UPDATE_REQUIRED: ["Update Remvanta on that computer", "Its version is too old to be used from a browser when nobody is there."],
 };
 
-const sendKeys: [string, string[]][] = [
-  ["Ctrl+Alt+Del", ["ControlLeft", "AltLeft", "Delete"]],
-  ["Windows or Command key", ["MetaLeft"]],
-  ["Alt+Tab", ["AltLeft", "Tab"]],
-  ["Escape", ["Escape"]],
-  ["Print Screen", ["PrintScreen"]],
-];
-
 const clipboardErrors: Record<string, string> = {
   not_text: "There is no text on that computer's clipboard.",
   too_large: "That text is too long. The limit is 64 KB.",
@@ -69,6 +61,7 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
   const stop = useRef<HTMLButtonElement>(null);
   const toast = useToast();
   const name = state.peerName || device.name;
+  const sendKeys = keysToSend(device.platform);
   // A viewer only watches. So does everyone with an app from before 0.3.0 on that computer.
   const mayControl = user.role !== "viewer" && device.control_from_browser === true;
   useTitle(`${mayControl ? "Connect to" : "Watch"} ${name}`);

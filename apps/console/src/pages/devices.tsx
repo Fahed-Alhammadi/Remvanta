@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, query } from "../api";
 import type { ApiError, Device, Enrollment, Group, Page } from "../api";
-import { connectionNames, downloads, platformNames, relativeTime, suggestedDownload } from "../format";
+import { browserReach, connectionNames, downloads, platformNames, relativeTime, suggestedDownload } from "../format";
 import { useDebounced, useLoad, usePaged } from "../hooks";
 import { Icon } from "../icons";
 import { navigate, useQueryState } from "../router";
@@ -17,6 +17,7 @@ export function Devices() {
   const status = params.get("status") ?? "";
   const group = params.get("group") ?? "";
   const [adding, setAdding] = useState(false);
+  const cannotReach = browserReach(window.isSecureContext, typeof RTCPeerConnection !== "undefined");
   useEffect(() => {
     if (q !== (params.get("q") ?? "")) setParams({ q });
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -36,6 +37,7 @@ export function Devices() {
         {isAdmin && <Button variant="primary" icon="plus" onClick={() => setAdding(true)}>Add device</Button>}
       </PageHead>
       <StaleNote show={list.stale} retry={list.reload} />
+      {cannotReach && user.role !== "auditor" && <div className="banner warning" role="note">{cannotReach}</div>}
       <div className="panel">
         <div className="filters">
           <SearchField value={search} onChange={setSearch} label="Search device name" />
@@ -77,7 +79,7 @@ export function Devices() {
                     <td className="actions">
                       <span className="row end">
                         {d.gateway && user.role !== "auditor" && <Link to={`/devices/${d.id}/connect`} className="button primary compact">Connect</Link>}
-                        {!d.gateway && user.role !== "auditor" && d.status !== "OFFLINE" && typeof RTCPeerConnection !== "undefined" && window.isSecureContext && (
+                        {!d.gateway && user.role !== "auditor" && d.status !== "OFFLINE" && !cannotReach && (
                           <Link to={`/devices/${d.id}/connect`} className="button primary compact">{user.role !== "viewer" && d.control_from_browser ? "Connect" : "Watch"}</Link>
                         )}
                         <Link to={`/devices/${d.id}`} className="button secondary compact">Details</Link>

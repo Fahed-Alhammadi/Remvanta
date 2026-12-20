@@ -1,7 +1,7 @@
 import { Fragment, useState } from "react";
 import { api } from "../api";
 import type { Device, Group, Page, Session } from "../api";
-import { capabilityNames, capabilityOrder, connectionNames, dateTime, duration, platformNames, relativeTime } from "../format";
+import { browserReach, capabilityNames, capabilityOrder, connectionNames, dateTime, duration, platformNames, relativeTime } from "../format";
 import { useLoad } from "../hooks";
 import { navigate, useTitle } from "../router";
 import { useSession } from "../session";
@@ -18,7 +18,8 @@ const permission: Record<string, ["success" | "warning" | "neutral", string, str
 export function DeviceDetail({ id }: { id: string }) {
   const { isAdmin, user } = useSession();
   // An auditor reads the records and never connects. Whether anyone else may is decided by the server.
-  const canReach = user.role !== "auditor" && typeof RTCPeerConnection !== "undefined" && window.isSecureContext;
+  const cannotReach = browserReach(window.isSecureContext, typeof RTCPeerConnection !== "undefined");
+  const canReach = user.role !== "auditor" && !cannotReach;
   const toast = useToast();
   const device = useLoad(() => api.get<Device>(`/devices/${id}`), [id], 10000);
   const groups = useLoad(() => (isAdmin ? api.all<Group>("/groups") : Promise.resolve([] as Group[])), [isAdmin]);
@@ -54,6 +55,7 @@ export function DeviceDetail({ id }: { id: string }) {
         : d.status === "OFFLINE" ? `Last seen ${relativeTime(d.last_seen_at).toLowerCase()}` : "Connected to this server"}</span></span>}>
         {g && user.role !== "auditor" && <Link to={`/devices/${id}/connect`} className="button primary">Connect</Link>}
         {!g && canReach && d.status !== "OFFLINE" && <Link to={`/devices/${id}/connect`} className="button primary">{user.role !== "viewer" && d.control_from_browser ? "Connect" : "Watch"}</Link>}
+        {!g && cannotReach && user.role !== "auditor" && <span className="muted small">{cannotReach}</span>}
         {isAdmin && <Button icon="edit" onClick={() => setEditing(true)}>Edit</Button>}
         {isAdmin && <Menu label="More actions" items={[{ label: g ? "Remove computer" : "Revoke device", icon: "revoke", danger: true, onSelect: () => setRevoking(true) }]} />}
       </PageHead>

@@ -52,6 +52,23 @@ export function keyMessage(code: string, down: boolean): string | null {
   return KEY_CODE.test(code) && code !== "Unidentified" ? JSON.stringify({ t: "key", code, down }) : null;
 }
 
+const SEND_KEYS: [string, string[]][] = [
+  ["Ctrl+Alt+Del", ["ControlLeft", "AltLeft", "Delete"]],
+  ["Windows or Command key", ["MetaLeft"]],
+  ["Alt+Tab", ["AltLeft", "Tab"]],
+  ["Escape", ["Escape"]],
+  ["Print Screen", ["PrintScreen"]],
+];
+
+/**
+ * The keys the toolbar offers for a computer of that system: the ones a browser keeps for
+ * itself. Windows takes Ctrl+Alt+Del only from a system service, never from an app, so it
+ * is not offered there.
+ */
+export function keysToSend(platform: string): [string, string[]][] {
+  return SEND_KEYS.filter(([label]) => platform !== "windows" || label !== "Ctrl+Alt+Del");
+}
+
 /** Several keys at once, as the toolbar sends them: down in order, up in reverse. */
 export function chord(codes: string[]): string[] {
   const down = codes.map((code) => keyMessage(code, true));

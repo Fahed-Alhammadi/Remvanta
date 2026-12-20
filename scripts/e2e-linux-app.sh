@@ -133,6 +133,23 @@ app_stop
 STATE=app
 pass "the app starts and asks for the server"
 
+# ---------------------------------------------------------------- the pasted line
+# The first page takes the one line from the console. A test option gives it the line as
+# typing it there and pressing the button does. This computer is then added, with its
+# switch for connecting when nobody is here turned on.
+STATE=joined
+app_start -e REMVANTA_AUTOJOIN="$URL#$(owner code)"
+i=0
+until a grep -q '"device_id": *"[0-9a-f-]\{36\}"' /work/joined/identity.json 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -le 60 ] || fail "the pasted line did not add this computer: $(a tail -3 /work/app.log)"
+    sleep 0.5
+done
+a grep -q '"unattended": *true' /work/joined/identity.json || fail "the pasted line did not turn on the switch for connecting when nobody is here"
+app_stop
+STATE=app
+pass "one pasted line on the first page adds this computer and turns its switch on"
+
 # ---------------------------------------------------------------- 1. the app controls
 # The other computer has two screens: 1280x800, and 1024x768 to its right. Black background.
 docker cp -q "$ROOT/scripts/lib/two-screens.sh" "$B:/two-screens.sh"

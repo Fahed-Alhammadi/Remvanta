@@ -41,6 +41,11 @@ ApplicationWindow {
         // Test hook (development builds only): turns this computer's unattended switch on
         // without the confirmation a person gets.
         function onStateChanged() {
+            // Test hook: the line from the console, as typing it on the first page and pressing the button does.
+            if (core.devOption("AUTOJOIN") !== "" && core.loaded && core.state.server === "" && !window.joinSent) {
+                window.joinSent = true
+                core.setServer(core.devOption("AUTOJOIN"))
+            }
             if (core.devOption("AUTOSTART_OFF") === "1") core.setAutostart(false)
             if (core.devOption("UNATTENDED") === "1" && core.state.enrolled && core.state.hosting && !core.state.unattended && !window.unattendedSet) {
                 window.unattendedSet = true
@@ -53,6 +58,7 @@ ApplicationWindow {
     }
     property bool autoConnected: false
     property bool unattendedSet: false
+    property bool joinSent: false
 
     // The question, and the banner while someone is connected. Both belong to the computer, not to this window.
     ConsentWindow {}

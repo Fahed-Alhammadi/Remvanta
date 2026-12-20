@@ -112,6 +112,16 @@ export function downloads(serverVersion: string): Download[] {
   ];
 }
 
+/**
+ * Why this browser cannot connect to a computer that runs the app, or nothing when it can.
+ * The browser's own key needs WebCrypto, which browsers give only to https pages and localhost.
+ */
+export function browserReach(secure: boolean, webrtc: boolean): string {
+  if (!webrtc) return "This browser cannot show another computer's screen. Use a current Chrome, Edge, Firefox or Safari, or the Remvanta app.";
+  if (!secure) return "Connecting from a browser needs an https address (or localhost): the browser keeps its key only there. Open the console by its https address, or use the Remvanta app.";
+  return "";
+}
+
 /** The desktop system this browser runs on, or nothing for a phone or an unknown one. */
 export function suggestedDownload(userAgent: string): DesktopSystem | "" {
   if (/Android|iPhone|iPad|iPod|Mobile/.test(userAgent)) return "";

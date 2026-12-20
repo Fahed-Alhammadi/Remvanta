@@ -117,8 +117,7 @@ jobs:
         working-directory: apps/console
         run: pnpm install --frozen-lockfile && pnpm exec playwright install --with-deps chromium-headless-shell
       - name: Console end to end, in a browser, against the image
-        # Watching a device from the browser needs the Rust agent, which this job does not build.
-        # That part of the test has only been run by hand on a Mac.
+        # Controlling a computer from the browser is tested in the linux-app job, which builds the agent.
         run: REMVANTA_E2E_IMAGE=remvanta:ci sh scripts/e2e-console.sh
       - name: RDP and VNC from a browser, against the image and two real test computers
         run: sh scripts/e2e-gateway.sh remvanta:ci

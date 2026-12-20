@@ -43,8 +43,8 @@ Said plainly, because it is the price of the feature:
   person's groups whose switch is on.** No earlier visit is needed.
 
 What still holds: the screen and the keys travel between the two computers, not through the server; a host
-shows its banner; the switch on the host is the host's own; a host added before 0.3.0 keeps its switch off
-until someone there turns it on; the audit log on the server names every such session.
+shows its banner; the switch on the host is the host's own; a host added before 0.3.0 keeps its switch as it was (one that was
+on now lets in everyone in its group, not only controllers it had met); the audit log on the server names every such session.
 
 ## Why accept that
 

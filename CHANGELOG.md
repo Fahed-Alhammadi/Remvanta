@@ -17,6 +17,8 @@ Newest first.
   [ADR 0013](docs/adr/0013-unattended-trusts-the-server.md).
 - A computer that was added before 0.3.0 keeps its switch as it was. To use it with nobody there, turn on
   "connect when nobody is here" in the app on that computer once.
+- Connecting from the browser to a computer that runs the app needs the console on HTTPS (or localhost).
+  Over plain http the console says so. The apps, and RDP and VNC, work as before.
 
 - Connect from the console to a computer that runs the app: its screen, your mouse and keyboard, clipboard
   text ("Send text", "Get its clipboard"), and a menu for keys the browser keeps (Alt+Tab, the Windows key).
@@ -31,8 +33,8 @@ Newest first.
 - The devices list says for each computer whether someone there is asked.
 - Registering a browser no longer asks for a second check. The Account page lists your browsers.
 - Not in this release: a computer waiting at its sign-in screen after a restart cannot be reached until
-  someone signs in (planned as a system service in 0.4.0; use automatic sign-in for now). Ctrl+Alt+Del does
-  nothing on a Windows computer for the same reason. No files or sound in the browser.
+  someone signs in (planned as a system service in 0.4.0; use automatic sign-in for now). Ctrl+Alt+Del is
+  not offered for a Windows computer for the same reason. No files or sound in the browser.
 - New in the API: `join_line` from `POST /enrollments`; `unattended` in `POST /sessions` is optional;
   `unattended_allowed` and `control_from_browser` on a device; a signed user statement with each grant
   (label `remvanta/user/v1`, vectors in `contracts/vectors/signed-messages.json`). The error

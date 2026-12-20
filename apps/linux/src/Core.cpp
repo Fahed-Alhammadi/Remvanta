@@ -364,6 +364,7 @@ QString Core::legalText(const QString &name) const {
 
 QString Core::devOption(const QString &name) const {
 #ifdef REMVANTA_DEV
+    // REMVANTA_AUTOJOIN (the line from the console: adds this computer as the first page does),
     // REMVANTA_OPEN_PANE, REMVANTA_OPEN_PAGE, REMVANTA_AUTOCONNECT, REMVANTA_AUTOCONTROL, REMVANTA_AUTOAPPROVE,
     // REMVANTA_AUTODISPLAY (the place, from 0, of the screen a session changes to once).
     // Read elsewhere: REMVANTA_UPDATE_FEED, REMVANTA_UPDATE_KEY, REMVANTA_AUTOUPDATE (updates),

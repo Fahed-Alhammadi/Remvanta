@@ -289,7 +289,7 @@ test("app computers are controlled from the browser, with nobody there", async (
   await dialog.getByRole("button", { name: "Save members" }).click();
   await expect(page.getByRole("status").getByText("Members saved")).toBeVisible();
 
-  // Without two-step sign-in she is not let in where nobody is asked: someone there would be.
+  // She turns on two-step sign-in, which connecting with nobody there needs.
   await tech.reload();
   const techRow = (name: string) => tech.getByRole("row").filter({ hasText: name });
   await expect(techRow("Den PC")).toBeVisible();

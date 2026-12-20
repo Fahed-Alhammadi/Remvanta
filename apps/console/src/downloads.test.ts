@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { downloads, suggestedDownload } from "./format";
+import { browserReach, downloads, suggestedDownload } from "./format";
 
 describe("downloads of the app", () => {
   it("suggests the one for this browser's system", () => {
@@ -27,5 +27,19 @@ describe("downloads of the app", () => {
     for (const version of ["dev", "", "0.3", "0.3.0-rc1", "1.2.3/../x"]) {
       expect(downloads(version).map((d) => d.href), version).toEqual(Array(3).fill("https://github.com/Fahed-Alhammadi/Remvanta/releases/latest"));
     }
+  });
+});
+
+describe("whether this browser can connect to a computer that runs the app", () => {
+  it("can, on https or localhost with WebRTC", () => {
+    expect(browserReach(true, true)).toBe("");
+  });
+
+  it("says that plain http is the reason, so the button is not just missing", () => {
+    expect(browserReach(false, true)).toBe("Connecting from a browser needs an https address (or localhost): the browser keeps its key only there. Open the console by its https address, or use the Remvanta app.");
+  });
+
+  it("says when the browser has no WebRTC", () => {
+    expect(browserReach(true, false)).toBe("This browser cannot show another computer's screen. Use a current Chrome, Edge, Firefox or Safari, or the Remvanta app.");
   });
 });

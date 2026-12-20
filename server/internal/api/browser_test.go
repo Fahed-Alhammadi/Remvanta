@@ -1,8 +1,12 @@
 package api
 
 import (
+	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"fmt"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -285,5 +289,65 @@ func TestVersionAtLeast(t *testing.T) {
 		if versionAtLeast(have, "0.3.0") != want {
 			t.Errorf("%q at least 0.3.0: want %v", have, want)
 		}
+	}
+}
+
+// A desktop app whose sign-in is older than the proof an unattended session needs is not
+// turned away when it just asks to connect: the person at the computer is asked, as
+// before 0.3.0. Asking for unattended by name still says to sign in again.
+func TestAnAppWithAnOldSignInFallsBackToAsking(t *testing.T) {
+	w := newWorld(t)
+	w.allowUnattended("1")
+	verifier := strings.Repeat("v", 50)
+	sum := sha256.Sum256([]byte(verifier))
+	w.hn.stepUp(w.owner, w.secret)
+	to, err := url.Parse(w.owner.do("POST", "/apps/authorize", map[string]any{"client_id": "remvanta-desktop", "redirect_uri": "http://127.0.0.1:53124/callback",
+		"code_challenge": b64(sum[:]), "code_challenge_method": "S256", "state": "abc123", "app_name": "Test Mac"}, 200).body["redirect_to"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokens := w.hn.client().do("POST", "/apps/token", map[string]any{"grant_type": "authorization_code", "client_id": "remvanta-desktop",
+		"code": to.Query().Get("code"), "code_verifier": verifier, "redirect_uri": "http://127.0.0.1:53124/callback"}, 200).body
+	app := w.hn.client()
+	app.bearer = w.ctrl.token
+	app.header = map[string]string{accessHeader: tokens["access_token"].(string)}
+	ask := func(status int, unattended any) response {
+		t.Helper()
+		body := map[string]any{"device_id": w.host.dev.id, "capabilities": []string{"view", "control"}}
+		if unattended != nil {
+			body["unattended"] = unattended
+		}
+		return app.do("POST", "/sessions", body, status)
+	}
+
+	// With a fresh sign-in nobody is asked.
+	w.beatAs(w.host, "0.3.0", true, "view", "control")
+	res := ask(201, nil)
+	if res.body["state"] != "AUTHORIZED" || res.body["unattended"] != true {
+		t.Fatalf("with a fresh sign-in: %v", res.body)
+	}
+	w.host.expect("session.authorized")
+	w.ctrl.expect("session.authorized")
+	app.do("POST", "/sessions/"+res.body["id"].(string)+"/end", nil, 200)
+	w.host.expect("session.ended")
+	w.ctrl.expect("session.ended")
+
+	// The app was signed in eight days ago. (The clock stays: moving it would sign the
+	// devices and the owner out as well.)
+	if _, err := w.hn.s.db.Exec(context.Background(), `UPDATE app_tokens SET family_created_at = family_created_at - $1::interval`,
+		(unattendedProofMaxAge + 24*time.Hour).String()); err != nil {
+		t.Fatal(err)
+	}
+	w.beatAs(w.host, "0.3.0", true, "view", "control")
+	res = ask(201, nil)
+	if res.body["state"] != "AWAITING_APPROVAL" || res.body["unattended"] != false {
+		t.Fatalf("with an old sign-in: %v", res.body)
+	}
+	w.host.expect("session.requested")
+	app.do("POST", "/sessions/"+res.body["id"].(string)+"/end", nil, 200)
+	w.host.expect("session.ended")
+	w.ctrl.expect("session.ended")
+	if res := ask(403, true); res.code() != "STEP_UP_REQUIRED" {
+		t.Fatalf("unattended by name with an old sign-in: %v", res.body)
 	}
 }
