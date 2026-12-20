@@ -23,11 +23,11 @@ function explains(reason: string | undefined, detail: string | undefined): detai
 /** The one reason for an ended session: the stopping side's word when it gave one, else the server's. */
 export function finalReason(reason: string | undefined, detail: string | undefined): string {
   if (!explains(reason, detail)) return reason ?? "";
-  return detail in details ? detail : "unknown";
+  return Object.hasOwn(details, detail) ? detail : "unknown";
 }
 
 /** Why a session ended, as a short text for the console. */
 export function endText(reason: string | undefined, detail?: string): string {
   if (!explains(reason, detail)) return reasonLabel(reason);
-  return details[detail] ?? details.unknown!;
+  return Object.hasOwn(details, detail) ? details[detail]! : details.unknown!;
 }

@@ -1359,6 +1359,15 @@ impl Core {
                 if self.sessions.contains_key(&id) {
                     return;
                 }
+                // Nor is a session this computer already closed brought back. The server still
+                // holds it open because our word that it ended never arrived (the connection
+                // was down): say it again.
+                if let Some(detail) = self.closed.detail(id).map(str::to_owned) {
+                    log!("session {id}: the server offered a session this computer had closed; telling it again");
+                    let payload = if detail.is_empty() { json!({}) } else { json!({"detail": detail}) };
+                    self.send("session.end", id, payload);
+                    return;
+                }
                 self.pending.remove(&id);
                 // A yes counts for a short while only. A grant that arrives long after it, when the
                 // person may have left, is treated as one that nobody here approved.
@@ -1366,7 +1375,7 @@ impl Core {
                 if let Err(reason) = self.authorized(id, authorized, asked_here) {
                     let unattended = reason.to_string().starts_with(UNATTENDED_REFUSED);
                     self.send("session.end", id, json!({"detail": if unattended { "unattended_refused" } else { "peer_unverified" }}));
-                    self.closed.note(id);
+                    self.closed.note(id, if unattended { "unattended_refused" } else { "peer_unverified" });
                     if unattended {
                         self.error("UNATTENDED_REFUSED", "A connection that nobody here approved was refused.", Some(id));
                     } else {
@@ -1775,14 +1784,14 @@ impl Core {
                 }
             }
             RtcEvent::Capture(false) => {
-                // Only macOS has a permission for this. Elsewhere the capture itself failed.
-                if cfg!(target_os = "macos") {
+                let denied = cfg!(target_os = "macos") && !fail_capture && crate::permissions::current().screen == "denied";
+                let detail = crate::ending::capture_detail(denied);
+                if denied {
                     self.error("PERMISSION_MISSING", "The remote computer needs permission to share its screen.", Some(id));
-                    self.end(id, "permission_missing");
                 } else {
                     self.error("CAPTURE_FAILED", "This computer could not capture its screen.", Some(id));
-                    self.end(id, "capture_failed");
                 }
+                self.end(id, detail);
             }
             RtcEvent::Clipboard(data) => self.clipboard_message(id, &data),
             RtcEvent::Files(data, binary) => {
@@ -2064,7 +2073,8 @@ impl Core {
             log!("session {id} ended as {}: {reason} (route {})", s.role, if s.route.is_empty() { "none" } else { s.route });
         }
         if self.sessions.remove(&id).is_some() {
-            self.closed.note(id);
+            // "ended_here" is this side's word for a person's Stop, which is sent as no detail.
+            self.closed.note(id, if state == "ended" && reason != "ended_here" { reason } else { "" });
         }
     }
 }

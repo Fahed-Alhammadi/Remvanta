@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex};
 /// A file is closed and a new one begun when it reaches this size.
 const LIMIT: u64 = 1024 * 1024;
 const NAME: &str = "remvanta.log";
+/// A line's text is cut at this many characters. Some of it comes from other computers.
+const LINE_LIMIT: usize = 500;
 
 struct Open {
     file: File,
@@ -35,13 +37,14 @@ impl Log {
         self.0.lock().ok()?.as_ref().map(|open| open.path.clone())
     }
 
-    /// Writes one line with the time in front. Line breaks in the text become spaces, so
-    /// that text from somewhere else cannot pose as a line of its own.
+    /// Writes one line with the time in front. Control characters in the text become spaces
+    /// and a long text is cut, so that text from somewhere else cannot pose as a line of its
+    /// own, change a terminal's colours or fill the file.
     pub fn line(&self, text: &str) {
         let Ok(mut slot) = self.0.lock() else { return };
         let Some(open) = slot.as_mut() else { return };
         let time = time::OffsetDateTime::now_utc().format(&time::format_description::well_known::Rfc3339).unwrap_or_default();
-        let line = format!("{time} {}\n", text.replace(['\r', '\n'], " "));
+        let line = format!("{time} {}\n", clean(text));
         if open.file.write_all(line.as_bytes()).is_err() {
             // The disk is full or the file is gone: stop, quietly.
             *slot = None;
@@ -56,6 +59,10 @@ impl Log {
             *slot = self::open(&path);
         }
     }
+}
+
+fn clean(text: &str) -> String {
+    text.chars().take(LINE_LIMIT).map(|c| if c.is_control() { ' ' } else { c }).collect()
 }
 
 fn numbered(path: &Path, n: u8) -> PathBuf {
@@ -105,8 +112,9 @@ pub fn path() -> Option<PathBuf> {
 
 /// Writes a line to the log and to standard error. Use the `log!` macro.
 pub fn write(text: std::fmt::Arguments) {
-    let text = text.to_string();
-    eprintln!("remvanta: {text}");
+    let text = clean(&text.to_string());
+    // Not eprintln!: it panics when standard error is closed, and this runs in the panic hook.
+    let _ = writeln!(std::io::stderr(), "remvanta: {text}");
     let log = CURRENT.lock().ok().and_then(|current| current.clone());
     if let Some(log) = log {
         log.line(&text);
@@ -150,12 +158,24 @@ mod tests {
     }
 
     #[test]
+    fn control_characters_are_taken_out_and_a_long_line_is_cut() {
+        let dir = folder("clean");
+        let log = Log::open(&dir);
+        log.line(&format!("name \u{1b}[31mred\u{7}\t{}", "y".repeat(5000)));
+        let text = fs::read_to_string(dir.join("logs/remvanta.log")).unwrap();
+        let rest = text.trim_end().split_once(' ').unwrap().1;
+        assert!(rest.starts_with("name  [31mred  yyy"), "{}", &rest[..30]);
+        assert!(!rest.chars().any(char::is_control));
+        assert_eq!(rest.chars().count(), LINE_LIMIT);
+    }
+
+    #[test]
     fn the_file_starts_again_at_the_limit_and_three_are_kept() {
         let dir = folder("rotate");
         let log = Log::open(&dir);
-        let line = "x".repeat(1000);
+        let line = "x".repeat(400);
         // About 3.5 files' worth.
-        for _ in 0..(LIMIT as usize * 7 / 2 / 1000) {
+        for _ in 0..(LIMIT as usize * 7 / 2 / 430) {
             log.line(&line);
         }
         let mut names: Vec<String> =

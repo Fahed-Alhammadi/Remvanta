@@ -189,6 +189,12 @@ struct RemoteDisplay: Identifiable, Equatable, Sendable {
     var label: String { name.isEmpty ? "Screen \(place)" : "Screen \(place) (\(name))" }
 }
 
+/// The last error the core reported for one session, and when.
+struct SessionError: Equatable, Sendable {
+    var message: String
+    var at: Date
+}
+
 struct CoreError: Identifiable, Equatable, Sendable {
     let id = UUID()
     var code: String

@@ -110,7 +110,7 @@ struct SessionView: View {
                 Text("The other device did not prove it is the one your server enrolled, or its key changed since you last connected. Nothing was shared.")
                     .foregroundStyle(.white.opacity(0.75)).multilineTextAlignment(.center).frame(maxWidth: 420)
             }
-            if let detail = model.sessionErrors[session.id], detail != session.endText, session.reason != "peer_unverified" {
+            if failed, let detail = model.sessionErrors[session.id]?.message, detail != session.endText, session.reason != "peer_unverified" {
                 Text(detail).foregroundStyle(.white.opacity(0.75)).multilineTextAlignment(.center).frame(maxWidth: 420)
             }
             Button("Close", action: close).keyboardShortcut(.defaultAction).controlSize(.large)

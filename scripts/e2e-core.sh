@@ -34,7 +34,8 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck source=scripts/lib/go.sh
 . "$ROOT/scripts/lib/go.sh"
 NAME=remvanta-e2e-core
-PORT=18082
+# REMVANTA_E2E_PORT: another port, when 18082 is in use on the Docker computer.
+PORT=${REMVANTA_E2E_PORT:-18082}
 RELAY=${REMVANTA_E2E_RELAY:-}
 WORK=$(mktemp -d)
 HOST_PID=""
@@ -409,11 +410,8 @@ done
 refused_with UNATTENDED_OFF
 pass "turning the host's switch off stops unattended access"
 
-# A host that cannot capture its screen says so, and both sides and the server name it. On
-# macOS the core takes a failed capture for the missing permission, which is the usual cause
-# there; everywhere else it is a failed capture.
+# A host that cannot capture its screen says so, and both sides and the server name it.
 want_end=capture_failed
-[ "$(uname)" = Darwin ] && want_end=permission_missing
 start_host --approve --fail-capture
 # The controller stays: black pictures arrive before any real one, so counting pictures
 # alone would not notice that the host never showed its screen.

@@ -16,7 +16,7 @@ final class AppModel {
     /// The last thing that went wrong, shown where the person is looking.
     var error: CoreError?
     /// The last error of each session, by session, for its window.
-    var sessionErrors: [UUID: String] = [:]
+    var sessionErrors: [UUID: SessionError] = [:]
     /// True between "Sign in" and the browser coming back.
     private(set) var signingIn = false
     /// True while a one-click "Add this Mac" or a code is being checked.
@@ -149,7 +149,10 @@ final class AppModel {
         engine?.send(["cmd": "input", "session_id": session.uuidString.lowercased(), "input": event])
     }
 
-    func forget(_ session: UUID) { sessions.removeValue(forKey: session) }
+    func forget(_ session: UUID) {
+        sessions.removeValue(forKey: session)
+        sessionErrors.removeValue(forKey: session)
+    }
 
     // ---------------------------------------------------------------- events
 
@@ -202,6 +205,8 @@ final class AppModel {
             if let width = event["width"] as? Int, width > 0 { info.width = width; info.height = event["height"] as? Int ?? 0 }
             let wasHost = known?.isHost == true
             if info.state == "ended" {
+                // Only an error that came with the end explains it. An older one does not.
+                if let last = sessionErrors[id], info.isHost || Date().timeIntervalSince(last.at) > 15 { sessionErrors.removeValue(forKey: id) }
                 requests.removeAll { $0.id == id }
                 onRequestsChanged?()
                 // A host has no window for the session: nothing is left to show.
@@ -271,7 +276,7 @@ final class AppModel {
                                 sessionID: (event["session_id"] as? String).flatMap(UUID.init(uuidString:)))
             error = new
             // An error that belongs to a session is shown in that session's window.
-            if let id = new.sessionID { sessionErrors[id] = new.message }
+            if let id = new.sessionID { sessionErrors[id] = SessionError(message: new.message, at: Date()) }
         default:
             break
         }

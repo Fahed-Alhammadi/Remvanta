@@ -34,23 +34,37 @@ pub fn final_reason(reason: &str, detail: &str) -> String {
     if DETAILS.contains(&detail) { detail.to_owned() } else { "unknown".to_owned() }
 }
 
+/// What a host says when its screen capture gives nothing. Only macOS has a permission for
+/// capture; when that reads denied, the permission is the reason. Otherwise the capture
+/// itself failed, on any system.
+pub fn capture_detail(permission_denied: bool) -> &'static str {
+    if permission_denied { "permission_missing" } else { "capture_failed" }
+}
+
 /// The sessions this computer closed itself, newest last. The server's word that such a
 /// session ended arrives afterwards and must not be reported as a second ending.
 #[derive(Default)]
-pub struct Closed(VecDeque<Uuid>);
+pub struct Closed(VecDeque<(Uuid, String)>);
 
 impl Closed {
     const KEPT: usize = 64;
 
-    pub fn note(&mut self, id: Uuid) {
+    /// `detail` is what the server was told, or would have been: empty when a person
+    /// pressed Stop.
+    pub fn note(&mut self, id: Uuid, detail: &str) {
         if self.0.len() == Self::KEPT {
             self.0.pop_front();
         }
-        self.0.push_back(id);
+        self.0.push_back((id, detail.to_owned()));
     }
 
     pub fn seen(&self, id: Uuid) -> bool {
-        self.0.contains(&id)
+        self.detail(id).is_some()
+    }
+
+    /// Why this computer closed the session, if it did.
+    pub fn detail(&self, id: Uuid) -> Option<&str> {
+        self.0.iter().rev().find(|(known, _)| *known == id).map(|(_, detail)| detail.as_str())
     }
 }
 
@@ -89,11 +103,28 @@ mod tests {
     }
 
     #[test]
+    fn closed_remembers_why_each_session_was_closed() {
+        let mut closed = Closed::default();
+        let (stopped, failed) = (Uuid::new_v4(), Uuid::new_v4());
+        closed.note(stopped, "");
+        closed.note(failed, "lease_expired");
+        assert_eq!(closed.detail(stopped), Some(""));
+        assert_eq!(closed.detail(failed), Some("lease_expired"));
+        assert_eq!(closed.detail(Uuid::new_v4()), None);
+    }
+
+    #[test]
+    fn a_failed_capture_is_a_missing_permission_only_when_the_permission_is_denied() {
+        assert_eq!(capture_detail(true), "permission_missing");
+        assert_eq!(capture_detail(false), "capture_failed");
+    }
+
+    #[test]
     fn closed_remembers_64_and_forgets_the_oldest() {
         let mut closed = Closed::default();
         let ids: Vec<Uuid> = (0..65).map(|_| Uuid::new_v4()).collect();
         for id in &ids {
-            closed.note(*id);
+            closed.note(*id, "");
         }
         assert!(!closed.seen(ids[0]));
         assert!(closed.seen(ids[1]));
