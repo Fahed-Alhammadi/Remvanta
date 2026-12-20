@@ -174,6 +174,10 @@ public sealed class SessionInfo
         "peer_unverified" => "Identity could not be verified. Connection stopped.",
         "unattended_refused" => "That computer refused a connection that nobody there approved.",
         "permission_missing" => "The remote computer needs permission to share its screen.",
+        "capture_failed" => "The other computer could not capture its screen.",
+        "unattended_off" => "Connections with nobody there were turned off on that computer.",
+        "unenrolled" => "That computer was removed from the server.",
+        "unknown" => "The session ended for a reason this version does not know.",
         "connection_failed" => "Could not establish a secure connection.",
         "connection_lost" => "The connection was lost.",
         "lease_expired" => "The connection to your server was lost, so the session was stopped.",
@@ -198,6 +202,8 @@ public sealed unsafe class CoreModel
     public string VerificationCode { get; private set; } = "";
     /// Where this PC's device key is kept: "hardware" (the TPM) or "software" (a file).
     public string KeyProtection { get; private set; } = "";
+    /// The core's log file, for "Show log file". Empty when none is being written.
+    public string LogFile { get; private set; } = "";
     public bool SignedIn { get; private set; }
     public bool Online { get; private set; }
     public bool Hosting { get; private set; }
@@ -539,6 +545,7 @@ public sealed unsafe class CoreModel
                 DeviceName = Text(e, "device_name");
                 VerificationCode = Text(e, "verification_code");
                 KeyProtection = Text(e, "key_protection");
+                LogFile = Text(e, "log_file");
                 SignedIn = Flag(e, "signed_in");
                 Online = Flag(e, "online");
                 Hosting = Flag(e, "hosting");

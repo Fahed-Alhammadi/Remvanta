@@ -355,6 +355,14 @@ internal static class Views
                 Ui.Row("Update automatically", "Looks for a new version once a day and downloads it. Remvanta restarts only when you say so.", automatic),
                 Ui.Row(title, detail, action)));
         }
+        if (core.LogFile.Length > 0)
+        {
+            // Explorer opens the folder with the file selected. The log holds no passwords or keys.
+            parts.Add(Ui.Card(Ui.LinkRow("Show log file", null, false, () =>
+            {
+                try { System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + core.LogFile + "\""); } catch { }
+            })));
+        }
         parts.Add(Ui.Card(Ui.LinkRow("About Remvanta", null, false, () => window.Show("about"))));
         return Ui.Page(parts.ToArray());
     }

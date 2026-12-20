@@ -98,6 +98,10 @@ StackView {
                     }
                 }
                 Card {
+                    visible: (core.state.log_file || "") !== ""
+                    SettingRow { title: qsTr("Show log file"); link: "page"; divider: false; onClicked: core.showFile(core.state.log_file) }
+                }
+                Card {
                     SettingRow { title: qsTr("About Remvanta"); link: "page"; divider: false; onClicked: stack.push(aboutPage) }
                 }
             }
