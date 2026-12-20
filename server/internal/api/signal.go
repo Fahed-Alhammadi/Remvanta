@@ -287,7 +287,7 @@ func (s *Server) handleSignal(ctx context.Context, conn *signalConn, data []byte
 	case "relay.refresh":
 		err = s.refreshRelay(ctx, conn.device, id)
 	case "session.end":
-		err = s.endByEndpoint(ctx, conn.device, id)
+		err = s.endByEndpoint(ctx, conn.device, id, endDetail(in.Payload))
 	default:
 		err = errInvalid("Unknown message type.", nil)
 	}

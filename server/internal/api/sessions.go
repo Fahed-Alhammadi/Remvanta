@@ -6,6 +6,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha1"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -63,6 +64,7 @@ type session struct {
 	GrantedCapabilities   []string   `json:"granted_capabilities"`
 	Route                 *string    `json:"route,omitempty"`
 	EndReason             string     `json:"end_reason,omitempty"`
+	EndDetail             string     `json:"end_detail,omitempty"`
 	CreatedAt             time.Time  `json:"created_at"`
 	AuthorizedAt          *time.Time `json:"authorized_at,omitempty"`
 	ConnectedAt           *time.Time `json:"connected_at,omitempty"`
@@ -85,7 +87,7 @@ type session struct {
 const sessionColumns = `s.id, s.state, s.host_device_id, h.name, s.controller_device_id, c.name, s.user_id, u.username, u.display_name,
 	s.requested_capabilities, s.granted_capabilities, s.route, s.end_reason, s.created_at, s.authorized_at, s.connected_at, s.ended_at,
 	s.offered_capabilities, s.policy_revision, s.max_session_seconds, s.event_version, s.grant_expires_at,
-	s.host_lease_expires_at, s.controller_lease_expires_at, s.host_connected, s.controller_connected, s.unattended, c.platform`
+	s.host_lease_expires_at, s.controller_lease_expires_at, s.host_connected, s.controller_connected, s.unattended, c.platform, COALESCE(s.end_detail, '')`
 
 const sessionFrom = ` FROM sessions s JOIN devices h ON h.id = s.host_device_id JOIN devices c ON c.id = s.controller_device_id
 	JOIN users u ON u.id = s.user_id `
@@ -94,7 +96,7 @@ func scanSession(row pgx.Row) (*session, error) {
 	var s session
 	err := row.Scan(&s.ID, &s.State, &s.DeviceID, &s.DeviceName, &s.ControllerDeviceID, &s.ControllerDeviceName, &s.UserID, &s.UserName, &s.UserDisplayName,
 		&s.RequestedCapabilities, &s.GrantedCapabilities, &s.Route, &s.EndReason, &s.CreatedAt, &s.AuthorizedAt, &s.ConnectedAt, &s.EndedAt,
-		&s.offered, &s.policyRevision, &s.maxSeconds, &s.version, &s.grantExpires, &s.hostLease, &s.controllerLease, &s.hostConnected, &s.ctrlConnected, &s.Unattended, &s.ControllerPlatform)
+		&s.offered, &s.policyRevision, &s.maxSeconds, &s.version, &s.grantExpires, &s.hostLease, &s.controllerLease, &s.hostConnected, &s.ctrlConnected, &s.Unattended, &s.ControllerPlatform, &s.EndDetail)
 	return &s, err
 }
 
@@ -110,8 +112,9 @@ func (s *Server) lockSession(ctx context.Context, tx pgx.Tx, id uuid.UUID) (*ses
 // change is what a transition writes besides the state itself.
 type change struct {
 	reason   string
+	detail   string     // why an endpoint stopped it, in its own word; empty when it gave none
 	deadline *time.Time // nil clears the state's timeout
-	set      string     // extra "column = $n" assignments, numbered from $7
+	set      string     // extra "column = $n" assignments, numbered from $8
 	args     []any
 }
 
@@ -122,9 +125,9 @@ func (s *Server) move(ctx context.Context, tx pgx.Tx, sess *session, to string, 
 		return errConflict("INVALID_STATE", "The session is not in a state that allows this.")
 	}
 	now := s.now()
-	// $5 is the time of the change and $6 whether the new state is final; extra assignments
-	// from the caller start at $7.
-	sql := `UPDATE sessions SET state=$2, event_version=event_version+1, deadline_at=$3, end_reason=$4,
+	// $5 is the time of the change and $6 whether the new state is final; $7 is the endpoint's own
+	// word for why it stopped; extra assignments from the caller start at $8.
+	sql := `UPDATE sessions SET state=$2, event_version=event_version+1, deadline_at=$3, end_reason=$4, end_detail=NULLIF($7::text, ''),
 		ended_at = CASE WHEN $6::boolean THEN $5::timestamptz ELSE ended_at END`
 	if terminal(to) {
 		sql += `, host_lease_expires_at=NULL, controller_lease_expires_at=NULL`
@@ -132,11 +135,11 @@ func (s *Server) move(ctx context.Context, tx pgx.Tx, sess *session, to string, 
 	if c.set != "" {
 		sql += `, ` + c.set
 	}
-	args := append([]any{sess.ID, to, c.deadline, c.reason, now, terminal(to)}, c.args...)
+	args := append([]any{sess.ID, to, c.deadline, c.reason, now, terminal(to), c.detail}, c.args...)
 	if _, err := tx.Exec(ctx, sql+` WHERE id=$1`, args...); err != nil {
 		return err
 	}
-	sess.State, sess.EndReason = to, c.reason
+	sess.State, sess.EndReason, sess.EndDetail = to, c.reason, c.detail
 	sess.version++
 	if terminal(to) {
 		sess.EndedAt = &now
@@ -174,7 +177,11 @@ func (o *outbox) stateChanged(sess *session) {
 	case sess.State == "REVOKED":
 		o.both("session.revoked", sess, map[string]any{"state": sess.State, "reason": sess.EndReason})
 	case terminal(sess.State):
-		o.both("session.ended", sess, map[string]any{"state": sess.State, "reason": sess.EndReason})
+		payload := map[string]any{"state": sess.State, "reason": sess.EndReason}
+		if sess.EndDetail != "" {
+			payload["detail"] = sess.EndDetail
+		}
+		o.both("session.ended", sess, payload)
 	default:
 		payload := map[string]any{"state": sess.State}
 		if sess.Route != nil {
@@ -678,7 +685,9 @@ func (s *Server) finish(ctx context.Context, tx pgx.Tx, out *outbox, sess *sessi
 		return nil
 	}
 	started := sess.ConnectedAt
-	if err := s.move(ctx, tx, sess, to, change{reason: reason}); err != nil {
+	// An endpoint's own word for why it stopped comes in the audit entry's metadata.
+	detail := entry.Metadata["detail"]
+	if err := s.move(ctx, tx, sess, to, change{reason: reason, detail: detail}); err != nil {
 		return err
 	}
 	out.stateChanged(sess)
@@ -766,7 +775,7 @@ func (s *Server) decide(ctx context.Context, device deviceAuth, id uuid.UUID, ap
 		deadline, lease := now.Add(negotiationTimeout), now.Add(leaseDuration)
 		expires := now.Add(time.Duration(sess.maxSeconds) * time.Second).Truncate(time.Second)
 		if err := s.move(ctx, tx, sess, "AUTHORIZED", change{deadline: &deadline,
-			set:  `granted_capabilities=$7, authorized_at=$8, grant_expires_at=$9, host_lease_expires_at=$10, controller_lease_expires_at=$10`,
+			set:  `granted_capabilities=$8, authorized_at=$9, grant_expires_at=$10, host_lease_expires_at=$11, controller_lease_expires_at=$11`,
 			args: []any{grantedCaps, now, expires, lease}}); err != nil {
 			return err
 		}
@@ -845,7 +854,7 @@ func (s *Server) reportTransport(ctx context.Context, device deviceAuth, id uuid
 			first := sess.ConnectedAt == nil
 			now := s.now()
 			// While connected, the only deadline is the end of the grant.
-			if err := s.move(ctx, tx, sess, "CONNECTED", change{deadline: sess.grantExpires, set: `connected_at=COALESCE(connected_at, $7)`, args: []any{now}}); err != nil {
+			if err := s.move(ctx, tx, sess, "CONNECTED", change{deadline: sess.grantExpires, set: `connected_at=COALESCE(connected_at, $8)`, args: []any{now}}); err != nil {
 				return err
 			}
 			out.stateChanged(sess)
@@ -896,8 +905,39 @@ func (s *Server) renewLease(ctx context.Context, device deviceAuth, id uuid.UUID
 	})
 }
 
-// endByEndpoint is the Stop button on either side.
-func (s *Server) endByEndpoint(ctx context.Context, device deviceAuth, id uuid.UUID) error {
+// endDetails is what an endpoint may say about why it stopped a session. Anything else is
+// kept as "unknown": the word is shown to people and must never be free text from a device.
+var endDetails = []string{"lease_expired", "peer_unverified", "unattended_refused", "connection_failed", "connection_lost",
+	"permission_missing", "capture_failed", "app_closed", "unenrolled", "unattended_off", "unknown"}
+
+// endDetail reads the optional {"detail": "..."} of a session.end message. A missing or
+// empty one means a person pressed Stop. It never fails: an app from before details
+// existed sends nothing, and a broken one must still be able to end its session.
+func endDetail(payload json.RawMessage) string {
+	if len(payload) == 0 || string(payload) == "null" {
+		return ""
+	}
+	var p struct {
+		Detail *json.RawMessage `json:"detail"`
+	}
+	if json.Unmarshal(payload, &p) != nil {
+		return "unknown"
+	}
+	if p.Detail == nil {
+		return ""
+	}
+	var word string
+	if json.Unmarshal(*p.Detail, &word) != nil {
+		return "unknown"
+	}
+	if word == "" || slices.Contains(endDetails, word) {
+		return word
+	}
+	return "unknown"
+}
+
+// endByEndpoint is the Stop button on either side, and an endpoint stopping on its own.
+func (s *Server) endByEndpoint(ctx context.Context, device deviceAuth, id uuid.UUID, detail string) error {
 	return s.inTx(ctx, func(tx pgx.Tx, out *outbox) error {
 		sess, err := s.lockSession(ctx, tx, id)
 		role := ""
@@ -914,7 +954,12 @@ func (s *Server) endByEndpoint(ctx context.Context, device deviceAuth, id uuid.U
 				to, reason = "DECLINED", "declined_by_host"
 			}
 		}
-		return s.finish(ctx, tx, out, sess, to, reason, auditEntry{ActorName: role})
+		entry := auditEntry{ActorName: role}
+		// Before a grant this is a refusal or a cancellation, which needs no explaining.
+		if to == "ENDED" && detail != "" {
+			entry.Metadata = map[string]string{"detail": detail}
+		}
+		return s.finish(ctx, tx, out, sess, to, reason, entry)
 	})
 }
 

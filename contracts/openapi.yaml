@@ -1378,6 +1378,9 @@ components:
         granted_capabilities: { $ref: "#/components/schemas/Capabilities" }
         route: { $ref: "#/components/schemas/Route" }
         end_reason: { type: string }
+        end_detail:
+          description: Why the endpoint that stopped the session did so, when it said. One of a fixed list of words, or "unknown".
+          type: string
         created_at: { $ref: "#/components/schemas/Timestamp" }
         authorized_at: { $ref: "#/components/schemas/Timestamp" }
         connected_at: { $ref: "#/components/schemas/Timestamp" }
@@ -1513,6 +1516,9 @@ components:
       properties:
         state: { $ref: "#/components/schemas/SessionState" }
         reason: { type: string }
+        detail:
+          description: Why the endpoint that stopped the session did so, when it said. An app sends it as {"detail"} in session.end.
+          type: string
     SignalLeaseRenewed:
       description: An endpoint whose lease runs out without a renewal must stop on its own.
       type: object
