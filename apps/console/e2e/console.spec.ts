@@ -57,10 +57,13 @@ async function enrollmentCode(page: Page, group: string): Promise<string> {
   await page.getByRole("button", { name: "Add device" }).first().click();
   const dialog = page.getByRole("dialog", { name: "Add device" });
   await dialog.getByLabel("Group").selectOption({ label: group });
-  await dialog.getByRole("button", { name: "Create enrollment code" }).click();
-  const code = (await dialog.getByTestId("enrollment-code").textContent())!;
+  await dialog.getByRole("button", { name: "Show the line" }).click();
+  // The line a person pastes into the app: this server's address, a # and the code.
+  const line = (await dialog.getByTestId("join-line").textContent())!;
+  const [address, code] = line.split("#");
+  expect(address).toBe(new URL(page.url()).origin);
   expect(code).toMatch(/^[A-Z2-7]{4}(-[A-Z2-7]{4}){4}$/);
-  return code;
+  return code!;
 }
 
 test("the console, from first sign-in to a live session", async ({ page, browser }) => {
@@ -148,7 +151,9 @@ test("the console, from first sign-in to a live session", async ({ page, browser
     const code = await enrollmentCode(page, group);
     if (name === "Office PC") await shot(page, "04-add-device");
     states[name] = simulate(name, code, args, keep);
-    await page.getByRole("dialog", { name: "Add device" }).getByRole("button", { name: "Done" }).click();
+    // The window closes by itself once the computer is there.
+    await expect(page.getByRole("dialog", { name: "Add device" })).toBeHidden({ timeout: 15_000 });
+    await expect(page.getByText(`${name} was added`)).toBeVisible();
   }
   await page.getByLabel("Group").selectOption({ label: "Workstations" });
   const row = (name: string) => page.getByRole("row").filter({ hasText: name });

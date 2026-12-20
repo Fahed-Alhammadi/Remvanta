@@ -1,0 +1,31 @@
+import { describe, expect, it } from "vitest";
+import { downloads, suggestedDownload } from "./format";
+
+describe("downloads of the app", () => {
+  it("suggests the one for this browser's system", () => {
+    expect(suggestedDownload("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36")).toBe("windows");
+    expect(suggestedDownload("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/18.1 Safari/605.1.15")).toBe("macos");
+    expect(suggestedDownload("Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0")).toBe("linux");
+  });
+
+  it("suggests nothing on a phone or an unknown system", () => {
+    expect(suggestedDownload("Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148")).toBe("");
+    expect(suggestedDownload("Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36")).toBe("");
+    expect(suggestedDownload("")).toBe("");
+  });
+
+  it("links to the files of the release that matches the server", () => {
+    const base = "https://github.com/Fahed-Alhammadi/Remvanta/releases/download/v0.3.0/";
+    expect(downloads("0.3.0")).toEqual([
+      { system: "windows", label: "Windows", href: base + "Remvanta-0.3.0-x64-Setup.exe" },
+      { system: "macos", label: "macOS (Apple silicon)", href: base + "Remvanta-0.3.0-macos-arm64.zip" },
+      { system: "linux", label: "Linux (AppImage)", href: base + "Remvanta-0.3.0-x86_64.AppImage" },
+    ]);
+  });
+
+  it("links to the latest release when the server's version is not a release", () => {
+    for (const version of ["dev", "", "0.3", "0.3.0-rc1", "1.2.3/../x"]) {
+      expect(downloads(version).map((d) => d.href), version).toEqual(Array(3).fill("https://github.com/Fahed-Alhammadi/Remvanta/releases/latest"));
+    }
+  });
+});

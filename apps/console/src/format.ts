@@ -91,3 +91,32 @@ export function fileSize(bytes: number): string {
   do { value /= 1000; unit++; } while (value >= 1000 && unit < units.length - 1);
   return `${value >= 100 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
 }
+
+export type DesktopSystem = "windows" | "macos" | "linux";
+export interface Download { system: DesktopSystem; label: string; href: string }
+
+const RELEASES = "https://github.com/Fahed-Alhammadi/Remvanta/releases";
+
+/**
+ * Where to get the app for each system. A released server links to the files of its own
+ * version, which is the app that surely works with it and then updates itself. Any other
+ * build links to the page of the latest release.
+ */
+export function downloads(serverVersion: string): Download[] {
+  const released = /^[0-9]+\.[0-9]+\.[0-9]+$/.test(serverVersion);
+  const file = (name: string) => (released ? `${RELEASES}/download/v${serverVersion}/Remvanta-${serverVersion}-${name}` : `${RELEASES}/latest`);
+  return [
+    { system: "windows", label: "Windows", href: file("x64-Setup.exe") },
+    { system: "macos", label: "macOS (Apple silicon)", href: file("macos-arm64.zip") },
+    { system: "linux", label: "Linux (AppImage)", href: file("x86_64.AppImage") },
+  ];
+}
+
+/** The desktop system this browser runs on, or nothing for a phone or an unknown one. */
+export function suggestedDownload(userAgent: string): DesktopSystem | "" {
+  if (/Android|iPhone|iPad|iPod|Mobile/.test(userAgent)) return "";
+  if (/Windows/.test(userAgent)) return "windows";
+  if (/Macintosh|Mac OS X/.test(userAgent)) return "macos";
+  if (/Linux|X11/.test(userAgent)) return "linux";
+  return "";
+}

@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, query } from "../api";
 import type { ApiError, Device, Enrollment, Group, Page } from "../api";
-import { connectionNames, platformNames, relativeTime } from "../format";
+import { connectionNames, downloads, platformNames, relativeTime, suggestedDownload } from "../format";
 import { useDebounced, useLoad, usePaged } from "../hooks";
 import { Icon } from "../icons";
 import { navigate, useQueryState } from "../router";
@@ -97,7 +97,7 @@ export function Devices() {
 }
 
 type Kind = "app" | "gateway";
-const kinds: [Kind, string][] = [["app", "With the Remvanta app"], ["gateway", "By RDP or VNC"]];
+const kinds: [Kind, string][] = [["app", "Install the Remvanta app"], ["gateway", "By RDP or VNC"]];
 
 /**
  * Adds a computer that runs nothing of ours: the server reaches it by RDP or VNC. It asks
@@ -164,12 +164,15 @@ export function asked(d: Device): string {
 }
 
 export function AddDevice({ onClose }: { onClose: () => void }) {
+  const { info } = useSession();
+  const toast = useToast();
   const groups = useLoad(() => api.all<Group>("/groups"), []);
   const [kind, setKind] = useState<Kind>("app");
   const [group, setGroup] = useState("");
-  const [label, setLabel] = useState("");
   const [made, setMade] = useState<Enrollment>();
   const [now, setNow] = useState(Date.now());
+  // The computers the group had when the line was made: one more means the line was used.
+  const known = useRef<Set<string>>(new Set());
   const { busy, error, run } = useAction();
   useEffect(() => {
     if (!group && groups.data?.[0]) setGroup(groups.data[0].id);
@@ -179,48 +182,73 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
   }, [made]);
+  const inGroup = () => api.all<Device>("/devices" + query({ group_id: group }));
   const create = () => run(async () => {
-    setMade(await api.post<Enrollment>("/enrollments", { group_id: group, ...(label.trim() ? { label: label.trim() } : {}) }));
+    known.current = new Set((await inGroup()).map((d) => d.id));
+    setMade(await api.post<Enrollment>("/enrollments", { group_id: group }));
     setNow(Date.now());
   });
+  // While the line is shown, look for the computer it adds, and close when it is there.
+  useEffect(() => {
+    if (!made) return;
+    let over = false;
+    const timer = window.setInterval(() => {
+      void inGroup().then((list) => {
+        const added = list.find((d) => !known.current.has(d.id));
+        if (!added || over) return;
+        over = true;
+        toast(`${added.name} was added`);
+        onClose();
+      }, () => {});
+    }, 3000);
+    return () => { over = true; window.clearInterval(timer); };
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [made]);
 
-  if (made) {
-    const left = Math.max(0, Math.round((new Date(made.expires_at).getTime() - now) / 1000));
-    const expired = left === 0;
-    return (
-      <Dialog title="Add device" onClose={onClose} footer={<Button variant="primary" onClick={onClose}>Done</Button>}>
-        {expired ? (
+  if (kind === "gateway") return <AddGateway groups={groups.data ?? []} groupsError={groups.error} onKind={setKind} onClose={onClose} />;
+  const left = made ? Math.max(0, Math.round((new Date(made.expires_at).getTime() - now) / 1000)) : 0;
+  const suggested = suggestedDownload(navigator.userAgent);
+  const line = made?.join_line ?? "";
+  return (
+    <Dialog title="Add device" size="wide" onClose={onClose} onSubmit={() => { if (!made) void create(); }} footer={
+      made ? <Button variant="primary" onClick={onClose}>Done</Button>
+        : <><Button onClick={onClose}>Cancel</Button><Button variant="primary" type="submit" busy={busy} disabled={!group}>Show the line</Button></>
+    }>
+      <div><Segmented label="How the computer is reached" value="app" options={kinds} onChange={setKind} /></div>
+      <FormError error={error ?? groups.error} />
+      <div className="stack-sm">
+        <h3>1. Install Remvanta on that computer</h3>
+        <div className="row-wrap">
+          {downloads(info.version).map((d) => (
+            <a key={d.system} className={`button ${d.system === suggested ? "primary" : "secondary"} compact`} href={d.href} target="_blank" rel="noreferrer">
+              <Icon name="download" />{d.label}
+            </a>
+          ))}
+        </div>
+        {suggested && <p className="muted small">This browser runs on {downloads(info.version).find((d) => d.system === suggested)!.label.split(" (")[0]}, so that download is marked.</p>}
+      </div>
+      <div className="stack-sm">
+        <h3>2. Choose its group</h3>
+        <Field label="Group" hint="Everyone in this group can connect to the computer, with nobody there being asked when the group's policy allows that.">
+          <select className="select" value={group} onChange={(e) => { setGroup(e.target.value); setMade(undefined); }} required>
+            {(groups.data ?? []).map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
+          </select>
+        </Field>
+      </div>
+      <div className="stack-sm">
+        <h3>3. Paste this line into the app</h3>
+        {!made ? <p className="muted">The line holds this server's address and a code that works once.</p> : left === 0 ? (
           <>
-            <div className="banner warning" role="alert"><Icon name="clock" /><span>Code expired. It can no longer be used.</span></div>
-            <FormError error={error} />
-            <Button busy={busy} onClick={() => void create()}>Generate new code</Button>
+            <div className="banner warning" role="alert"><Icon name="clock" /><span>The line expired. It can no longer be used.</span></div>
+            <div><Button busy={busy} onClick={() => void create()}>Show a new line</Button></div>
           </>
         ) : (
           <>
-            <p>On the computer you want to add, open the Remvanta app, choose to enroll this device, and type this code.</p>
-            <div className="secret"><span className="value grow" data-testid="enrollment-code">{made.code}</span><CopyButton value={made.code} label="Copy code" /></div>
-            <p className="muted" role="timer">Works once. Expires in <span className="num">{Math.floor(left / 60)}:{String(left % 60).padStart(2, "0")}</span>. It is shown only now.</p>
+            <div className="secret"><span className="value long grow" data-testid="join-line">{line}</span><CopyButton value={line} label="Copy line" /></div>
+            <p className="muted" role="timer">Works once. Expires in <span className="num">{Math.floor(left / 60)}:{String(left % 60).padStart(2, "0")}</span>. This window closes by itself when the computer is added.</p>
           </>
         )}
-      </Dialog>
-    );
-  }
-  if (kind === "gateway") return <AddGateway groups={groups.data ?? []} groupsError={groups.error} onKind={setKind} onClose={onClose} />;
-  return (
-    <Dialog title="Add device" size="wide" onClose={onClose} onSubmit={() => void create()} footer={
-      <><Button onClick={onClose}>Cancel</Button><Button variant="primary" type="submit" busy={busy} disabled={!group}>Create enrollment code</Button></>
-    }>
-      <div><Segmented label="How the computer is reached" value="app" options={kinds} onChange={setKind} /></div>
-      <p className="muted">The Remvanta app is installed on that computer. The person there is asked before anyone connects.</p>
-      <FormError error={error ?? groups.error} />
-      <Field label="Group" hint="The group decides who may connect and what they may do.">
-        <select className="select" value={group} onChange={(e) => setGroup(e.target.value)} required>
-          {(groups.data ?? []).map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
-        </select>
-      </Field>
-      <Field label="Note (optional)" hint="Only for the audit log, to remember what this code was for." error={error?.fields.label}>
-        <input className="input" value={label} onChange={(e) => setLabel(e.target.value)} maxLength={128} />
-      </Field>
+      </div>
     </Dialog>
   );
 }
