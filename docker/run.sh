@@ -1,6 +1,7 @@
 #!/bin/sh
-# Runs the three parts of Remvanta as one unit, as PUID:PGID: PostgreSQL (reachable only
-# through a private socket), the coturn relay and the server. If any of them stops, the
+# Runs the four parts of Remvanta as one unit, as PUID:PGID: PostgreSQL (reachable only
+# through a private socket), the coturn relay, guacd (RDP and VNC, reachable only from
+# inside the container) and the server. If any of them stops, the
 # container stops, so Docker's restart policy brings all of them back together.
 set -eu
 umask 077
@@ -41,6 +42,7 @@ postgres -D "$DB_DIR" -c listen_addresses='' -c unix_socket_directories="$RUN_DI
 pg_pid=$!
 app_pid=""
 turn_pid=""
+guacd_pid=""
 
 stop_all() {
     trap '' TERM INT
@@ -50,6 +52,9 @@ stop_all() {
     fi
     if [ -n "$turn_pid" ]; then
         kill -TERM "$turn_pid" 2>/dev/null || true
+    fi
+    if [ -n "$guacd_pid" ]; then
+        kill -TERM "$guacd_pid" 2>/dev/null || true
     fi
     # INT is PostgreSQL's "fast" shutdown: disconnect clients and write everything to disk.
     kill -INT "$pg_pid" 2>/dev/null || true
@@ -147,13 +152,20 @@ fi
 turnserver -c "$RUN_DIR/turnserver.conf" &
 turn_pid=$!
 
+# ---- guacd (speaks RDP and VNC for the server)
+# It listens inside the container only: the server is its one client, and the server decides
+# who may connect to what. Its home folder is where FreeRDP keeps its own files.
+mkdir -p "$RUN_DIR/guacd"
+HOME="$RUN_DIR/guacd" guacd -f -b 127.0.0.1 -l 4822 -L info &
+guacd_pid=$!
+
 # ---- the server
 REMVANTA_ADMIN_USERNAME="$admin_username" REMVANTA_ADMIN_PASSWORD="$admin_password" REMVANTA_RELAY_TLS="$relay_tls" remvanta serve &
 app_pid=$!
 unset admin_username admin_password
 
-# Wait until one of the three stops, then stop the rest.
-while kill -0 "$pg_pid" 2>/dev/null && kill -0 "$turn_pid" 2>/dev/null && kill -0 "$app_pid" 2>/dev/null; do
+# Wait until one of the four stops, then stop the rest.
+while kill -0 "$pg_pid" 2>/dev/null && kill -0 "$turn_pid" 2>/dev/null && kill -0 "$guacd_pid" 2>/dev/null && kill -0 "$app_pid" 2>/dev/null; do
     sleep 2 &
     wait $! || true
     # A renewed certificate: the relay reads it again without stopping.

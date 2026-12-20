@@ -61,10 +61,17 @@ caps=$(docker exec --user 1234:1234 "$NAME" sh -c "sed -n 's/^CapEff:[[:space:]]
 pass "no capabilities are left after startup"
 
 names=$(docker exec --user 1234:1234 "$NAME" sh -c 'cat /proc/[0-9]*/comm 2>/dev/null')
-for proc in postgres turnserver remvanta; do
+for proc in postgres turnserver guacd remvanta; do
     echo "$names" | grep -qx "$proc" || fail "$proc is not running"
 done
-pass "PostgreSQL, coturn and the server are running"
+pass "PostgreSQL, coturn, guacd and the server are running"
+
+# guacd speaks RDP and VNC for the server and for nobody else: it listens on the container's
+# own loopback address only. Port 4822 is 12D6; 0100007F is 127.0.0.1; state 0A is listening.
+listening=$(docker exec --user 1234:1234 "$NAME" sh -c "awk '\$4 == \"0A\" {print \$2}' /proc/net/tcp /proc/net/tcp6 2>/dev/null")
+echo "$listening" | grep -qx '0100007F:12D6' || fail "guacd is not listening on 127.0.0.1:4822"
+[ "$(echo "$listening" | grep -c ':12D6$')" = 1 ] || fail "guacd listens on more than the loopback address: $(echo "$listening" | grep ':12D6$' | tr '\n' ' ')"
+pass "guacd listens inside the container only"
 
 # The web console is part of the image and is served with the strict content policy.
 page=$(curl -sS -D "$TMP/console-headers" "http://127.0.0.1:$PORT/devices")
