@@ -1,0 +1,74 @@
+// What the Settings and About pages say. No drawing here.
+import type { Update } from "../core";
+
+export interface UpdateView { text: string; action: "" | "check" | "restart" | "download"; bad: boolean; busy: boolean }
+
+/** The line about updates and the one thing the person can do about it. */
+export function updateView(update: Update | null): UpdateView {
+  const version = update?.version ?? "";
+  switch (update?.state) {
+    case "checking": return { text: "Looking for a new version", action: "", bad: false, busy: true };
+    case "downloading": return { text: `Downloading version ${version}`, action: "", bad: false, busy: true };
+    case "current": return { text: "This is the newest version.", action: "check", bad: false, busy: false };
+    case "ready": return { text: `Version ${version} is ready.`, action: "restart", bad: false, busy: false };
+    case "manual": return { text: `Version ${version} is out. This copy cannot update itself.`, action: "download", bad: false, busy: false };
+    case "failed": return { text: `Could not look for a new version: ${update.error ?? ""}`, action: "check", bad: true, busy: false };
+    default: return { text: "", action: "check", bad: false, busy: false };
+  }
+}
+
+export type Block = { kind: "heading"; text: string } | { kind: "paragraph"; text: string } | { kind: "points"; items: string[] };
+
+/**
+ * The changelog as blocks to draw: each release's heading, its paragraphs and its points.
+ * What stands before the first release is left out, and so is an "Unreleased" part.
+ */
+export function changelog(text: string): Block[] {
+  const blocks: Block[] = [];
+  let open = false; // inside a release
+  let last: Block | undefined; // a paragraph or point that a following line continues
+  for (const raw of text.split("\n")) {
+    const line = raw.trimEnd();
+    if (line.startsWith("## ")) {
+      const title = line.slice(3).trim();
+      open = !/^unreleased/i.test(title);
+      last = undefined;
+      if (open) blocks.push({ kind: "heading", text: title });
+    } else if (!open) {
+      continue;
+    } else if (line.trim() === "") {
+      last = undefined;
+    } else if (line.startsWith("- ")) {
+      const before = blocks[blocks.length - 1];
+      if (before?.kind === "points") before.items.push(line.slice(2).trim());
+      else blocks.push({ kind: "points", items: [line.slice(2).trim()] });
+      last = blocks[blocks.length - 1];
+    } else if (last?.kind === "points") {
+      last.items[last.items.length - 1] += ` ${line.trim()}`;
+    } else if (last?.kind === "paragraph") {
+      last.text += ` ${line.trim()}`;
+    } else {
+      last = { kind: "paragraph", text: line.trim() };
+      blocks.push(last);
+    }
+  }
+  return blocks;
+}
+
+/** One row of About: `link` opens a page in the browser (↗), `page` a page inside the app (›). */
+export interface AboutRow { title: string; icon: string; link?: string; page?: "news" | "license" | "notices"; detail?: string }
+export interface AboutSection { title: string; rows: AboutRow[] }
+
+/** The rows of About. A row with nothing behind it is left out. The app is in no store, so there is no row to rate it. */
+export function aboutSections(have: { notices: string }): AboutSection[] {
+  const legal: AboutRow[] = [
+    { title: "Privacy policy", icon: "shield", link: "privacy" },
+    { title: "Software license", icon: "clipboard", page: "license", detail: "MIT" },
+  ];
+  if (have.notices.trim()) legal.push({ title: "Third-party licenses", icon: "layers", page: "notices" });
+  return [
+    { title: "Support", rows: [{ title: "Help and documentation", icon: "info", link: "help" }, { title: "Send feedback", icon: "edit", link: "feedback" }] },
+    { title: "Project", rows: [{ title: "Official website", icon: "monitor", link: "website" }, { title: "Source code", icon: "server", link: "source" }, { title: "What's new", icon: "activity", page: "news" }] },
+    { title: "Legal", rows: legal },
+  ];
+}

@@ -61,6 +61,11 @@ pub fn change(wanted: bool, existing: Option<&str>, text: &str) -> Change {
     }
 }
 
+/// Whether this copy of the app can register itself at all. When not, its switch is not shown.
+pub fn supported() -> bool {
+    system::supported()
+}
+
 /// Registers the app to start with the computer, or takes that back. `wanted` is the
 /// person's own switch; nothing is registered before this computer is added to a server.
 pub fn apply(enrolled: bool, wanted: bool) {
@@ -88,6 +93,10 @@ mod system {
             None => PathBuf::from(std::env::var_os("HOME")?).join(".config"),
         };
         Some(config.join("autostart").join(name))
+    }
+
+    pub fn supported() -> bool {
+        file().is_some()
     }
 
     pub fn apply(wanted: bool) -> std::io::Result<()> {
@@ -122,10 +131,18 @@ mod system {
 
     /// Only an installed copy registers itself: the installer puts `uninstall.exe` next to
     /// the program. A portable copy or a development build may be gone tomorrow.
+    fn installed() -> bool {
+        let program = std::env::current_exe().unwrap_or_default();
+        !paths::DEV && program.parent().is_some_and(|folder| folder.join("uninstall.exe").exists())
+    }
+
+    pub fn supported() -> bool {
+        installed()
+    }
+
     pub fn apply(wanted: bool) -> std::io::Result<()> {
         let program = std::env::current_exe()?;
-        let installed = program.parent().is_some_and(|folder| folder.join("uninstall.exe").exists());
-        if paths::DEV || !installed {
+        if !installed() {
             return Ok(());
         }
         let other = |error: windows_registry::Error| std::io::Error::other(error.to_string());
@@ -144,6 +161,10 @@ mod system {
 // from the small Swift part that is built with the Mac app.
 #[cfg(not(any(target_os = "linux", windows)))]
 mod system {
+    pub fn supported() -> bool {
+        false
+    }
+
     pub fn apply(_wanted: bool) -> std::io::Result<()> {
         Ok(())
     }

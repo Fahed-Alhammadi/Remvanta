@@ -23,8 +23,15 @@
 #      development build only when the test asks, under its own name). Started with
 #      --background it shows no window and still serves. Started a second time, the
 #      second copy leaves and the first one shows its window.
+#   8. Settings and About: the switch for starting with the computer removes the entry and
+#      is remembered; About shows the version, the license and what is new; Account signs
+#      out. Updates, against a feed and a key made for this run: a new version is found,
+#      downloaded in the background and put in place only after "Restart to update"; with
+#      the switch off nothing is looked for until asked; a changed download and a release
+#      this app's own key did not sign are refused.
 #
 # Needs: apps/desktop/build.sh, apps/linux/build.sh core (the test agent), the server
+# image, Go and openssl. It never reads Keys/.
 # image, Go.
 # Starts the containers remvanta-e2e-desk, remvanta-e2e-desk-a and -b and the network
 # remvanta-e2e-desk, publishes no ports, and removes all of it afterwards.
@@ -155,10 +162,22 @@ session_page() {
 press() { # window, description, name
     i=0
     while :; do
-        spot=$(a sed -n "s/^control \"$3\" \([0-9]*\) \([0-9]*\)\$/\1 \2/p" "$2" 2>/dev/null | head -1)
-        [ -n "$spot" ] && break
+        spot=$(a sed -n "s/^control \"$3\" \(-\{0,1\}[0-9]*\) \(-\{0,1\}[0-9]*\)\$/\1 \2/p" "$2" 2>/dev/null | head -1)
         i=$((i + 1))
-        [ "$i" -le 20 ] || return 1
+        [ "$i" -le 30 ] || return 1
+        if [ -n "$spot" ]; then
+            # Below or above what the window shows: turn the mouse wheel, as a person would, and look again.
+            tall=$(a xdotool getwindowgeometry "$1" | sed -n 's/.*Geometry: [0-9]*x\([0-9]*\).*/\1/p')
+            if [ "${spot#* }" -gt "$((tall - 12))" ]; then
+                a xdotool mousemove --window "$1" 300 300 click 5 click 5
+            elif [ "${spot#* }" -lt 12 ]; then
+                a xdotool mousemove --window "$1" 300 300 click 4 click 4
+            else
+                break
+            fi
+            sleep 1
+            continue
+        fi
         sleep 0.5
     done
     # shellcheck disable=SC2086  # two numbers
@@ -507,5 +526,154 @@ window "Remvanta Dev" 20 >/dev/null || fail "the first copy did not show its win
 a sh -c 'kill -0 "$(cat /work/app.pid)"' || fail "the first copy is gone"
 app_stop
 pass "started a second time, the second copy leaves and the first one shows its window"
+
+# ---------------------------------------------------------------- 8. Settings, About, updates
+settings() { page 'control "Settings"' && press "$id" /work/page.txt "Settings"; }
+app_start -e XDG_CONFIG_HOME=/work/config -e REMVANTA_AUTOSTART_TEST=1
+id=$(window "Remvanta Dev") || fail "the app did not open its window"
+settings || fail "the app has no Settings page"
+SWITCH="Start Remvanta Dev when I sign in to this computer"
+page "$SWITCH" || fail "Settings does not offer to start with the computer"
+a test -f "$ENTRY" || fail "the entry is not there although the switch is on"
+press "$id" /work/page.txt "$SWITCH" || fail "the switch cannot be pressed"
+i=0
+while a test -e "$ENTRY"; do
+    i=$((i + 1))
+    [ "$i" -le 20 ] || fail "turning the switch off left the entry in place"
+    sleep 0.5
+done
+page "Off: after a restart nobody can connect" || fail "Settings does not say what turning it off means"
+app_stop
+app_start -e XDG_CONFIG_HOME=/work/config -e REMVANTA_AUTOSTART_TEST=1
+id=$(window "Remvanta Dev") || fail "the app did not open its window"
+settings || fail "the app has no Settings page"
+page "Off: after a restart nobody can connect" || fail "the switch was not remembered"
+a test ! -e "$ENTRY" || fail "the switch was not remembered: the entry came back"
+press "$id" /work/page.txt "$SWITCH" || fail "the switch cannot be pressed"
+i=0
+until a test -f "$ENTRY"; do
+    i=$((i + 1))
+    [ "$i" -le 20 ] || fail "turning the switch on again did not bring the entry back"
+    sleep 0.5
+done
+pass "the switch for starting with the computer removes the entry, is remembered, and brings it back"
+
+# The page moves when the line under the switch goes: wait for that before the next press.
+i=0
+while a grep -q "Off: after a restart" /work/page.txt; do
+    i=$((i + 1))
+    [ "$i" -le 20 ] || fail "the line about the switch being off stayed although it is on"
+    sleep 0.5
+done
+sleep 1
+a grep -q "newest version" /work/page.txt && fail "a development build asked the real update feed by itself"
+
+press "$id" /work/page.txt "About Remvanta Dev" || fail "Settings has no About row"
+page "Developed by Fahed Alhammadi" || fail "About does not name the developer"
+page "Version $(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/apps/desktop/src-tauri/Cargo.toml" | head -1)" || fail "About does not show this build's version"
+sleep 1
+shot "$id" 10-about
+press "$id" /work/page.txt "Software license" || fail "About has no license row"
+page "Permission is hereby granted" || fail "the license text is not in the app"
+press "$id" /work/page.txt "Back to About" || fail "there is no way back (Back to About)"
+press "$id" /work/page.txt "What's new" || fail "About has no What's new row"
+page "0.3.0 (2026-12-20)" || fail "What's new does not show the changelog"
+a grep -q "Nothing yet" /work/page.txt && fail "What's new shows the empty Unreleased part"
+press "$id" /work/page.txt "Back to About" || fail "there is no way back (Back to About)"
+press "$id" /work/page.txt "Back to Settings" || fail "there is no way back (Back to Settings)"
+sleep 1
+shot "$id" 09-settings
+app_stop
+pass "About shows the version, the license and what is new, all from inside the app"
+
+# Updates. The feed is served on the app's own computer (the release tool signs an
+# address that is not https only when it is the computer itself). The "installed app" is a file the
+# test names as the AppImage this app was started from; the new version is another
+# program file. The updater only replaces one with the other.
+gobuild "$WORK/updatesign" ./cmd/remvanta-updatesign
+openssl genpkey -algorithm ed25519 -out "$WORK/test.pem" 2>/dev/null
+PUBLIC=$("$WORK/updatesign" public -key "$WORK/test.pem")
+FEED="http://127.0.0.1:18085"
+mkdir -p "$WORK/feed"
+docker cp -q -L "$A:/usr/bin/true" "$WORK/feed/Remvanta-99.0.0.AppImage"
+publish() {
+    "$WORK/updatesign" sign -key "$WORK/test.pem" -public "$PUBLIC" -version 99.0.0 -notes "A test release." -out "$WORK/feed/latest.json" \
+        "linux-x86_64,appimage,$FEED/Remvanta-99.0.0.AppImage,$WORK/feed/Remvanta-99.0.0.AppImage" "linux-aarch64,appimage,$FEED/Remvanta-99.0.0.AppImage,$WORK/feed/Remvanta-99.0.0.AppImage"
+    a rm -rf /work/feed
+    docker cp -q "$WORK/feed" "$A:/work/feed"
+}
+publish
+docker exec -d "$A" python3 -m http.server 18085 --bind 127.0.0.1 --directory /work/feed
+old() { a sh -c 'mkdir -p /work/app && rm -f /work/app/Remvanta.AppImage && cp /usr/bin/false /work/app/Remvanta.AppImage'; }
+installed() { a cmp -s /work/app/Remvanta.AppImage /usr/bin/true; }
+update_start() { app_start -e APPIMAGE=/work/app/Remvanta.AppImage -e REMVANTA_UPDATE_FEED="$FEED/latest.json" "$@"; }
+gone() { # the app ended by itself
+    i=0
+    # shellcheck disable=SC2016
+    while a sh -c 'kill -0 "$(cat /work/app.pid)" 2>/dev/null'; do
+        i=$((i + 1))
+        [ "$i" -le 30 ] || return 1
+        sleep 0.5
+    done
+}
+
+old
+update_start -e REMVANTA_UPDATE_KEY="$PUBLIC"
+id=$(window "Remvanta Dev") || fail "the app did not open its window"
+settings || fail "the app has no Settings page"
+page "Version 99.0.0 is ready." 60 || fail "the new version was not found and downloaded by itself"
+if installed; then fail "the new version was put in place before the person said so"; fi
+page 'control "Restart to update"' || fail "Settings does not offer the restart"
+pass "a new version is found and downloaded in the background, and waits for the person"
+press "$id" /work/page.txt "Update automatically" || fail "there is no switch for automatic updates"
+page "looks for a new version only when you ask" || fail "Settings does not say what the switch does when off"
+app_stop
+
+update_start -e REMVANTA_UPDATE_KEY="$PUBLIC"
+id=$(window "Remvanta Dev") || fail "the app did not open its window"
+settings || fail "the app has no Settings page"
+sleep 9
+a grep -q "99.0.0" /work/page.txt && fail "with automatic updates off, the app looked for a version by itself"
+press "$id" /work/page.txt "Check for updates" || fail "there is no Check for updates button"
+page "Version 99.0.0 is ready." 60 || fail "asked to look, the app did not find the new version"
+press "$id" /work/page.txt "Restart to update" || fail "Settings does not offer the restart"
+gone || fail "the app did not restart after the update"
+installed || fail "the new version is not in place after Restart to update"
+a test -x /work/app/Remvanta.AppImage || fail "the new file cannot be started"
+a rm -f /work/app.pid
+pass "with the switch off nothing is looked for until asked; Restart to update puts the new version in place"
+
+# A download changed after it was signed.
+old
+printf 'x' >>"$WORK/feed/Remvanta-99.0.0.AppImage"
+a rm -rf /work/feed
+docker cp -q "$WORK/feed" "$A:/work/feed"
+update_start -e REMVANTA_UPDATE_KEY="$PUBLIC"
+id=$(window "Remvanta Dev") || fail "the app did not open its window"
+settings || fail "the app has no Settings page"
+press "$id" /work/page.txt "Check for updates" || fail "there is no Check for updates button"
+page "Could not look for a new version" 60 || fail "a download changed after signing was not refused: $(a grep -i version /work/page.txt | head -3 | tr '\n' ' ')"
+if installed; then fail "a download changed after signing was put in place"; fi
+app_stop
+pass "a download that was changed after signing is refused and nothing is replaced"
+
+# A release signed with a key that is not this app's own.
+docker cp -q -L "$A:/usr/bin/true" "$WORK/feed/Remvanta-99.0.0.AppImage"
+publish
+update_start
+id=$(window "Remvanta Dev") || fail "the app did not open its window"
+settings || fail "the app has no Settings page"
+press "$id" /work/page.txt "Check for updates" || fail "there is no Check for updates button"
+page "Could not look for a new version" 60 || fail "the app's own key accepted a release signed with a test key"
+if installed; then fail "a release the app's key does not know was put in place"; fi
+pass "the key built into the app refuses a release it did not sign"
+
+# Account: everything about the sign-in, and the way out.
+press "$id" /work/page.txt "Account: admin" || fail "Settings has no account card"
+page "User name" || fail "the Account page does not show the account"
+press "$id" /work/page.txt "Sign out" || fail "the Account page has no Sign out"
+page "Not signed in" || fail "Sign out did not sign out"
+app_stop
+pass "the Account page shows the account and signs out"
 
 echo "PASS: the desktop app"

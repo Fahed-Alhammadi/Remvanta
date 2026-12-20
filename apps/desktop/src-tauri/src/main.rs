@@ -4,10 +4,14 @@
 mod autostart;
 mod frames;
 mod hooks;
+mod links;
 mod paths;
 mod pipe;
+mod settings;
+mod shell;
 mod track;
 mod tray;
+mod updater;
 mod windows;
 
 use tauri::Manager;
@@ -27,13 +31,21 @@ fn main() {
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(pipe::Pipe::new())
         .manage(frames::Frames::default())
+        .manage(updater::Updater::default())
         .invoke_handler(tauri::generate_handler![
             pipe::core_send,
             pipe::core_ready,
             pipe::pick_file,
-            pipe::app_quit,
+            shell::app_info,
+            shell::app_set,
+            shell::open_link,
+            shell::show_log,
+            shell::app_quit,
+            updater::update_check,
+            updater::update_install,
             frames::frames_open,
             frames::frames_drawn,
             frames::frames_close,
@@ -42,8 +54,10 @@ fn main() {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+            app.manage(shell::Shell::new(pipe::state_dir(&handle)?));
             tray::start(&handle);
             pipe::start(&handle)?;
+            updater::start(&handle);
             if !background {
                 windows::main(&handle)?;
             }

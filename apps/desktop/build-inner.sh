@@ -13,7 +13,7 @@ for word in "$@"; do
 done
 pnpm=$(sed -n 's/.*"packageManager": *"pnpm@\([^"]*\)".*/\1/p' /src/apps/desktop/package.json)
 mkdir -p /work/apps && cd /work
-tar -C /src --exclude node_modules --exclude dist --exclude target -cf - core contracts apps/desktop apps/console/src | tar -C /work -xf -
+tar -C /src --exclude node_modules --exclude dist --exclude target -cf - core contracts apps/desktop apps/console/src LICENSE CHANGELOG.md | tar -C /work -xf -
 npm install -g --silent "pnpm@$pnpm"
 cd /work/apps/desktop
 pnpm config set store-dir /store >/dev/null

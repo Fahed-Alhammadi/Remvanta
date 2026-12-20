@@ -108,6 +108,17 @@ Done: `autostart.rs` (Linux entry; Windows Run value written but never compiled)
 
 ### Task 5: Settings, About, updates
 
+> **Done 2026-12-20 (Linux).** Settings (account card, start-with-computer switch, automatic updates switch,
+> Check for updates / Restart to update / Open the download page, Show log file), Account page, About page
+> (global rule 11), What's new and the license read from inside the app. Updates use `tauri-plugin-updater`
+> 2.14.1 with this project's key in minisign form and the same `latest.json`.
+> Rulings: (1) the update checks went into `scripts/e2e-desktop.sh` part 8 (throwaway key, feed served on the
+> app's own computer) instead of changing `e2e-update.sh`, which keeps testing the core's updater that the test
+> agent uses; `e2e-appimage.sh` moves to the new app in Task 6 with the package. (2) About is part of
+> `pages/settings.tsx`, not a file of its own. (3) The third-party notices file (`src/legal/notices.txt`) is made
+> at package time in Task 6; until then its row is hidden. (4) A development build never asks the real feed by
+> itself. Not tested: the Mac and Windows halves, a real AppImage replacing itself (Task 6), the tray.
+
 **Files:**
 - Create: `src/pages/{settings,about}.tsx`, `src-tauri/src/updater.rs`, `src-tauri/legal/` (notices)
 - Modify: `scripts/e2e-update.sh`, `scripts/e2e-appimage.sh`

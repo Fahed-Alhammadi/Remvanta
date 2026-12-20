@@ -52,7 +52,8 @@ export function watchWindow(part = "", extra: () => string = () => ""): () => vo
   const write = () => {
     const controls = [...document.querySelectorAll<HTMLElement>("button, input, select, [role=menuitem]")].map((element) => {
       const box = element.getBoundingClientRect();
-      const name = element.getAttribute("aria-label") || element.innerText || "";
+      // The first line only: a row's arrow or detail is not part of its name.
+      const name = (element.getAttribute("aria-label") || element.innerText || "").trim().split("\n")[0] ?? "";
       const off = (element as HTMLButtonElement).disabled ? " off" : "";
       return `control "${name.trim()}" ${Math.round(box.left + box.width / 2)} ${Math.round(box.top + box.height / 2)}${off}`;
     });
@@ -72,6 +73,34 @@ export function watchWindow(part = "", extra: () => string = () => ""): () => vo
  */
 export function input(sessionId: string, message: string | null): void {
   if (message) void invoke("core_send", { command: `{"cmd":"input","session_id":"${sessionId}","input":${message}}` });
+}
+
+export interface AppInfo { name: string; version: string; automatic_updates: boolean; start_with_computer: boolean; can_start_with_computer: boolean }
+
+/** The app's own name, version and switches. */
+export function appInfo(): Promise<AppInfo> {
+  return invoke<AppInfo>("app_info");
+}
+
+export function appSet(name: "automatic_updates" | "start_with_computer", on: boolean): Promise<void> {
+  return invoke("app_set", { name, on });
+}
+
+/** Opens one of the app's known pages (by name) in the person's browser. */
+export function openLink(name: string): void {
+  void invoke("open_link", { name });
+}
+
+export function showLog(): void {
+  void invoke("show_log");
+}
+
+export function updateCheck(): void {
+  void invoke("update_check");
+}
+
+export function updateInstall(): void {
+  void invoke("update_install");
 }
 
 /** Stops the app for good. */

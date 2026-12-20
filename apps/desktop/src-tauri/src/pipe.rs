@@ -10,9 +10,11 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 use crate::frames::Frames;
+use crate::shell::Shell;
 use crate::track::Track;
 use crate::tray::{self, Tray};
-use crate::{autostart, hooks, paths, windows};
+use crate::updater::Updater;
+use crate::{hooks, paths, windows};
 
 /// The running core, and what a window that opens later must be told.
 pub struct Pipe {
@@ -51,7 +53,7 @@ impl Pipe {
     }
 }
 
-fn state_dir(app: &AppHandle) -> Result<PathBuf, String> {
+pub fn state_dir(app: &AppHandle) -> Result<PathBuf, String> {
     if let Some(folder) = hooks::dev_option("STATE_DIR") {
         return Ok(folder.into());
     }
@@ -101,8 +103,7 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
         match &event {
             Event::SignInUrl { url } => open_sign_in(&handle, url),
             Event::State { enrolled, online, hosting, .. } => {
-                // The person's own switch for this comes with the Settings page.
-                autostart::apply(*enrolled, true);
+                handle.state::<Shell>().enrolled(*enrolled);
                 if let Ok(mut known) = handle.state::<Pipe>().reach.lock() {
                     *known = (*enrolled, *online, *hosting);
                 }
@@ -149,8 +150,10 @@ pub fn core_send(app: AppHandle, pipe: tauri::State<'_, Pipe>, command: String) 
 
 /// A page is ready to listen. It gets the events that bring it up to date.
 #[tauri::command]
-pub fn core_ready(pipe: tauri::State<'_, Pipe>) -> Vec<String> {
-    pipe.track.lock().map(|track| track.replay()).unwrap_or_default()
+pub fn core_ready(pipe: tauri::State<'_, Pipe>, updater: tauri::State<'_, Updater>) -> Vec<String> {
+    let mut events = pipe.track.lock().map(|track| track.replay()).unwrap_or_default();
+    events.push(updater.last());
+    events
 }
 
 /// The sign-in page of the person's server opens in their own browser: the app never sees
@@ -176,10 +179,4 @@ pub async fn pick_file(app: AppHandle) -> Option<String> {
     }
     let chosen = app.dialog().file().blocking_pick_file()?;
     chosen.into_path().ok().map(|path| path.to_string_lossy().into_owned())
-}
-
-/// Stops the app for good: this computer can no longer be reached until it is started again.
-#[tauri::command]
-pub fn app_quit(app: AppHandle) {
-    app.exit(0);
 }

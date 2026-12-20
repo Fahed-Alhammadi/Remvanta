@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import { connect, devOption, send, useCore, watchWindow } from "./bridge";
 import { Devices } from "./pages/devices";
 import { First } from "./pages/first";
+import { Settings } from "./pages/settings";
 import { ThisComputer } from "./pages/thiscomputer";
 import { Allow } from "./windows/allow";
 import { Banner } from "./windows/banner";
@@ -36,20 +37,19 @@ function Main() {
 /** The main window once this computer is added: the other computers, and this one. */
 function Frame() {
   const core = useCore();
-  const [page, setPage] = useState<"devices" | "this">("devices");
-  const signedIn = core.state?.signed_in === true;
-  const user = core.state?.user;
+  const [page, setPage] = useState<"devices" | "this" | "settings">("devices");
+  // A version that waits for a restart is worth a dot on Settings.
+  const waiting = core.update?.state === "ready" || core.update?.state === "manual";
   return (
     <div className="frame">
       <nav className="frame-nav" aria-label="Pages">
         <button className="nav-item" aria-current={page === "devices" ? "page" : undefined} onClick={() => setPage("devices")}>Computers</button>
         <button className="nav-item" aria-current={page === "this" ? "page" : undefined} onClick={() => setPage("this")}>This computer</button>
-        <span className="frame-user">
-          {signedIn && <><span className="muted small">{user?.display_name || user?.username || "Signed in"}</span>
-            <button className="button secondary compact" onClick={() => void send({ cmd: "sign_out" })}>Sign out</button></>}
-        </span>
+        <button className="nav-item" aria-current={page === "settings" ? "page" : undefined} onClick={() => setPage("settings")}>
+          Settings{waiting && <span className="nav-dot" role="img" aria-label="A new version is waiting" />}
+        </button>
       </nav>
-      <div className="frame-page">{page === "devices" ? <Devices /> : <ThisComputer />}</div>
+      <div className="frame-page">{page === "devices" ? <Devices /> : page === "this" ? <ThisComputer /> : <Settings />}</div>
     </div>
   );
 }

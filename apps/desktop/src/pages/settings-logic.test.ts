@@ -1,0 +1,62 @@
+import { describe, expect, it } from "vitest";
+import { aboutSections, changelog, updateView } from "./settings-logic";
+
+describe("what Settings says about updates", () => {
+  it("offers to look when nothing is known", () => {
+    expect(updateView(null)).toEqual({ text: "", action: "check", bad: false, busy: false });
+    expect(updateView({ state: "idle" })).toMatchObject({ action: "check" });
+  });
+
+  it("says so while it looks or downloads, and offers nothing meanwhile", () => {
+    expect(updateView({ state: "checking" })).toEqual({ text: "Looking for a new version", action: "", bad: false, busy: true });
+    expect(updateView({ state: "downloading", version: "0.4.1" })).toEqual({ text: "Downloading version 0.4.1", action: "", bad: false, busy: true });
+  });
+
+  it("says when this is the newest version", () => {
+    expect(updateView({ state: "current" })).toEqual({ text: "This is the newest version.", action: "check", bad: false, busy: false });
+  });
+
+  it("offers the restart once a version is downloaded and checked", () => {
+    expect(updateView({ state: "ready", version: "0.4.1" })).toEqual({ text: "Version 0.4.1 is ready.", action: "restart", bad: false, busy: false });
+  });
+
+  it("sends the person to the download page when this copy cannot replace itself", () => {
+    expect(updateView({ state: "manual", version: "0.4.1" })).toEqual({ text: "Version 0.4.1 is out. This copy cannot update itself.", action: "download", bad: false, busy: false });
+  });
+
+  it("says that looking failed and lets the person try again", () => {
+    expect(updateView({ state: "failed", error: "timed out" })).toEqual({ text: "Could not look for a new version: timed out", action: "check", bad: true, busy: false });
+  });
+});
+
+describe("What's new", () => {
+  it("reads the changelog as headings, points and paragraphs, newest first, without the empty top", () => {
+    const blocks = changelog("# Changelog\n\nNewest first.\n\n## Unreleased\n\nNothing yet.\n\n## 0.3.0 (2026-12-20)\n\n**Big thing.**\n\n- One point\n  that goes on.\n- Another\n\nA closing line.\n\n## 0.2.0 (2026-12-20)\n\n- Old\n");
+    expect(blocks).toEqual([
+      { kind: "heading", text: "0.3.0 (2026-12-20)" },
+      { kind: "paragraph", text: "**Big thing.**" },
+      { kind: "points", items: ["One point that goes on.", "Another"] },
+      { kind: "paragraph", text: "A closing line." },
+      { kind: "heading", text: "0.2.0 (2026-12-20)" },
+      { kind: "points", items: ["Old"] },
+    ]);
+  });
+});
+
+describe("About", () => {
+  it("has the sections of every app of this developer, in their order", () => {
+    const sections = aboutSections({ notices: "x" });
+    expect(sections.map((s) => s.title)).toEqual(["Support", "Project", "Legal"]);
+    expect(sections[2]!.rows.map((r) => r.title)).toEqual(["Privacy policy", "Software license", "Third-party licenses"]);
+    expect(sections[2]!.rows[1]).toMatchObject({ detail: "MIT", page: "license" });
+    expect(sections[0]!.rows.every((r) => r.link)).toBe(true);
+  });
+
+  it("leaves out a row that has nothing to show", () => {
+    expect(aboutSections({ notices: "" })[2]!.rows.map((r) => r.title)).toEqual(["Privacy policy", "Software license"]);
+  });
+
+  it("never offers to rate an app that is in no store", () => {
+    expect(aboutSections({ notices: "" }).flatMap((s) => s.rows).some((r) => /rate/i.test(r.title))).toBe(false);
+  });
+});

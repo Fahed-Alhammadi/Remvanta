@@ -14,5 +14,11 @@
       "csp": "default-src 'self'; img-src 'self'; style-src 'self'; font-src 'self'; connect-src ipc: http://ipc.localhost"
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBFMUNFM0I3MkI5OTU2QjYKUldTMlZwa3J0K01jRHBoQVd6YjJoaCtDYTl1TzluTkovOU14dXJtOVFEay9UaC8xUmtmVFRwU2sK",
+      "endpoints": ["https://github.com/Fahed-Alhammadi/Remvanta/releases/latest/download/latest.json"]
+    }
+  },
   "bundle": { "active": false, "icon": ["icons/icon.png"] }
 }
