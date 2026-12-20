@@ -41,6 +41,40 @@ export function devOption(name: string): Promise<string> {
   return invoke<string>("dev_option_of", { name });
 }
 
-export function windowDump(text: string): Promise<void> {
-  return invoke("window_dump", { text });
+/**
+ * Test hook: what this window shows, and where each thing a person can press is, so that
+ * a test can read the page and click it like a person. `part` names a window other than
+ * the main one. Does nothing unless the test option is set.
+ */
+export function watchWindow(part = "", extra: () => string = () => ""): () => void {
+  let timer = 0;
+  let stopped = false;
+  const write = () => {
+    const controls = [...document.querySelectorAll<HTMLElement>("button, input, select, [role=menuitem]")].map((element) => {
+      const box = element.getBoundingClientRect();
+      const name = element.getAttribute("aria-label") || element.innerText || "";
+      const off = (element as HTMLButtonElement).disabled ? " off" : "";
+      return `control "${name.trim()}" ${Math.round(box.left + box.width / 2)} ${Math.round(box.top + box.height / 2)}${off}`;
+    });
+    void invoke("window_dump", { text: `${document.body.innerText}\n${controls.join("\n")}\n${extra()}\n`, part });
+  };
+  void devOption("WINDOW_DUMP").then((file) => {
+    if (!file || stopped) return;
+    write();
+    timer = window.setInterval(write, 400);
+  });
+  return () => { stopped = true; window.clearInterval(timer); };
+}
+
+/**
+ * One mouse or keyboard message for the other computer, already as the JSON of
+ * contracts/control.md. Does not touch what the pages know, so it can be sent very often.
+ */
+export function input(sessionId: string, message: string | null): void {
+  if (message) void invoke("core_send", { command: `{"cmd":"input","session_id":"${sessionId}","input":${message}}` });
+}
+
+/** Lets the person choose a file to send. Null when they close the dialog. */
+export function pickFile(): Promise<string | null> {
+  return invoke<string | null>("pick_file");
 }

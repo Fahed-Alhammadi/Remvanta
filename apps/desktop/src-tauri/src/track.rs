@@ -12,6 +12,8 @@ pub enum Action {
     CloseQuestion(String),
     ShowBanner,
     HideBanner,
+    /// A session this computer controls began: its window, titled with the other computer's name.
+    OpenSession(String, String),
 }
 
 #[derive(Default)]
@@ -23,6 +25,10 @@ pub struct Track {
     sessions: BTreeMap<String, String>,
     /// Sessions in which this computer is the one being seen.
     hosting: Vec<String>,
+    /// Sessions this computer controls whose window was opened and is not closed yet.
+    controlling: Vec<String>,
+    /// The other computer's screens of each running session, as the core last sent them.
+    screens: BTreeMap<String, String>,
 }
 
 impl Track {
@@ -43,8 +49,13 @@ impl Track {
                     actions.push(Action::CloseQuestion(id.clone()));
                 }
                 let state = field(&event, "state");
+                if field(&event, "role") == "controller" && !self.controlling.contains(&id) {
+                    self.controlling.push(id.clone());
+                    actions.push(Action::OpenSession(id.clone(), field(&event, "peer_name").to_owned()));
+                }
                 if state == "ended" {
                     self.sessions.remove(&id);
+                    self.screens.remove(&id);
                 } else {
                     self.sessions.insert(id.clone(), json.to_owned());
                 }
@@ -60,9 +71,17 @@ impl Track {
                     _ => {}
                 }
             }
+            "displays" if self.sessions.contains_key(&id) => {
+                self.screens.insert(id, json.to_owned());
+            }
             _ => {}
         }
         actions
+    }
+
+    /// The window of a session this computer controls was closed.
+    pub fn closed(&mut self, session_id: &str) {
+        self.controlling.retain(|held| held != session_id);
     }
 
     /// The person answered a request here. Its question window goes at once.
@@ -75,7 +94,7 @@ impl Track {
 
     /// The events that bring a newly opened window up to date, oldest kind first.
     pub fn replay(&self) -> Vec<String> {
-        self.state.iter().chain(self.requests.values()).chain(self.sessions.values()).cloned().collect()
+        self.state.iter().chain(self.requests.values()).chain(self.sessions.values()).chain(self.screens.values()).cloned().collect()
     }
 }
 
@@ -127,7 +146,7 @@ mod tests {
     #[test]
     fn controlling_another_computer_shows_no_banner() {
         let mut track = Track::default();
-        assert_eq!(track.apply(&session("s1", "controller", "connected")), []);
+        assert!(!track.apply(&session("s1", "controller", "connected")).contains(&Action::ShowBanner));
     }
 
     #[test]
@@ -153,5 +172,29 @@ mod tests {
         let mut track = Track::default();
         assert_eq!(track.apply("not json"), []);
         assert_eq!(track.replay(), Vec::<String>::new());
+    }
+
+    fn controlling(id: &str, state: &str) -> String {
+        json!({"event": "session", "session_id": id, "role": "controller", "state": state, "peer_name": "Den PC"}).to_string()
+    }
+
+    #[test]
+    fn a_session_this_computer_controls_gets_one_window_and_no_banner() {
+        let mut track = Track::default();
+        assert_eq!(track.apply(&controlling("c1", "requested")), [Action::OpenSession("c1".into(), "Den PC".into())]);
+        assert_eq!(track.apply(&controlling("c1", "connecting")), []);
+        assert_eq!(track.apply(&controlling("c1", "connected")), []);
+        assert_eq!(track.apply(&controlling("c1", "ended")), [], "the window stays and says why it ended");
+    }
+
+    #[test]
+    fn a_session_window_that_opens_late_learns_the_screens_of_its_session() {
+        let mut track = Track::default();
+        track.apply(&controlling("c1", "connected"));
+        let screens = json!({"event": "displays", "session_id": "c1", "displays": [{"id": "1", "name": ""}], "current": "1"}).to_string();
+        assert_eq!(track.apply(&screens), []);
+        assert_eq!(track.replay().last(), Some(&screens));
+        track.apply(&controlling("c1", "ended"));
+        assert!(!track.replay().contains(&screens), "an ended session's screens are forgotten");
     }
 }

@@ -1,9 +1,12 @@
 //! The app's windows: the main one, one question window for each request, and the banner
 //! that stays on screen while this computer is shared.
 
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use remvanta_engine::Command;
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
+use crate::frames::Frames;
 use crate::paths;
+use crate::pipe::Pipe;
 use crate::track::Action;
 
 pub const BANNER: &str = "banner";
@@ -33,6 +36,7 @@ pub fn perform(app: &AppHandle, actions: Vec<Action>) {
             Action::CloseQuestion(id) => close(app, &question_label(&id)),
             Action::ShowBanner => banner(app),
             Action::HideBanner => close(app, BANNER),
+            Action::OpenSession(id, peer) => session(app, &id, &peer),
         };
         if let Err(error) = done {
             eprintln!("remvanta: a window could not be changed: {error}");
@@ -89,5 +93,35 @@ fn banner(app: &AppHandle) -> tauri::Result<()> {
         let left = monitor.position().x as f64 / scale + (width - 520.0) / 2.0;
         window.set_position(tauri::LogicalPosition::new(left, monitor.position().y as f64 / scale + 12.0))?;
     }
+    Ok(())
+}
+
+pub fn session_label(session_id: &str) -> String {
+    format!("session-{session_id}")
+}
+
+/// The other computer's screen, in a window of its own. Closing the window ends the session.
+fn session(app: &AppHandle, session_id: &str, peer: &str) -> tauri::Result<()> {
+    let label = session_label(session_id);
+    if app.get_webview_window(&label).is_some() {
+        return Ok(());
+    }
+    let window = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
+        .title(if peer.is_empty() { "Remote computer" } else { peer })
+        .inner_size(1100.0, 720.0)
+        .min_inner_size(520.0, 360.0)
+        .build()?;
+    let (handle, id) = (app.clone(), session_id.to_owned());
+    window.on_window_event(move |event| {
+        if let WindowEvent::Destroyed = event {
+            handle.state::<Frames>().close(&id);
+            let pipe = handle.state::<Pipe>();
+            pipe.closed(&id);
+            if let Ok(session_id) = id.parse() {
+                // Ending a session that has already ended does nothing.
+                pipe.send(Command::End { session_id });
+            }
+        }
+    });
     Ok(())
 }

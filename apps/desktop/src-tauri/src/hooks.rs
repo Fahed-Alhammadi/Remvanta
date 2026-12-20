@@ -16,8 +16,11 @@ pub fn dev_option_of(name: String) -> String {
 /// Test hook `REMVANTA_WINDOW_DUMP=<file>`: the page hands over its text, which is written
 /// there, so a test can read what a person would see.
 #[tauri::command]
-pub fn window_dump(text: String) {
-    if let Some(path) = dev_option("WINDOW_DUMP") {
-        let _ = std::fs::write(path, text);
+pub fn window_dump(text: String, part: String) {
+    // A window other than the main one writes next to it: `<file>.<part>`.
+    if let Some(path) = dev_option("WINDOW_DUMP")
+        && part.bytes().all(|b| b.is_ascii_lowercase())
+    {
+        let _ = std::fs::write(if part.is_empty() { path } else { format!("{path}.{part}") }, text);
     }
 }

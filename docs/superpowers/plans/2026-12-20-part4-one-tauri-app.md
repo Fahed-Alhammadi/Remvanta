@@ -69,7 +69,9 @@
 - [ ] Step 4: run the script until its host-side checks pass (pasted line, attended session approved in the window, unattended, banner Stop ends the session).
 - [ ] Step 5: commit.
 
-### Task 3: Other computers (the controller side)
+### Task 3: Other computers (the controller side) (done 2026-12-20)
+
+Done differently from the steps below: the test is `scripts/e2e-desktop.sh` (part 6), not `e2e-linux-app.sh`; the reasons a session ended use the app's own table in `src/windows/session-logic.ts` (the core's words differ from the console's); screens are buttons named by their place; no 2D fallback for drawing (the window says so when there is no WebGL). Not covered by the test: the Send keys menu, sound on and off, full screen, a file the other computer offers.
 
 **Files:**
 - Create: `apps/desktop/src/pages/devices.tsx`, `src/windows/session.tsx`, `src/screen/{draw.ts,draw.test.ts,input.ts}`

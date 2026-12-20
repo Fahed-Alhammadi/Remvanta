@@ -15,6 +15,10 @@
 #      other computer receives this screen (view only), and the banner goes when it ends.
 #   5. With the switch for connecting when nobody is here, the same happens with no
 #      question, and the banner's Stop button ends the session.
+#   6. The app signs in through the server's page and lists the other computer. Connect
+#      opens a window with that computer's screen. The pointer, a click and a key arrive
+#      there, its second screen can be chosen, clipboard text goes both ways, a file is
+#      sent, End ends it, and when the other computer stops, the window says so.
 #
 # Needs: apps/desktop/build.sh, apps/linux/build.sh core (the test agent), the server
 # image, Go.
@@ -42,6 +46,8 @@ cleanup() {
         docker exec "$A" sh -c 'grep -v "Gtk-\|dbind\|OpenH264" /work/app.log | tail -12 | cut -c1-400' >&2 2>/dev/null || true
         echo "---- the page" >&2
         docker exec "$A" sh -c 'cat /work/page.txt' >&2 2>/dev/null || true
+        echo "---- the window of the session" >&2
+        docker exec "$A" sh -c 'cat /work/page.txt.session' >&2 2>/dev/null || true
         echo "---- the other computer" >&2
         docker exec "$B" sh -c 'grep -v OpenH264 /work/controller.log | tail -6 | cut -c1-400' >&2 2>/dev/null || true
     fi
@@ -62,6 +68,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "ok: $*"; }
 a() { docker exec -e DISPLAY=:7 "$A" "$@"; }
 b() { docker exec "$B" "$@"; }
+bx() { docker exec -e DISPLAY=:7 "$B" "$@"; } # on the other computer's screen
 
 gobuild "$WORK/testowner" ./cmd/remvanta-testowner linux "$(docker version --format '{{.Server.Arch}}')"
 PASSWORD="e2e-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
@@ -94,7 +101,7 @@ owner allow view control
 # The app, started and stopped by its own process id. Extra arguments are test options.
 # What its page shows is written to /work/page.txt after each change.
 app_start() {
-    a rm -f /work/page.txt
+    a rm -f /work/page.txt /work/page.txt.session
     docker exec -d -e DISPLAY=:7 -e LANG=C.UTF-8 -e XDG_RUNTIME_DIR=/work/run -e WEBKIT_DISABLE_COMPOSITING_MODE=1 \
         -e REMVANTA_STATE_DIR="/work/$STATE" -e REMVANTA_WINDOW_DUMP=/work/page.txt "$@" \
         "$A" sh -c "echo \$\$ > /work/app.pid; exec $APP >> /work/app.log 2>&1"
@@ -125,6 +132,33 @@ page() {
     done
 }
 shot() { a import -window "$1" "/work/shots/$2.png"; }
+# Opens the page about this computer in the main window ($id), as a click on its name does.
+this_computer() {
+    page 'control "This computer"' && press "$id" /work/page.txt "This computer"
+}
+# The same for the window of a session.
+session_page() {
+    i=0
+    until a grep -qF "$1" /work/page.txt.session 2>/dev/null; do
+        i=$((i + 1))
+        [ "$i" -le "${2:-40}" ] || return 1
+        sleep 0.5
+    done
+}
+# Clicks the button with this name in a window, where the window's own description
+# (the file) says it is: the mouse goes there and presses, as a person's does.
+press() { # window, description, name
+    i=0
+    while :; do
+        spot=$(a sed -n "s/^control \"$3\" \([0-9]*\) \([0-9]*\)\$/\1 \2/p" "$2" 2>/dev/null | head -1)
+        [ -n "$spot" ] && break
+        i=$((i + 1))
+        [ "$i" -le 20 ] || return 1
+        sleep 0.5
+    done
+    # shellcheck disable=SC2086  # two numbers
+    a xdotool mousemove --window "$1" $spot click 1
+}
 
 # ---------------------------------------------------------------- a first start
 STATE=joined
@@ -147,6 +181,7 @@ until a grep -q '"device_id": *"[0-9a-f-]\{36\}"' /work/joined/identity.json 2>/
     sleep 0.5
 done
 a grep -q '"unattended": *true' /work/joined/identity.json || fail "the line did not turn on the switch for connecting when nobody is here"
+this_computer || fail "the app does not open its page about this computer"
 page "This computer is added" || fail "the page does not say that this computer is added"
 shot "$id" 02-added
 app_stop
@@ -155,6 +190,7 @@ pass "one line typed on the first page adds this computer and turns its switch o
 # ---------------------------------------------------------------- started again
 app_start
 window "Remvanta Dev" >/dev/null || fail "the app did not open its window again"
+this_computer || fail "the app does not open its page about this computer"
 page "This computer is added" || fail "after a restart the app no longer knows this computer"
 a grep -q "Line from the console" /work/page.txt && fail "after a restart the app asks for the line again"
 app_stop
@@ -180,6 +216,7 @@ sleep 2
 # the page does), a connection is asked.
 app_start -e REMVANTA_UNATTENDED=0
 id=$(window "Remvanta Dev") || fail "the app did not open its window"
+this_computer || fail "the app does not open its page about this computer"
 page "This computer is added" || fail "the page does not show this computer"
 # The server learns of the switch with the app's next report. Until then it still starts
 # the session as one where nobody is asked, and the app refuses that: try again.
@@ -221,6 +258,7 @@ app_stop
 # allows it, and the owner signed in with two steps.
 app_start -e REMVANTA_UNATTENDED=1
 window "Remvanta Dev" >/dev/null || fail "the app did not open its window"
+this_computer || fail "the app does not open its page about this computer"
 page "On. The people in this computer" || fail "the page does not say that the switch is on"
 # Asked for by name, so that the server refuses until it has learned of the switch.
 tries=0
@@ -253,5 +291,155 @@ sleep 1
 a xdotool search --onlyvisible --name '^Remvanta sharing banner$' >/dev/null 2>&1 && fail "the banner is still there after Stop"
 app_stop
 pass "Stop on the banner ends the session, and the banner goes"
+
+# ---------------------------------------------------------------- 6. the app controls
+# The other computer now has two screens, 1280x800 and to its right 1024x768, black, with
+# a white clock near the top left of the first. The test agent shares them and answers
+# requests by itself; its clipboard is a file, and so is the app's in this test.
+owner allow view control clipboard files
+docker cp -q "$ROOT/scripts/lib/two-screens.sh" "$B:/two-screens.sh"
+docker exec -d "$B" sh /two-screens.sh black
+i=0
+until b test -f /work/ready 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -le 60 ] || fail "the other computer's two screens did not start"
+    sleep 0.5
+done
+host_start() {
+    docker exec -d -e DISPLAY=:7 "$B" sh -c "echo \$\$ > /work/host.pid; exec $AGENT --state /work/controller host --approve --system-input --clipboard-file /work/host.clip --files-dir /work/host-files > /work/host.log 2>&1"
+}
+host_start
+a sh -c 'mkdir -p /work/outbox && printf "a note from the app\n" > /work/outbox/note.txt'
+
+# Signing in: the button asks the core, the core hands the app the server's page (a test
+# option writes its address to a file instead of opening a browser), the owner approves.
+app_start -e REMVANTA_SIGN_IN_FILE=/work/signin.url -e REMVANTA_CLIPBOARD_FILE=/work/app.clip -e REMVANTA_SEND_FILE=/work/outbox/note.txt
+id=$(window "Remvanta Dev") || fail "the app did not open its window"
+page "Sign in to Remvanta" || fail "the app does not ask to sign in"
+press "$id" /work/page.txt "Sign in" || fail "there is no Sign in button"
+i=0
+until a test -s /work/signin.url 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -le 40 ] || fail "the app did not hand over the server's sign-in page"
+    sleep 0.5
+done
+owner approve "$(a cat /work/signin.url)"
+page "Test controller" 60 || fail "the list does not show the other computer after signing in"
+page "Someone there is asked" || fail "the list does not say that someone there is asked"
+a grep -q "^Joined\|$(a hostname)" /work/page.txt && fail "the list shows this computer itself"
+sleep 1
+shot "$id" 05-computers
+pass "the app signs in through the server's page and lists the other computer"
+
+# Connect.
+press "$id" /work/page.txt "Connect to Test controller" || fail "there is no Connect button"
+session=$(window "Test controller" 40) || fail "the window of the session did not open"
+session_page "You control it" 60 || fail "the session did not connect with control"
+i=0
+until a grep -q '^picture [0-9]' /work/page.txt.session 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -le 40 ] || fail "the window shows no picture"
+    sleep 0.5
+done
+sleep 2
+# Where the picture is inside the window: left, top, width, height, and its own size.
+box() { a sed -n 's/^picture \([0-9 ]*\) of \([0-9]*\) \([0-9]*\)$/\1 \2 \3/p' /work/page.txt.session | tail -1; }
+# shellcheck disable=SC2046  # six numbers
+set -- $(box)
+[ "$5 $6" = "1280 800" ] || fail "the picture is not the other computer's first screen: $5 x $6"
+shot "$session" 06-session
+# The clock's white face is around 130 across and 100 down on that screen; far from it the screen is black.
+light=$(a convert /work/shots/06-session.png -crop "1x1+$(($1 + 130 * $3 / 1280))+$(($2 + 100 * $4 / 800))" -format '%[fx:int(100*mean)]' info:)
+dark=$(a convert /work/shots/06-session.png -crop "1x1+$(($1 + 640 * $3 / 1280))+$(($2 + 600 * $4 / 800))" -format '%[fx:int(100*mean)]' info:)
+[ "$light" -ge 80 ] && [ "$dark" -le 20 ] || fail "the window does not show the other screen (clock $light%, background $dark%)"
+pass "Connect opens a window that shows the other computer's screen"
+
+# A real pointer, button and key. A quarter across and half way down the picture.
+a xdotool mousemove --window "$session" $(($1 + $3 / 4)) $(($2 + $4 / 2))
+sleep 0.7
+a xdotool click 1
+sleep 0.3
+a xdotool windowfocus "$session" key a
+sleep 1.5
+after=$(bx xdotool getmouselocation --shell | tr '\n' ' ')
+echo "    pointer on the other computer: $after"
+x=$(echo "$after" | sed -n 's/.*X=\([0-9]*\).*/\1/p')
+y=$(echo "$after" | sed -n 's/.*Y=\([0-9]*\).*/\1/p')
+[ "$x" -ge 314 ] && [ "$x" -le 326 ] && [ "$y" -ge 394 ] && [ "$y" -le 406 ] || fail "the pointer on the other screen is not where the mouse is in the picture"
+b cat /work/xev.log >"$WORK/xev.log"
+grep -q 'ButtonPress' "$WORK/xev.log" || fail "the click did not reach the other computer"
+grep -A3 'KeyPress' "$WORK/xev.log" | grep -q 'keycode 38 ' || fail "the key did not arrive as the A key"
+pass "the pointer, a click and the A key arrive on the other computer"
+
+# Clipboard text, both ways.
+a sh -c 'printf "from the app" > /work/app.clip'
+press "$session" /work/page.txt.session "Send clipboard" || fail "there is no Send clipboard button"
+session_page "Your clipboard text is now on the other computer" || fail "the window does not say the clipboard was sent"
+[ "$(b cat /work/host.clip)" = "from the app" ] || fail "the clipboard text did not arrive on the other computer"
+sleep 1.5
+b sh -c 'printf "from the other computer" > /work/host.clip'
+press "$session" /work/page.txt.session "Get clipboard" || fail "there is no Get clipboard button"
+session_page "clipboard text is now on this computer" || fail "the window does not say the clipboard was fetched"
+[ "$(a cat /work/app.clip)" = "from the other computer" ] || fail "the other computer's clipboard text did not arrive"
+pass "clipboard text goes to the other computer and comes from it"
+
+# A file. (The test option stands in for the dialog in which a person picks it.)
+press "$session" /work/page.txt.session "Send file" || fail "there is no Send file button"
+session_page "note.txt was sent." || fail "the window does not say the file was sent"
+[ "$(b cat /work/host-files/note.txt)" = "a note from the app" ] || fail "the file did not arrive whole"
+shot "$session" 07-session-file
+pass "a file is sent to the other computer"
+
+# The second screen.
+press "$session" /work/page.txt.session "Screen 2" || fail "the window does not offer the second screen"
+i=0
+until [ "$(box | cut -d' ' -f5-6)" = "1024 768" ]; do
+    i=$((i + 1))
+    [ "$i" -le 40 ] || fail "the picture did not change to the second screen: $(box)"
+    sleep 0.5
+done
+sleep 1
+# shellcheck disable=SC2046
+set -- $(box)
+a xdotool mousemove --window "$session" $(($1 + $3 / 2)) $(($2 + $4 / 2))
+sleep 1.5
+after=$(bx xdotool getmouselocation --shell | tr '\n' ' ')
+echo "    pointer on the second screen: $after"
+x=$(echo "$after" | sed -n 's/.*X=\([0-9]*\).*/\1/p')
+y=$(echo "$after" | sed -n 's/.*Y=\([0-9]*\).*/\1/p')
+[ "$x" -ge 1784 ] && [ "$x" -le 1800 ] && [ "$y" -ge 376 ] && [ "$y" -le 392 ] || fail "the pointer is not in the middle of the second screen"
+pass "the second screen is shown, and the pointer lands in its middle"
+
+# End.
+press "$session" /work/page.txt.session "End" || fail "there is no End button"
+session_page "The session ended." || fail "the window does not say that the session ended"
+i=0
+until b grep -q '"state":"ended"' /work/host.log 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -le 20 ] || fail "the other computer does not know the session ended"
+    sleep 0.5
+done
+presses=$(b grep -c 'KeyPress' /work/xev.log || true)
+releases=$(b grep -c 'KeyRelease' /work/xev.log || true)
+[ "$presses" = "$releases" ] || fail "a key was left held down ($presses pressed, $releases released)"
+press "$session" /work/page.txt.session "Close" || fail "there is no Close button after the end"
+sleep 1
+a xdotool search --onlyvisible --name '^Test controller$' >/dev/null 2>&1 && fail "the window stayed open after Close"
+pass "End ends the session, nothing is left held down, and Close closes the window"
+
+# View only, and the other computer stops in the middle.
+a rm -f /work/page.txt.session
+press "$id" /work/page.txt "View Test controller only" || fail "there is no View only button"
+session=$(window "Test controller" 40) || fail "the window of the second session did not open"
+session_page "View only" 60 || fail "the second session is not view only"
+a grep -q '^control "Send clipboard"' /work/page.txt.session && fail "a view only session offers the clipboard"
+# shellcheck disable=SC2016
+b sh -c 'kill "$(cat /work/host.pid)"'
+session_page "Close" 60 || fail "the window does not notice that the other computer stopped"
+a grep -q 'The app on that computer was closed\|The connection was lost\|stopped on the other computer' /work/page.txt.session \
+    || fail "the window does not say why the session ended: $(a head -3 /work/page.txt.session | tr '\n' ' ')"
+shot "$session" 08-session-ended
+app_stop
+pass "a view only session offers no control, and the window says why when the other computer stops"
 
 echo "PASS: the desktop app"

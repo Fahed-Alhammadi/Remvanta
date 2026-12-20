@@ -6,7 +6,14 @@ export interface State {
   signed_in: boolean; user: { display_name?: string; username?: string; role?: string } | null; online: boolean; hosting: boolean;
   unattended: boolean; key_protection: string; log_file: string;
 }
-export interface Device { id: string; name: string; [key: string]: unknown }
+export interface Device {
+  id: string; name: string; status: string; platform: string; capabilities: string[]; unattended_enabled: boolean; unattended_allowed: boolean;
+  connection?: string; verification_code?: string;
+}
+export interface Display { id: string; name: string }
+export interface Screens { displays: Display[]; current: string }
+export interface Transfer { transfer_id: string; direction: string; name: string; size: number; done: number; state: string; error: string }
+export interface Clip { direction: string; bytes: number; error: string }
 export interface Request {
   session_id: string; user_name: string; controller_name: string; controller_platform: string; capabilities: string[]; expires_at: string;
 }
@@ -24,6 +31,9 @@ export type CoreEvent =
   | ({ event: "session_requested" } & Request)
   | ({ event: "session" } & Session)
   | ({ event: "update" } & Update)
+  | ({ event: "displays"; session_id: string } & Screens)
+  | ({ event: "clipboard"; session_id: string } & Clip)
+  | ({ event: "file"; session_id: string } & Transfer)
   | ({ event: "error" } & CoreError)
   // Made by the pages themselves: a command was sent, so an older error no longer applies.
   | { event: "sent" }
@@ -33,9 +43,11 @@ export type CoreEvent =
 export interface Snapshot {
   loaded: boolean; state: State | null; devices: Device[]; devicesLoaded: boolean; requests: Request[];
   sessions: Record<string, Session>; update: Update | null; signInUrl: string; error: CoreError | null;
+  // By session id: the other computer's screens, the last word on the clipboard, and the files in the order they began.
+  screens: Record<string, Screens>; clipboard: Record<string, Clip>; files: Record<string, Transfer[]>;
 }
 
-export const empty: Snapshot = { loaded: false, state: null, devices: [], devicesLoaded: false, requests: [], sessions: {}, update: null, signInUrl: "", error: null };
+export const empty: Snapshot = { loaded: false, state: null, devices: [], devicesLoaded: false, requests: [], sessions: {}, update: null, signInUrl: "", error: null, screens: {}, clipboard: {}, files: {} };
 
 /** The next snapshot after one event. Never changes the one it is given. */
 export function reduce(snapshot: Snapshot, incoming: CoreEvent): Snapshot {
@@ -60,6 +72,19 @@ export function reduce(snapshot: Snapshot, incoming: CoreEvent): Snapshot {
       const { event: _, ...update } = incoming;
       return { ...snapshot, update };
     }
+    case "displays":
+      return { ...snapshot, screens: { ...snapshot.screens, [incoming.session_id]: { displays: incoming.displays, current: incoming.current } } };
+    case "clipboard": {
+      const { event: _, session_id, ...clip } = incoming;
+      return { ...snapshot, clipboard: { ...snapshot.clipboard, [session_id]: clip } };
+    }
+    case "file": {
+      const { event: _, session_id, ...file } = incoming;
+      const before = snapshot.files[session_id] ?? [];
+      const known = before.some((f) => f.transfer_id === file.transfer_id);
+      const after = known ? before.map((f) => (f.transfer_id === file.transfer_id ? file : f)) : [...before, file];
+      return { ...snapshot, files: { ...snapshot.files, [session_id]: after } };
+    }
     case "error": {
       const { event: _, ...error } = incoming;
       return { ...snapshot, error };
@@ -67,8 +92,8 @@ export function reduce(snapshot: Snapshot, incoming: CoreEvent): Snapshot {
     case "sent":
       return snapshot.error ? { ...snapshot, error: null } : snapshot;
     case "dismiss": {
-      const { [incoming.session_id]: _, ...sessions } = snapshot.sessions;
-      return { ...snapshot, sessions };
+      const without = <T,>(all: Record<string, T>) => { const { [incoming.session_id]: _, ...rest } = all; return rest; };
+      return { ...snapshot, sessions: without(snapshot.sessions), screens: without(snapshot.screens), clipboard: without(snapshot.clipboard), files: without(snapshot.files) };
     }
     default:
       return snapshot;

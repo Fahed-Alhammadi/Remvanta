@@ -26,8 +26,9 @@ describe("what the pages know, from the core's events", () => {
   });
 
   it("replaces the list of computers", () => {
-    const one = reduce(empty, { event: "devices", items: [{ id: "a", name: "A" }] });
-    const two = reduce(one, { event: "devices", items: [{ id: "b", name: "B" }] });
+    const device = (id: string) => ({ id, name: id, status: "ONLINE", platform: "linux", capabilities: ["view"], unattended_enabled: false, unattended_allowed: false });
+    const one = reduce(empty, { event: "devices", items: [device("a")] });
+    const two = reduce(one, { event: "devices", items: [device("b")] });
     expect(one.devicesLoaded).toBe(true);
     expect(two.devices.map((d) => d.id)).toEqual(["b"]);
   });
@@ -65,5 +66,30 @@ describe("what the pages know, from the core's events", () => {
 
   it("ignores an event it does not know", () => {
     expect(reduce(empty, { event: "something_new" } as unknown as CoreEvent)).toBe(empty);
+  });
+
+  it("keeps the other computer's screens for each session", () => {
+    const next = reduce(empty, { event: "displays", session_id: "s1", displays: [{ id: "1", name: "Left" }, { id: "2", name: "" }], current: "2" });
+    expect(next.screens.s1).toEqual({ displays: [{ id: "1", name: "Left" }, { id: "2", name: "" }], current: "2" });
+  });
+
+  it("keeps the last word on the clipboard and on each file of a session", () => {
+    let next = reduce(empty, { event: "clipboard", session_id: "s1", direction: "sent", bytes: 12, error: "" });
+    expect(next.clipboard.s1).toMatchObject({ direction: "sent", bytes: 12 });
+    const file = { event: "file" as const, session_id: "s1", transfer_id: "out-1", direction: "sending", name: "a.txt", size: 10, done: 5, state: "sending", error: "" };
+    next = reduce(next, file);
+    next = reduce(next, { ...file, done: 10, state: "done" });
+    next = reduce(next, { ...file, transfer_id: "in-1", direction: "receiving", state: "offered", done: 0 });
+    expect(next.files.s1!.map((f) => [f.transfer_id, f.state])).toEqual([["out-1", "done"], ["in-1", "offered"]]);
+  });
+
+  it("forgets all of a session when its note is closed", () => {
+    let next = reduce(empty, session({ role: "controller" }));
+    next = reduce(next, { event: "displays", session_id: "s1", displays: [], current: "" });
+    next = reduce(next, { event: "clipboard", session_id: "s1", direction: "sent", bytes: 1, error: "" });
+    next = reduce(next, { event: "dismiss", session_id: "s1" });
+    expect(next.sessions).toEqual({});
+    expect(next.screens).toEqual({});
+    expect(next.clipboard).toEqual({});
   });
 });

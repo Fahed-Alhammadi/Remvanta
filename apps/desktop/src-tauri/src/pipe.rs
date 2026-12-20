@@ -2,11 +2,14 @@
 //! in as the JSON of docs/core-interface.md, events come out the same way.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use remvanta_engine::{AudioMode, ClipboardMode, Command, Config, Engine, Event, InputMode, UpdateConfig};
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
 
+use crate::frames::Frames;
 use crate::track::Track;
 use crate::{hooks, paths, windows};
 
@@ -26,6 +29,13 @@ impl Pipe {
             && let Some(engine) = engine.as_ref()
         {
             engine.send(command);
+        }
+    }
+
+    /// The window of a session this computer controls was closed.
+    pub fn closed(&self, session_id: &str) {
+        if let Ok(mut track) = self.track.lock() {
+            track.closed(session_id);
         }
     }
 
@@ -62,7 +72,11 @@ fn config(app: &AppHandle) -> Result<Config, String> {
         computer_name: gethostname::gethostname().to_string_lossy().into_owned(),
         can_host: true,
         input: InputMode::System,
-        clipboard: ClipboardMode::System,
+        // A test run keeps its clipboard in a file, away from the real one.
+        clipboard: match hooks::dev_option("CLIPBOARD_FILE") {
+            Some(file) => ClipboardMode::File(file.into()),
+            None => ClipboardMode::System,
+        },
         files_dir,
         test_pattern: false,
         fail_capture: false,
@@ -81,6 +95,9 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
     let handle = app.clone();
     let events = move |event: Event| {
         let Ok(json) = serde_json::to_string(&event) else { return };
+        if let Event::SignInUrl { url } = &event {
+            open_sign_in(&handle, url);
+        }
         let actions = handle.state::<Pipe>().track.lock().map(|mut track| track.apply(&json)).unwrap_or_default();
         let _ = handle.emit("core", json);
         if !actions.is_empty() {
@@ -89,7 +106,10 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
             let _ = handle.run_on_main_thread(move || windows::perform(&app, actions));
         }
     };
-    let engine = Engine::start(config, events, None).map_err(|e| e.to_string())?;
+    let pictures = app.clone();
+    let frames: remvanta_engine::FrameSink =
+        Arc::new(move |session_id, frame| pictures.state::<Frames>().take(&session_id.to_string(), frame));
+    let engine = Engine::start(config, events, Some(frames)).map_err(|e| e.to_string())?;
     if let Ok(mut slot) = app.state::<Pipe>().engine.lock() {
         *slot = Some(engine);
     }
@@ -112,4 +132,29 @@ pub fn core_send(app: AppHandle, pipe: tauri::State<'_, Pipe>, command: String) 
 #[tauri::command]
 pub fn core_ready(pipe: tauri::State<'_, Pipe>) -> Vec<String> {
     pipe.track.lock().map(|track| track.replay()).unwrap_or_default()
+}
+
+/// The sign-in page of the person's server opens in their own browser: the app never sees
+/// the password. (A test run writes the address to a file instead.)
+fn open_sign_in(app: &AppHandle, url: &str) {
+    if let Some(file) = hooks::dev_option("SIGN_IN_FILE") {
+        let _ = std::fs::write(file, url);
+        return;
+    }
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return;
+    }
+    if let Err(error) = app.opener().open_url(url, None::<&str>) {
+        eprintln!("remvanta: the browser could not be opened: {error}");
+    }
+}
+
+/// Lets the person choose one file to send. None when they close the dialog.
+#[tauri::command]
+pub async fn pick_file(app: AppHandle) -> Option<String> {
+    if let Some(file) = hooks::dev_option("SEND_FILE") {
+        return Some(file);
+    }
+    let chosen = app.dialog().file().blocking_pick_file()?;
+    chosen.into_path().ok().map(|path| path.to_string_lossy().into_owned())
 }
