@@ -18,6 +18,9 @@ Looked up at the source on 2026-12-18; every entry was checked again on 2026-12-
 | maxim-lobanov/setup-xcode | 1.7.0 | CI |
 | PostgreSQL | 17.12 | Server image |
 | pgx | 5.13.0 | Server |
+| guacd (Apache Guacamole server) | 1.6.0, compiled in the image from the Apache source release, checksum pinned | Server image: RDP and VNC. Built without SSH, telnet, Kubernetes, sound and recording. |
+| FreeRDP, LibVNCClient | Debian 13 packages (`libfreerdp-client3-3`, `libvncclient1`) | Used by guacd. Debian's packages, for their security updates. |
+| guacamole-common-js | 1.6.0 (npm, exact) | Console: draws the remote screen. A community repackaging of Apache's JavaScript, pinned by the lockfile's hash. |
 | coturn | 4.6.1 (Debian 13 package; upstream is 4.19.2) | Server image. Debian's package is used for its security updates. To revisit in Phase 1 part B. |
 | Debian | 13 (trixie) slim | Server image base |
 | tini | 0.19.0 | Server image |

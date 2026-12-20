@@ -123,7 +123,7 @@ function AddGateway({ groups, groupsError, onKind, onClose }: { groups: Group[];
     <Dialog title="Add device" size="wide" onClose={onClose} onSubmit={() => void add()} footer={
       <><Button onClick={onClose}>Cancel</Button><Button variant="primary" type="submit" busy={busy} disabled={!ready}>Add computer</Button></>
     }>
-      <Segmented label="How the computer is reached" value="gateway" options={kinds} onChange={onKind} />
+      <div><Segmented label="How the computer is reached" value="gateway" options={kinds} onChange={onKind} /></div>
       <p className="muted">
         Nothing is installed on that computer. Your server connects to it with Remote Desktop (RDP) or VNC and shows it in the browser.
         Nobody there is asked first: who may connect is decided by its group, and each person needs two-step sign-in.
@@ -201,7 +201,7 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
     <Dialog title="Add device" size="wide" onClose={onClose} onSubmit={() => void create()} footer={
       <><Button onClick={onClose}>Cancel</Button><Button variant="primary" type="submit" busy={busy} disabled={!group}>Create enrollment code</Button></>
     }>
-      <Segmented label="How the computer is reached" value="app" options={kinds} onChange={setKind} />
+      <div><Segmented label="How the computer is reached" value="app" options={kinds} onChange={setKind} /></div>
       <p className="muted">The Remvanta app is installed on that computer. The person there is asked before anyone connects.</p>
       <FormError error={error ?? groups.error} />
       <Field label="Group" hint="The group decides who may connect and what they may do.">

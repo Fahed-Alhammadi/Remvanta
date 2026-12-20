@@ -3,11 +3,13 @@ package api
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -147,22 +149,35 @@ func (f *fakeGuacd) hangUp() {
 // gatewayWorld is a server with a fake guacd, a group whose policy allows what RDP and VNC
 // computers need, and one RDP computer with a stored sign-in.
 type gatewayWorld struct {
-	t      *testing.T
-	hn     *harness
-	srv    *httptest.Server
-	guacd  *fakeGuacd
-	owner  *client
-	secret string
-	group  string
-	policy string
-	device string
-	seen   bytes.Buffer // everything a browser was sent over a tunnel
+	t        *testing.T
+	hn       *harness
+	srv      *httptest.Server
+	guacd    *fakeGuacd
+	owner    *client
+	secret   string
+	group    string
+	policy   string
+	device   string
+	seen     bytes.Buffer // everything a browser was sent over a tunnel
+	mu       sync.Mutex
+	silent   bool       // the computer does not answer
+	answered netip.Addr // the address that answered last
 }
 
 func newGatewayWorld(t *testing.T) *gatewayWorld {
 	hn := newHarness(t)
 	g := &gatewayWorld{t: t, hn: hn, srv: hn.wsServer(), guacd: newFakeGuacd(t)}
 	hn.s.cfg.Guacd = g.guacd.ln.Addr().String()
+	// The test computers do not exist, so the check that a computer answers is played too.
+	hn.s.reach = func(_ context.Context, addrs []netip.Addr, _ int) (netip.Addr, error) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.silent {
+			return netip.Addr{}, errors.New("no answer")
+		}
+		g.answered = addrs[len(addrs)-1]
+		return g.answered, nil
+	}
 	g.owner, g.secret, _ = hn.owner()
 	body := policyBody("Remote")
 	body["allowed_capabilities"] = []string{"view", "control", "clipboard"}
@@ -171,6 +186,12 @@ func newGatewayWorld(t *testing.T) *gatewayWorld {
 	g.group = g.owner.do("POST", "/groups", map[string]any{"name": "Office", "policy_id": g.policy}, 201).body["id"].(string)
 	g.device = g.owner.do("POST", "/devices", rdpBody(g.group), 201).body["id"].(string)
 	return g
+}
+
+func (g *gatewayWorld) quiet(silent bool) {
+	g.mu.Lock()
+	g.silent = silent
+	g.mu.Unlock()
 }
 
 // setPolicy changes the group's policy. That ends the sessions running under it.
@@ -497,6 +518,60 @@ func TestGatewayPolicyIsEnforcedByTheServer(t *testing.T) {
 	if !g.guacd.saw("key") || !g.guacd.saw("mouse") || g.guacd.saw("clipboard") || g.guacd.saw("blob") {
 		t.Errorf("no clipboard: guacd received %v", g.guacd.received)
 	}
+}
+
+// guacd calls a computer that is switched off a refused sign-in. The server finds out
+// itself, before guacd is asked, and gives the true reason.
+func TestGatewayComputerThatDoesNotAnswer(t *testing.T) {
+	g := newGatewayWorld(t)
+	g.quiet(true)
+	id := g.ask(g.owner, 201, nil).body["id"].(string)
+	g.closed(g.tunnel(g.owner, id))
+	g.ended(id, "FAILED", "connection_failed", "unreachable")
+	if n := g.guacd.dialed(); n != 0 {
+		t.Fatalf("guacd was asked %d times about a computer that does not answer", n)
+	}
+	if !strings.Contains(g.seen.String(), "5.error,") || !strings.Contains(g.seen.String(), "3.519;") {
+		t.Fatalf("the browser was not told: %q", g.seen.String())
+	}
+	// It answers again: guacd is given the address that answered.
+	g.quiet(false)
+	id = g.ask(g.owner, 201, nil).body["id"].(string)
+	ws := g.tunnel(g.owner, id)
+	g.until("connected", func() bool { return g.session(id)["state"] == "CONNECTED" })
+	g.mu.Lock()
+	answered := g.answered
+	g.mu.Unlock()
+	if !answered.IsValid() || g.guacd.arg("hostname") != answered.String() {
+		t.Fatalf("guacd was sent to %q, the address that answered is %v", g.guacd.arg("hostname"), answered)
+	}
+	ws.Close(websocket.StatusNormalClosure, "")
+}
+
+// A VNC server gives guacd no reason when it turns a password down: guacd only says it could
+// not connect. The server has just seen the computer answer, so it is the sign-in.
+func TestGatewayVNCRefusalIsASignInProblem(t *testing.T) {
+	g := newGatewayWorld(t)
+	body := rdpBody(g.group)
+	body["name"], body["connection"] = "Workshop Linux", "vnc"
+	delete(body, "username")
+	g.device = g.owner.do("POST", "/devices", body, 201).body["id"].(string)
+	g.guacd.afterReady, g.guacd.thenClose = guac.Encode("error", "Unable to connect to VNC server.", "519"), true
+	id := g.ask(g.owner, 201, nil).body["id"].(string)
+	g.closed(g.tunnel(g.owner, id))
+	g.ended(id, "FAILED", "connection_failed", "sign_in_refused")
+}
+
+// A browser hangs up as soon as it is told of an error, before guacd does. What is recorded
+// is the error, not that the person left.
+func TestGatewayErrorWinsOverTheBrowserLeaving(t *testing.T) {
+	g := newGatewayWorld(t)
+	g.guacd.afterReady = guac.Encode("error", "Unable to connect", "519")
+	id := g.ask(g.owner, 201, nil).body["id"].(string)
+	ws := g.tunnel(g.owner, id)
+	g.read(ws, "error")
+	ws.Close(websocket.StatusNormalClosure, "")
+	g.ended(id, "FAILED", "connection_failed", "unreachable")
 }
 
 func TestGatewayFailuresAreNamed(t *testing.T) {

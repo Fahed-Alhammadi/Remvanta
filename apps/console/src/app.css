@@ -277,6 +277,6 @@ dialog[open] { display: flex; flex-direction: column; }
 /* The remote computer draws its own pointer. */
 .stage.remote.live.control .remote-display { cursor: none; }
 .textarea { height: auto; min-height: 120px; padding: 10px 12px; resize: vertical; }
-.address-grid { grid-template-columns: minmax(0, 3fr) minmax(0, 1fr); }
+.address-grid { grid-template-columns: minmax(0, 3fr) minmax(0, 1fr); align-items: start; }
 .counts.five { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .verify-code { font-size: 18px; letter-spacing: 0.04em; }

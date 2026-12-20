@@ -123,6 +123,8 @@ type Server struct {
 	signingKey ed25519.PrivateKey
 	turnSecret []byte
 	now        func() time.Time
+	// reach finds which of a computer's addresses answers on a port. Tests replace it.
+	reach func(ctx context.Context, addrs []netip.Addr, port int) (netip.Addr, error)
 	// dummyHash is verified when a sign-in names an unknown user, so that case takes as
 	// long as a wrong password and the two cannot be told apart by timing.
 	dummyHash string
@@ -141,7 +143,7 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("database: %w", err)
 	}
-	s := &Server{cfg: cfg, db: pool, log: log, hub: newHub(), tunnels: newTunnels(), now: time.Now,
+	s := &Server{cfg: cfg, db: pool, log: log, hub: newHub(), tunnels: newTunnels(), now: time.Now, reach: reachTCP,
 		console: console.Files(), relayUp: (&relayProbe{}).check}
 	defaults := s.defaultSettings()
 	s.settings.Store(&defaults)

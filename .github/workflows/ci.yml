@@ -96,7 +96,7 @@ jobs:
       - name: The two files a user edits are valid
         run: cp .env.example .env && docker compose config -q
       - name: Shell scripts
-        run: shellcheck -x docker/entrypoint.sh docker/run.sh scripts/smoke.sh scripts/e2e-console.sh
+        run: shellcheck -x docker/entrypoint.sh docker/run.sh scripts/smoke.sh scripts/e2e-console.sh scripts/e2e-gateway.sh scripts/gateway/*.sh
       - name: Dockerfile checks
         run: docker build --check .
       - name: Build
@@ -120,6 +120,8 @@ jobs:
         # Watching a device from the browser needs the Rust agent, which this job does not build.
         # That part of the test has only been run by hand on a Mac.
         run: REMVANTA_E2E_IMAGE=remvanta:ci REMVANTA_E2E_NO_AGENT=1 sh scripts/e2e-console.sh
+      - name: RDP and VNC from a browser, against the image and two real test computers
+        run: sh scripts/e2e-gateway.sh remvanta:ci
 
   proof:
     name: Core proof (macOS)

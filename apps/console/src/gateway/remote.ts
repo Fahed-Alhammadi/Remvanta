@@ -202,16 +202,24 @@ export class Remote {
     };
   }
 
-  /** The tunnel closed. The server knows why, and has recorded it before closing. */
+  /**
+   * The tunnel closed. The server knows why. On an error this side hangs up first, a moment
+   * before the server has recorded the reason, so it is asked a few times.
+   */
   private async over() {
     if (this.state.phase === "ended") return;
     this.cleanUp();
     let reason = "", detail = "";
     try {
-      const s = await api.get<Session>(`/sessions/${this.session!.id}`);
-      reason = s.end_reason ?? "";
-      detail = s.end_detail ?? "";
+      for (let attempt = 0; attempt < 10 && !reason; attempt++) {
+        if (attempt) await new Promise((done) => setTimeout(done, 300));
+        const s = await api.get<Session>(`/sessions/${this.session!.id}`);
+        reason = s.end_reason ?? "";
+        detail = s.end_detail ?? "";
+      }
     } catch { /* the page shows the tunnel's own words */ }
+    // The person may have left or disconnected while the server was asked.
+    if ((this.state.phase as string) === "ended") return;
     this.set({ phase: "ended", reason, detail, message: this.failure, typing: false });
   }
 

@@ -42,6 +42,8 @@ In scope:
 - Sign-in, MFA, enrollment, device identity and peer verification.
 - Access to devices, sessions or audit data outside a user's role or group.
 - The relay being used to reach addresses it should not reach.
+- RDP and VNC through the server: reaching a computer without the rights for it, reading a stored sign-in,
+  a browser sending guacd something its session does not allow, or making the server connect to itself.
 - File transfer writing outside the chosen folder.
 - Update and installer signature checks.
 
@@ -60,5 +62,8 @@ Remvanta is a first preview. No independent security audit has been done.
 - Keep the server and the apps on the latest release.
 - Use a long owner password, and keep the recovery codes somewhere safe.
 - Give each person the lowest role that does the job, and allow unattended access only where it is needed.
+- Computers reached by RDP or VNC: nobody there is asked, and your server sees those sessions. Put them in a
+  group of their own, with only the people who need them. Use "Ask each time" when the sign-in should not be
+  stored. Keep RDP and VNC ports closed to the internet; only your server needs to reach them.
 - Treat a backup file like a password: it holds the server's keys.
 - Use Remvanta only on computers you own or are authorized to manage.

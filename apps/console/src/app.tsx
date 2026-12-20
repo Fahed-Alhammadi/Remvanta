@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { ApiError, api, onUnauthenticated, setCsrfToken, signedOutAnyway } from "./api";
 import type { AuthState, ServerInfo } from "./api";
@@ -8,9 +8,6 @@ import { Account } from "./pages/account";
 import { Audit } from "./pages/audit";
 import { AuthorizeApp } from "./pages/authorize";
 import { DeviceDetail } from "./pages/device";
-// The page that shows a remote screen brings Apache Guacamole's browser library with it, so
-// it is loaded only when someone connects.
-const ConnectDevice = lazy(() => import("./pages/connect").then((m) => ({ default: m.ConnectDevice })));
 import { WatchDevice } from "./pages/watch";
 import { Devices } from "./pages/devices";
 import { Groups } from "./pages/groups";
@@ -25,6 +22,10 @@ import { Session, displayName, navItems, roleNames } from "./session";
 import type { SessionContext } from "./session";
 import { StepUp } from "./stepup";
 import { Button, Dialog, Empty, IconButton, Link, Toasts } from "./ui";
+
+// The page that shows a remote screen brings Apache Guacamole's browser library with it, so
+// it is loaded only when someone connects.
+const ConnectDevice = lazy(() => import("./pages/connect").then((m) => ({ default: m.ConnectDevice })));
 
 export function App() {
   const { path } = useLocation();

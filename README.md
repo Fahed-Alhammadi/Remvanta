@@ -40,6 +40,8 @@ the networks allow it and through your own relay when they do not.
 - **No open desktop port.** Hosts connect outward only. There is no reusable remote-access password.
 - **Standard encryption.** WebRTC with DTLS-SRTP, plus device keys so two enrolled computers can check each other
   and not only trust the server.
+- **Or nothing to install.** A computer with Remote Desktop (RDP) or VNC turned on can be used from the
+  browser, through your server.
 - **Honest labels.** The app says "Device verified" only when a device was verified, and says "Relay" when a
   session is relayed.
 
@@ -49,6 +51,7 @@ the networks allow it and through your own relay when they do not.
 - [How it works](#how-it-works)
 - [Install](#install)
 - [Desktop apps](#desktop-apps)
+- [Computers without the app (RDP and VNC)](#computers-without-the-app-rdp-and-vnc)
 - [When a session fails](#when-a-session-fails)
 - [Updating](#updating)
 - [Configuration](#configuration)
@@ -71,6 +74,8 @@ the networks allow it and through your own relay when they do not.
 - **Web console:** devices, groups, users and roles, policies, sessions, the audit log with CSV export,
   settings, light and dark appearance, a phone-sized layout.
 - **Desktop app for macOS, Windows and Linux.** Each one can be a host and a controller.
+- **RDP and VNC from the browser.** Add a computer by its address and use it in the console: screen,
+  keyboard, mouse and clipboard text. Nothing is installed on it.
 - **Attended sessions:** the host shows who is asking and approves view, control, clipboard, files and sound
   one by one. A banner with Stop stays on screen.
 - **Unattended access,** only after a switch on the host itself, a policy that allows it, a fresh two-step
@@ -98,8 +103,12 @@ Not planned: remote shell or scripts, hidden monitoring, keystroke logging, cred
 4. The two computers connect to each other. If their networks block that, the traffic goes through the relay in
    your server, still encrypted end to end between the two computers.
 
-The server never sees the screen. It knows who connected to which device, when and for how long, and keeps that
-in the audit log.
+Between two Remvanta apps the server never sees the screen. It knows who connected to which device, when and
+for how long, and keeps that in the audit log.
+
+A computer reached by RDP or VNC is different: your server connects to it and passes the screen on to your
+browser, so the server does see that screen and what you type. See
+[Computers without the app](#computers-without-the-app-rdp-and-vnc).
 
 ## Install
 
@@ -142,6 +151,36 @@ shows into the app. To control another computer, sign in from the app; your brow
 The Windows app is built by CI and has never been started on a Windows PC. Expect problems, and please
 [report them](https://github.com/Fahed-Alhammadi/Remvanta/issues). [apps/windows/README.md](apps/windows/README.md)
 lists what to try first.
+
+## Computers without the app (RDP and VNC)
+
+Your server can connect to a computer that already has a remote desktop service, and show it in your browser.
+Nothing is installed on that computer.
+
+| The computer | Turn on | Type | Port |
+|---|---|---|---|
+| Windows (Pro, Enterprise, Server) | Settings, System, Remote Desktop | RDP | 3389 |
+| Linux | `xrdp`, or a VNC server | RDP or VNC | 3389 or 5900 |
+| Mac | System Settings, General, Sharing, Screen Sharing, with "VNC viewers may control screen with password" | VNC | 5900 |
+
+1. In the console, under Policies, allow **unattended access** in the policy of the computer's group. Nobody
+   at that computer is asked before someone connects, so this must be allowed on purpose.
+2. Under Devices choose Add device, then **By RDP or VNC**. Give a name, the address as your server reaches
+   it, and the sign-in. The sign-in is either stored sealed on your server, or asked at each connection.
+3. Open the computer and choose **Connect**.
+
+What to know:
+
+- Your server must reach the computer over the network. Your browser only talks to your server.
+- Each person needs two-step sign-in, and a fresh check that it is them. One person at a time per computer.
+- Click the picture to type on that computer. Ctrl+Alt+Shift gives the keyboard back to the page.
+- Clipboard text goes through "Send text" and a Copy button, when the policy allows clipboard.
+- Every connection is a session: it is in the session list and the audit log, and an owner or admin can end it.
+- Your server sees the screen and the keys of these sessions. Sessions between two Remvanta apps stay
+  encrypted between the two computers.
+- The RDP certificate is not checked unless you switch that on under "More options". VNC is often not
+  encrypted. Use both on a network you trust.
+- No files, sound or printing over RDP.
 
 ## When a session fails
 
@@ -347,6 +386,9 @@ Said plainly, because remote control software has to be trusted.
 - A restore that is interrupted at each step of replacing the data, then finished or undone at the next start.
 - An update of the Linux AppImage from one version to the next, against a local feed with a test key
   ([`scripts/e2e-appimage.sh`](scripts/e2e-appimage.sh)).
+- RDP and VNC from a headless Chromium, through the image, against two test computers in containers (xrdp and
+  TigerVNC): adding them, connecting, typing there, sending clipboard text, a browser without `ImageDecoder`,
+  a computer that does not answer and a wrong password ([`scripts/e2e-gateway.sh`](scripts/e2e-gateway.sh)).
 
 **Not tested:**
 
@@ -359,6 +401,8 @@ Said plainly, because remote control software has to be trusted.
   screens on macOS or Windows.
 - Updates from the real release feed on a Mac and on Windows. Nobody has watched an installed app update itself yet.
 - Safari and Firefox, a screen reader, a reverse proxy in front, a passkey on a real device, an Intel Mac.
+- RDP to a real Windows PC and VNC to a Mac's Screen Sharing. Only xrdp and TigerVNC on Linux were used.
+  Checking the RDP certificate, a Windows domain, and keyboards other than US English were not tried.
 - Load, and upgrades between versions.
 
 No independent security review has been done.
@@ -367,7 +411,7 @@ No independent security review has been done.
 
 | Part | Technology |
 |---|---|
-| Server | Go, PostgreSQL 17, coturn |
+| Server | Go, PostgreSQL 17, coturn, Apache Guacamole's guacd (RDP and VNC) |
 | Web console | React, TypeScript, Vite. No interface framework; the console is compiled into the server |
 | Shared core | Rust, libwebrtc |
 | macOS | SwiftUI and AppKit over the core; capture and video through libwebrtc; Sparkle for updates |
@@ -456,6 +500,8 @@ your own computer only.
 - A session to a Windows PC can end at once with a black window. The cause is not known yet; see
   [When a session fails](#when-a-session-fails) for the log file that will tell.
 - There is no Mac build for Intel, and no Linux or server build for Arm.
+- RDP and VNC: your server sees those sessions. No files, sound or printing. The remote keyboard layout is US
+  English. Windows Home has no Remote Desktop service.
 - Updates: the Mac app uses Sparkle; the Windows and Linux apps update themselves through the core. On Linux
   the whole path was tested with the AppImage against a local feed and a test key. Updating from the real
   feed is possible from 0.1.1 on, the first release after 0.1.0. The AppImage needs glibc 2.41 or newer (Debian 13,
@@ -521,7 +567,10 @@ Remvanta is released under the [MIT License](LICENSE).
 The server image contains PostgreSQL (PostgreSQL License), coturn (BSD 3-Clause) and tini (MIT). The server
 uses pgx (MIT), google/uuid (BSD 3-Clause), golang.org/x/crypto (BSD 3-Clause), coder/websocket (ISC) and
 go-webauthn (BSD 3-Clause).
-The web console uses React (MIT), qrcode-generator (MIT) and the Inter typeface (SIL Open Font License).
+The image also contains guacd from Apache Guacamole (Apache 2.0), which uses FreeRDP (Apache 2.0) and
+LibVNCClient (GPL 2.0 or later), from Debian's packages. guacd runs as a separate program next to the server.
+The web console uses React (MIT), qrcode-generator (MIT), guacamole-common-js (Apache 2.0) and the Inter
+typeface (SIL Open Font License).
 
 It builds on libwebrtc (BSD 3-Clause) through the LiveKit `libwebrtc` crate (Apache 2.0). The Linux app uses
 Qt 6 under the LGPL (it loads the system's Qt, it does not carry it). The interface uses the Inter typeface (SIL Open Font License) on the web and on Linux.

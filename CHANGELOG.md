@@ -4,7 +4,30 @@ Newest first.
 
 ## Unreleased
 
-Nothing yet.
+**Use a computer from the browser by RDP or VNC, with nothing installed on it.**
+
+**Before you update:** nothing changes for existing devices. To use the new feature, allow "unattended
+access" in the policy of the computer's group (Policies in the console). Nobody at such a computer is asked
+before someone connects, so the server only connects when the policy allows it. A new server now starts with
+a policy called "Standard" (view, control, clipboard, unattended allowed); an existing server keeps its own.
+
+- Devices, Add device, "By RDP or VNC": add a Windows PC with Remote Desktop, a Linux computer with xrdp or
+  VNC, or a Mac with Screen Sharing, by its address. Then Connect shows its screen in the console, with
+  keyboard, mouse and clipboard text.
+- The sign-in for that computer is stored sealed on your server, or asked at each connection. It is never
+  sent to a browser and never written to the audit log.
+- Each connection is a session: listed, in the audit log, with the time limit, ended when rights change.
+  One person at a time per computer. Each person needs two-step sign-in and a fresh check that it is them.
+- A failed connection says why: the computer did not answer, the sign-in was refused, or someone else signed
+  in there.
+- The image now contains guacd 1.6.0 from Apache Guacamole. It runs as the `PUID` user and listens inside the
+  container only. No new port is published. The image is about 210 MB larger.
+- New in the API: `POST /devices`, `connection` and `gateway` on a device, device status `GATEWAY`, session
+  route `gateway`, `credentials` when asking for a session, `GET /ws/v1/gateway/{id}`.
+
+To know: your server sees the screen and the keys of these sessions. Sessions between two Remvanta apps are
+still encrypted between the two computers. Tested against xrdp and TigerVNC in containers, not against a
+real Windows PC or a Mac.
 
 ## 0.1.2 (2026-12-20)
 

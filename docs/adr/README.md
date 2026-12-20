@@ -16,3 +16,4 @@ the reason. Where a record and the kit disagree, the record wins.
 | [0008](0008-unattended-access.md) | Unattended access needs the policy, the host's own switch, a recent proof and a known controller |
 | [0009](0009-browser-viewer.md) | The browser viewer is a view-only device with its own key, and somebody at the host is always asked |
 | [0010](0010-updates-on-windows-and-linux.md) | The Windows and Linux apps update themselves through the core, with the Tauri updater as a library |
+| [0011](0011-rdp-vnc-through-the-server.md) | Computers without the app are reached by RDP or VNC through the server, with guacd inside the image |

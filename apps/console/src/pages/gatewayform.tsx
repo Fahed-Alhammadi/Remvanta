@@ -68,8 +68,8 @@ export function GatewayFields({ values: v, onChange, error, editing }:
 
       <fieldset className="stack-sm fieldset">
         <legend className="label">Sign-in on that computer</legend>
-        <Segmented label="Sign-in on that computer" value={v.signIn} onChange={(signIn) => set({ signIn })}
-          options={[...(editing ? [["keep", "Keep as it is"] as ["keep", string]] : []), ["store", editing ? "Store a new one" : "Store it"], ["ask", "Ask each time"]]} />
+        <div><Segmented label="Sign-in on that computer" value={v.signIn} onChange={(signIn) => set({ signIn })}
+          options={[...(editing ? [["keep", "Keep as it is"] as ["keep", string]] : []), ["store", editing ? "Store a new one" : "Store it"], ["ask", "Ask each time"]]} /></div>
         {v.signIn === "store" && (
           <div className="cap-grid">
             <Field label={rdp ? "User name" : "User name (if it asks for one)"} error={error?.fields.username}>

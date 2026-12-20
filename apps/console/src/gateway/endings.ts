@@ -7,7 +7,7 @@ type Text = [string, string];
 
 const byDetail: Record<string, Text> = {
   sign_in_refused: ["The computer refused the sign-in",
-    "Check the user name and password for this computer. On Windows the account must also be allowed to use Remote Desktop."],
+    "Check the user name and password for this computer. On Windows the account must also be allowed to use Remote Desktop. A VNC server gives no reason: check its password, and that it takes password sign-in."],
   unreachable: ["The computer did not answer",
     "Check that it is switched on, that its address and port are right, and that Remote Desktop or its VNC server is turned on. Your server must be able to reach it over the network."],
   taken_over: ["Someone else signed in to that computer",

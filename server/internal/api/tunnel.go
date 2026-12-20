@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -31,6 +33,8 @@ const (
 	gatewayOpenTimeout = negotiationTimeout
 	// gatewayConnectTimeout is how long the computer has to show its first picture.
 	gatewayConnectTimeout = 60 * time.Second
+	// gatewayReachTimeout is how long each of the computer's addresses has to answer at all.
+	gatewayReachTimeout = 5 * time.Second
 	// gatewayMaxMessage is the largest message a browser may send: a piece of clipboard text.
 	gatewayMaxMessage = 1 << 20
 	tunnelProtocol    = "guacamole"
@@ -270,8 +274,24 @@ func (s *Server) carry(ctx context.Context, ws *websocket.Conn, sess *session, t
 	// guacd gets the address that was checked, not the name, so that it cannot look the name
 	// up again and be told something else. Only when the computer's certificate is checked
 	// does it need the name, to compare it with the certificate.
+	// guacd calls a computer that is switched off a refused sign-in, so the server finds out
+	// itself whether it answers at all.
+	answered, err := s.reach(ctx, addrs, target.Port)
+	if err != nil {
+		return fail("unreachable", "The computer did not answer.", notFound)
+	}
 	if target.Protocol == "vnc" || target.IgnoreCertificate {
-		target.Host = addrs[0].String()
+		target.Host = answered.String()
+	}
+	// A VNC server gives guacd no reason when it turns a password down: guacd only says that
+	// it could not connect. The computer has just answered, so it is the sign-in.
+	vnc := target.Protocol == "vnc"
+	named := func(code int) string {
+		detail := guac.Detail(code)
+		if vnc && detail == "unreachable" {
+			return "sign_in_refused"
+		}
+		return detail
 	}
 	control, clipboard := slices.Contains(sess.GrantedCapabilities, "control"), slices.Contains(sess.GrantedCapabilities, "clipboard")
 	target.ReadOnly, target.NoClipboard = !control, !clipboard
@@ -289,7 +309,7 @@ func (s *Server) carry(ctx context.Context, ws *websocket.Conn, sess *session, t
 	if err != nil {
 		var status *guac.StatusError
 		if errors.As(err, &status) {
-			return fail(guac.Detail(status.Code), status.Message, status.Code)
+			return fail(named(status.Code), status.Message, status.Code)
 		}
 		s.log.Error("guacd handshake failed", "session_id", sess.ID, "error", err.Error())
 		return fail("gateway_failed", "The connection could not be started.", serverError)
@@ -300,8 +320,21 @@ func (s *Server) carry(ctx context.Context, ws *websocket.Conn, sess *session, t
 	// first "sync": that is the first finished picture. A refused sign-in arrives as an
 	// error before it, although guacd said "ready".
 	fromGuacd := make(chan tunnelEnd, 1)
+	// A browser hangs up as soon as it is told of an error, often before guacd does. What the
+	// computer reported is kept here, so that it is recorded and not "the person left".
+	var reported atomic.Pointer[tunnelEnd]
 	go func() {
 		connected := false
+		ending := func(status *guac.StatusError) tunnelEnd {
+			end := tunnelEnd{"FAILED", "connection_failed", "gateway_failed"}
+			if connected {
+				end = tunnelEnd{"ENDED", "ended_by_host", ""}
+			}
+			if status != nil {
+				end.detail = named(status.Code)
+			}
+			return end
+		}
 		var status *guac.StatusError
 		var batch strings.Builder
 		for {
@@ -314,6 +347,8 @@ func (s *Server) carry(ctx context.Context, ws *websocket.Conn, sess *session, t
 				switch parts[0] {
 				case "error":
 					status = guac.ErrorOf(parts)
+					end := ending(status)
+					reported.Store(&end)
 				case "sync":
 					if !connected {
 						connected = true
@@ -334,14 +369,7 @@ func (s *Server) carry(ctx context.Context, ws *websocket.Conn, sess *session, t
 				break
 			}
 		}
-		end := tunnelEnd{"FAILED", "connection_failed", "gateway_failed"}
-		if connected {
-			end = tunnelEnd{"ENDED", "ended_by_host", ""}
-		}
-		if status != nil {
-			end.detail = guac.Detail(status.Code)
-		}
-		fromGuacd <- end
+		fromGuacd <- ending(status)
 	}()
 
 	// From the browser to the computer: only whole instructions, and only those its grant allows.
@@ -387,6 +415,9 @@ func (s *Server) carry(ctx context.Context, ws *websocket.Conn, sess *session, t
 		return end
 	case <-fromBrowser:
 		conn.Write([]byte(guac.Encode("disconnect"))) //nolint:errcheck
+		if end := reported.Load(); end != nil {
+			return *end
+		}
 	case <-ctx.Done():
 	}
 	// The browser left, or the session was ended from somewhere else (then this changes nothing).
@@ -461,4 +492,19 @@ func (s *Server) endOrphanTunnels(ctx context.Context) error {
 		}
 		return nil
 	})
+}
+
+// reachTCP opens a connection to each address in turn and closes it again. It gives the
+// first address that answered.
+func reachTCP(ctx context.Context, addrs []netip.Addr, port int) (netip.Addr, error) {
+	var last error
+	for _, addr := range addrs {
+		conn, err := (&net.Dialer{Timeout: gatewayReachTimeout}).DialContext(ctx, "tcp", netip.AddrPortFrom(addr, uint16(port)).String())
+		if err == nil {
+			conn.Close()
+			return addr, nil
+		}
+		last = err
+	}
+	return netip.Addr{}, last
 }
