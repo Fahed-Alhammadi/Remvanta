@@ -435,9 +435,26 @@ paths:
         - { $ref: "#/components/parameters/Limit" }
         - { name: group_id, in: query, schema: { $ref: "#/components/schemas/Uuid" } }
         - { name: q, in: query, schema: { type: string, maxLength: 128 } }
-        - { name: status, in: query, schema: { type: string, enum: [ONLINE, OFFLINE, BUSY, NEEDS_PERMISSION] } }
+        - { name: status, in: query, schema: { type: string, enum: [ONLINE, OFFLINE, BUSY, NEEDS_PERMISSION, GATEWAY] } }
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceList" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      tags: [devices]
+      operationId: addDevice
+      summary: Add a computer that is reached by RDP or VNC through this server.
+      description: >
+        For a computer that runs nothing of ours. Owner or admin, with a recent proof of identity
+        (STEP_UP_REQUIRED). The address may not be this server itself or an address with a special
+        meaning (loopback, link-local, multicast). A user name and password are stored sealed and are
+        never returned; leave both out to be asked at each connection. Computers that run the Remvanta
+        app are added with an enrollment code instead.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/DeviceAdd" } } }
+      responses:
+        "201": { description: Added, content: { application/json: { schema: { $ref: "#/components/schemas/Device" } } } }
         default: { $ref: "#/components/responses/Error" }
   /devices/{id}:
     parameters: [{ $ref: "#/components/parameters/Id" }]
@@ -1170,16 +1187,24 @@ components:
     Device:
       type: object
       additionalProperties: false
-      required: [id, name, group_id, platform, status, key_fingerprint, verification_code, key_protection, unattended_enabled, capabilities, created_at]
+      required: [id, name, group_id, platform, status, connection, unattended_enabled, capabilities, created_at]
       properties:
         id: { $ref: "#/components/schemas/Uuid" }
         name: { type: string }
         group_id: { $ref: "#/components/schemas/Uuid" }
-        platform: { $ref: "#/components/schemas/Platform" }
+        platform: { type: string, enum: [macos, windows, linux, other], description: "other: a computer reached by RDP or VNC, whose system is not known." }
         os_version: { type: string }
         agent_version: { type: string }
-        status: { type: string, enum: [ONLINE, OFFLINE, BUSY, NEEDS_PERMISSION, UPDATE_REQUIRED] }
-        public_key: { type: string, description: "P-256 public key, 65-byte uncompressed point, base64url." }
+        status:
+          type: string
+          enum: [ONLINE, OFFLINE, BUSY, NEEDS_PERMISSION, UPDATE_REQUIRED, GATEWAY]
+          description: "GATEWAY: reached by RDP or VNC. Such a computer reports nothing, so whether it is on is only known at a connection."
+        connection:
+          type: string
+          enum: [app, rdp, vnc]
+          description: "app: the Remvanta app runs on it. rdp, vnc: reached through this server, nobody there is asked."
+        gateway: { $ref: "#/components/schemas/Gateway" }
+        public_key: { type: string, description: "P-256 public key, 65-byte uncompressed point, base64url. Only with connection app, like the next three." }
         key_fingerprint: { type: string, description: "SHA-256 of the public key, hex." }
         verification_code: { type: string, description: "The code people compare, five groups of four." }
         key_protection: { type: string, enum: [hardware, software] }
@@ -1198,9 +1223,56 @@ components:
     DevicePatch:
       type: object
       additionalProperties: false
+      description: >
+        Name and group for any device. The other fields only for a computer reached by RDP or VNC,
+        and they need a recent proof of identity (STEP_UP_REQUIRED).
       properties:
         name: { type: string, minLength: 1, maxLength: 128 }
         group_id: { $ref: "#/components/schemas/Uuid" }
+        host: { type: string, minLength: 1, maxLength: 253 }
+        port: { type: integer, minimum: 1, maximum: 65535 }
+        security: { $ref: "#/components/schemas/RdpSecurity" }
+        ignore_certificate: { type: boolean }
+        domain: { type: string, maxLength: 128 }
+        credentials:
+          type: object
+          additionalProperties: false
+          required: [username, password]
+          description: "The sign-in to store. Both empty: none is stored and it is asked at each connection."
+          properties:
+            username: { type: string, maxLength: 256 }
+            password: { type: string, maxLength: 1024 }
+    RdpSecurity:
+      type: string
+      enum: [any, nla, tls, rdp]
+      description: "How RDP secures the connection. any: whatever the computer offers."
+    Gateway:
+      type: object
+      additionalProperties: false
+      required: [host, port, credentials]
+      description: Where a computer reached by RDP or VNC is. Its sign-in is never shown.
+      properties:
+        host: { type: string }
+        port: { type: integer }
+        security: { $ref: "#/components/schemas/RdpSecurity" }
+        ignore_certificate: { type: boolean, description: "RDP only. The computer's certificate is not checked." }
+        domain: { type: string }
+        credentials: { type: string, enum: [stored, ask], description: "stored: kept sealed on the server. ask: typed at each connection." }
+    DeviceAdd:
+      type: object
+      additionalProperties: false
+      required: [name, group_id, connection, host]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 128 }
+        group_id: { $ref: "#/components/schemas/Uuid" }
+        connection: { type: string, enum: [rdp, vnc] }
+        host: { type: string, minLength: 1, maxLength: 253, description: "A name or an IP address." }
+        port: { type: integer, minimum: 1, maximum: 65535, description: "Default 3389 for RDP, 5900 for VNC." }
+        security: { $ref: "#/components/schemas/RdpSecurity" }
+        ignore_certificate: { type: boolean, description: "RDP only. Default true: most Windows computers have a certificate nobody else can check." }
+        domain: { type: string, maxLength: 128, description: "RDP only." }
+        username: { type: string, maxLength: 256 }
+        password: { type: string, maxLength: 1024 }
 
     EnrollmentRequest:
       type: object
@@ -1314,8 +1386,9 @@ components:
         devices:
           type: object
           additionalProperties: false
-          required: [online, busy, needs_permission, offline]
+          required: [online, busy, needs_permission, offline, gateway]
           properties:
+            gateway: { type: integer, minimum: 0, description: "Reached by RDP or VNC, and not in a session." }
             online: { type: integer, minimum: 0 }
             busy: { type: integer, minimum: 0 }
             needs_permission: { type: integer, minimum: 0 }

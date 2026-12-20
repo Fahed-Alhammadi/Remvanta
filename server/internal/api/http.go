@@ -198,6 +198,7 @@ func (s *Server) Handler() http.Handler {
 	route("PUT /groups/{id}/members", signedIn, s.replaceGroupMembers, "owner", "admin")
 
 	route("GET /devices", signedIn, s.listDevices, "owner", "admin", "technician", "viewer")
+	route("POST /devices", signedIn, s.addDevice, "owner", "admin")
 	route("GET /devices/{id}", signedIn, s.getDevice, "owner", "admin", "technician", "viewer")
 	route("PATCH /devices/{id}", signedIn, s.updateDevice, "owner", "admin")
 	route("DELETE /devices/{id}", signedIn, s.revokeDevice, "owner", "admin")
@@ -243,7 +244,7 @@ func Routes() []string {
 		"GET /policies", "POST /policies", "PATCH /policies/{id}",
 		"GET /groups", "POST /groups", "PATCH /groups/{id}", "DELETE /groups/{id}",
 		"GET /groups/{id}/members", "PUT /groups/{id}/members",
-		"GET /devices", "GET /devices/{id}", "PATCH /devices/{id}", "DELETE /devices/{id}", "POST /enrollments",
+		"GET /devices", "POST /devices", "GET /devices/{id}", "PATCH /devices/{id}", "DELETE /devices/{id}", "POST /enrollments",
 		"GET /viewer/devices", "POST /viewer/devices", "DELETE /viewer/devices/{id}",
 		"POST /agent/challenge", "POST /agent/enroll", "POST /agent/auth", "POST /agent/heartbeat",
 		"POST /sessions", "GET /sessions", "GET /sessions/{id}", "POST /sessions/{id}/end",

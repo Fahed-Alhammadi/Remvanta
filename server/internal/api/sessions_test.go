@@ -1059,7 +1059,7 @@ func TestOverviewAndStatusFilter(t *testing.T) {
 	id := w.connected()
 
 	o := w.owner.do("GET", "/overview", nil, 200).body
-	if fmt.Sprint(o["devices"]) != "map[busy:1 needs_permission:1 offline:1 online:1]" {
+	if fmt.Sprint(o["devices"]) != "map[busy:1 gateway:0 needs_permission:1 offline:1 online:1]" {
 		t.Fatalf("devices: %v", o["devices"])
 	}
 	if fmt.Sprint(o["sessions"]) != "map[active:1 direct:1 relay:0 waiting:0]" || fmt.Sprint(o["health"]) != "map[database:ok relay:ok]" {
@@ -1077,23 +1077,23 @@ func TestOverviewAndStatusFilter(t *testing.T) {
 
 	// A technician counts only the devices of their groups and their own sessions, and gets no health.
 	o = w.tech.do("GET", "/overview", nil, 200).body
-	if fmt.Sprint(o["devices"]) != "map[busy:1 needs_permission:1 offline:1 online:0]" || o["health"] != nil {
+	if fmt.Sprint(o["devices"]) != "map[busy:1 gateway:0 needs_permission:1 offline:1 online:0]" || o["health"] != nil {
 		t.Fatalf("technician overview: %v", o)
 	}
 	other, _ := w.hn.member(w.owner, "nobody", "viewer")
 	o = other.do("GET", "/overview", nil, 200).body
-	if fmt.Sprint(o["devices"]) != "map[busy:0 needs_permission:0 offline:0 online:0]" || fmt.Sprint(o["sessions"]) != "map[active:0 direct:0 relay:0 waiting:0]" {
+	if fmt.Sprint(o["devices"]) != "map[busy:0 gateway:0 needs_permission:0 offline:0 online:0]" || fmt.Sprint(o["sessions"]) != "map[active:0 direct:0 relay:0 waiting:0]" {
 		t.Fatalf("a user with no group sees %v", o)
 	}
 	auditor, _ := w.hn.member(w.owner, "books", "auditor")
-	if o = auditor.do("GET", "/overview", nil, 200).body; fmt.Sprint(o["devices"]) != "map[busy:1 needs_permission:1 offline:1 online:1]" || o["health"] != nil {
+	if o = auditor.do("GET", "/overview", nil, 200).body; fmt.Sprint(o["devices"]) != "map[busy:1 gateway:0 needs_permission:1 offline:1 online:1]" || o["health"] != nil {
 		t.Fatalf("auditor overview: %v", o)
 	}
 
 	// Everything goes offline when heartbeats stop; the session's host too.
 	w.owner.do("POST", "/sessions/"+id+"/end", nil, 200)
 	w.hn.advance(offlineAfter + time.Second)
-	if o = w.owner.do("GET", "/overview", nil, 200).body; fmt.Sprint(o["devices"]) != "map[busy:0 needs_permission:0 offline:4 online:0]" {
+	if o = w.owner.do("GET", "/overview", nil, 200).body; fmt.Sprint(o["devices"]) != "map[busy:0 gateway:0 needs_permission:0 offline:4 online:0]" {
 		t.Fatalf("after silence: %v", o["devices"])
 	}
 }

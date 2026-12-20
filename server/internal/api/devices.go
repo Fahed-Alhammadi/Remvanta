@@ -27,31 +27,43 @@ func (r *readiness) valid() bool {
 }
 
 type device struct {
-	ID                uuid.UUID  `json:"id"`
-	Name              string     `json:"name"`
-	GroupID           uuid.UUID  `json:"group_id"`
-	Platform          string     `json:"platform"`
-	OSVersion         string     `json:"os_version,omitempty"`
-	AgentVersion      string     `json:"agent_version,omitempty"`
-	Status            string     `json:"status"`
-	PublicKey         string     `json:"public_key"`
-	KeyFingerprint    string     `json:"key_fingerprint"`
-	VerificationCode  string     `json:"verification_code"`
-	KeyProtection     string     `json:"key_protection"`
-	UnattendedEnabled bool       `json:"unattended_enabled"`
-	Capabilities      []string   `json:"capabilities"`
-	Readiness         *readiness `json:"readiness,omitempty"`
-	LastSeenAt        *time.Time `json:"last_seen_at,omitempty"`
-	CreatedAt         time.Time  `json:"created_at"`
+	ID               uuid.UUID `json:"id"`
+	Name             string    `json:"name"`
+	GroupID          uuid.UUID `json:"group_id"`
+	Platform         string    `json:"platform"`
+	OSVersion        string    `json:"os_version,omitempty"`
+	AgentVersion     string    `json:"agent_version,omitempty"`
+	Status           string    `json:"status"`
+	PublicKey        string    `json:"public_key,omitempty"`
+	KeyFingerprint   string    `json:"key_fingerprint,omitempty"`
+	VerificationCode string    `json:"verification_code,omitempty"`
+	KeyProtection    string    `json:"key_protection,omitempty"`
+	// Connection is how the computer is reached: "app" (the Remvanta app runs on it), or "rdp"
+	// or "vnc" (through this server, with nothing of ours on it). Gateway is set for the last two.
+	Connection        string       `json:"connection"`
+	Gateway           *gatewayInfo `json:"gateway,omitempty"`
+	UnattendedEnabled bool         `json:"unattended_enabled"`
+	Capabilities      []string     `json:"capabilities"`
+	Readiness         *readiness   `json:"readiness,omitempty"`
+	LastSeenAt        *time.Time   `json:"last_seen_at,omitempty"`
+	CreatedAt         time.Time    `json:"created_at"`
 }
 
-const deviceColumns = `d.id, d.name, d.group_id, d.platform, d.os_version, d.agent_version, d.public_key, d.key_protection,
+const deviceColumns = `d.id, d.name, d.group_id, d.platform, d.os_version, d.agent_version, d.public_key, COALESCE(d.key_protection, ''),
 	d.unattended_enabled, d.capabilities, d.readiness, d.last_seen_at, d.created_at,
-	` + deviceBusySQL
+	` + deviceBusySQL + `, d.connection, COALESCE(d.gateway_host, ''), COALESCE(d.gateway_port, 0), d.gateway_options, d.gateway_secret IS NOT NULL`
 
 // deviceStatus is worked out from the last heartbeat and from whether the device is
 // hosting a session right now.
-func deviceStatus(lastSeen *time.Time, r *readiness, busy bool, now time.Time) string {
+func deviceStatus(connection string, lastSeen *time.Time, r *readiness, busy bool, now time.Time) string {
+	// A computer reached through the server reports nothing: whether it is switched on is
+	// only known when someone connects.
+	if connection != "app" {
+		if busy {
+			return "BUSY"
+		}
+		return "GATEWAY"
+	}
 	if lastSeen == nil || now.Sub(*lastSeen) > offlineAfter {
 		return "OFFLINE"
 	}
@@ -66,11 +78,20 @@ func deviceStatus(lastSeen *time.Time, r *readiness, busy bool, now time.Time) s
 
 func (s *Server) scanDevice(row pgx.Row) (device, error) {
 	var d device
-	var key, ready []byte
-	var busy bool
+	var key, ready, options []byte
+	var busy, stored bool
+	var host string
+	var port int
 	if err := row.Scan(&d.ID, &d.Name, &d.GroupID, &d.Platform, &d.OSVersion, &d.AgentVersion, &key, &d.KeyProtection,
-		&d.UnattendedEnabled, &d.Capabilities, &ready, &d.LastSeenAt, &d.CreatedAt, &busy); err != nil {
+		&d.UnattendedEnabled, &d.Capabilities, &ready, &d.LastSeenAt, &d.CreatedAt, &busy, &d.Connection, &host, &port, &options, &stored); err != nil {
 		return d, err
+	}
+	if d.Connection != "app" {
+		g, err := gatewayInfoOf(d.Connection, host, port, options, stored)
+		if err != nil {
+			return d, err
+		}
+		d.Gateway = g
 	}
 	if ready != nil {
 		d.Readiness = &readiness{}
@@ -81,8 +102,10 @@ func (s *Server) scanDevice(row pgx.Row) (device, error) {
 	if d.Capabilities == nil {
 		d.Capabilities = []string{}
 	}
-	d.PublicKey, d.KeyFingerprint, d.VerificationCode = secure.Encode(key), secure.Fingerprint(key), secure.VerificationCode(key)
-	d.Status = deviceStatus(d.LastSeenAt, d.Readiness, busy, s.now())
+	if key != nil {
+		d.PublicKey, d.KeyFingerprint, d.VerificationCode = secure.Encode(key), secure.Fingerprint(key), secure.VerificationCode(key)
+	}
+	d.Status = deviceStatus(d.Connection, d.LastSeenAt, d.Readiness, busy, s.now())
 	return d, nil
 }
 
@@ -109,7 +132,7 @@ func (s *Server) listDevices(q *request) error {
 	var status *string
 	if raw := q.r.URL.Query().Get("status"); raw != "" {
 		switch raw {
-		case "ONLINE", "OFFLINE", "BUSY", "NEEDS_PERMISSION":
+		case "ONLINE", "OFFLINE", "BUSY", "NEEDS_PERMISSION", "GATEWAY":
 			status = &raw
 		default:
 			return errField("status", "Not a known status.")
@@ -171,6 +194,8 @@ func (s *Server) updateDevice(q *request) error {
 	var body struct {
 		Name    *string    `json:"name"`
 		GroupID *uuid.UUID `json:"group_id"`
+		gatewayInput
+		Credentials *gatewaySecret `json:"credentials"`
 	}
 	if err := q.decode(&body); err != nil {
 		return err
@@ -197,6 +222,9 @@ func (s *Server) updateDevice(q *request) error {
 			meta["moved_to"] = name
 		}
 		if _, err := tx.Exec(q.ctx(), `UPDATE devices SET name=COALESCE($2, name), group_id=COALESCE($3, group_id) WHERE id=$1`, id, body.Name, body.GroupID); err != nil {
+			return err
+		}
+		if err := s.updateGateway(q, tx, current, body.gatewayInput, body.Credentials, meta); err != nil {
 			return err
 		}
 		if updated, err = s.visibleDevice(q, tx, id, ""); err != nil {
@@ -522,5 +550,5 @@ func (s *Server) agentHeartbeat(q *request) error {
 		q.dev.ID, body.AgentVersion, body.OSVersion, caps, *body.UnattendedEnabled, ready, now).Scan(&busy); err != nil {
 		return err
 	}
-	return q.json(http.StatusOK, map[string]any{"status": deviceStatus(&now, body.Readiness, busy, now), "next_heartbeat_seconds": int(heartbeatInterval.Seconds())})
+	return q.json(http.StatusOK, map[string]any{"status": deviceStatus("app", &now, body.Readiness, busy, now), "next_heartbeat_seconds": int(heartbeatInterval.Seconds())})
 }
