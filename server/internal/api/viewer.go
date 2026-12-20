@@ -49,18 +49,17 @@ func (s *Server) listViewers(q *request) error {
 	return q.json(http.StatusOK, map[string]any{"items": items})
 }
 
-// registerViewer makes this browser a viewer of the signed-in person. It needs a fresh
-// two-step proof, like signing an app in. The browser shows it holds the key later, each
-// time it asks for a device token; a key it does not hold is of no use to it.
+// registerViewer makes this browser a device of the signed-in person. It asks for nothing
+// more than being signed in: the page does it by itself the first time a session is asked
+// for, and what the browser may then do is decided per session. The browser shows it holds
+// the key later, each time it asks for a device token; a key it does not hold is of no
+// use to it.
 func (s *Server) registerViewer(q *request) error {
 	var body struct {
 		Name      string `json:"name"`
 		PublicKey string `json:"public_key"`
 	}
 	if err := q.decode(&body); err != nil {
-		return err
-	}
-	if err := q.requireRecent(); err != nil {
 		return err
 	}
 	body.Name = strings.TrimSpace(body.Name)

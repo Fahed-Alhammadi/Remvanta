@@ -43,15 +43,21 @@ type device struct {
 	Connection        string       `json:"connection"`
 	Gateway           *gatewayInfo `json:"gateway,omitempty"`
 	UnattendedEnabled bool         `json:"unattended_enabled"`
-	Capabilities      []string     `json:"capabilities"`
-	Readiness         *readiness   `json:"readiness,omitempty"`
-	LastSeenAt        *time.Time   `json:"last_seen_at,omitempty"`
-	CreatedAt         time.Time    `json:"created_at"`
+	// UnattendedAllowed is the policy's side of it, and ControlFromBrowser whether the app
+	// there is new enough for a browser to control it. With all three a group member is
+	// let in with nobody asked.
+	UnattendedAllowed  bool       `json:"unattended_allowed"`
+	ControlFromBrowser bool       `json:"control_from_browser"`
+	Capabilities       []string   `json:"capabilities"`
+	Readiness          *readiness `json:"readiness,omitempty"`
+	LastSeenAt         *time.Time `json:"last_seen_at,omitempty"`
+	CreatedAt          time.Time  `json:"created_at"`
 }
 
 const deviceColumns = `d.id, d.name, d.group_id, d.platform, d.os_version, d.agent_version, d.public_key, COALESCE(d.key_protection, ''),
 	d.unattended_enabled, d.capabilities, d.readiness, d.last_seen_at, d.created_at,
-	` + deviceBusySQL + `, d.connection, COALESCE(d.gateway_host, ''), COALESCE(d.gateway_port, 0), d.gateway_options, d.gateway_secret IS NOT NULL`
+	` + deviceBusySQL + `, d.connection, COALESCE(d.gateway_host, ''), COALESCE(d.gateway_port, 0), d.gateway_options, d.gateway_secret IS NOT NULL,
+	COALESCE((SELECT p.unattended_allowed FROM groups g JOIN policies p ON p.id = g.policy_id WHERE g.id = d.group_id), false)`
 
 // deviceStatus is worked out from the last heartbeat and from whether the device is
 // hosting a session right now.
@@ -83,7 +89,7 @@ func (s *Server) scanDevice(row pgx.Row) (device, error) {
 	var host string
 	var port int
 	if err := row.Scan(&d.ID, &d.Name, &d.GroupID, &d.Platform, &d.OSVersion, &d.AgentVersion, &key, &d.KeyProtection,
-		&d.UnattendedEnabled, &d.Capabilities, &ready, &d.LastSeenAt, &d.CreatedAt, &busy, &d.Connection, &host, &port, &options, &stored); err != nil {
+		&d.UnattendedEnabled, &d.Capabilities, &ready, &d.LastSeenAt, &d.CreatedAt, &busy, &d.Connection, &host, &port, &options, &stored, &d.UnattendedAllowed); err != nil {
 		return d, err
 	}
 	if d.Connection != "app" {
@@ -105,6 +111,7 @@ func (s *Server) scanDevice(row pgx.Row) (device, error) {
 	if key != nil {
 		d.PublicKey, d.KeyFingerprint, d.VerificationCode = secure.Encode(key), secure.Fingerprint(key), secure.VerificationCode(key)
 	}
+	d.ControlFromBrowser = d.Connection == "app" && versionAtLeast(d.AgentVersion, browserControlSince)
 	d.Status = deviceStatus(d.Connection, d.LastSeenAt, d.Readiness, busy, s.now())
 	return d, nil
 }

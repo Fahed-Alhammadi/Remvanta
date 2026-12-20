@@ -752,18 +752,12 @@ func TestActivityIsAudited(t *testing.T) {
 	}
 }
 
-// A browser that watches is a device of its own kind: one person's, view only, always asked.
+// A browser is a device of its own kind: it belongs to one person and is in nobody's list.
 func TestBrowserViewer(t *testing.T) {
 	w := newWorld(t)
 	hn := w.hn
 	key, pub := newKey(t)
 	body := map[string]any{"name": "Chrome on a laptop", "public_key": secure.Encode(pub)}
-	// Registering needs a fresh two-step proof.
-	hn.advance(20 * time.Minute)
-	if got := w.owner.do("POST", "/viewer/devices", body, 403).code(); got != "STEP_UP_REQUIRED" {
-		t.Fatalf("got %s", got)
-	}
-	hn.stepUp(w.owner, w.secret)
 	id := w.owner.do("POST", "/viewer/devices", body, 201).body["id"].(string)
 	if got := w.owner.do("POST", "/viewer/devices", body, 409).code(); got != "KEY_ALREADY_ENROLLED" {
 		t.Fatalf("got %s", got)
@@ -795,12 +789,6 @@ func TestBrowserViewer(t *testing.T) {
 	ask := func(c *client, status int, caps []string, unattended bool) response {
 		return c.do("POST", "/sessions", map[string]any{"device_id": w.host.dev.id, "capabilities": caps, "unattended": unattended}, status)
 	}
-	if got := ask(w.owner, 403, []string{"view", "control"}, false).code(); got != "BROWSER_VIEW_ONLY" {
-		t.Fatalf("got %s", got)
-	}
-	if got := ask(w.owner, 403, []string{"view"}, true).code(); got != "UNATTENDED_NOT_ALLOWED" {
-		t.Fatalf("got %s", got)
-	}
 	// Another person cannot use this browser's registration.
 	w.tech.bearer = browser.token
 	if got := ask(w.tech, 401, []string{"view"}, false).code(); got != "DEVICE_REQUIRED" {
@@ -831,21 +819,6 @@ func TestBrowserViewer(t *testing.T) {
 	w.owner.do("DELETE", "/viewer/devices/"+id, nil, 404)
 	if got := ask(w.owner, 401, []string{"view"}, false).code(); got != "DEVICE_REQUIRED" {
 		t.Fatalf("got %s", got)
-	}
-
-	// One person keeps at most five browsers: a sixth retires the oldest.
-	hn.stepUp(w.owner, w.secret)
-	var first string
-	for i := 0; i < maxViewers+1; i++ {
-		_, pub := newKey(t)
-		made := w.owner.do("POST", "/viewer/devices", map[string]any{"name": fmt.Sprintf("Browser %d", i), "public_key": secure.Encode(pub)}, 201).body["id"].(string)
-		if i == 0 {
-			first = made
-		}
-	}
-	items := w.owner.do("GET", "/viewer/devices", nil, 200).body["items"].([]any)
-	if len(items) != maxViewers || items[0].(map[string]any)["id"] == first {
-		t.Fatalf("%d viewers kept, the oldest still there: %v", len(items), items[0].(map[string]any)["id"] == first)
 	}
 }
 

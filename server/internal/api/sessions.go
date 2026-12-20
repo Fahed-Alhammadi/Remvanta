@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -234,6 +235,68 @@ func (s *Server) authorization(sess *session) map[string]any {
 	}
 }
 
+// userStatement is the server's signed word on who asked for a session: their role, and
+// when they last proved a second sign-in step. A host that lets people in with nobody
+// there decides from it. See docs/security/peer-binding.md.
+func (s *Server) userStatement(ctx context.Context, db querier, sess *session) (map[string]any, error) {
+	var role string
+	var verified *time.Time
+	if err := db.QueryRow(ctx, `SELECT u.role, s.user_verified_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id=$1`, sess.ID).
+		Scan(&role, &verified); err != nil {
+		return nil, err
+	}
+	out := map[string]any{"role": role}
+	var at uint64
+	if verified != nil {
+		at = uint64(verified.Unix())
+		out["verified_at"] = verified.UTC().Format(time.RFC3339)
+	}
+	out["signature"] = secure.Encode(ed25519.Sign(s.signingKey, secure.UserStatementMessage(sess.ID, sess.UserID, role, at)))
+	return out, nil
+}
+
+// browserControlSince is the first version of the app that lets a browser do more than
+// watch, and that lets a person in alone without having met their controller before.
+const browserControlSince = "0.3.0"
+
+// versionAtLeast compares two versions of the form 1.2.3. Anything else is older.
+func versionAtLeast(have, want string) bool {
+	parse := func(v string) (out [3]int, ok bool) {
+		parts := strings.Split(v, ".")
+		if len(parts) != 3 {
+			return out, false
+		}
+		for i, part := range parts {
+			n, err := strconv.Atoi(part)
+			if err != nil || n < 0 || strconv.Itoa(n) != part {
+				return out, false
+			}
+			out[i] = n
+		}
+		return out, true
+	}
+	h, ok := parse(have)
+	w, _ := parse(want)
+	if !ok {
+		return false
+	}
+	for i := range h {
+		if h[i] != w[i] {
+			return h[i] > w[i]
+		}
+	}
+	return true
+}
+
+// browserMay lists what a browser may be offered on a host of that version: the page
+// has no file transfer and no sound, and an app before 0.3.0 only lets a browser watch.
+func browserMay(hostVersion string) []string {
+	if !versionAtLeast(hostVersion, browserControlSince) {
+		return []string{"view"}
+	}
+	return []string{"view", "control", "clipboard"}
+}
+
 // authorizedPayload is session.authorized for one endpoint: the grant, who the peer is and
 // which key it must sign with, the endpoint's lease, and how to reach the relay.
 func (s *Server) authorizedPayload(ctx context.Context, db querier, sess *session, to uuid.UUID) (map[string]any, error) {
@@ -251,9 +314,14 @@ func (s *Server) authorizedPayload(ctx context.Context, db querier, sess *sessio
 	if user == "" {
 		user = sess.UserName
 	}
+	statement, err := s.userStatement(ctx, db, sess)
+	if err != nil {
+		return nil, err
+	}
 	return map[string]any{
-		"role":          role,
-		"authorization": s.authorization(sess),
+		"role":           role,
+		"user_statement": statement,
+		"authorization":  s.authorization(sess),
 		"peer": map[string]any{"device_id": peerID, "name": name, "public_key": secure.Encode(key),
 			"key_fingerprint": secure.Fingerprint(key), "verification_code": secure.VerificationCode(key), "key_protection": protection, "platform": platform},
 		"user":                map[string]any{"id": sess.UserID, "name": user},
@@ -309,7 +377,9 @@ func (s *Server) requestSession(q *request) error {
 	var body struct {
 		DeviceID     uuid.UUID `json:"device_id"`
 		Capabilities []string  `json:"capabilities"`
-		Unattended   bool      `json:"unattended"`
+		// Unattended: true starts with nobody at the host asked, false asks the person there.
+		// Left out, the server picks: nobody is asked when that is allowed.
+		Unattended *bool `json:"unattended"`
 		// Credentials is the sign-in for a computer reached by RDP or VNC that has none stored.
 		Credentials *gatewaySecret `json:"credentials"`
 	}
@@ -346,35 +416,28 @@ func (s *Server) requestSession(q *request) error {
 		return errField("device_id", "A device cannot connect to itself.")
 	}
 	me := q.sess.User
-	// A browser viewer belongs to one person, only watches, and somebody at the host is
-	// always asked. These hold whatever the policy says.
-	if controller.Platform == "browser" {
-		if controller.Viewer == nil || *controller.Viewer != me.ID {
-			return &apiError{Status: http.StatusUnauthorized, Code: "DEVICE_REQUIRED", Message: "This browser is registered to another person."}
-		}
-		if len(requested) != 1 {
-			return &apiError{Status: http.StatusForbidden, Code: "BROWSER_VIEW_ONLY", Message: "A browser can watch a device. Control, clipboard and files need the Remvanta app."}
-		}
-		if body.Unattended {
-			return &apiError{Status: http.StatusForbidden, Code: "UNATTENDED_NOT_ALLOWED", Message: "A browser cannot connect without someone at the device answering."}
-		}
+	// A browser belongs to one person. What it may do follows the same rules as an app,
+	// except what the page cannot do (files, sound) and what an older app would refuse.
+	browser := controller.Platform == "browser"
+	if browser && (controller.Viewer == nil || *controller.Viewer != me.ID) {
+		return &apiError{Status: http.StatusUnauthorized, Code: "DEVICE_REQUIRED", Message: "This browser is registered to another person."}
 	}
 
 	var created *session
 	err = s.inTx(q.ctx(), func(tx pgx.Tx, out *outbox) error {
 		// The host, as this user may see it. A device in a group the user does not belong
 		// to gives the same answer as one that does not exist.
-		var hostName, groupName string
+		var hostName, groupName, hostVersion string
 		var policyID uuid.UUID
 		var revision, maxSeconds, approvalSeconds int
 		var allowed, hostCaps, memberCaps []string
 		var policyUnattended, hostUnattended, unattendedClipboard bool
 		err := tx.QueryRow(q.ctx(), `SELECT d.name, g.name, p.id, p.revision, p.max_session_seconds, p.approval_timeout_seconds,
-				p.allowed_capabilities, d.capabilities, p.unattended_allowed, d.unattended_enabled, p.unattended_clipboard_allowed,
+				p.allowed_capabilities, d.capabilities, p.unattended_allowed, d.unattended_enabled, p.unattended_clipboard_allowed, d.agent_version,
 				(SELECT m.capabilities FROM group_members m WHERE m.group_id = d.group_id AND m.user_id = $3)
 			FROM devices d JOIN groups g ON g.id = d.group_id JOIN policies p ON p.id = g.policy_id
 			WHERE d.id=$1 AND d.tenant_id=$2 AND d.revoked_at IS NULL FOR SHARE OF d, p`, body.DeviceID, s.tenantID, me.ID).
-			Scan(&hostName, &groupName, &policyID, &revision, &maxSeconds, &approvalSeconds, &allowed, &hostCaps, &policyUnattended, &hostUnattended, &unattendedClipboard, &memberCaps)
+			Scan(&hostName, &groupName, &policyID, &revision, &maxSeconds, &approvalSeconds, &allowed, &hostCaps, &policyUnattended, &hostUnattended, &unattendedClipboard, &hostVersion, &memberCaps)
 		if isNoRows(err) {
 			return errNotFound
 		} else if err != nil {
@@ -407,28 +470,49 @@ func (s *Server) requestSession(q *request) error {
 			if me.Role == "viewer" && name != "view" {
 				continue
 			}
+			if browser && !slices.Contains(browserMay(hostVersion), name) {
+				continue
+			}
 			offered = append(offered, name)
 		}
 		if me.Role == "auditor" || !slices.Contains(offered, "view") {
 			return deny("ACCESS_DENIED", "You do not have access to this device.")
 		}
 
-		if body.Unattended {
+		// Since 0.3.0 the app at the host lets a person in alone on the server's signed word
+		// of who they are. An older app wants a controller it has met with someone present.
+		current := versionAtLeast(hostVersion, browserControlSince)
+		if browser && !current && body.Unattended != nil && *body.Unattended {
+			return errConflict("UPDATE_REQUIRED", "Update Remvanta on that computer to connect from a browser when nobody is there.")
+		}
+		// Being in the computer's group is the permission. When nothing is said, nobody is
+		// asked if the policy, the computer's own switch and the person's sign-in allow it.
+		unattended := policyUnattended && hostUnattended && me.MFAEnabled && current
+		if body.Unattended != nil {
+			unattended = *body.Unattended
+		}
+		// When the person proved a second step, for the statement the host checks.
+		var verified *time.Time
+		if me.MFAEnabled && q.sess.VerifiedAt != nil {
+			at := q.sess.VerifiedAt.Truncate(time.Second)
+			verified = &at
+		}
+		if unattended {
 			// Nobody at the host sees its clipboard being read, so the policy may keep it out.
 			if !unattendedClipboard {
 				offered = slices.DeleteFunc(offered, func(name string) bool { return name == "clipboard" })
 			}
 			return s.startUnattended(q, tx, out, &created, unattendedRequest{host: body.DeviceID, hostName: hostName, groupName: groupName,
 				controller: *controller, policyID: policyID, revision: revision, maxSeconds: maxSeconds, requested: requested, offered: offered,
-				policyAllows: policyUnattended, hostAllows: hostUnattended}, deny)
+				policyAllows: policyUnattended, hostAllows: hostUnattended, verified: verified}, deny)
 		}
 
 		id, now := uuid.Must(uuid.NewV7()), s.now()
 		deadline := now.Add(time.Duration(approvalSeconds) * time.Second)
 		_, err = tx.Exec(q.ctx(), `INSERT INTO sessions (id, tenant_id, host_device_id, controller_device_id, user_id, state, requested_capabilities,
-				offered_capabilities, policy_id, policy_revision, max_session_seconds, deadline_at, created_at)
-			VALUES ($1,$2,$3,$4,$5,'AWAITING_APPROVAL',$6,$7,$8,$9,$10,$11,$12)`,
-			id, s.tenantID, body.DeviceID, controller.ID, me.ID, requested, offered, policyID, revision, maxSeconds, deadline, now)
+				offered_capabilities, policy_id, policy_revision, max_session_seconds, deadline_at, created_at, user_verified_at)
+			VALUES ($1,$2,$3,$4,$5,'AWAITING_APPROVAL',$6,$7,$8,$9,$10,$11,$12,$13)`,
+			id, s.tenantID, body.DeviceID, controller.ID, me.ID, requested, offered, policyID, revision, maxSeconds, deadline, now, verified)
 		if isUnique(err) {
 			return errConflict("BUSY", "This device already has a session.")
 		} else if err != nil {
@@ -455,6 +539,7 @@ type unattendedRequest struct {
 	revision, maxSeconds     int
 	requested, offered       []string
 	policyAllows, hostAllows bool
+	verified                 *time.Time
 }
 
 // startUnattended starts a session that nobody at the host answers. Every one of these
@@ -464,8 +549,9 @@ type unattendedRequest struct {
 //     an admin cannot turn it on from here);
 //   - the person asking uses two-step sign-in, and proved who they are recently.
 //
-// The host checks its own switch again, and only accepts a controller whose key it has
-// seen before. The server cannot talk it out of either.
+// Who may ask at all is decided before this: a member of the host's group, an owner or an
+// admin. The host checks its own switch again, and from the signed statement that the
+// person proved a second step recently. The server cannot talk it out of either.
 func (s *Server) startUnattended(q *request, tx pgx.Tx, out *outbox, created **session, r unattendedRequest, deny func(code, message string) error) error {
 	me := q.sess.User
 	if !r.policyAllows {
@@ -491,9 +577,9 @@ func (s *Server) startUnattended(q *request, tx pgx.Tx, out *outbox, created **s
 	expires := now.Add(time.Duration(r.maxSeconds) * time.Second).Truncate(time.Second)
 	_, err := tx.Exec(q.ctx(), `INSERT INTO sessions (id, tenant_id, host_device_id, controller_device_id, user_id, state, requested_capabilities,
 			offered_capabilities, granted_capabilities, policy_id, policy_revision, max_session_seconds, deadline_at, created_at, authorized_at,
-			grant_expires_at, host_lease_expires_at, controller_lease_expires_at, unattended)
-		VALUES ($1,$2,$3,$4,$5,'AUTHORIZED',$6,$7,$7,$8,$9,$10,$11,$12,$12,$13,$14,$14,true)`,
-		id, s.tenantID, r.host, r.controller.ID, me.ID, r.requested, r.offered, r.policyID, r.revision, r.maxSeconds, deadline, now, expires, lease)
+			grant_expires_at, host_lease_expires_at, controller_lease_expires_at, unattended, user_verified_at)
+		VALUES ($1,$2,$3,$4,$5,'AUTHORIZED',$6,$7,$7,$8,$9,$10,$11,$12,$12,$13,$14,$14,true,$15)`,
+		id, s.tenantID, r.host, r.controller.ID, me.ID, r.requested, r.offered, r.policyID, r.revision, r.maxSeconds, deadline, now, expires, lease, r.verified)
 	if isUnique(err) {
 		return errConflict("BUSY", "This device already has a session.")
 	} else if err != nil {
