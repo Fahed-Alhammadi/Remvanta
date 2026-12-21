@@ -51,5 +51,7 @@ pub fn log_to(folder: &std::path::Path) {
 }
 
 /// Windows: what Ctrl+Alt+Delete from a controller does. See `windows.rs`.
+/// The kind of a session's id, for programs that keep track of sessions.
+pub use uuid::Uuid;
 #[cfg(windows)]
 pub use windows::on_secure_attention;

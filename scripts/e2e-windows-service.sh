@@ -4,8 +4,10 @@
 #
 # What it shows: the installer sets the service up and adds the PC in one step; another
 # computer then controls the PC with nobody asked, sends Ctrl+Alt+Del, leaves Windows'
-# protected screen again with Escape, and a click on the banner ends the session; and
-# uninstalling removes all of it. It uses the DEVELOPMENT build, an app of its own.
+# protected screen again with Escape, and a click on the banner ends the session; clipboard
+# text and a file arrive; the app can read the service's state; an administrator's switch
+# turns nobody-is-here off, and the person signed in is then asked; and uninstalling
+# removes all of it. It uses the DEVELOPMENT build, an app of its own.
 #
 # It does not lock the PC or restart it: the lock screen, the sign-in screen after a
 # restart and typing a password are tried by a person.
@@ -71,7 +73,7 @@ done
 owner() { docker exec "$NAME-b" /work/testowner -state /work/owner.json "$@"; }
 agent() { docker exec "$NAME-b" /target/debug/remvanta-agent --state /work/controller "$@"; }
 owner -server "$URL" -password "$PASSWORD" setup >/dev/null
-owner allow view control >/dev/null
+owner allow view control clipboard files >/dev/null
 owner unattended on >/dev/null
 agent server "$URL" >/dev/null 2>&1
 agent enroll "$(owner code)" "Test controller" >/dev/null 2>&1
@@ -96,6 +98,26 @@ ENDED=$(ssh "$LINUX" "docker exec $NAME-b sh -c 'timeout 60 /target/debug/remvan
 case $ENDED in *ended_by_host*) pass "the second computer controlled the PC with nobody asked, until the banner ended it" ;; *) fail "the session did not go as expected: $ENDED" ;; esac
 
 windows session || fail "the PC's own log does not show the session"
+
+# Clipboard text and a file, sent from far with nobody asked.
+TEXT="sent by the test $(date +%s)"
+FILE="remvanta-test-$(date +%s).txt"
+ssh "$LINUX" "docker exec $NAME-b sh -c 'printf %s \"$TEXT\" > /work/clip; echo hello > /work/$FILE; \
+    timeout 60 /target/debug/remvanta-agent --state /work/controller connect $DEVICE --unattended --frames 5 --clipboard-file /work/clip --clipboard-send > /work/clip.log 2>&1; \
+    timeout 60 /target/debug/remvanta-agent --state /work/controller connect $DEVICE --unattended --frames 5 --files-dir /work/files --send-file /work/$FILE > /work/file.log 2>&1'" ||
+    fail "the clipboard or the file was not sent: $(ssh "$LINUX" "docker exec $NAME-b sh -c 'grep -v OpenH264 /work/clip.log | tail -2; grep -v OpenH264 /work/file.log 2>/dev/null | tail -2'" | cut -c1-300)"
+windows transfer "'$TEXT'" "$FILE" || fail "the clipboard or the file did not arrive"
+
+# What the app is told, the administrator's switch, and the question a person answers.
+windows status on || fail "the service's state"
+windows switch off || fail "the switch"
+windows status off || fail "the service's state after the switch"
+ssh "$LINUX" "docker exec -d $NAME-b sh -c 'timeout 60 /target/debug/remvanta-agent --state /work/controller connect $DEVICE --frames 5 > /work/asked.log 2>&1'"
+windows yes || fail "the question"
+sleep 6
+windows asked || fail "the answer"
+windows switch on || fail "the switch back"
+windows status on || fail "the service's state after the switch back"
 windows remove || fail "removing it left something"
 trap - EXIT INT TERM
 ssh "$LINUX" "docker rm -fv $NAME $NAME-b >/dev/null; docker network rm $NAME >/dev/null; rm -rf ~/Remvanta/_vm/winsvc"

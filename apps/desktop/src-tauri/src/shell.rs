@@ -93,6 +93,33 @@ pub fn app_info(app: AppHandle, shell: tauri::State<'_, Shell>) -> Info {
     }
 }
 
+/// What the Windows service on this PC says about itself. None where there is no service,
+/// or when it has said nothing yet.
+#[tauri::command]
+pub fn service_status() -> Option<crate::service::Status> {
+    #[cfg(windows)]
+    {
+        crate::service::win::read_status()
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+/// Asks an administrator (Windows' own question) to turn the service's "connect when nobody
+/// is here" on or off.
+#[tauri::command]
+pub fn service_switch(on: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        crate::service::win::elevate(if on { "service-unattended on" } else { "service-unattended off" })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = on;
+        Err("This computer has no Remvanta service.".into())
+    }
+}
+
 /// Turns one of the app's switches on or off and remembers it.
 #[tauri::command]
 pub fn app_set(app: AppHandle, shell: tauri::State<'_, Shell>, name: String, on: bool) -> Result<(), String> {

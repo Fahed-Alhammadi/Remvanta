@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import { permissionAsk, permissions, quit, send, useCore } from "../bridge";
-import { permissionRows } from "./thiscomputer-logic";
-import type { Permissions } from "./thiscomputer-logic";
+import { appInfo, permissionAsk, permissions, quit, send, serviceStatus, serviceSwitch, useCore } from "../bridge";
+import { permissionRows, serviceView } from "./thiscomputer-logic";
+import type { Permissions, ServiceStatus } from "./thiscomputer-logic";
 import type { State } from "../core";
 
 function Row({ title, children }: { title: string; children: React.ReactNode }) {
@@ -89,17 +89,60 @@ function SystemPermissions() {
   );
 }
 
+/** On a PC the Windows service makes reachable: what the service says, and its one switch. */
+function ServicePanel() {
+  const [status, setStatus] = useState<ServiceStatus | null>(null);
+  const [failed, setFailed] = useState("");
+  useEffect(() => {
+    const look = () => void serviceStatus().then(setStatus).catch(() => undefined);
+    look();
+    const timer = window.setInterval(look, 3000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const view = serviceView(status);
+  const change = (on: boolean) => { setFailed(""); void serviceSwitch(on).catch((error) => setFailed(String(error))); };
+  return (
+    <>
+      <p className="muted">{view.lead}</p>
+      {view.rows.length > 0 && (
+        <div className="panel card">
+          {view.rows.map((row) => <Row key={row.title} title={row.title}>{row.good === undefined ? row.value : <span className={`status ${row.good ? "good" : "off"}`}>{row.value}</span>}</Row>)}
+          {view.unattended !== null && (
+            <Row title="People in this PC's group connect when nobody is here">
+              <span className={`status ${view.unattended ? "good" : "off"}`}>{view.unattended ? "On" : "Off"}</span>{" "}
+              <button className="button secondary compact" onClick={() => change(!view.unattended)}>{view.unattended ? "Turn off…" : "Turn on…"}</button>
+            </Row>
+          )}
+        </div>
+      )}
+      {view.unattended !== null && <p className="muted small">Changing it needs an administrator of this PC: Windows asks. {view.unattended ? "" : "While it is off, a person signed in here is asked for each connection, and nobody can connect at the sign-in screen."}</p>}
+      {failed && <p className="banner danger" role="alert">{failed}</p>}
+      {view.connected && <p className="muted small">{view.connected} A banner at the top of the screen shows while someone is connected; a click on it ends the connection.</p>}
+    </>
+  );
+}
+
+/** Whether the Windows service makes this PC reachable (then the app itself does not). */
+function useService(): boolean {
+  const [service, setService] = useState(false);
+  useEffect(() => { void appInfo().then((info) => setService(info.service)); }, []);
+  return service;
+}
+
 export function ThisComputer() {
   const state = useCore().state;
   const [asking, setAsking] = useState<"" | "unattended" | "remove" | "quit">("");
   const [copied, setCopied] = useState(false);
+  const service = useService();
   if (!state) return null;
-  if (!state.enrolled) return <section className="page"><h1>This computer</h1><AddWithCode state={state} /></section>;
+  if (!state.enrolled) return <section className="page"><h1>This computer</h1>{service && <ServicePanel />}{service && <h2>This app</h2>}<AddWithCode state={state} /></section>;
   const copy = () => void navigator.clipboard.writeText(state.verification_code).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 2000); });
   return (
     <section className="page">
       <h1>This computer</h1>
-      <p className="muted">This computer is added to {state.organization || "your server"}.</p>
+      {service && <ServicePanel />}
+      {service && <h2>This app</h2>}
+      <p className="muted">{service ? `This app is added to ${state.organization || "your server"} as a device of its own, to connect to other computers.` : `This computer is added to ${state.organization || "your server"}.`}</p>
       <div className="panel card">
         <Row title="Name">{state.device_name}</Row>
         <Row title="Server"><span className={`status ${state.online ? "good" : "off"}`}>{state.online ? "Connected" : "Not connected"}</span> <span className="muted small">{state.server}</span></Row>
@@ -108,6 +151,7 @@ export function ThisComputer() {
       </div>
       <p className="muted small">When someone connects to this computer for the first time, they see this code. If you both see the same code, nobody is in between.</p>
 
+      {!service && (<>
       <h2>Sharing this computer</h2>
       <div className="panel card">
         <Row title="Allow requests to connect to this computer"><Switch label="Allow requests to connect to this computer" checked={state.hosting} onChange={(on) => void send({ cmd: "set_hosting", enabled: on })} /></Row>
@@ -126,7 +170,8 @@ export function ThisComputer() {
         </p>
       )}
       {state.hosting && <SystemPermissions />}
-      <p className="muted small">Closing this window does not stop Remvanta: this computer stays reachable. Start Remvanta again to see this window.</p>
+      </>)}
+      {!service && <p className="muted small">Closing this window does not stop Remvanta: this computer stays reachable. Start Remvanta again to see this window.</p>}
       <p className="row"><button className="button secondary" onClick={() => setAsking("remove")}>Remove this computer…</button>
         <button className="button secondary" onClick={() => setAsking("quit")}>Quit Remvanta…</button></p>
 

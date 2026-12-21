@@ -29,6 +29,8 @@ pub enum Word {
         line: String,
         name: Option<String>,
     },
+    /// An administrator turns "connect when nobody is here" on or off for the service.
+    Unattended(bool),
     /// What the installer runs, once, as an administrator: install, and add the PC when
     /// it was given the console's line.
     Setup {
@@ -51,6 +53,11 @@ pub fn word(arguments: &[String]) -> Word {
             [line] if line.contains('#') => Word::Join { line: line.clone(), name: None },
             [line, name] if line.contains('#') && !name.trim().is_empty() => Word::Join { line: line.clone(), name: Some(name.clone()) },
             _ => Word::Wrong("usage: remvanta service-join <the line from the console> [name]"),
+        },
+        Some("service-unattended") => match rest {
+            [choice] if choice == "on" => Word::Unattended(true),
+            [choice] if choice == "off" => Word::Unattended(false),
+            _ => Word::Wrong("usage: remvanta service-unattended on|off"),
         },
         Some("service-setup") => match rest {
             [] => Word::Setup { line: None, name: None },
@@ -188,6 +195,63 @@ pub fn installed() -> bool {
     }
     #[cfg(not(windows))]
     false
+}
+
+/// Where a file sent to this PC through the service is put. The service is nobody's own
+/// account, so it has no Downloads folder of a person: the one every user of the PC shares.
+pub fn received_files_dir(public: &Path) -> PathBuf {
+    public.join("Downloads")
+}
+
+/// Whether a request that needs a yes is put to the person at the PC. Only on a signed-in
+/// person's own desktop ("Default"): at the lock screen or the sign-in screen whoever stands
+/// there is not known to be allowed to say yes.
+pub fn may_ask(desktop_on_screen: &str) -> bool {
+    desktop_on_screen.eq_ignore_ascii_case("Default")
+}
+
+/// A name from the network, made fit to show: one line, not too long, never empty.
+fn shown(name: &str) -> String {
+    let clean: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let clean = clean.trim();
+    if clean.is_empty() { "Someone".into() } else { clean.chars().take(60).collect() }
+}
+
+/// The question the person at the PC is asked, in a plain Windows message with Yes and No.
+pub fn question_text(user: &str, controller: &str, capabilities: &[String]) -> String {
+    let wishes: Vec<&str> = capabilities
+        .iter()
+        .filter_map(|capability| match capability.as_str() {
+            "view" => Some("see the screen"),
+            "control" => Some("use the mouse and keyboard"),
+            "clipboard" => Some("pass clipboard text"),
+            "files" => Some("send files to this PC"),
+            "audio" => Some("hear this PC's sound"),
+            _ => None,
+        })
+        .collect();
+    format!(
+        "{} asks to connect to this PC from \"{}\" with Remvanta.\n\nThey ask to: {}.\n\nAllow it?",
+        shown(user),
+        shown(controller),
+        wishes.join(", ")
+    )
+}
+
+/// What the app on this PC may read about the service, to show it: no secret is in it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, Default)]
+pub struct Status {
+    pub version: String,
+    pub enrolled: bool,
+    pub name: String,
+    pub server: String,
+    pub organization: String,
+    pub online: bool,
+    pub unattended: bool,
+    pub verification_code: String,
+    pub key_protection: String,
+    /// The people connected now.
+    pub connected: Vec<String>,
 }
 
 /// Who may open the computer's own folder, written the way Windows takes it when the folder
@@ -408,6 +472,40 @@ mod tests {
         assert!(swap_allowed("0.5.1", None, "0.5.0").is_err(), "a file that does not say its version");
         assert!(swap_allowed("0.5.1", Some("nonsense"), "0.5.0").is_err());
         assert_eq!(swap_allowed("0.10.0", Some("0.10.0.0"), "0.9.3"), Ok(()), "numbers, not text");
+    }
+
+    #[test]
+    fn a_file_sent_through_the_service_goes_to_the_downloads_every_user_shares() {
+        assert_eq!(received_files_dir(Path::new("C:/Users/Public")), Path::new("C:/Users/Public/Downloads"));
+    }
+
+    #[test]
+    fn an_administrator_turns_nobody_is_here_on_and_off() {
+        assert_eq!(word(&arguments(&["service-unattended", "on"])), Word::Unattended(true));
+        assert_eq!(word(&arguments(&["service-unattended", "off"])), Word::Unattended(false));
+        assert!(matches!(word(&arguments(&["service-unattended"])), Word::Wrong(_)));
+        assert!(matches!(word(&arguments(&["service-unattended", "maybe"])), Word::Wrong(_)));
+    }
+
+    #[test]
+    fn a_yes_is_asked_only_of_a_signed_in_person_at_their_own_desktop() {
+        assert!(may_ask("Default"));
+        assert!(may_ask("default"));
+        assert!(!may_ask("Winlogon"), "the lock, sign-in and Ctrl+Alt+Del screens");
+        assert!(!may_ask("Screen-saver"));
+        assert!(!may_ask(""));
+    }
+
+    #[test]
+    fn the_question_names_who_asks_and_what_for() {
+        let text = question_text("Mona", "Mona's laptop", &["view".into(), "control".into(), "clipboard".into()]);
+        assert_eq!(
+            text,
+            "Mona asks to connect to this PC from \"Mona's laptop\" with Remvanta.\n\nThey ask to: see the screen, use the mouse and keyboard, pass clipboard text.\n\nAllow it?"
+        );
+        let odd = question_text("", "x\ny", &["view".into(), "teleport".into(), "files".into(), "audio".into()]);
+        assert!(odd.starts_with("Someone asks to connect to this PC from \"x y\""));
+        assert!(odd.contains("see the screen, send files to this PC, hear this PC's sound."), "{odd}");
     }
 
     #[test]

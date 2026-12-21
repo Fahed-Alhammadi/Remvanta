@@ -60,6 +60,19 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 /// The name of the desktop that is on screen ("Default", "Winlogon"), with its handle.
+/// The name of the desktop Windows shows now: "Default" for a signed-in person's own,
+/// "Winlogon" for the lock, sign-in and Ctrl+Alt+Del screens. Empty when it cannot be read.
+pub fn desktop_on_screen() -> String {
+    match input_desktop() {
+        Some((desktop, name)) => {
+            // SAFETY: the handle was opened by `input_desktop` for this call alone.
+            unsafe { CloseDesktop(desktop) };
+            name
+        }
+        None => String::new(),
+    }
+}
+
 fn input_desktop() -> Option<(HDESK, String)> {
     /// Every right on the desktop (GENERIC_ALL).
     const ALL: u32 = 0x1000_0000;

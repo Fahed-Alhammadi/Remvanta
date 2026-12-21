@@ -18,3 +18,38 @@ export function permissionRows(permissions: Permissions): PermissionRow[] {
   return ROWS.filter((row) => permissions[row.name] === "denied" || (permissions.system === "macos" && permissions[row.name] === "granted"))
     .map((row) => ({ ...row, allowed: permissions[row.name] === "granted" }));
 }
+
+/** What the Windows service says about itself, read from the file it keeps for the app. */
+export interface ServiceStatus {
+  version: string; enrolled: boolean; name: string; server: string; organization: string; online: boolean;
+  unattended: boolean; verification_code: string; key_protection: string; connected: string[];
+}
+
+export interface ServiceView { lead: string; rows: { title: string; value: string; good?: boolean }[]; unattended: boolean | null; connected: string }
+
+/** What the page shows on a PC the service makes reachable. `status` is null when the service says nothing. */
+export function serviceView(status: ServiceStatus | null): ServiceView {
+  if (!status) {
+    return { lead: "The Remvanta service is set up on this PC but does not answer. It starts with Windows; restarting the PC starts it again.", rows: [], unattended: null, connected: "" };
+  }
+  if (!status.enrolled) {
+    return {
+      lead: "The Remvanta service is set up on this PC, but the PC is not added to a server yet. An administrator adds it with: remvanta service-join and the line from the console.",
+      rows: [{ title: "Service", value: `Running, version ${status.version}` }],
+      unattended: null,
+      connected: "",
+    };
+  }
+  return {
+    lead: `This PC is added to ${status.organization || "your server"} by the Remvanta service. It can be reached before anyone has signed in and while it is locked.`,
+    rows: [
+      { title: "Name", value: status.name },
+      { title: "Server", value: `${status.online ? "Connected" : "Not connected"} · ${status.server}`, good: status.online },
+      { title: "Verification code", value: status.verification_code },
+      { title: "Device key", value: status.key_protection === "hardware" ? "In this PC's security chip" : "In a file on this PC" },
+      { title: "Service", value: `Running, version ${status.version}` },
+    ],
+    unattended: status.unattended,
+    connected: status.connected.length ? `Connected now: ${status.connected.join(", ")}.` : "Nobody is connected.",
+  };
+}

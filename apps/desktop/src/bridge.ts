@@ -122,3 +122,13 @@ export function quit(): void {
 export function pickFile(): Promise<string | null> {
   return invoke<string | null>("pick_file");
 }
+
+/** What the Windows service on this PC says about itself, or null. */
+export function serviceStatus(): Promise<import("./pages/thiscomputer-logic").ServiceStatus | null> {
+  return invoke("service_status");
+}
+
+/** Asks an administrator to turn the service's "connect when nobody is here" on or off. */
+export function serviceSwitch(on: boolean): Promise<void> {
+  return invoke("service_switch", { on });
+}

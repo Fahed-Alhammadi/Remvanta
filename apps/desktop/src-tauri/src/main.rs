@@ -55,6 +55,8 @@ fn main() {
             pipe::pick_file,
             shell::app_info,
             shell::app_set,
+            shell::service_status,
+            shell::service_switch,
             shell::open_link,
             shell::show_log,
             shell::permissions,

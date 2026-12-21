@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use remvanta_engine::{AudioMode, ClipboardMode, Command, Config, Engine, Event, InputMode, UpdateConfig};
+use remvanta_engine::{AudioMode, ClipboardMode, Command, Config, Engine, Event, InputMode, UpdateConfig, Uuid};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, ERROR_CALL_NOT_IMPLEMENTED, GetLastError, HANDLE, LocalFree, NO_ERROR, WAIT_TIMEOUT,
 };
@@ -25,7 +25,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
-use windows_sys::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
+use windows_sys::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSGetActiveConsoleSessionId, WTSSendMessageW};
 use windows_sys::Win32::System::Services::{
     RegisterServiceCtrlHandlerExW, SERVICE_ACCEPT_SESSIONCHANGE, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_CONTROL_INTERROGATE,
     SERVICE_CONTROL_SESSIONCHANGE, SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_RUNNING, SERVICE_START_PENDING, SERVICE_STATUS,
@@ -33,11 +33,13 @@ use windows_sys::Win32::System::Services::{
     StartServiceCtrlDispatcherW,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CreateEventW, CreateProcessAsUserW, GetCurrentProcess, OpenEventW, OpenProcessToken, PROCESS_INFORMATION,
-    STARTUPINFOW, SetEvent, TerminateProcess, WaitForSingleObject,
+    CREATE_NO_WINDOW, CreateEventW, CreateProcessAsUserW, GetCurrentProcess, GetCurrentProcessId, OpenEventW, OpenProcessToken,
+    PROCESS_INFORMATION, STARTUPINFOW, SetEvent, TerminateProcess, WaitForSingleObject,
 };
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::WindowsAndMessaging::{MB_DEFBUTTON2, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO};
 
-use super::banner::Banner;
+use super::banner::{self, Banner};
 use super::{Step, Word};
 use crate::paths::DEV;
 
@@ -72,6 +74,7 @@ pub fn run(word: Word) -> i32 {
         Word::Install => told(install()),
         Word::Uninstall => told(uninstall()),
         Word::Join { line, name } => told(join(&line, name.as_deref())),
+        Word::Unattended(on) => told(set_unattended(on)),
         Word::Setup { line, name } => told(install().and_then(|installed| match line {
             Some(line) => join(&line, name.as_deref()).map(|added| format!("{installed}\n{added}")),
             None => Ok(installed),
@@ -198,6 +201,70 @@ fn make_state_dir() -> Result<PathBuf, String> {
     Ok(folder)
 }
 
+fn status_file() -> PathBuf {
+    state_dir().join("status").join("status.json")
+}
+
+/// The one folder inside that every user of the PC may read, for the app to show what the
+/// service is doing. Nothing secret is written there.
+fn make_status_dir() -> Result<(), String> {
+    let folder = state_dir().join("status");
+    std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    // S-1-5-32-545 is the users of this PC. They read; only the system and administrators write.
+    tool(
+        "icacls.exe",
+        &[
+            &folder.to_string_lossy(),
+            "/inheritance:r",
+            "/grant:r",
+            "*S-1-5-18:(OI)(CI)F",
+            "/grant:r",
+            "*S-1-5-32-544:(OI)(CI)F",
+            "/grant:r",
+            "*S-1-5-32-545:(OI)(CI)R",
+        ],
+    )
+    .map(|_| ())
+}
+
+/// What the service says about itself, for the app. None when it has not said anything.
+pub fn read_status() -> Option<super::Status> {
+    serde_json::from_slice(&std::fs::read(status_file()).ok()?).ok()
+}
+
+/// Starts one of the administrator's commands with the service's own program, which only
+/// administrators can change. Windows asks for an administrator.
+pub fn elevate(arguments: &str) -> Result<(), String> {
+    let (verb, program, arguments) = (wide("runas"), wide(&installed_exe().to_string_lossy()), wide(arguments));
+    // SAFETY: every text ends in zero and lives through the call.
+    let result = unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), program.as_ptr(), arguments.as_ptr(), null(), 0) };
+    if result as usize > 32 { Ok(()) } else { Err("Windows did not start it. An administrator must agree.".into()) }
+}
+
+/// The administrator's switch for "connect when nobody is here". The helper holds the
+/// PC's identity, so the wish is left for it, as with adding the PC.
+fn set_unattended(on: bool) -> Result<String, String> {
+    if !service_exists() {
+        return Err("Install the service first: remvanta service-install".into());
+    }
+    let wish = state_dir().join("set.json");
+    std::fs::write(&wish, serde_json::json!({ "unattended": on }).to_string())
+        .map_err(|e| format!("{}: {e} (run this as an administrator)", wish.display()))?;
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(15) {
+        if !wish.exists() {
+            return Ok(if on {
+                "People in this PC's group can connect when nobody is here.".into()
+            } else {
+                "Nobody connects to this PC without a yes from a person signed in here.".into()
+            });
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let _ = std::fs::remove_file(&wish);
+    Err("The service did not answer.".into())
+}
+
 const POLICIES: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System";
 const SAS: &str = "SoftwareSASGeneration";
 
@@ -262,6 +329,7 @@ fn install() -> Result<String, String> {
         }
     }
     let state = make_state_dir()?;
+    make_status_dir()?;
     allow_sas(&state)?;
     let command = super::command_line(&target, "service");
     if service_exists() {
@@ -733,10 +801,11 @@ fn config(state_dir: PathBuf) -> Config {
         computer_name: gethostname::gethostname().to_string_lossy().into_owned(),
         can_host: true,
         input: InputMode::System,
-        // The system's account has no clipboard and no Downloads folder of a person. Both
-        // come with the app as the service's face.
-        clipboard: ClipboardMode::default(),
-        files_dir: None,
+        // The clipboard belongs to the session the helper runs in, so it is the one of the
+        // person signed in there. A file sent here goes to the Downloads every user shares.
+        // Both only when the group's rules grant them, as for the app.
+        clipboard: ClipboardMode::System,
+        files_dir: Some(super::received_files_dir(&folder_from("PUBLIC", r"C:\Users\Public"))),
         test_pattern: false,
         fail_capture: false,
         audio: AudioMode::System,
@@ -748,6 +817,61 @@ fn config(state_dir: PathBuf) -> Config {
 }
 
 /// A request an administrator left in the computer's folder, carried out once.
+/// Puts the question to the person at the PC, in Windows' own message with Yes and No, and
+/// sends the answer back. No answer in time is a no.
+fn ask_person(session_id: Uuid, text: String, answers: mpsc::Sender<(Uuid, bool)>) {
+    std::thread::spawn(move || {
+        const YES: i32 = 6;
+        let (mut title, mut message) = (wide("Remvanta"), wide(&text));
+        let mut session = 0u32;
+        let mut answer = 0i32;
+        // SAFETY: both texts end in zero and their lengths are given in bytes without it;
+        // the call waits for the answer, so everything lives long enough.
+        let asked = unsafe {
+            ProcessIdToSessionId(GetCurrentProcessId(), &mut session);
+            WTSSendMessageW(
+                null_mut(),
+                session,
+                title.as_mut_ptr(),
+                ((title.len() - 1) * 2) as u32,
+                message.as_mut_ptr(),
+                ((message.len() - 1) * 2) as u32,
+                MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST,
+                50,
+                &mut answer,
+                1,
+            )
+        };
+        let _ = answers.send((session_id, asked != 0 && answer == YES));
+    });
+}
+
+fn take_wish(folder: &Path, engine: &Engine) {
+    let wish = folder.join("set.json");
+    let Ok(text) = std::fs::read_to_string(&wish) else { return };
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    if let Some(enabled) = value["unattended"].as_bool() {
+        remvanta_engine::note(if enabled {
+            "helper: an administrator turned on connections with nobody here"
+        } else {
+            "helper: an administrator turned off connections with nobody here"
+        });
+        engine.send(Command::SetUnattended { enabled });
+    }
+    let _ = std::fs::remove_file(&wish);
+}
+
+fn tell_status(status: &super::Status, told: &mut Option<super::Status>) {
+    if told.as_ref() == Some(status) {
+        return;
+    }
+    let file = status_file();
+    let draft = file.with_extension("new");
+    if std::fs::write(&draft, serde_json::to_vec(status).unwrap_or_default()).is_ok() && std::fs::rename(&draft, &file).is_ok() {
+        *told = Some(status.clone());
+    }
+}
+
 fn take_join(folder: &Path, engine: &Engine, waiting: &mut Option<Instant>) {
     let request = folder.join("join.json");
     let Ok(text) = std::fs::read_to_string(&request) else { return };
@@ -777,8 +901,22 @@ fn helper() -> i32 {
     // Who is connected now, in the order they came: the banner names them.
     let banner = Banner::start();
     let mut connected = Vec::new();
+    // What the app on this PC is told, and the answers of the person who was asked.
+    let mut status = super::Status { version: env!("CARGO_PKG_VERSION").into(), ..Default::default() };
+    let mut told = None;
+    let (answers, answered) = mpsc::channel::<(Uuid, bool)>();
+    let mut asked: Vec<(Uuid, Vec<String>)> = Vec::new();
     loop {
         take_join(&folder, &engine, &mut joining);
+        take_wish(&folder, &engine);
+        tell_status(&status, &mut told);
+        while let Ok((session_id, approve)) = answered.try_recv() {
+            if let Some(at) = asked.iter().position(|(id, _)| *id == session_id) {
+                let (_, capabilities) = asked.remove(at);
+                remvanta_engine::note(if approve { "helper: the person here said yes" } else { "helper: the person here did not say yes" });
+                engine.send(Command::Decide { session_id, approve, capabilities: if approve { capabilities } else { Vec::new() } });
+            }
+        }
         // A click on the banner is a person at this PC ending it.
         if banner.clicked() {
             remvanta_engine::note("helper: the banner was clicked, the sessions are ended");
@@ -800,16 +938,39 @@ fn helper() -> i32 {
                 }
                 let names: Vec<String> = connected.iter().map(|(_, name)| name.clone()).collect();
                 banner.show(super::banner_text(&names));
+                status.connected = names;
             }
-            // Nobody is here to say yes, so a request that needs a person is refused. A
-            // session with nobody asked never becomes this event.
-            Ok(Event::SessionRequested { session_id, .. }) => {
-                remvanta_engine::note("helper: a request that needs a person was refused, nobody can be asked here");
-                engine.send(Command::Decide { session_id, approve: super::ANSWER_WHEN_ASKED, capabilities: Vec::new() });
+            // A request that needs a yes is put to a person signed in at their own desktop.
+            // At the lock or sign-in screen nobody can be asked, and it is refused. A session
+            // with nobody asked never becomes this event.
+            Ok(Event::SessionRequested { session_id, user_name, controller_name, capabilities, .. }) => {
+                if super::may_ask(&banner::desktop_on_screen()) {
+                    remvanta_engine::note("helper: a request that needs a yes is put to the person here");
+                    asked.push((session_id, capabilities.clone()));
+                    ask_person(session_id, super::question_text(&user_name, &controller_name, &capabilities), answers.clone());
+                } else {
+                    remvanta_engine::note("helper: a request that needs a person was refused, nobody can be asked here");
+                    engine.send(Command::Decide { session_id, approve: super::ANSWER_WHEN_ASKED, capabilities: Vec::new() });
+                }
             }
-            Ok(Event::State { enrolled: true, unattended: true, device_name, .. }) if joining.is_some() => {
-                joining = None;
-                answer_join(&folder, serde_json::json!({ "ok": true, "name": device_name }));
+            Ok(Event::State {
+                server, organization, enrolled, device_name, verification_code, online, unattended, key_protection, ..
+            }) => {
+                if joining.is_some() && enrolled && unattended {
+                    joining = None;
+                    answer_join(&folder, serde_json::json!({ "ok": true, "name": device_name }));
+                }
+                status = super::Status {
+                    enrolled,
+                    name: device_name,
+                    server,
+                    organization,
+                    online,
+                    unattended,
+                    verification_code,
+                    key_protection,
+                    ..status
+                };
             }
             Ok(Event::Error { message, .. }) if joining.is_some() => {
                 joining = None;

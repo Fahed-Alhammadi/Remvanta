@@ -5,10 +5,19 @@
 #   pwsh apps\desktop\windows\service-test.ps1 install <line from the console>
 #   pwsh apps\desktop\windows\service-test.ps1 device        prints this PC's device id
 #   pwsh apps\desktop\windows\service-test.ps1 session       checks what the session left in the log
+#   pwsh apps\desktop\windows\service-test.ps1 transfer <text> <file name>   the clipboard and the file that were sent
+#   pwsh apps\desktop\windows\service-test.ps1 status on|off  what the service tells the app
+#   pwsh apps\desktop\windows\service-test.ps1 switch on|off  the administrator's switch
+#   pwsh apps\desktop\windows\service-test.ps1 yes            presses Yes in the question on the desktop
+#   pwsh apps\desktop\windows\service-test.ps1 asked          checks that the person's yes let the session in
 #   pwsh apps\desktop\windows\service-test.ps1 remove        uninstalls and removes all of it
+#
+# The steps that look at the desktop use the GUI helper of the test PC (C:\tools\gui-helper)
+# and hold C:\work\_gui.lock from install to remove.
 param(
-    [Parameter(Mandatory, Position = 0)][ValidateSet('install', 'device', 'session', 'remove')][string]$Step,
-    [Parameter(Position = 1)][string]$Line = ''
+    [Parameter(Mandatory, Position = 0)][ValidateSet('install', 'device', 'session', 'transfer', 'status', 'switch', 'yes', 'asked', 'remove')][string]$Step,
+    [Parameter(Position = 1)][string]$Line = '',
+    [Parameter(Position = 2)][string]$Name = ''
 )
 $ErrorActionPreference = 'Stop'
 $app = 'Remvanta Dev'
@@ -17,10 +26,17 @@ $state = "C:\ProgramData\$app"
 $installed = Join-Path $env:LOCALAPPDATA "Programs\$app"
 $log = Join-Path $state 'logs\remvanta.log'
 $notes = Join-Path $PSScriptRoot '..\..\..\_vm'
+$lock = 'C:\work\_gui.lock'
+$gui = 'C:\tools\gui-helper\gui.ps1'
+$program = "C:\Program Files\$app Service\remvanta.exe"
+$statusFile = Join-Path $state 'status\status.json'
 $sasKey = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
 
 function Fail([string]$text) { Write-Output "FAIL: $text"; exit 1 }
 function Ok([string]$text) { Write-Output "ok: $text" }
+# Runs PowerShell in the desktop of the person signed in, through the test PC's GUI helper,
+# and gives what it printed. As a program of its own: the helper writes straight to the screen.
+function Gui([string]$command) { (pwsh -NoProfile -File $gui -Command $command | Out-String).Trim() }
 function Sas { $value = (Get-ItemProperty $sasKey -ErrorAction SilentlyContinue).SoftwareSASGeneration; if ($null -eq $value) { 'none' } else { "$value" } }
 
 # Runs one command line as the system account and waits for it: the PC's key belongs to it.
@@ -39,6 +55,8 @@ switch ($Step) {
     'install' {
         if (-not $Line.Contains('#')) { Fail 'give the line from the console' }
         if (Get-Service $service -ErrorAction SilentlyContinue) { Fail "$service is already there: run the remove step first" }
+        if (Test-Path $lock) { Fail "another test uses this PC's desktop: $(Get-Content $lock)" }
+        Set-Content $lock 'Remvanta: system service test'
         $setup = Get-ChildItem (Join-Path $PSScriptRoot '..\build\Remvanta-Dev-*-x64-Setup.exe') -ErrorAction SilentlyContinue |
             Where-Object Name -NotLike '*-99.*' | Sort-Object LastWriteTime | Select-Object -Last 1
         if (-not $setup) { Fail 'build it first: pwsh apps\desktop\build.ps1 -Configuration Debug -Installer' }
@@ -75,6 +93,54 @@ switch ($Step) {
         Ok 'a click on the banner ended the session'
         if (Test-Path (Join-Path $state 'busy')) { Fail 'the note that holds updates back is still there' }
     }
+    'transfer' {
+        $clip = Gui 'Get-Clipboard -Raw'
+        if ($clip -ne $Line) { Fail "the PC's clipboard is `"$clip`", not the text that was sent" }
+        Ok 'clipboard text sent from far is on the clipboard of the person signed in here'
+        $file = Join-Path $env:PUBLIC "Downloads\$Name"
+        for ($i = 0; $i -lt 20 -and -not (Test-Path $file); $i++) { Start-Sleep -Milliseconds 500 }
+        if (-not (Test-Path $file)) { Fail "the file that was sent is not in $($env:PUBLIC)\Downloads" }
+        Remove-Item $file
+        Ok 'a file sent from far is in the Downloads folder every user shares'
+    }
+    'status' {
+        $want = $Line -eq 'on'
+        for ($i = 0; $i -lt 20; $i++) {
+            $status = Get-Content $statusFile -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+            if ($status -and $status.enrolled -and $status.unattended -eq $want) { break }
+            Start-Sleep -Milliseconds 500
+        }
+        if (-not $status -or -not $status.enrolled) { Fail 'the service tells the app nothing' }
+        if ($status.unattended -ne $want) { Fail "the service says nobody-is-here is $($status.unattended)" }
+        if (-not $status.name -or -not $status.online) { Fail 'the name or the connection is missing in what the app is told' }
+        $users = icacls (Split-Path $statusFile) | Select-String 'BUILTIN\\Users:\(OI\)\(CI\)\(R\)'
+        if (-not $users) { Fail 'users of the PC cannot read what the app is told, or can do more than read' }
+        Ok "the app can read the service's state (nobody-is-here is $Line), and only read it"
+    }
+    'switch' {
+        $text = & $program service-unattended $Line
+        if ($LASTEXITCODE -ne 0) { Fail "the switch was not taken: $text" }
+    }
+    'yes' {
+        # The question is Windows' own message on the desktop of the person signed in.
+        $pressed = Gui @'
+for ($i = 0; $i -lt 40; $i++) {
+    $window = Get-GuiWindow -Title 'Remvanta' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($window) {
+        $yes = Find-GuiElement -Window $window -Name 'Yes' -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($yes) { Invoke-GuiElement $yes; 'pressed'; break }
+    }
+    Start-Sleep -Milliseconds 500
+}
+'@
+        if ("$pressed" -notmatch 'pressed') { Fail 'no question appeared on the desktop' }
+        Ok 'with nobody-is-here off, the person signed in is asked'
+    }
+    'asked' {
+        $text = Get-Content $log -Raw
+        if ($text -notmatch 'the person here said yes') { Fail 'the yes did not reach the service' }
+        Ok "the person's yes let the session in"
+    }
     'remove' {
         $key = ''
         if (Test-Path (Join-Path $state 'device.hwkey')) { $key = (Get-Content (Join-Path $state 'device.hwkey') -Raw).Trim() }
@@ -101,6 +167,7 @@ switch ($Step) {
         Remove-Item -Recurse -Force $state -ErrorAction SilentlyContinue
         Remove-Item -Recurse -Force (Join-Path $env:LOCALAPPDATA $app), (Join-Path $env:LOCALAPPDATA 'io.remvanta.desktop.dev') -ErrorAction SilentlyContinue
         if (Test-Path $state) { Fail "$state is still there" }
+        if ((Test-Path $lock) -and (Get-Content $lock -Raw) -match '^Remvanta') { Remove-Item $lock }
         Ok 'the test left nothing on this PC'
     }
 }
