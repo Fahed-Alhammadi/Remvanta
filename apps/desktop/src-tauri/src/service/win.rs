@@ -10,8 +10,19 @@ use std::sync::{Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use remvanta_engine::{AudioMode, ClipboardMode, Command, Config, Engine, Event, InputMode, UpdateConfig};
-use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CALL_NOT_IMPLEMENTED, GetLastError, HANDLE, NO_ERROR, WAIT_TIMEOUT};
-use windows_sys::Win32::Security::{DuplicateTokenEx, SecurityImpersonation, SetTokenInformation, TokenPrimary, TokenSessionId};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_CALL_NOT_IMPLEMENTED, GetLastError, HANDLE, LocalFree, NO_ERROR, WAIT_TIMEOUT,
+};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
+};
+use windows_sys::Win32::Security::{
+    CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    SECURITY_ATTRIBUTES, SecurityImpersonation, SetTokenInformation, TokenPrimary, TokenSessionId,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateDirectoryW, GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW,
+};
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows_sys::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
@@ -54,6 +65,8 @@ fn system_tool(name: &str) -> PathBuf {
 pub fn run(word: Word) -> i32 {
     match word {
         Word::App => 0,
+        // Neither role goes on with a folder somebody else may have prepared.
+        Word::Service | Word::Helper if folder_trusted(&state_dir()).is_err() => 1,
         Word::Service => service(),
         Word::Helper => helper(),
         Word::Install => told(install()),
@@ -95,16 +108,93 @@ fn service_exists() -> bool {
     tool("sc.exe", &["query", super::service_name(DEV)]).is_ok()
 }
 
+/// Whether the computer's folder may be trusted: a real folder (not a link to somewhere
+/// else) that the system or the administrators own. Every user may make folders in
+/// ProgramData, so one that was there first could belong to anybody.
+fn folder_trusted(folder: &Path) -> Result<(), String> {
+    use std::os::windows::fs::MetadataExt;
+    const REPARSE_POINT: u32 = 0x400;
+    let about = std::fs::symlink_metadata(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    if !about.is_dir() || about.file_attributes() & REPARSE_POINT != 0 {
+        return Err(format!("{} is not a plain folder", folder.display()));
+    }
+    let path = wide(&folder.to_string_lossy());
+    let mut owner: PSID = null_mut();
+    let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+    // SAFETY: the path ends in zero; Windows gives a descriptor that is freed below, and
+    // `owner` points into it. The text Windows makes of the owner is freed too.
+    let name = unsafe {
+        let failed = GetNamedSecurityInfoW(
+            path.as_ptr(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &mut descriptor,
+        );
+        if failed != 0 || owner.is_null() {
+            return Err(format!("the owner of {} cannot be read ({failed})", folder.display()));
+        }
+        let mut text: *mut u16 = null_mut();
+        let made = ConvertSidToStringSidW(owner, &mut text);
+        let name = if made != 0 && !text.is_null() {
+            let length = (0..).take_while(|&i| *text.add(i) != 0).count();
+            let name = String::from_utf16_lossy(std::slice::from_raw_parts(text, length));
+            LocalFree(text.cast());
+            name
+        } else {
+            String::new()
+        };
+        LocalFree(descriptor);
+        name
+    };
+    if super::owner_trusted(&name) {
+        Ok(())
+    } else {
+        Err(format!("{} was not made by an administrator (its owner is {name}). Remove that folder and run this again.", folder.display()))
+    }
+}
+
 /// The computer's own folder, for administrators and the system only. Nothing is inherited
-/// from the folder above, which every user may read.
+/// from the folder above, which every user may write to. A new folder is made closed in one
+/// step. One that is already there is used only when the system or the administrators own
+/// it, and everything in it is then given back to them.
 fn make_state_dir() -> Result<PathBuf, String> {
     let folder = state_dir();
-    std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let path = wide(&folder.to_string_lossy());
+    let rule = wide(super::STATE_FOLDER_SECURITY);
+    // SAFETY: both texts end in zero; the descriptor Windows makes is freed after use.
+    let made = unsafe {
+        let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(rule.as_ptr(), 1, &mut descriptor, null_mut()) == 0 {
+            return Err(format!("the folder's rule could not be read ({})", GetLastError()));
+        }
+        let security =
+            SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: descriptor, bInheritHandle: 0 };
+        let made = CreateDirectoryW(path.as_ptr(), &security);
+        let error = GetLastError();
+        LocalFree(descriptor);
+        if made == 0 && error != ERROR_ALREADY_EXISTS {
+            return Err(format!("{}: error {error}", folder.display()));
+        }
+        made != 0
+    };
+    if made {
+        return Ok(folder);
+    }
+    folder_trusted(&folder)?;
+    let name = folder.to_string_lossy();
     // S-1-5-18 is the system, S-1-5-32-544 the administrators: the same on every Windows.
-    tool(
-        "icacls.exe",
-        &[&folder.to_string_lossy(), "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "/grant:r", "*S-1-5-32-544:(OI)(CI)F"],
-    )?;
+    tool("icacls.exe", &[&name, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "/grant:r", "*S-1-5-32-544:(OI)(CI)F"])?;
+    // What is inside goes back to the administrators and takes the folder's rule, whoever
+    // put it there. /L: a link is changed itself, never what it points to.
+    tool("icacls.exe", &[&name, "/setowner", "*S-1-5-32-544", "/T", "/C", "/L", "/Q"])?;
+    if std::fs::read_dir(&folder).is_ok_and(|mut inside| inside.next().is_some()) {
+        tool("icacls.exe", &[&format!("{name}\\*"), "/reset", "/T", "/C", "/L", "/Q"])?;
+    }
+    folder_trusted(&folder)?;
     Ok(folder)
 }
 
@@ -267,6 +357,11 @@ fn serve_sas() {
         // library live as long as the service.
         unsafe {
             let signal = CreateEventW(null(), 0, 0, sas_signal_name().as_ptr());
+            // A signal that was there before the service made it is somebody else's.
+            if !signal.is_null() && GetLastError() == ERROR_ALREADY_EXISTS {
+                remvanta_engine::note("service: another program holds the Ctrl+Alt+Delete signal, so it is not passed on");
+                return;
+            }
             let module = LoadLibraryExW(wide("sas.dll").as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
             if signal.is_null() || module.is_null() {
                 remvanta_engine::note("service: Ctrl+Alt+Delete cannot be passed on here");
@@ -303,6 +398,34 @@ fn update_config(folder: &Path) -> Option<UpdateConfig> {
     Some(UpdateConfig { feed: value["feed"].as_str()?.into(), public_key: value["public_key"].as_str()?.into(), executable: None })
 }
 
+/// The version a program file says it is ("0.5.1.0"), from what Windows keeps in the file.
+fn file_version(file: &Path) -> Option<String> {
+    let path = wide(&file.to_string_lossy());
+    // SAFETY: the path ends in zero, the buffer has the size Windows asked for, and the
+    // pointer Windows gives points into that buffer, which lives until the end.
+    unsafe {
+        let size = GetFileVersionInfoSizeW(path.as_ptr(), null_mut());
+        if size == 0 {
+            return None;
+        }
+        let mut data = vec![0u8; size as usize];
+        if GetFileVersionInfoW(path.as_ptr(), 0, size, data.as_mut_ptr().cast()) == 0 {
+            return None;
+        }
+        let mut found: *mut core::ffi::c_void = null_mut();
+        let mut length = 0u32;
+        if VerQueryValueW(data.as_ptr().cast(), wide("\\").as_ptr(), &mut found, &mut length) == 0
+            || found.is_null()
+            || (length as usize) < size_of::<VS_FIXEDFILEINFO>()
+        {
+            return None;
+        }
+        let fixed = std::ptr::read_unaligned(found as *const VS_FIXEDFILEINFO);
+        let (high, low) = (fixed.dwFileVersionMS, fixed.dwFileVersionLS);
+        Some(format!("{}.{}.{}.{}", high >> 16, high & 0xFFFF, low >> 16, low & 0xFFFF))
+    }
+}
+
 /// Looks for a newer version, takes the program out of its signed installer and puts it in
 /// place of this one. Gives the version when that happened.
 fn update_once() -> Result<Option<String>, String> {
@@ -332,12 +455,22 @@ fn update_once() -> Result<Option<String>, String> {
     if !status.success() || !new.is_file() {
         return Err(format!("the installer of {version} gave no program ({status})"));
     }
-    // A running program cannot be overwritten, but it can be renamed.
+    // The signature covers the file, not the number the feed gave it: the program says itself
+    // which version it is.
+    super::swap_allowed(&version, file_version(&new).as_deref(), env!("CARGO_PKG_VERSION"))?;
+    // Someone may have connected during the download. The next look takes it.
+    if busy_note().exists() {
+        return Ok(None);
+    }
+    // A running program cannot be overwritten, but it can be renamed. The new one is copied
+    // next to it first, so that no moment has no program at all for longer than two renames.
     let own = std::env::current_exe().map_err(|e| e.to_string())?;
     let old = own.with_extension("old.exe");
+    let next = own.with_extension("new.exe");
     let _ = std::fs::remove_file(&old);
+    std::fs::copy(&new, &next).map_err(|e| format!("copy the new program: {e}"))?;
     std::fs::rename(&own, &old).map_err(|e| format!("move the old program away: {e}"))?;
-    if let Err(error) = std::fs::copy(&new, &own) {
+    if let Err(error) = std::fs::rename(&next, &own) {
         let _ = std::fs::rename(&old, &own);
         return Err(format!("put the new program in place: {error}"));
     }
@@ -463,6 +596,16 @@ fn start_helper(session: u32) -> Result<Helper, String> {
             CloseHandle(copy);
             return Err(format!("SetTokenInformation {error} (the service must run as the system)"));
         }
+        // The helper reads what comes from the network. It keeps the system's name, which
+        // the protected screens ask for, but none of the system's special rights.
+        let mut lean: HANDLE = null_mut();
+        let restricted = CreateRestrictedToken(copy, DISABLE_MAX_PRIVILEGE, 0, null(), 0, null(), 0, null(), &mut lean);
+        let error = GetLastError();
+        CloseHandle(copy);
+        if restricted == 0 {
+            return Err(format!("CreateRestrictedToken {error}"));
+        }
+        let copy = lean;
         let mut startup: STARTUPINFOW = std::mem::zeroed();
         startup.cb = size_of::<STARTUPINFOW>() as u32;
         startup.lpDesktop = desktop.as_mut_ptr();

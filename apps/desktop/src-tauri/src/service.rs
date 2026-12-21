@@ -190,6 +190,48 @@ pub fn installed() -> bool {
     false
 }
 
+/// Who may open the computer's own folder, written the way Windows takes it when the folder
+/// is made: owned by the administrators, nothing inherited from the folder above, everything
+/// for the system (SY) and the administrators (BA), and nobody else.
+pub const STATE_FOLDER_SECURITY: &str = "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
+
+/// Whether a folder that was already there may be trusted with the computer's identity:
+/// only when the system or the administrators own it. Every user may make folders in
+/// ProgramData, and an owner can always let themselves back in.
+pub fn owner_trusted(owner: &str) -> bool {
+    // The same on every Windows: the system, and the administrators group.
+    matches!(owner, "S-1-5-18" | "S-1-5-32-544")
+}
+
+/// The first version whose program can be the service. An older one put in the service's
+/// place would leave the PC unreachable.
+pub const FIRST_WITH_SERVICE: &str = "0.5.0";
+
+/// Whether the program taken out of a downloaded installer may replace the service: it must
+/// be the version the feed offered (`inside` is what the file itself says), newer than the
+/// one running, and able to be the service. The signature covers the file, not the number
+/// the feed gives it.
+pub fn swap_allowed(offered: &str, inside: Option<&str>, running: &str) -> Result<(), String> {
+    // The first three numbers: a file says "0.5.1.0" where the feed says "0.5.1".
+    fn numbers(text: &str) -> Option<[u64; 3]> {
+        let mut parts = text.trim().split('.').map(|part| part.parse::<u64>().ok());
+        Some([parts.next()??, parts.next()??, parts.next()??])
+    }
+    let offered_as = numbers(offered).ok_or_else(|| format!("the offered version {offered} is not a version"))?;
+    let inside_text = inside.ok_or("the downloaded program does not say its version")?;
+    let inside_as = numbers(inside_text).ok_or_else(|| format!("the downloaded program's version {inside_text} is not a version"))?;
+    if inside_as != offered_as {
+        return Err(format!("the feed offered {offered} but the program inside is {inside_text}"));
+    }
+    if numbers(running).is_some_and(|running| inside_as <= running) {
+        return Err(format!("{inside_text} is not newer than {running}"));
+    }
+    if numbers(FIRST_WITH_SERVICE).is_some_and(|first| inside_as < first) {
+        return Err(format!("{inside_text} cannot be the service"));
+    }
+    Ok(())
+}
+
 /// What the helper answers when someone asks to connect and a person would have to say
 /// yes. Until the app in a person's session can show that question for the service, there
 /// is nobody to ask: the request is refused. Sessions with nobody asked never come here.
@@ -342,6 +384,30 @@ mod tests {
         assert!(worth_taking("0.5.1", None));
         assert!(worth_taking("0.5.1", Some("0.5.0")));
         assert!(!worth_taking("0.5.1", Some("0.5.1\n")));
+    }
+
+    #[test]
+    fn only_a_folder_of_the_system_or_the_administrators_is_trusted() {
+        assert!(owner_trusted("S-1-5-18"));
+        assert!(owner_trusted("S-1-5-32-544"));
+        assert!(!owner_trusted("S-1-5-21-1004336348-1177238915-682003330-1001"), "an ordinary account");
+        assert!(!owner_trusted("S-1-5-32-545"), "the users group");
+        assert!(!owner_trusted(""));
+        assert_eq!(STATE_FOLDER_SECURITY, "O:BAG:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)");
+    }
+
+    #[test]
+    fn the_service_is_replaced_only_by_the_newer_version_the_feed_named() {
+        assert_eq!(swap_allowed("0.5.1", Some("0.5.1.0"), "0.5.0"), Ok(()));
+        assert_eq!(swap_allowed("0.5.1", Some("0.5.1"), "0.5.0"), Ok(()));
+        // An old installer given a new number by whoever holds the feed.
+        assert!(swap_allowed("0.5.1", Some("0.4.0.0"), "0.5.0").is_err());
+        // A program that cannot be the service.
+        assert!(swap_allowed("0.4.5", Some("0.4.5.0"), "0.4.0").is_err());
+        assert!(swap_allowed("0.5.0", Some("0.5.0.0"), "0.5.0").is_err(), "not newer");
+        assert!(swap_allowed("0.5.1", None, "0.5.0").is_err(), "a file that does not say its version");
+        assert!(swap_allowed("0.5.1", Some("nonsense"), "0.5.0").is_err());
+        assert_eq!(swap_allowed("0.10.0", Some("0.10.0.0"), "0.9.3"), Ok(()), "numbers, not text");
     }
 
     #[test]

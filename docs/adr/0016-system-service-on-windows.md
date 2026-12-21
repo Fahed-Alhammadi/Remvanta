@@ -57,12 +57,44 @@ Rules:
   what the banner says) are plain functions in `service.rs` with tests that run on every system. The Windows
   calls are in `service/win.rs` and `service/banner.rs` and are checked by runs on a Windows PC.
 
+## Security
+
+A first review by a fresh reader (2026-12-21) found one serious fault and it is fixed: every user may make
+folders in `C:\ProgramData`, so one could prepare the PC's folder before the service was set up and the
+service would have trusted it. Now a new folder is made closed in one step, a folder that is already there
+is used only when the system or the administrators own it and it is no link, and the service and the helper
+check that again at each start.
+
+Also done after that review:
+
+- The helper keeps the system's name, which the protected screens ask for, but none of the system's special
+  rights. It reads what comes from the network, so a fault in that code is worth less to an attacker.
+- The signature covers the installer, not the number the feed gives it. The service reads the version from
+  the program it took out, and takes it only when that is the offered version, newer than its own, and one
+  that can be the service (0.5.0 or later).
+- The new program is copied next to the old one before two renames, and the service looks once more whether
+  someone connected during the download.
+- The service does not use a Ctrl+Alt+Del signal that another program made first.
+
+Known and accepted for now, each the owner's to change:
+
+- **A person who may control a PC can answer Windows' administrator question on it**, because typing follows
+  the protected screens. That is what reaching a PC with nobody there means, but it makes "may control" on a
+  PC with the service worth an administrator. No policy switch limits it yet.
+- **The helper still runs as the system.** A fault in the picture or network code is more serious there than
+  in the app.
+- **A new version that does not start is not put back.** Windows tries three times and stops. The old
+  program is kept as `remvanta.old.exe` only until the new one has started.
+- The installer starts the setup step from the person's own folder, and the console's line is on that step's
+  command line for the ten minutes it is valid.
+
 ## What was seen, and what was not
 
 Seen on Windows 11 with development builds: the installer setting the service up and adding the PC in one
 step; a far computer controlling the PC with nobody asked; the Ctrl+Alt+Del screen shown, and left with
 Escape typed from far; the banner on both desktops and a click on it ending the session; the service
-replacing itself with a newer version from a signed test feed and coming back connected; removal.
+replacing itself with a newer version from a signed test feed and coming back connected; removal; a folder
+owned by an ordinary account being refused. Most of it is `scripts/e2e-windows-service.sh`, run by hand.
 
 Not seen: a real lock screen and sign-in screen (the Ctrl+Alt+Del screen is the same protected desktop, but
 it is not the same test), a restart with nobody signed in, typing a password, switching users, Windows'

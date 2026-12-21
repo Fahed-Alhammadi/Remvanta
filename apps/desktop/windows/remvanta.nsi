@@ -216,6 +216,20 @@ Function ServicePageLeave
       MessageBox MB_OK|MB_ICONEXCLAMATION "Paste the line from your Remvanta console, or untick the box."
       Abort
     ${EndIf}
+    ; The line is handed to the setup step between quotes: it must have none itself.
+    StrCpy $R7 0
+    ${Do}
+      StrCpy $R9 $Line 1 $R7
+      ${If} $R9 == ""
+        ${ExitDo}
+      ${EndIf}
+      ${If} $R9 == '"'
+      ${OrIf} $R9 == " "
+        MessageBox MB_OK|MB_ICONEXCLAMATION "That is not the line from the console: it has no spaces and no quotes."
+        Abort
+      ${EndIf}
+      IntOp $R7 $R7 + 1
+    ${Loop}
   ${Else}
     StrCpy $Service 0
   ${EndIf}
