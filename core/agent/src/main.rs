@@ -84,6 +84,7 @@ fn main() -> Result<()> {
         (take("--update-feed"), take("--update-key"), take("--update-file"), take("--update-version"));
     let clipboard_file = take("--clipboard-file");
     let (files_dir, send_file, offer_file) = (take("--files-dir"), take("--send-file"), take("--offer-file"));
+    let platform = take("--platform");
     let mut flag = |name: &str| args.iter().position(|a| a == name).map(|at| args.remove(at)).is_some();
     let (approve, control, test_pattern, system_input, unattended) =
         (flag("--approve"), flag("--control"), flag("--test-pattern"), flag("--system-input"), flag("--unattended"));
@@ -111,7 +112,8 @@ fn main() -> Result<()> {
 
     let config = Config {
         state_dir: state,
-        platform: std::env::consts::OS.to_owned(),
+        // --platform: a test says it is another kind of computer than the one it runs on.
+        platform: platform.unwrap_or_else(|| std::env::consts::OS.to_owned()),
         os_version: String::new(),
         app_version: update_version.clone().unwrap_or_else(|| concat!(env!("CARGO_PKG_VERSION"), "-agent").to_owned()),
         computer_name: std::env::var("REMVANTA_AGENT_NAME").unwrap_or_else(|_| "Remvanta agent".into()),
@@ -227,6 +229,22 @@ fn main() -> Result<()> {
                     Ok(())
                 }
             }
+        }
+        "handover" => {
+            // Prints the line with which another program takes this computer's place.
+            wait("the server", 30, Box::new(online))?;
+            engine.send(Command::Handover);
+            wait(
+                "the line",
+                30,
+                Box::new(|e| match e {
+                    Event::Handover { join_line } => {
+                        println!("{join_line}");
+                        Some(Ok(()))
+                    }
+                    _ => None,
+                }),
+            )
         }
         "server" => {
             let url = args.get(1).context("server URL")?.clone();

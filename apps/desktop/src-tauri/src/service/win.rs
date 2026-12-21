@@ -73,10 +73,10 @@ pub fn run(word: Word) -> i32 {
         Word::Helper => helper(),
         Word::Install => told(install()),
         Word::Uninstall => told(uninstall()),
-        Word::Join { line, name } => told(join(&line, name.as_deref())),
+        Word::Join { line, name } => told(join(&line, name.as_deref(), asks())),
         Word::Unattended(on) => told(set_unattended(on)),
         Word::Setup { line, name } => told(install().and_then(|installed| match line {
-            Some(line) => join(&line, name.as_deref()).map(|added| format!("{installed}\n{added}")),
+            Some(line) => join(&line, name.as_deref(), asks()).map(|added| format!("{installed}\n{added}")),
             None => Ok(installed),
         })),
         Word::Wrong(text) => told(Err(text.into())),
@@ -241,6 +241,17 @@ pub fn elevate(arguments: &str) -> Result<(), String> {
     if result as usize > 32 { Ok(()) } else { Err("Windows did not start it. An administrator must agree.".into()) }
 }
 
+/// Lets the service take over a PC the app has added: starts the setup step as an
+/// administrator, from this very program, with the line the server gave for it.
+pub fn take_over(line: &str, unattended: bool) -> Result<(), String> {
+    let arguments = super::take_over_arguments(line, unattended).ok_or("The server's line could not be used.")?;
+    let own = std::env::current_exe().map_err(|e| e.to_string())?;
+    let (verb, program, arguments) = (wide("runas"), wide(&own.to_string_lossy()), wide(&arguments));
+    // SAFETY: every text ends in zero and lives through the call.
+    let result = unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), program.as_ptr(), arguments.as_ptr(), null(), 0) };
+    if result as usize > 32 { Ok(()) } else { Err("Windows did not start the setup. An administrator must agree.".into()) }
+}
+
 /// The administrator's switch for "connect when nobody is here". The helper holds the
 /// PC's identity, so the wish is left for it, as with adding the PC.
 fn set_unattended(on: bool) -> Result<String, String> {
@@ -368,14 +379,19 @@ fn uninstall() -> Result<String, String> {
 
 /// Adds the computer to a server. The helper does it, not this command: the computer's key
 /// belongs to the system's account, and a key made here would belong to the administrator.
-fn join(line: &str, name: Option<&str>) -> Result<String, String> {
+/// `--ask` on the command: the PC is added with "connect when nobody is here" off.
+fn asks() -> bool {
+    super::asks(&std::env::args().collect::<Vec<_>>())
+}
+
+fn join(line: &str, name: Option<&str>, ask: bool) -> Result<String, String> {
     if !service_exists() {
         return Err("Install the service first: remvanta service-install".into());
     }
     let folder = state_dir();
     let (request, answer) = (folder.join("join.json"), folder.join("join-result.json"));
     let _ = std::fs::remove_file(&answer);
-    let text = serde_json::json!({ "line": line, "name": name.unwrap_or_default() }).to_string();
+    let text = serde_json::json!({ "line": line, "name": name.unwrap_or_default(), "unattended": !ask }).to_string();
     std::fs::write(&request, text).map_err(|e| format!("{}: {e} (run this as an administrator)", request.display()))?;
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(60) {
@@ -796,7 +812,8 @@ fn config(state_dir: PathBuf) -> Config {
     Config {
         state_dir,
         platform: "windows".into(),
-        os_version: format!("{} {}", os.os_type(), os.version()),
+        // The mark at its end tells the console that this PC takes Ctrl+Alt+Del.
+        os_version: super::system_name(&format!("{} {}", os.os_type(), os.version())),
         app_version: env!("CARGO_PKG_VERSION").into(),
         computer_name: gethostname::gethostname().to_string_lossy().into_owned(),
         can_host: true,
@@ -805,7 +822,7 @@ fn config(state_dir: PathBuf) -> Config {
         // person signed in there. A file sent here goes to the Downloads every user shares.
         // Both only when the group's rules grant them, as for the app.
         clipboard: ClipboardMode::System,
-        files_dir: Some(super::received_files_dir(&folder_from("PUBLIC", r"C:\Users\Public"))),
+        files_dir: received_files(),
         test_pattern: false,
         fail_capture: false,
         audio: AudioMode::System,
@@ -872,13 +889,26 @@ fn tell_status(status: &super::Status, told: &mut Option<super::Status>) {
     }
 }
 
+/// Where received files go, when the folder is Windows' own: a folder an ordinary user
+/// made or turned into a link is not written to by the system. No folder, no files.
+fn received_files() -> Option<PathBuf> {
+    let folder = super::received_files_dir(&folder_from("PUBLIC", r"C:\Users\Public"));
+    match folder_trusted(&folder) {
+        Ok(()) => Some(folder),
+        Err(why) => {
+            remvanta_engine::note(&format!("helper: no files are taken, {why}"));
+            None
+        }
+    }
+}
+
 fn take_join(folder: &Path, engine: &Engine, waiting: &mut Option<Instant>) {
     let request = folder.join("join.json");
     let Ok(text) = std::fs::read_to_string(&request) else { return };
     let _ = std::fs::remove_file(&request);
     let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
     let (Some(line), name) = (value["line"].as_str(), value["name"].as_str().unwrap_or_default()) else { return };
-    engine.send(Command::Join { line: line.into(), name: name.into(), unattended: true });
+    engine.send(Command::Join { line: line.into(), name: name.into(), unattended: value["unattended"].as_bool().unwrap_or(true) });
     *waiting = Some(Instant::now());
 }
 
@@ -895,6 +925,9 @@ fn helper() -> i32 {
     };
     let _ = std::fs::remove_file(busy_note());
     remvanta_engine::on_secure_attention(ask_for_sas);
+    // The clipboard is the signed-in person's. At the lock and sign-in screens it stays shut:
+    // whoever connects then has not shown that they are that person.
+    remvanta_engine::set_clipboard_gate(|| super::may_ask(&banner::desktop_on_screen()));
     remvanta_engine::note("helper: started");
     // Set while an administrator's `service-join` waits for its answer.
     let mut joining: Option<Instant> = None;
@@ -914,7 +947,12 @@ fn helper() -> i32 {
             if let Some(at) = asked.iter().position(|(id, _)| *id == session_id) {
                 let (_, capabilities) = asked.remove(at);
                 remvanta_engine::note(if approve { "helper: the person here said yes" } else { "helper: the person here did not say yes" });
-                engine.send(Command::Decide { session_id, approve, capabilities: if approve { capabilities } else { Vec::new() } });
+                // A yes covers what the question named, nothing else.
+                engine.send(Command::Decide {
+                    session_id,
+                    approve,
+                    capabilities: if approve { super::asked_capabilities(&capabilities) } else { Vec::new() },
+                });
             }
         }
         // A click on the banner is a person at this PC ending it.

@@ -5,6 +5,7 @@
 #   pwsh apps\desktop\windows\service-test.ps1 install <line from the console>
 #   pwsh apps\desktop\windows\service-test.ps1 device        prints this PC's device id
 #   pwsh apps\desktop\windows\service-test.ps1 session       checks what the session left in the log
+#   pwsh apps\desktop\windows\service-test.ps1 name <name>   the name the PC has on the server
 #   pwsh apps\desktop\windows\service-test.ps1 transfer <text> <file name>   the clipboard and the file that were sent
 #   pwsh apps\desktop\windows\service-test.ps1 status on|off  what the service tells the app
 #   pwsh apps\desktop\windows\service-test.ps1 switch on|off  the administrator's switch
@@ -15,13 +16,17 @@
 # The steps that look at the desktop use the GUI helper of the test PC (C:\tools\gui-helper)
 # and hold C:\work\_gui.lock from install to remove.
 param(
-    [Parameter(Mandatory, Position = 0)][ValidateSet('install', 'device', 'session', 'transfer', 'status', 'switch', 'yes', 'asked', 'remove')][string]$Step,
+    [Parameter(Mandatory, Position = 0)][ValidateSet('install', 'device', 'session', 'name', 'shot', 'transfer', 'status', 'switch', 'yes', 'asked', 'remove')][string]$Step,
     [Parameter(Position = 1)][string]$Line = '',
     [Parameter(Position = 2)][string]$Name = ''
 )
 $ErrorActionPreference = 'Stop'
-$app = 'Remvanta Dev'
-$service = 'RemvantaDevService'
+# REMVANTA_TEST_RELEASE=1 tests the release build instead ("Remvanta", as people install it).
+# Only on a PC that has no Remvanta of its own: the remove step takes all of it away.
+$release = $env:REMVANTA_TEST_RELEASE -eq '1'
+$app = if ($release) { 'Remvanta' } else { 'Remvanta Dev' }
+$service = if ($release) { 'RemvantaService' } else { 'RemvantaDevService' }
+$installer = if ($release) { 'Remvanta-[0-9]*-x64-Setup.exe' } else { 'Remvanta-Dev-*-x64-Setup.exe' }
 $state = "C:\ProgramData\$app"
 $installed = Join-Path $env:LOCALAPPDATA "Programs\$app"
 $log = Join-Path $state 'logs\remvanta.log'
@@ -57,7 +62,7 @@ switch ($Step) {
         if (Get-Service $service -ErrorAction SilentlyContinue) { Fail "$service is already there: run the remove step first" }
         if (Test-Path $lock) { Fail "another test uses this PC's desktop: $(Get-Content $lock)" }
         Set-Content $lock 'Remvanta: system service test'
-        $setup = Get-ChildItem (Join-Path $PSScriptRoot '..\build\Remvanta-Dev-*-x64-Setup.exe') -ErrorAction SilentlyContinue |
+        $setup = Get-ChildItem (Join-Path $PSScriptRoot "..\build\$installer") -ErrorAction SilentlyContinue |
             Where-Object Name -NotLike '*-99.*' | Sort-Object LastWriteTime | Select-Object -Last 1
         if (-not $setup) { Fail 'build it first: pwsh apps\desktop\build.ps1 -Configuration Debug -Installer' }
         New-Item -ItemType Directory -Force $notes | Out-Null
@@ -83,6 +88,12 @@ switch ($Step) {
     'device' {
         (Get-Content (Join-Path $state 'identity.json') -Raw | ConvertFrom-Json).device_id
     }
+    'name' {
+        for ($i = 0; $i -lt 20 -and -not (Test-Path $statusFile); $i++) { Start-Sleep -Milliseconds 500 }
+        $name = (Get-Content $statusFile -Raw | ConvertFrom-Json).name
+        if ($name -ne $Line) { Fail "the PC is called `"$name`" on the server, not `"$Line`"" }
+        Ok "the PC took the place of `"$Line`": same name, no second entry"
+    }
     'session' {
         $text = Get-Content $log -Raw
         if ($text -notmatch 'Ctrl\+Alt\+Delete was passed on to Windows') { Fail 'Ctrl+Alt+Del did not reach Windows' }
@@ -92,6 +103,23 @@ switch ($Step) {
         if ($text -notmatch 'the banner was clicked') { Fail 'the click on the banner did not end the session' }
         Ok 'a click on the banner ended the session'
         if (Test-Path (Join-Path $state 'busy')) { Fail 'the note that holds updates back is still there' }
+    }
+    'shot' {
+        # A picture of the app on this PC, which shows what the service does. In the light
+        # look, as the project's other pictures; the look is put back after.
+        $theme = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+        $was = (Get-ItemProperty $theme).AppsUseLightTheme
+        $exe = Join-Path $installed 'Remvanta.exe'
+        $shot = Join-Path $notes 'shots\service-this-pc.png'
+        New-Item -ItemType Directory -Force (Split-Path $shot) | Out-Null
+        Set-ItemProperty $theme AppsUseLightTheme 1
+        try {
+            $said = Gui "`$p = (Start-GuiApp -Path '$exe').Pid; `$w = Get-GuiWindow -ProcessId `$p -Timeout 30; Start-Sleep 6; Save-GuiShot `$w -Path '$shot'; Stop-Process -Id `$p -Force; 'taken'"
+        } finally {
+            Set-ItemProperty $theme AppsUseLightTheme $was
+        }
+        if ("$said" -notmatch 'taken' -or -not (Test-Path $shot)) { Fail "no picture of the app: $said" }
+        Ok "a picture of the app is in $shot"
     }
     'transfer' {
         $clip = Gui 'Get-Clipboard -Raw'
@@ -118,8 +146,10 @@ switch ($Step) {
         Ok "the app can read the service's state (nobody-is-here is $Line), and only read it"
     }
     'switch' {
-        $text = & $program service-unattended $Line
-        if ($LASTEXITCODE -ne 0) { Fail "the switch was not taken: $text" }
+        # Waited for as a process: the release build is a program without a terminal, and
+        # PowerShell does not wait for such a one by itself.
+        $done = Start-Process $program -ArgumentList 'service-unattended', $Line -Wait -PassThru -WindowStyle Hidden
+        if ($done.ExitCode -ne 0) { Fail "the switch was not taken (exit code $($done.ExitCode))" }
     }
     'yes' {
         # The question is Windows' own message on the desktop of the person signed in.
@@ -160,12 +190,12 @@ for ($i = 0; $i -lt 40; $i++) {
             Remove-Item $before
         }
         # What a person would keep, a test removes: the PC's identity and its key.
-        if ($key -like 'Remvanta Dev device key *') {
+        if ($key -like "$app device key *") {
             $result = Invoke-AsSystem 'certutil.exe' "-user -csp `"Microsoft Platform Crypto Provider`" -delkey `"$key`""
             if ($result -ne 0) { Write-Output "note: the test key `"$key`" could not be deleted ($result)" }
         }
         Remove-Item -Recurse -Force $state -ErrorAction SilentlyContinue
-        Remove-Item -Recurse -Force (Join-Path $env:LOCALAPPDATA $app), (Join-Path $env:LOCALAPPDATA 'io.remvanta.desktop.dev') -ErrorAction SilentlyContinue
+        Remove-Item -Recurse -Force (Join-Path $env:LOCALAPPDATA $app), (Join-Path $env:LOCALAPPDATA ($release ? 'io.remvanta.desktop' : 'io.remvanta.desktop.dev')) -ErrorAction SilentlyContinue
         if (Test-Path $state) { Fail "$state is still there" }
         if ((Test-Path $lock) -and (Get-Content $lock -Raw) -match '^Remvanta') { Remove-Item $lock }
         Ok 'the test left nothing on this PC'

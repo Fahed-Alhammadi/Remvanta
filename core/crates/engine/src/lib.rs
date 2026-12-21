@@ -33,6 +33,7 @@ mod windows;
 pub use api::ApiError;
 pub use audio::AudioMode;
 pub use clipboard::ClipboardMode;
+pub use clipboard::set_gate as set_clipboard_gate;
 pub use devkey::{Hardware, KeyStore};
 pub use input::{InputEvent, InputMode};
 pub use runtime::{Command, Config, Engine, Event, Frame, FrameSink};

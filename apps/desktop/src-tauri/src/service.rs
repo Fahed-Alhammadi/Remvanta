@@ -43,7 +43,9 @@ pub enum Word {
 
 /// Reads the role from the arguments (without the program's own name).
 pub fn word(arguments: &[String]) -> Word {
-    let rest = arguments.get(1..).unwrap_or_default();
+    // `--ask` is an option of adding the PC (see `asks`), not one of the words.
+    let rest: Vec<String> = arguments.iter().skip(1).filter(|argument| *argument != "--ask").cloned().collect();
+    let rest = rest.as_slice();
     match arguments.first().map(String::as_str) {
         Some("service") => Word::Service,
         Some("helper") => Word::Helper,
@@ -212,24 +214,17 @@ pub fn may_ask(desktop_on_screen: &str) -> bool {
 
 /// A name from the network, made fit to show: one line, not too long, never empty.
 fn shown(name: &str) -> String {
-    let clean: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    // Not drawn, but they change how the sentence reads; a quote would end the name early.
+    let hidden =
+        |c: char| matches!(c, '"' | '\u{61C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
+    let clean: String = name.chars().filter(|c| !hidden(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
     let clean = clean.trim();
     if clean.is_empty() { "Someone".into() } else { clean.chars().take(60).collect() }
 }
 
 /// The question the person at the PC is asked, in a plain Windows message with Yes and No.
 pub fn question_text(user: &str, controller: &str, capabilities: &[String]) -> String {
-    let wishes: Vec<&str> = capabilities
-        .iter()
-        .filter_map(|capability| match capability.as_str() {
-            "view" => Some("see the screen"),
-            "control" => Some("use the mouse and keyboard"),
-            "clipboard" => Some("pass clipboard text"),
-            "files" => Some("send files to this PC"),
-            "audio" => Some("hear this PC's sound"),
-            _ => None,
-        })
-        .collect();
+    let wishes: Vec<&str> = capabilities.iter().filter_map(|capability| wish(capability)).collect();
     format!(
         "{} asks to connect to this PC from \"{}\" with Remvanta.\n\nThey ask to: {}.\n\nAllow it?",
         shown(user),
@@ -252,6 +247,55 @@ pub struct Status {
     pub key_protection: String,
     /// The people connected now.
     pub connected: Vec<String>,
+}
+
+/// What the app starts as an administrator to let the service take the PC over: the
+/// setup step with the line the server gave. None for a line that is not one word, which
+/// could smuggle another option in.
+/// True when an administrator's command carries `--ask`: the PC is added with "connect
+/// when nobody is here" off.
+pub fn asks(arguments: &[String]) -> bool {
+    arguments.iter().any(|argument| argument == "--ask")
+}
+
+/// Whether the service has taken over the PC this app had added: it was not added through
+/// the service before, and now is, to the app's own server.
+pub fn taken_over(before: Option<&Status>, now: Option<&Status>, server: &str) -> bool {
+    let same = |a: &str, b: &str| a.trim_end_matches('/').eq_ignore_ascii_case(b.trim_end_matches('/'));
+    !before.is_some_and(|status| status.enrolled) && now.is_some_and(|status| status.enrolled && same(&status.server, server))
+}
+
+/// What a yes to the question allows: only what the question named.
+pub fn asked_capabilities(capabilities: &[String]) -> Vec<String> {
+    capabilities.iter().filter(|capability| wish(capability).is_some()).cloned().collect()
+}
+
+/// How the question names one thing that is asked for. What it cannot name is not asked.
+fn wish(capability: &str) -> Option<&'static str> {
+    match capability {
+        "view" => Some("see the screen"),
+        "control" => Some("use the mouse and keyboard"),
+        "clipboard" => Some("pass clipboard text"),
+        "files" => Some("send files to this PC"),
+        "audio" => Some("hear this PC's sound"),
+        _ => None,
+    }
+}
+
+pub fn take_over_arguments(line: &str, unattended: bool) -> Option<String> {
+    let (address, code) = line.split_once('#')?;
+    let plain = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_ascii_graphic() && c != '"' && c != '#');
+    let web = address.starts_with("https://") || address.starts_with("http://");
+    (web && plain(address) && plain(code)).then(|| format!("service-setup {line}{}", if unattended { "" } else { " --ask" }))
+}
+
+/// How the PC names its system to the server when the service hosts it. The console shows
+/// it, and offers Ctrl+Alt+Del in "Send keys" for a Windows computer whose system ends so
+/// (`apps/console/src/viewer/input.ts` has the same words).
+pub fn system_name(system: &str) -> String {
+    const MARK: &str = " (service)";
+    let room = 64 - MARK.len();
+    format!("{}{MARK}", system.chars().take(room).collect::<String>())
 }
 
 /// Who may open the computer's own folder, written the way Windows takes it when the folder
@@ -506,6 +550,71 @@ mod tests {
         let odd = question_text("", "x\ny", &["view".into(), "teleport".into(), "files".into(), "audio".into()]);
         assert!(odd.starts_with("Someone asks to connect to this PC from \"x y\""));
         assert!(odd.contains("see the screen, send files to this PC, hear this PC's sound."), "{odd}");
+    }
+
+    #[test]
+    fn the_app_hands_the_servers_line_to_the_setup_step() {
+        assert_eq!(
+            take_over_arguments("https://remote.example.com#ABCD-EFGH", true).as_deref(),
+            Some("service-setup https://remote.example.com#ABCD-EFGH")
+        );
+        for bad in [
+            "",
+            "https://a.example#X /SERVICE",
+            "https://a.example#\"X\"",
+            "https://a.example",
+            "service-uninstall#x",
+            "https://a.example#X\ty",
+        ] {
+            assert_eq!(take_over_arguments(bad, true), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_pc_whose_person_is_asked_stays_that_way_when_the_service_takes_over() {
+        assert_eq!(take_over_arguments("https://r.example#AB", false).as_deref(), Some("service-setup https://r.example#AB --ask"));
+        let asked = arguments(&["service-setup", "https://r.example#AB", "--ask"]);
+        assert!(asks(&asked));
+        assert_eq!(word(&asked), Word::Setup { line: Some("https://r.example#AB".into()), name: None });
+        let named = arguments(&["service-join", "https://r.example#AB", "Front desk", "--ask"]);
+        assert!(asks(&named));
+        assert_eq!(word(&named), Word::Join { line: "https://r.example#AB".into(), name: Some("Front desk".into()) });
+        assert!(!asks(&arguments(&["service-setup", "https://r.example#AB"])));
+    }
+
+    #[test]
+    fn the_app_forgets_its_own_enrollment_only_when_the_service_really_took_over() {
+        let added = |server: &str| Status { enrolled: true, server: server.into(), ..Status::default() };
+        let not_added = Status::default();
+        assert!(taken_over(None, Some(&added("https://r.example")), "https://r.example"));
+        assert!(taken_over(Some(&not_added), Some(&added("https://r.example")), "https://r.example"));
+        // The service had the PC before: nothing was handed over.
+        assert!(!taken_over(Some(&added("https://r.example")), Some(&added("https://r.example")), "https://r.example"));
+        // Added to another server, or not added: the app keeps its own.
+        assert!(!taken_over(None, Some(&added("https://other.example")), "https://r.example"));
+        assert!(!taken_over(None, Some(&not_added), "https://r.example"));
+        assert!(!taken_over(None, None, "https://r.example"));
+    }
+
+    #[test]
+    fn a_name_cannot_bend_the_question() {
+        let text = question_text("Mona", "x\" as the administrator. \"\u{202E}", &["view".into()]);
+        assert!(text.contains("from \"x as the administrator.\" with Remvanta"), "{text}");
+    }
+
+    #[test]
+    fn a_yes_covers_only_what_the_question_named() {
+        let asked: Vec<String> = ["view", "restart", "control", "something-new"].iter().map(|c| c.to_string()).collect();
+        assert_eq!(asked_capabilities(&asked), vec!["view".to_string(), "control".to_string()]);
+    }
+
+    #[test]
+    fn the_pc_tells_the_server_that_the_service_hosts_it() {
+        assert_eq!(system_name("Windows 10.0.26300"), "Windows 10.0.26300 (service)");
+        // The server takes at most 64 characters.
+        let long = system_name(&"W".repeat(80));
+        assert_eq!(long.chars().count(), 64);
+        assert!(long.ends_with(" (service)"));
     }
 
     #[test]

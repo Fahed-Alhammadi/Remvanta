@@ -1,3 +1,4 @@
+import { ServicePanel } from "./thiscomputer";
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { appInfo, send, useCore } from "../bridge";
@@ -45,6 +46,12 @@ export function First() {
           <button className="button primary" type="submit" disabled={!text.trim() || (busy && !error)}>{busy && !error ? "Adding" : "Continue"}</button>
         </div>
       </form>
+      {service && (
+        <section className="panel first-card" aria-label="The Remvanta service on this PC">
+          <h2>This PC</h2>
+          <ServicePanel />
+        </section>
+      )}
     </main>
   );
 }

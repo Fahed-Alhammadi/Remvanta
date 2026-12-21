@@ -63,11 +63,16 @@ const SEND_KEYS: [string, string[]][] = [
 /**
  * The keys the toolbar offers for a computer of that system: the ones a browser keeps for
  * itself. Windows takes Ctrl+Alt+Del only from a system service, never from an app, so it
- * is not offered there.
+ * is offered for a Windows computer only when the Remvanta service runs there. Such a
+ * computer says so at the end of its system's name (`system`, the device's `os_version`).
  */
-export function keysToSend(platform: string): [string, string[]][] {
-  return SEND_KEYS.filter(([label]) => platform !== "windows" || label !== "Ctrl+Alt+Del");
+export function keysToSend(platform: string, system = ""): [string, string[]][] {
+  const takesIt = platform !== "windows" || system.endsWith(SERVICE_MARK);
+  return SEND_KEYS.filter(([label]) => takesIt || label !== "Ctrl+Alt+Del");
 }
+
+/** The end of the system's name of a Windows computer that the Remvanta service hosts. */
+export const SERVICE_MARK = " (service)";
 
 /** Several keys at once, as the toolbar sends them: down in order, up in reverse. */
 export function chord(codes: string[]): string[] {

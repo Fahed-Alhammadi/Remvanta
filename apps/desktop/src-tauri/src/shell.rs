@@ -43,6 +43,12 @@ impl Shell {
         &self.state_dir
     }
 
+    /// Whether people connect to this computer with nobody here, as the core last said.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn is_unattended(&self) -> bool {
+        self.unattended.lock().map(|known| *known).unwrap_or(false)
+    }
+
     pub fn unattended(&self, unattended: bool) {
         if let Ok(mut known) = self.unattended.lock() {
             *known = unattended;
@@ -77,6 +83,8 @@ pub struct Info {
     /// Windows: the system service is set up on this PC and makes it reachable, so the app
     /// itself does not.
     service: bool,
+    /// This system can have the service at all (Windows).
+    service_possible: bool,
 }
 
 #[tauri::command]
@@ -90,6 +98,7 @@ pub fn app_info(app: AppHandle, shell: tauri::State<'_, Shell>) -> Info {
         install_updates_alone: shell.installs_alone(),
         can_start_with_computer: autostart::supported(),
         service: crate::service::installed(),
+        service_possible: cfg!(windows),
     }
 }
 

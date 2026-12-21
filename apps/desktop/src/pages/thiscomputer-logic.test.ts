@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { permissionRows, serviceView } from "./thiscomputer-logic";
+import { permissionRows, serviceView, takeOver } from "./thiscomputer-logic";
 
 describe("what this computer still needs from its system to be shared", () => {
   it("lists both permissions on a Mac, with what is missing first to act on", () => {
@@ -44,5 +44,28 @@ describe("serviceView", () => {
     expect(view.lead).toContain("does not answer");
     expect(view.rows).toEqual([]);
     expect(view.unattended).toBe(null);
+  });
+});
+
+describe("handing this PC over to the service", () => {
+  const added = { version: "0.5.0", enrolled: true, name: "Study", server: "https://remote.example.com", organization: "Home Lab", online: true, unattended: true, verification_code: "AAAA", key_protection: "hardware", connected: [] };
+
+  it("is offered on a Windows PC the app has added, when no service is set up", () => {
+    const offer = takeOver({ possible: true, installed: false, appAdded: true, status: null });
+    expect(offer?.button).toBe("Set up the service…");
+    expect(offer?.text).toContain("before anyone has signed in");
+    expect(offer?.text).toContain("administrator");
+    expect(offer?.text).toContain("keeps its name and its group");
+  });
+
+  it("is offered when the service is set up but the PC is not added through it", () => {
+    expect(takeOver({ possible: true, installed: true, appAdded: true, status: { ...added, enrolled: false } })?.button).toBe("Move this PC to the service…");
+    expect(takeOver({ possible: true, installed: true, appAdded: true, status: null })?.button).toBe("Move this PC to the service…");
+  });
+
+  it("is not offered where there is no service, before the PC is added, or once the service has the PC", () => {
+    expect(takeOver({ possible: false, installed: false, appAdded: true, status: null })).toBeNull();
+    expect(takeOver({ possible: true, installed: false, appAdded: false, status: null })).toBeNull();
+    expect(takeOver({ possible: true, installed: true, appAdded: true, status: added })).toBeNull();
   });
 });

@@ -592,6 +592,35 @@ paths:
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/HeartbeatResult" } } } }
         default: { $ref: "#/components/responses/Error" }
+  /agent/handover:
+    post:
+      tags: [agent]
+      operationId: deviceHandover
+      summary: A code with which another key takes this device's place.
+      description: >
+        Asked by an enrolled Windows device with its own token (any other device gets 404). The
+        answer is an enrollment code, valid as long as any other, that names this device: a Windows
+        device enrolled with it gets this one's name and the group this one is in at that moment,
+        and this one is removed in the same step, with its tokens and sessions. Enrolling another
+        platform with the code is refused and does not spend it. A new
+        code makes an older one of the same device worthless. The Windows app uses it when the
+        system service takes over the PC: the service runs under another account and cannot use
+        the app's key. The audit log records `device.handover` and `device.replaced`.
+      security: [{ deviceToken: [] }]
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [code, expires_at, join_line]
+                properties:
+                  code: { type: string }
+                  expires_at: { $ref: "#/components/schemas/Timestamp" }
+                  join_line: { type: string, description: "The server's address, a # and the code: what the app takes in one piece." }
+        default: { $ref: "#/components/responses/Error" }
 
   /sessions:
     post:

@@ -102,8 +102,13 @@ describe("key messages", () => {
 });
 
 describe("the keys offered in the menu", () => {
-  it("leaves Ctrl+Alt+Del out for a Windows computer, which ignores it from an app", () => {
+  it("leaves Ctrl+Alt+Del out for a Windows computer that runs only the app, which Windows ignores it from", () => {
     expect(keysToSend("windows").map(([label]) => label)).toEqual(["Windows or Command key", "Alt+Tab", "Escape", "Print Screen"]);
+    expect(keysToSend("windows", "Windows 10.0.26300").map(([label]) => label)).not.toContain("Ctrl+Alt+Del");
+  });
+
+  it("offers it for a Windows computer that runs the Remvanta service, which Windows takes it from", () => {
+    expect(keysToSend("windows", "Windows 10.0.26300 (service)")[0]).toEqual(["Ctrl+Alt+Del", ["ControlLeft", "AltLeft", "Delete"]]);
   });
 
   it("offers it everywhere else", () => {

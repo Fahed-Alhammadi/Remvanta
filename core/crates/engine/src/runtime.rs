@@ -152,6 +152,10 @@ pub enum Command {
     },
     /// Forget the enrollment on this computer.
     Unenroll,
+    /// Ask the server for a line with which another key takes this computer's place: same
+    /// name and group, and this enrollment removed at that moment. Answered with `handover`.
+    /// The Windows app uses it when the system service takes over the PC.
+    Handover,
     /// Start signing a person in through the browser. Answered with `sign_in_url`.
     SignIn,
     SignOut,
@@ -352,6 +356,10 @@ pub enum Event {
         session_id: Uuid,
         playing: bool,
         hertz: u32,
+    },
+    /// The answer to `handover`: the line to give to the program that takes over.
+    Handover {
+        join_line: String,
     },
     Error {
         code: String,
@@ -890,6 +898,23 @@ impl Core {
                 self.start_connector();
                 self.emit_state();
             }
+            Command::Handover => {
+                let (Some(api), Some(token)) = (self.api.clone(), self.device_token.clone()) else {
+                    return self.error("OFFLINE", "This computer is not connected to its server right now. Try again in a moment.", None);
+                };
+                match api.post("/agent/handover", json!({}), &Auth { device_token: Some(token), access_token: None }).await {
+                    // Only the code is taken from the answer. The line is made with the address
+                    // this computer already trusts, so the answer cannot send it elsewhere.
+                    Ok(answer) => match answer["code"].as_str() {
+                        Some(code) => {
+                            log!("asked the server to let another program take this computer's place");
+                            self.emit(Event::Handover { join_line: format!("{}#{code}", self.identity.server) });
+                        }
+                        None => self.error("BAD_RESPONSE", "The server sent an answer the app could not read.", None),
+                    },
+                    Err(error) => self.api_error(&error, None),
+                }
+            }
             Command::SignIn => self.sign_in().await,
             Command::SignOut => {
                 // Two separate things: the server ends this app's sign-in, and this computer
@@ -1200,7 +1225,13 @@ impl Core {
                 &Auth::default(),
             )
             .await;
+        // The server may give another name than the one asked for: a computer that takes
+        // another's place keeps that one's name.
+        let mut name = name.to_owned();
         let id = enrolled.and_then(|enrolled| {
+            if let Some(given) = enrolled["device"]["name"].as_str().filter(|given| !given.is_empty()) {
+                name = given.to_owned();
+            }
             enrolled["device"]["id"]
                 .as_str()
                 .and_then(|s| Uuid::parse_str(s).ok())

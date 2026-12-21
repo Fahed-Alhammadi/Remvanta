@@ -85,6 +85,8 @@ fn main() {
             if !background {
                 windows::main(&handle)?;
             }
+            // Started with no window, a Mac shows the app in the menu bar only.
+            windows::dock(&handle, None);
             // Test hook `REMVANTA_QUIT_FILE=<file>`: the app quits, as from its tray menu,
             // when the file appears.
             if let Some(file) = hooks::dev_option("QUIT_FILE") {

@@ -313,6 +313,35 @@ func (s *Server) createEnrollment(q *request) error {
 	return q.json(http.StatusCreated, map[string]any{"id": id, "code": code, "expires_at": expires, "join_line": s.ownAddress(q) + "#" + code})
 }
 
+// agentHandover gives an enrolled device a code with which another key takes its place: the
+// same name and group, a new device, and this one removed. The Windows app uses it when the
+// system service takes over the PC, whose key the service cannot use. Only the device
+// itself can ask, and a new code makes an older one of the same device worthless.
+func (s *Server) agentHandover(q *request) error {
+	// Only a Windows PC has a service to hand over to. For every other device the key it
+	// was added with stays the only way to be that device.
+	if q.dev.Platform != "windows" {
+		return errNotFound
+	}
+	id, code, expires := uuid.Must(uuid.NewV7()), secure.NewCode(), s.now().Add(enrollmentTTL)
+	err := s.tx(q.ctx(), func(tx pgx.Tx) error {
+		if _, err := tx.Exec(q.ctx(), `DELETE FROM enrollment_tokens WHERE replaces_device_id=$1 AND used_at IS NULL`, q.dev.ID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(q.ctx(), `INSERT INTO enrollment_tokens (id, tenant_id, group_id, label, token_hash, expires_at, replaces_device_id)
+			SELECT $1, d.tenant_id, d.group_id, 'handover', $3, $4, d.id FROM devices d WHERE d.id=$2 AND d.tenant_id=$5 AND d.revoked_at IS NULL`,
+			id, q.dev.ID, secure.HashToken(secure.NormalizeCode(code)), expires, s.tenantID); err != nil {
+			return err
+		}
+		return s.audit(q.ctx(), tx, auditEntry{Event: "device.handover", Outcome: "success", DeviceID: &q.dev.ID, DeviceName: q.dev.Name,
+			Metadata: map[string]string{"ip": q.ip}})
+	})
+	if err != nil {
+		return err
+	}
+	return q.json(http.StatusCreated, map[string]any{"code": code, "expires_at": expires, "join_line": s.ownAddress(q) + "#" + code})
+}
+
 func (s *Server) agentChallenge(q *request) error {
 	key := "challenge-ip:" + q.ip
 	if wait, blocked := s.limiter.blocked(key, s.now()); blocked {
@@ -386,8 +415,9 @@ func (s *Server) agentEnroll(q *request) error {
 
 	var created device
 	var org string
+	var replaced *uuid.UUID
 	failed := false
-	err = s.tx(q.ctx(), func(tx pgx.Tx) error {
+	err = s.inTx(q.ctx(), func(tx pgx.Tx, out *outbox) error {
 		nonce, ok, err := s.takeChallenge(q, tx, body.ChallengeID)
 		if err != nil {
 			return err
@@ -399,12 +429,31 @@ func (s *Server) agentEnroll(q *request) error {
 		// Spend the code. The row lock makes two devices racing for one code safe.
 		var tokenID, groupID uuid.UUID
 		err = tx.QueryRow(q.ctx(), `UPDATE enrollment_tokens SET used_at=$2 WHERE token_hash=$1 AND tenant_id=$3 AND used_at IS NULL AND expires_at > $2
-			RETURNING id, group_id`, secure.HashToken(secure.NormalizeCode(body.Code)), s.now(), s.tenantID).Scan(&tokenID, &groupID)
+			RETURNING id, group_id, replaces_device_id`, secure.HashToken(secure.NormalizeCode(body.Code)), s.now(), s.tenantID).Scan(&tokenID, &groupID, &replaced)
 		if isNoRows(err) {
 			failed = true
 			return nil
 		} else if err != nil {
 			return err
+		}
+		// A handover: the device that asked for the code goes, and the new one takes its
+		// name and, as the code says, its group. A device that is gone already hands nothing over.
+		if replaced != nil {
+			// The same kind of computer only, and the group is the one the PC is in now, not
+			// the one it was in when the code was made. Refused, the code is not spent.
+			err := tx.QueryRow(q.ctx(), `UPDATE devices SET revoked_at=$3 WHERE id=$1 AND tenant_id=$2 AND revoked_at IS NULL AND platform=$4 RETURNING name, group_id`,
+				*replaced, s.tenantID, s.now(), body.Platform).Scan(&body.Name, &groupID)
+			if isNoRows(err) {
+				return errEnrollment
+			} else if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(q.ctx(), `DELETE FROM device_tokens WHERE device_id=$1`, *replaced); err != nil {
+				return err
+			}
+			if err := s.revokeSessions(q.ctx(), tx, out, "device_revoked", `(s.host_device_id=$2 OR s.controller_device_id=$2)`, *replaced); err != nil {
+				return err
+			}
 		}
 		id := uuid.Must(uuid.NewV7())
 		created, err = s.scanDevice(tx.QueryRow(q.ctx(), `INSERT INTO devices AS d (id, tenant_id, group_id, name, platform, os_version, agent_version, public_key, key_protection)
@@ -420,11 +469,23 @@ func (s *Server) agentEnroll(q *request) error {
 		if err := tx.QueryRow(q.ctx(), `SELECT name FROM tenants WHERE id=$1`, s.tenantID).Scan(&org); err != nil {
 			return err
 		}
+		if replaced != nil {
+			if err := s.audit(q.ctx(), tx, auditEntry{Event: "device.replaced", Outcome: "success", DeviceID: replaced, DeviceName: created.Name,
+				Metadata: map[string]string{"ip": q.ip, "by": id.String()}}); err != nil {
+				return err
+			}
+		}
 		return s.audit(q.ctx(), tx, auditEntry{Event: "device.enrolled", Outcome: "success", DeviceID: &id, DeviceName: created.Name,
 			Metadata: map[string]string{"ip": q.ip, "platform": body.Platform, "key_protection": body.KeyProtection}})
 	})
+	if err == errEnrollment {
+		err, failed = nil, true
+	}
 	if err != nil {
 		return err
+	}
+	if replaced != nil && !failed {
+		s.hub.drop(*replaced)
 	}
 	if failed {
 		s.limiter.fail(key, s.now())

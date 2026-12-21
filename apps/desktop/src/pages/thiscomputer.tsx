@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { appInfo, permissionAsk, permissions, quit, send, serviceStatus, serviceSwitch, useCore } from "../bridge";
-import { permissionRows, serviceView } from "./thiscomputer-logic";
+import { permissionRows, serviceView, takeOver } from "./thiscomputer-logic";
 import type { Permissions, ServiceStatus } from "./thiscomputer-logic";
 import type { State } from "../core";
 
@@ -90,7 +90,7 @@ function SystemPermissions() {
 }
 
 /** On a PC the Windows service makes reachable: what the service says, and its one switch. */
-function ServicePanel() {
+export function ServicePanel() {
   const [status, setStatus] = useState<ServiceStatus | null>(null);
   const [failed, setFailed] = useState("");
   useEffect(() => {
@@ -122,18 +122,45 @@ function ServicePanel() {
   );
 }
 
-/** Whether the Windows service makes this PC reachable (then the app itself does not). */
-function useService(): boolean {
-  const [service, setService] = useState(false);
-  useEffect(() => { void appInfo().then((info) => setService(info.service)); }, []);
-  return service;
+/** Whether the Windows service makes this PC reachable (then the app itself does not), and whether this system has such a service at all. Looked at again and again: the service can be set up while the page is open. */
+function useService(): { service: boolean; possible: boolean } {
+  const [known, setKnown] = useState({ service: false, possible: false });
+  useEffect(() => {
+    const look = () => void appInfo().then((info) => setKnown((was) => (was.service === info.service && was.possible === info.service_possible ? was : { service: info.service, possible: info.service_possible })));
+    look();
+    const timer = window.setInterval(look, 3000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return known;
+}
+
+/** The offer to let the service take this PC over, for a PC this app has added. */
+function TakeOverOffer({ installed }: { installed: boolean }) {
+  const [status, setStatus] = useState<ServiceStatus | null>(null);
+  const [started, setStarted] = useState(false);
+  useEffect(() => {
+    if (!installed) return;
+    const look = () => void serviceStatus().then(setStatus).catch(() => undefined);
+    look();
+    const timer = window.setInterval(look, 3000);
+    return () => window.clearInterval(timer);
+  }, [installed]);
+  const offer = takeOver({ possible: true, installed, appAdded: true, status });
+  if (!offer) return null;
+  return (
+    <>
+      <h2>Reach this PC at the sign-in screen</h2>
+      <p className="muted">{offer.text}</p>
+      <button className="button secondary" disabled={started} onClick={() => { setStarted(true); send({ cmd: "handover" }); window.setTimeout(() => setStarted(false), 60000); }}>{started ? "Waiting for the administrator…" : offer.button}</button>
+    </>
+  );
 }
 
 export function ThisComputer() {
   const state = useCore().state;
   const [asking, setAsking] = useState<"" | "unattended" | "remove" | "quit">("");
   const [copied, setCopied] = useState(false);
-  const service = useService();
+  const { service, possible } = useService();
   if (!state) return null;
   if (!state.enrolled) return <section className="page"><h1>This computer</h1>{service && <ServicePanel />}{service && <h2>This app</h2>}<AddWithCode state={state} /></section>;
   const copy = () => void navigator.clipboard.writeText(state.verification_code).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 2000); });
@@ -171,6 +198,7 @@ export function ThisComputer() {
       )}
       {state.hosting && <SystemPermissions />}
       </>)}
+      {possible && <TakeOverOffer installed={service} />}
       {!service && <p className="muted small">Closing this window does not stop Remvanta: this computer stays reachable. Start Remvanta again to see this window.</p>}
       <p className="row"><button className="button secondary" onClick={() => setAsking("remove")}>Remove this computer…</button>
         <button className="button secondary" onClick={() => setAsking("quit")}>Quit Remvanta…</button></p>

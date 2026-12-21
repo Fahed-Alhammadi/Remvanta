@@ -212,6 +212,7 @@ func (s *Server) Handler() http.Handler {
 	route("POST /agent/enroll", public, s.agentEnroll)
 	route("POST /agent/auth", public, s.agentAuth)
 	route("POST /agent/heartbeat", deviceToken, s.agentHeartbeat)
+	route("POST /agent/handover", deviceToken, s.agentHandover)
 
 	route("POST /sessions", signedIn, s.requestSession, "owner", "admin", "technician", "viewer")
 	route("GET /sessions", signedIn, s.listSessions)
@@ -247,7 +248,7 @@ func Routes() []string {
 		"GET /groups/{id}/members", "PUT /groups/{id}/members",
 		"GET /devices", "POST /devices", "GET /devices/{id}", "PATCH /devices/{id}", "DELETE /devices/{id}", "POST /enrollments",
 		"GET /viewer/devices", "POST /viewer/devices", "DELETE /viewer/devices/{id}",
-		"POST /agent/challenge", "POST /agent/enroll", "POST /agent/auth", "POST /agent/heartbeat",
+		"POST /agent/challenge", "POST /agent/enroll", "POST /agent/auth", "POST /agent/heartbeat", "POST /agent/handover",
 		"POST /sessions", "GET /sessions", "GET /sessions/{id}", "POST /sessions/{id}/end",
 		"GET /overview", "GET /audit", "GET /audit/export",
 	}

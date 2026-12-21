@@ -53,3 +53,20 @@ export function serviceView(status: ServiceStatus | null): ServiceView {
     connected: status.connected.length ? `Connected now: ${status.connected.join(", ")}.` : "Nobody is connected.",
   };
 }
+
+export interface TakeOver { text: string; button: string }
+
+/**
+ * The offer to let the Windows service take over a PC this app has added: the PC keeps its
+ * name and group, and can then be reached at the sign-in screen. Null when there is nothing to offer.
+ */
+export function takeOver(now: { possible: boolean; installed: boolean; appAdded: boolean; status: ServiceStatus | null }): TakeOver | null {
+  if (!now.possible || !now.appAdded || (now.installed && now.status?.enrolled)) return null;
+  return {
+    text:
+      "The Remvanta service lets this PC be reached before anyone has signed in, while it is locked, and after a restart. " +
+      "Setting it up needs an administrator of this PC once: Windows asks. The PC keeps its name and its group. " +
+      "After that the service shares this PC and this app no longer does; to connect to other computers from here, add this app again.",
+    button: now.installed ? "Move this PC to the service…" : "Set up the service…",
+  };
+}

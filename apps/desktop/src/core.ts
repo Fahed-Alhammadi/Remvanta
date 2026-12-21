@@ -8,7 +8,7 @@ export interface State {
 }
 export interface Device {
   id: string; name: string; status: string; platform: string; capabilities: string[]; unattended_enabled: boolean; unattended_allowed: boolean;
-  connection?: string; verification_code?: string;
+  connection?: string; verification_code?: string; os_version?: string;
 }
 export interface Display { id: string; name: string }
 export interface Screens { displays: Display[]; current: string }

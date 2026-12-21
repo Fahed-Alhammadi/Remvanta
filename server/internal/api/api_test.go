@@ -958,3 +958,78 @@ func mustPrefixes(values ...string) []netip.Prefix {
 	}
 	return out
 }
+
+// A computer hands itself over to a new key: the Windows app, when the system service
+// takes over the PC it added. The new device has the old one's name and group, the old
+// one is gone, and nobody had to make a code in the console.
+func TestHandoverMovesADeviceToANewKey(t *testing.T) {
+	hn := newHarness(t)
+	owner, _, _ := hn.owner()
+	group := hn.defaultGroup(owner)
+	// A Windows PC, as its app added it.
+	windows := func(d *testDevice, code string) map[string]any {
+		body := hn.enrollBody(d, code, code)
+		body["platform"] = "windows"
+		return body
+	}
+	old := &testDevice{}
+	old.key, old.pub = newKey(t)
+	first := owner.do("POST", "/enrollments", map[string]any{"group_id": group}, 201).body["code"].(string)
+	old.id = hn.client().do("POST", "/agent/enroll", windows(old, first), 201).body["device"].(map[string]any)["id"].(string)
+
+	// Only the device itself can ask, and only a Windows PC: nothing else has a service to hand over to.
+	hn.client().do("POST", "/agent/handover", nil, 401)
+	mac := hn.client()
+	mac.bearer = hn.deviceToken(hn.enroll(owner, group))
+	mac.do("POST", "/agent/handover", nil, 404)
+	agent := hn.client()
+	agent.bearer = hn.deviceToken(old)
+	res := agent.do("POST", "/agent/handover", nil, 201).body
+	code := res["code"].(string)
+	if line, _ := res["join_line"].(string); !strings.HasSuffix(line, "#"+code) {
+		t.Fatalf("join line %q", line)
+	}
+	// Asking again makes the first code worthless: one way in at a time.
+	earlier := code
+	code = agent.do("POST", "/agent/handover", nil, 201).body["code"].(string)
+	stale := &testDevice{}
+	stale.key, stale.pub = newKey(t)
+	hn.client().do("POST", "/agent/enroll", windows(stale, earlier), 400)
+	// The code is for the same kind of computer only.
+	other := &testDevice{}
+	other.key, other.pub = newKey(t)
+	hn.client().do("POST", "/agent/enroll", hn.enrollBody(other, code, code), 400)
+	owner.do("GET", "/devices/"+old.id, nil, 200)
+	// The PC is moved to another group while the code waits: the new device is where the PC is now.
+	policy := owner.do("GET", "/policies", nil, 200).body["items"].([]any)[0].(map[string]any)["id"].(string)
+	group = owner.do("POST", "/groups", map[string]any{"name": "Moved here", "policy_id": policy}, 201).body["id"].(string)
+	owner.do("PATCH", "/devices/"+old.id, map[string]any{"group_id": group}, 200)
+
+	next := &testDevice{}
+	next.key, next.pub = newKey(t)
+	body := windows(next, code)
+	body["name"] = "Whatever the new program calls it"
+	made := hn.client().do("POST", "/agent/enroll", body, 201).body["device"].(map[string]any)
+	next.id = made["id"].(string)
+	if made["name"] != "Mac mini" || made["group_id"] != group || next.id == old.id {
+		t.Fatalf("the new device: %v", made)
+	}
+	// The old one is gone: not listed, its token dead, its key no longer signs in.
+	owner.do("GET", "/devices/"+old.id, nil, 404)
+	agent.do("POST", "/agent/heartbeat", heartbeat, 401)
+	id, nonce := hn.challenge()
+	hn.client().do("POST", "/agent/auth", map[string]any{"challenge_id": id, "device_id": old.id,
+		"signature": hn.sign(old.key, secure.DeviceAuthMessage(uuid.MustParse(old.id), nonce))}, 401)
+	// The new one works, and the code is spent.
+	fresh := hn.client()
+	fresh.bearer = hn.deviceToken(next)
+	fresh.do("POST", "/agent/heartbeat", heartbeat, 200)
+	again := &testDevice{}
+	again.key, again.pub = newKey(t)
+	hn.client().do("POST", "/agent/enroll", windows(again, code), 400)
+	// The audit log says what happened.
+	events := owner.do("GET", "/audit?event=device.replaced", nil, 200).body["items"].([]any)
+	if len(events) != 1 {
+		t.Fatalf("audit: %v", events)
+	}
+}

@@ -61,7 +61,7 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
   const stop = useRef<HTMLButtonElement>(null);
   const toast = useToast();
   const name = state.peerName || device.name;
-  const sendKeys = keysToSend(device.platform);
+  const sendKeys = keysToSend(device.platform, device.os_version);
   // A viewer only watches. So does everyone with an app from before 0.3.0 on that computer.
   const mayControl = user.role !== "viewer" && device.control_from_browser === true;
   useTitle(`${mayControl ? "Connect to" : "Watch"} ${name}`);

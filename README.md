@@ -56,6 +56,7 @@ the networks allow it and through your own relay when they do not.
 - [Install](#install)
 - [Desktop apps](#desktop-apps)
 - [Set a computer up once](#set-a-computer-up-once)
+- [A Windows PC at its sign-in screen](#a-windows-pc-at-its-sign-in-screen)
 - [Computers without the app (RDP and VNC)](#computers-without-the-app-rdp-and-vnc)
 - [When a session fails](#when-a-session-fails)
 - [Updating](#updating)
@@ -192,14 +193,49 @@ What to know:
 - **Your server is trusted for this.** With nobody there, the computer lets in whoever your server says is
   signed in and in its group. Keep the server safe: HTTPS, two-step sign-in for everyone, updates. See
   [`docs/adr/0013-unattended-trusts-the-server.md`](docs/adr/0013-unattended-trusts-the-server.md).
-- **After a restart, someone must be signed in.** The app runs in a signed-in desktop session. A computer
-  that restarts and waits at its sign-in screen cannot be reached until someone signs in. For a computer
-  nobody visits, turn on automatic sign-in in the system's settings for now. A system service that works at
-  the sign-in screen is planned.
+- **After a restart, someone must be signed in, except on Windows with the service.** The app runs in a
+  signed-in desktop session. A Mac or a Linux computer that restarts and waits at its sign-in screen cannot
+  be reached until someone signs in; for a computer nobody visits, turn on automatic sign-in in the system's
+  settings. A Windows PC can run the Remvanta service instead: see
+  [A Windows PC at its sign-in screen](#a-windows-pc-at-its-sign-in-screen).
 - **Both sides need 0.3.0 or newer.** Update the server first, then the apps. A computer with an older app
   can only be watched from a browser.
 - **Updates with nobody there.** A computer whose group may use it when nobody is here installs a new
   version of the app by itself, when nobody is connected. See [Updating](#updating).
+
+## A Windows PC at its sign-in screen
+
+Optional, Windows only, new and not yet released. The Remvanta service starts with Windows, before anyone
+signs in. With it a PC is reachable after a restart, at the sign-in screen and while it is locked, and
+Ctrl+Alt+Del from "Send keys" works.
+
+Set it up in one of three ways. Each needs an administrator of the PC once.
+
+- **A new PC:** in the installer, tick "Also reach this PC at its sign-in screen and while it is locked" and
+  paste the line from the console. Without a person: `Remvanta-<version>-x64-Setup.exe /S /SERVICE /LINE=<line>`.
+- **A PC the app has already added:** open Remvanta on it, go to "This computer" and choose
+  **Set up the service**. Windows asks for an administrator. The PC keeps its name and its group.
+- **By hand**, in a terminal opened as administrator: `Remvanta.exe service-setup <line>`.
+
+What to know:
+
+- The app's "This computer" page shows the service's state and the switch "people in this PC's group
+  connect when nobody is here". Changing it needs an administrator. In a terminal:
+  `remvanta service-unattended on` or `off`.
+- With the switch off, the person signed in is asked for each connection. At the sign-in screen and the
+  lock screen nobody can answer, so nobody can connect then.
+- A banner is at the top of the screen while someone is connected. A click on it ends the connection.
+- Received files go to `C:\Users\Public\Downloads`. Clipboard text goes to the person signed in; at the
+  lock screen and the sign-in screen the clipboard is shut.
+- Where the service is set up, the app on that PC no longer shares the PC. It only connects to other
+  computers, and for that it is added as a device of its own.
+- The service keeps itself up to date from the same signed releases, when nobody is connected.
+- Uninstalling Remvanta removes the service. By hand: `remvanta service-uninstall` as administrator.
+- The service runs as the system, and so does the part of it that shows the screen. Someone who may connect
+  to the PC can therefore answer Windows' administrator questions on it. Put only people you trust with
+  the whole PC in its group. See [`docs/adr/0016-system-service-on-windows.md`](docs/adr/0016-system-service-on-windows.md).
+- Tested on one Windows 11 test machine with development builds, by a script. Not tested: a real sign-in
+  screen and lock screen, typing a password there, Windows' administrator question answered by a person.
 
 ## Computers without the app (RDP and VNC)
 
@@ -619,10 +655,12 @@ your own computer only.
   key in its storage; clearing the site data registers that browser again. With an app older than 0.3.0 on
   the computer, a browser can only watch.
 - From a browser, connecting to a computer that runs the app needs the console on HTTPS or localhost.
-- "Send keys" has no Ctrl+Alt+Del for a Windows computer: Windows takes that key only from a system
-  service, which is planned.
-- A computer that restarted and waits at its sign-in screen cannot be reached until someone signs in there.
-  The app starts with the user's session, not with the system. Automatic sign-in is the way around it for now.
+- "Send keys" has Ctrl+Alt+Del for a Windows computer only when the Remvanta service runs there. Windows
+  takes that key only from a system service.
+- A Mac or a Linux computer that restarted and waits at its sign-in screen cannot be reached until someone
+  signs in there. Automatic sign-in is the way around it. A Windows PC can run the service.
+- The Windows service is new: a real sign-in screen, a lock screen and typing a password there were not
+  tested. It has no way back to an older version when a new one does not start.
 - Started at sign-in, the app shows no window and sits in the tray or menu bar. A Linux desktop without a
   tray shows nothing then; start the app again to get its window.
 - With nobody there, a computer trusts your server about who is asking

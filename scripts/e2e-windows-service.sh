@@ -2,12 +2,14 @@
 # The Windows system service, end to end. By hand before a release: it needs a Windows PC
 # with a desktop, so it is not in CI. Run it on the Mac (or any machine with SSH to both).
 #
-# What it shows: the installer sets the service up and adds the PC in one step; another
+# What it shows: the installer sets the service up and adds the PC in one step, in the place
+# of a computer that was added before (the hand-over the app uses); another
 # computer then controls the PC with nobody asked, sends Ctrl+Alt+Del, leaves Windows'
 # protected screen again with Escape, and a click on the banner ends the session; clipboard
 # text and a file arrive; the app can read the service's state; an administrator's switch
 # turns nobody-is-here off, and the person signed in is then asked; and uninstalling
-# removes all of it. It uses the DEVELOPMENT build, an app of its own.
+# removes all of it. It uses the DEVELOPMENT build, an app of its own, unless
+# REMVANTA_E2E_RELEASE=1 asks for the release build (only on a PC with no Remvanta of its own).
 #
 # It does not lock the PC or restart it: the lock screen, the sign-in screen after a
 # restart and typing a password are tried by a person.
@@ -34,7 +36,9 @@ NAME=remvanta-e2e-winsvc
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "ok: $*"; }
-windows() { ssh "$WINDOWS" "pwsh -NoProfile -File C:\\work\\Remvanta\\apps\\desktop\\windows\\service-test.ps1 $*"; }
+# REMVANTA_E2E_RELEASE=1 tests the release build (build.ps1 -Configuration Release -Installer).
+RELEASE=${REMVANTA_E2E_RELEASE:-0}
+windows() { ssh "$WINDOWS" "\$env:REMVANTA_TEST_RELEASE='$RELEASE'; pwsh -NoProfile -File C:\\work\\Remvanta\\apps\\desktop\\windows\\service-test.ps1 $*"; }
 
 cleanup() {
     windows remove >/dev/null 2>&1 || true
@@ -81,12 +85,25 @@ docker exec -d "$NAME-b" sh -c '/target/debug/remvanta-agent --state /work/contr
 sleep 3
 owner approve "$(docker exec "$NAME-b" sed -n 's/^OPEN //p' /work/sign-in)" >/dev/null
 sleep 2
-echo "$URL#$(owner code)"
+# A Windows PC that was added before, as the app adds one (the test agent says it is one;
+# only a Windows PC may hand over). It hands its place over: the line
+# it gets from the server is what the installer is given.
+old() { docker exec "$NAME-b" /target/debug/remvanta-agent --state /work/old "$@"; }
+old --platform windows join "$URL#$(owner code)" "PC in the study" >"$WORK/old.log" 2>&1 || { grep -v OpenH264 "$WORK/old.log" | tail -3 >&2; exit 1; }
+old handover 2>"$WORK/old.log" | grep '^http' || { grep -v OpenH264 "$WORK/old.log" | tail -3 >&2; exit 1; }
 REMOTE
 )
 case $LINE in http*'#'*) pass "a test server at ${LINE%%#*} and a second computer signed in to it" ;; *) fail "no line from the test server" ;; esac
 
 windows install "'$LINE'" || fail "the service was not set up"
+
+# The PC took the place of the computer that handed over: its name, and that one is gone.
+windows name "'PC in the study'" || fail "the hand-over"
+# Asked of the server's own record, not by letting the old computer knock: wrong knocks
+# from one address are counted, and the PC under test shares that address in a home.
+ssh "$LINUX" "docker exec $NAME-b /work/testowner -state /work/owner.json audit device.replaced" | grep -q . ||
+    fail "the server did not record that the old computer was replaced"
+pass "the server removed the computer that handed its place over, and recorded it"
 
 DEVICE=$(windows device | tr -d '\r\n')
 [ -n "$DEVICE" ] || fail "the Windows PC has no device id"
@@ -95,7 +112,7 @@ DEVICE=$(windows device | tr -d '\r\n')
 # banner ends the session, so the agent must report that the host ended it.
 KEYS="ControlLeft+AltLeft+Delete,wait:3000,Escape,wait:1500,click:0.5:0.02,wait:4000"
 ENDED=$(ssh "$LINUX" "docker exec $NAME-b sh -c 'timeout 60 /target/debug/remvanta-agent --state /work/controller connect $DEVICE --unattended --keys $KEYS --frames 100000 > /work/session.log 2>&1; grep -o ended_by_host /work/session.log | head -1'" | tr '\n' ' ')
-case $ENDED in *ended_by_host*) pass "the second computer controlled the PC with nobody asked, until the banner ended it" ;; *) fail "the session did not go as expected: $ENDED" ;; esac
+case $ENDED in *ended_by_host*) pass "the second computer controlled the PC with nobody asked, until the banner ended it" ;; *) fail "the session did not go as expected: $ENDED $(ssh "$LINUX" "docker exec $NAME-b sh -c 'grep -v OpenH264 /work/session.log | tail -3'" | cut -c1-400)" ;; esac
 
 windows session || fail "the PC's own log does not show the session"
 
@@ -108,8 +125,20 @@ ssh "$LINUX" "docker exec $NAME-b sh -c 'printf %s \"$TEXT\" > /work/clip; echo 
     fail "the clipboard or the file was not sent: $(ssh "$LINUX" "docker exec $NAME-b sh -c 'grep -v OpenH264 /work/clip.log | tail -2; grep -v OpenH264 /work/file.log 2>/dev/null | tail -2'" | cut -c1-300)"
 windows transfer "'$TEXT'" "$FILE" || fail "the clipboard or the file did not arrive"
 
+# At Windows' protected screen (here the Ctrl+Alt+Del screen; the lock and sign-in screens
+# are the same desktop) the clipboard stays shut: it belongs to the person who is signed in,
+# and whoever connects then has not shown that they are that person.
+if ssh "$LINUX" "docker exec $NAME-b sh -c 'timeout 60 /target/debug/remvanta-agent --state /work/controller connect $DEVICE --unattended --keys ControlLeft+AltLeft+Delete,wait:3000 --frames 5 --clipboard-file /work/taken --clipboard-fetch > /work/shut.log 2>&1'"; then
+    fail "the clipboard was read at the protected screen: $(ssh "$LINUX" "docker exec $NAME-b cat /work/taken" | cut -c1-80)"
+fi
+SHUT=$(ssh "$LINUX" "docker exec $NAME-b sh -c 'grep -v OpenH264 /work/shut.log | tail -1'" | cut -c1-200)
+ssh "$LINUX" "docker exec $NAME-b sh -c 'timeout 60 /target/debug/remvanta-agent --state /work/controller connect $DEVICE --unattended --keys Escape,wait:1500 --frames 5 > /dev/null 2>&1'" || fail "the protected screen was not left"
+case $SHUT in *CLIPBOARD*|*clipboard*) pass "the clipboard stays shut at Windows' protected screen" ;; *) fail "the clipboard request at the protected screen ended in another way: $SHUT" ;; esac
+
 # What the app is told, the administrator's switch, and the question a person answers.
 windows status on || fail "the service's state"
+# REMVANTA_E2E_SHOTS=1: a picture of the app on that PC, kept in the project's _vm\shots there.
+if [ "${REMVANTA_E2E_SHOTS:-0}" = 1 ]; then windows shot || fail "the picture"; fi
 windows switch off || fail "the switch"
 windows status off || fail "the service's state after the switch"
 ssh "$LINUX" "docker exec -d $NAME-b sh -c 'timeout 60 /target/debug/remvanta-agent --state /work/controller connect $DEVICE --frames 5 > /work/asked.log 2>&1'"

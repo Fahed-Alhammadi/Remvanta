@@ -15,9 +15,35 @@ pub fn question_label(session_id: &str) -> String {
     format!("allow-{session_id}")
 }
 
+/// Whether the Mac's Dock shows the app's icon: only while a window a person works in is
+/// on screen (the main one, or another computer's screen). Closed to the menu bar, the app
+/// leaves the Dock. With no menu bar icon the Dock icon is the only sign of the app, so it stays.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn dock_wanted(windows: &[(String, bool)], tray: bool) -> bool {
+    !tray || windows.iter().any(|(label, visible)| *visible && (label == "main" || label.starts_with("session-")))
+}
+
+/// Puts the Mac's Dock icon as `dock_wanted` says. `gone` is a window that is closing and
+/// is still listed. Other systems have no Dock.
+pub fn dock(app: &AppHandle, gone: Option<&str>) {
+    #[cfg(target_os = "macos")]
+    {
+        let windows: Vec<(String, bool)> = app
+            .webview_windows()
+            .into_iter()
+            .filter(|(label, _)| Some(label.as_str()) != gone)
+            .map(|(label, window)| (label, window.is_visible().unwrap_or(false)))
+            .collect();
+        let _ = app.set_dock_visibility(dock_wanted(&windows, app.try_state::<crate::tray::Tray>().is_some()));
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, gone);
+}
+
 pub fn main(app: &AppHandle) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window("main") {
         window.show()?;
+        dock(app, None);
         return window.set_focus();
     }
     let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
@@ -27,13 +53,15 @@ pub fn main(app: &AppHandle) -> tauri::Result<()> {
         .build()?;
     // Closing the window does not stop the app: this computer stays reachable. The tray's
     // menu, or starting the app again, brings the window back.
-    let hidden = window.clone();
+    let (hidden, handle) = (window.clone(), app.clone());
     window.on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
             api.prevent_close();
             let _ = hidden.hide();
+            dock(&handle, None);
         }
     });
+    dock(app, None);
     Ok(())
 }
 
@@ -142,7 +170,40 @@ fn session(app: &AppHandle, session_id: &str, peer: &str) -> tauri::Result<()> {
                 // Ending a session that has already ended does nothing.
                 pipe.send(Command::End { session_id });
             }
+            dock(&handle, Some(&session_label(&id)));
         }
     });
+    dock(app, None);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn windows(list: &[(&str, bool)]) -> Vec<(String, bool)> {
+        list.iter().map(|(label, visible)| (label.to_string(), *visible)).collect()
+    }
+
+    #[test]
+    fn the_dock_icon_goes_when_the_window_is_closed_to_the_menu_bar() {
+        assert!(dock_wanted(&windows(&[("main", true)]), true));
+        assert!(!dock_wanted(&windows(&[("main", false)]), true));
+        assert!(!dock_wanted(&[], true));
+    }
+
+    #[test]
+    fn another_computers_screen_keeps_the_dock_icon() {
+        assert!(dock_wanted(&windows(&[("main", false), ("session-1", true)]), true));
+    }
+
+    #[test]
+    fn the_banner_and_a_question_do_not_bring_the_dock_icon() {
+        assert!(!dock_wanted(&windows(&[("main", false), ("banner", true), ("allow-1", true)]), true));
+    }
+
+    #[test]
+    fn with_no_menu_bar_icon_the_dock_icon_stays() {
+        assert!(dock_wanted(&windows(&[("main", false)]), false));
+    }
 }

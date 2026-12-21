@@ -39,6 +39,7 @@ Until 0.3.0 three separate apps linked the core as a C library (`crates/ffi`). T
 | `join` | `line`, `name`, `unattended` | Adds this computer with the one line the console shows (`<server address>#<one-time code>`): does what `set_server` and `enroll` do, then turns the unattended switch on unless `unattended` is `false`. `name` may be empty (the computer's own name). Errors: `BAD_LINE`, and those of `set_server` and `enroll`. |
 | `add_this_device` | `name` | The same, as the signed-in person, without typing a code. Needs a role that may add devices. |
 | `unenroll` | | Forgets the device key and the pinned keys of other devices. |
+| `handover` | | Asks the server for a line with which another key takes this computer's place: the computer added with it gets this one's name and group, and this enrollment is removed at that moment. Answered with `handover`. Error `OFFLINE` when the server is not reached. The Windows app uses it when the system service takes over the PC. |
 | `sign_in` | | Starts sign-in in the browser. Answered with `sign_in_url`. |
 | `sign_out` | | Ends this app's sign-in on the server. |
 | `devices` | | Asks for the device list. Answered with `devices`. |
@@ -69,6 +70,7 @@ Until 0.3.0 three separate apps linked the core as a C library (`crates/ffi`). T
 |---|---|
 | `state` | `server`, `organization`, `enrolled`, `device_id`, `device_name`, `verification_code`, `signed_in`, `user`, `online`, `hosting`, `unattended`, `key_protection`, `log_file` |
 | `sign_in_url` | `url`: open it in the browser |
+| `handover` | `join_line`: give it to the program that takes over (`service-setup` on Windows) |
 | `devices` | `items` |
 | `session_requested` | `session_id`, `user_name`, `controller_name`, `controller_platform`, `capabilities`, `expires_at`: show the question. `controller_platform` is `browser` when the request comes from the web console, which can only watch; say so. |
 | `session` | `session_id`, `role`, `state`, `peer_device_id`, `peer_name`, `verification_code`, `trust`, `key_protection`, `capabilities`, `route`, `reason`, `width`, `height`, `unattended` |

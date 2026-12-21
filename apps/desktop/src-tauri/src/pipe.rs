@@ -22,11 +22,18 @@ pub struct Pipe {
     track: Mutex<Track>,
     /// What the core last said about this computer: added, connected to the server, taking requests.
     reach: Mutex<(bool, bool, bool)>,
+    /// The server this computer is added to, as the core last said it.
+    server: Mutex<String>,
 }
 
 impl Pipe {
     pub fn new() -> Self {
-        Self { engine: Mutex::new(None), track: Mutex::new(Track::default()), reach: Mutex::new((false, false, true)) }
+        Self {
+            engine: Mutex::new(None),
+            track: Mutex::new(Track::default()),
+            reach: Mutex::new((false, false, true)),
+            server: Mutex::new(String::new()),
+        }
     }
 
     /// Whether anyone is asking for this computer or connected to or from it.
@@ -111,6 +118,41 @@ fn config(app: &AppHandle) -> Result<Config, String> {
     })
 }
 
+/// The server gave the line with which the Windows service takes this PC over. An
+/// administrator sets the service up with it (Windows asks); once the service says the PC
+/// is added, the server has removed this app's own enrollment, and the app forgets it too.
+/// Not on the core's own thread, which must stay free.
+fn take_over(app: &AppHandle, line: &str) {
+    #[cfg(windows)]
+    {
+        let (app, line) = (app.clone(), line.to_owned());
+        std::thread::spawn(move || {
+            use crate::service::{taken_over, win};
+            let before = win::read_status();
+            let server = app.state::<Pipe>().server.lock().map(|known| known.clone()).unwrap_or_default();
+            // A PC whose person is asked for each connection stays that way.
+            if let Err(message) = win::take_over(&line, app.state::<Shell>().is_unattended()) {
+                let _ = app.emit(
+                    "core",
+                    serde_json::json!({"event": "error", "code": "SERVICE_SETUP", "message": message, "session_id": null}).to_string(),
+                );
+                return;
+            }
+            // The code lives ten minutes; the administrator may take a while to agree.
+            for _ in 0..300 {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                if taken_over(before.as_ref(), win::read_status().as_ref(), &server) {
+                    remvanta_engine::note("the service has taken this PC over; the app no longer shares it");
+                    app.state::<Pipe>().send(Command::Unenroll);
+                    return;
+                }
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = (app, line);
+}
+
 /// Starts the core. Every event goes to the pages as the Tauri event `core`.
 pub fn start(app: &AppHandle) -> Result<(), String> {
     let config = config(app)?;
@@ -119,7 +161,11 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
         let Ok(json) = serde_json::to_string(&event) else { return };
         match &event {
             Event::SignInUrl { url } => open_sign_in(&handle, url),
-            Event::State { enrolled, online, hosting, unattended, .. } => {
+            Event::Handover { join_line } => take_over(&handle, join_line),
+            Event::State { enrolled, online, hosting, unattended, server, .. } => {
+                if let Ok(mut known) = handle.state::<Pipe>().server.lock() {
+                    known.clone_from(server);
+                }
                 handle.state::<Shell>().enrolled(*enrolled);
                 handle.state::<Shell>().unattended(*enrolled && *unattended);
                 if let Ok(mut known) = handle.state::<Pipe>().reach.lock() {

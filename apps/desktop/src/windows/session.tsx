@@ -40,7 +40,8 @@ export function SessionWindow({ sessionId }: { sessionId: string }) {
 
   // The other computer's system decides which keys the menu offers.
   useEffect(() => { void send({ cmd: "devices" }); }, []);
-  const platform = core.devices.find((device) => device.id === session?.peer_device_id)?.platform ?? "";
+  const peer = core.devices.find((device) => device.id === session?.peer_device_id);
+  const platform = peer?.platform ?? "";
 
   // The mouse and the keyboard, while this session may control.
   useEffect(() => {
@@ -121,7 +122,7 @@ export function SessionWindow({ sessionId }: { sessionId: string }) {
           {control && (
             <span className="menu-holder">
               <button className="button secondary compact" aria-haspopup="menu" aria-expanded={keys} onClick={() => setKeys(!keys)}>Send keys</button>
-              {keys && <span className="menu" role="menu">{keysToSend(platform).map(([label, codes]) => <button key={label} role="menuitem" className="menu-item" onClick={() => press(codes)}>{label}</button>)}</span>}
+              {keys && <span className="menu" role="menu">{keysToSend(platform, peer?.os_version).map(([label, codes]) => <button key={label} role="menuitem" className="menu-item" onClick={() => press(codes)}>{label}</button>)}</span>}
             </span>
           )}
           {can("clipboard") && <button className="button secondary compact" onClick={() => void send({ cmd: "clipboard_send", session_id: sessionId })}>Send clipboard</button>}

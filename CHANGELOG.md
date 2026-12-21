@@ -4,17 +4,40 @@ Newest first.
 
 ## Unreleased
 
-**Windows: reach a PC before anyone has signed in (in progress, not released).**
+**Windows: reach a PC before anyone has signed in, while it is locked, and after a restart.**
 
-- New, optional: the Windows installer can set up the Remvanta service ("Also reach this PC at its sign-in
-  screen and while it is locked"). It needs an administrator once and the line from the console. The PC is
-  then reachable after a restart with nobody signed in, and while it is locked.
-- Ctrl+Alt+Del typed in a session reaches a Windows PC that runs the service.
+**Before you update:**
+
+- Update the server first. Moving a PC to the service and Ctrl+Alt+Del in "Send keys" need the new server.
+- The service is optional and nothing changes for a PC without it. It needs an administrator of the PC once.
+
+- New, optional: the Remvanta service for Windows. The installer can set it up ("Also reach this PC at its
+  sign-in screen and while it is locked"); it needs an administrator once and the line from the console.
+  The PC is then reachable after a restart with nobody signed in, and while it is locked.
+- A PC the app has already added moves to the service with one button on the app's "This computer" page.
+  Windows asks for an administrator once. The PC keeps its name and its group; nothing is added a second
+  time. After that the app on that PC no longer shares it. To connect to other computers from that PC,
+  add the app again.
+- Ctrl+Alt+Del typed in a session reaches a Windows PC that runs the service, and "Send keys" offers it
+  for such a PC, in the browser and in the app.
+- Clipboard text and files work through the service, when the group's rules grant them. Received files go
+  to the Downloads folder all users of the PC share (`C:\Users\Public\Downloads`).
+- The app's "This computer" page shows what the service does: the PC's name, the server, who is connected,
+  and the switch "people in this PC's group connect when nobody is here". Changing the switch needs an
+  administrator.
+- At the lock screen and the sign-in screen the clipboard is shut: it belongs to the person who is signed in.
+- With that switch off, the person signed in at the PC is asked for each connection, in a Windows message
+  with Yes and No. At the lock screen and the sign-in screen nobody can answer, so the request is refused.
 - A banner is on the PC's screen while someone is connected through the service. A click on it ends the session.
 - The service updates itself from the same signed feed, never while someone is connected.
 - Where the service is set up, the app on that PC only connects to other computers.
-- Not yet: the service's state in the app, files and the clipboard through the service, and a request that
-  needs a person's yes (it is refused). See `docs/adr/0016-system-service-on-windows.md` for what was tested.
+- Mac: the Dock icon goes when the window is closed. Remvanta stays in the menu bar, and the Dock icon
+  comes back with the window.
+- Server: a device can hand its place to a new key (`POST /agent/handover`). The audit log records
+  `device.handover` and `device.replaced`.
+- What was tested and what was not is in `docs/adr/0016-system-service-on-windows.md`. Not tested: a real
+  lock screen and sign-in screen, typing a password, Windows' administrator question, a release build
+  installed by a person.
 
 ## 0.4.0 (2026-12-21)
 

@@ -39,6 +39,19 @@ pub enum Message {
     Error { code: String },
 }
 
+/// Lets the program close the system's clipboard for a while: asked before each read and
+/// write. The Windows service closes it while the lock or sign-in screen is shown.
+pub fn set_gate(open: impl Fn() -> bool + Send + Sync + 'static) {
+    *GATE.write().expect("clipboard gate") = Some(Box::new(open));
+}
+
+type Gate = Box<dyn Fn() -> bool + Send + Sync>;
+static GATE: std::sync::RwLock<Option<Gate>> = std::sync::RwLock::new(None);
+
+fn shut() -> bool {
+    GATE.read().expect("clipboard gate").as_ref().is_some_and(|open| !open())
+}
+
 fn system<T>(f: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboard::Error>) -> Result<T, arboard::Error> {
     // On X11 the text lives in the program that copied it, so that one clipboard object
     // has to stay alive. Elsewhere the system keeps the text and an object per use will do.
@@ -61,6 +74,7 @@ fn system<T>(f: impl FnOnce(&mut arboard::Clipboard) -> Result<T, arboard::Error
 pub fn read(mode: &ClipboardMode) -> Result<Option<String>> {
     let text = match mode {
         ClipboardMode::Off => return Err(anyhow!("the clipboard is off on this device")),
+        ClipboardMode::System if shut() => return Err(anyhow!("the clipboard is not available now")),
         ClipboardMode::System => match system(|c| c.get_text()) {
             Ok(text) => text,
             Err(arboard::Error::ContentNotAvailable) => return Ok(None),
@@ -78,6 +92,7 @@ pub fn read(mode: &ClipboardMode) -> Result<Option<String>> {
 pub fn write(mode: &ClipboardMode, text: &str) -> Result<()> {
     match mode {
         ClipboardMode::Off => Err(anyhow!("the clipboard is off on this device")),
+        ClipboardMode::System if shut() => Err(anyhow!("the clipboard is not available now")),
         ClipboardMode::System => system(|c| c.set_text(text.to_owned())).map_err(|error| anyhow!("clipboard: {error}")),
         ClipboardMode::File(path) => Ok(std::fs::write(path, text)?),
     }
@@ -112,6 +127,18 @@ pub fn decode(data: &[u8]) -> Option<Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_systems_clipboard_is_closed_while_the_program_says_so() {
+        // As the Windows service does while the lock or sign-in screen is shown: the
+        // clipboard of the person who locked the PC is not for whoever connects then.
+        set_gate(|| false);
+        let read = read(&ClipboardMode::System);
+        let written = write(&ClipboardMode::System, "x");
+        set_gate(|| true);
+        assert!(read.is_err_and(|error| error.to_string().contains("not available now")));
+        assert!(written.is_err_and(|error| error.to_string().contains("not available now")));
+    }
 
     #[test]
     fn limits() {
