@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { permissionRows, serviceView, takeOver } from "./thiscomputer-logic";
+import { administratorAsks, permissionRows, serviceView, takeOver } from "./thiscomputer-logic";
 
 describe("what this computer still needs from its system to be shared", () => {
   it("lists both permissions on a Mac, with what is missing first to act on", () => {
@@ -34,6 +34,15 @@ describe("serviceView", () => {
     expect(serviceView({ ...status, connected: ["Mona"] }).connected).toBe("Connected now: Mona.");
     expect(serviceView({ ...status, connected: ["Mona", "Sam"] }).connected).toBe("Connected now: Mona, Sam.");
   });
+  it("says so when a Linux PC's screen cannot be shared right now", () => {
+    const view = serviceView({ ...status, online: false, no_screen: true });
+    expect(view.lead).toBe("This PC is added to Home Lab by the Remvanta service, but what its screen shows now cannot be shared: a Wayland session or a text terminal is in front. Nobody can connect until an X11 screen is.");
+    expect(view.rows[1]).toEqual({ title: "Server", value: "Not connected · https://remote.example.com", good: false });
+  });
+  it("names who asks for an administrator on each system", () => {
+    expect(administratorAsks("windows")).toBe("Windows asks");
+    expect(administratorAsks("linux")).toBe("the system asks for an administrator's password");
+  });
   it("says so when the service has not added the PC yet", () => {
     const view = serviceView({ ...status, enrolled: false, name: "", online: false });
     expect(view.lead).toContain("not added to a server yet");
@@ -63,6 +72,13 @@ describe("handing this PC over to the service", () => {
   it("is offered when the service is set up but the PC is not added through it", () => {
     expect(takeOver({ possible: true, installed: true, appAdded: true, status: { ...added, enrolled: false } })?.button).toBe("Move this PC to the service…");
     expect(takeOver({ possible: true, installed: true, appAdded: true, status: null })?.button).toBe("Move this PC to the service…");
+  });
+
+  it("tells a Linux PC's person what the service can share", () => {
+    const offer = takeOver({ possible: true, installed: false, appAdded: true, status: null, system: "linux" });
+    expect(offer?.text).toContain("the system asks for an administrator's password");
+    expect(offer?.text).toContain("Only an X11 screen can be shared this way, not Wayland.");
+    expect(takeOver({ possible: true, installed: false, appAdded: true, status: null })?.text).not.toContain("X11");
   });
 
   it("is not offered where there is no service, before the PC is added, or once the service has the PC", () => {

@@ -49,6 +49,10 @@ windows-sys = { version = "0.101.0", features = [
 ] }
 sha2 = "0.11.3"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The system service draws its banner and its question with the X server alone.
+x11rb = { version = "0.14.0", features = ["randr"] }
+
 [target.'cfg(windows)'.dev-dependencies]
 remvanta-protocol = { path = "../../../core/crates/protocol" }
 

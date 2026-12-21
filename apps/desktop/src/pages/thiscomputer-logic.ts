@@ -19,10 +19,12 @@ export function permissionRows(permissions: Permissions): PermissionRow[] {
     .map((row) => ({ ...row, allowed: permissions[row.name] === "granted" }));
 }
 
-/** What the Windows service says about itself, read from the file it keeps for the app. */
+/** What the system service says about itself, read from the file it keeps for the app. */
 export interface ServiceStatus {
   version: string; enrolled: boolean; name: string; server: string; organization: string; online: boolean;
   unattended: boolean; verification_code: string; key_protection: string; connected: string[];
+  /** Linux: what the screen shows now cannot be shared. */
+  no_screen?: boolean;
 }
 
 export interface ServiceView { lead: string; rows: { title: string; value: string; good?: boolean }[]; unattended: boolean | null; connected: string }
@@ -30,7 +32,7 @@ export interface ServiceView { lead: string; rows: { title: string; value: strin
 /** What the page shows on a PC the service makes reachable. `status` is null when the service says nothing. */
 export function serviceView(status: ServiceStatus | null): ServiceView {
   if (!status) {
-    return { lead: "The Remvanta service is set up on this PC but does not answer. It starts with Windows; restarting the PC starts it again.", rows: [], unattended: null, connected: "" };
+    return { lead: "The Remvanta service is set up on this PC but does not answer. It starts with the PC; restarting the PC starts it again.", rows: [], unattended: null, connected: "" };
   }
   if (!status.enrolled) {
     return {
@@ -40,8 +42,11 @@ export function serviceView(status: ServiceStatus | null): ServiceView {
       connected: "",
     };
   }
+  const added = `This PC is added to ${status.organization || "your server"} by the Remvanta service`;
   return {
-    lead: `This PC is added to ${status.organization || "your server"} by the Remvanta service. It can be reached before anyone has signed in and while it is locked.`,
+    lead: status.no_screen
+      ? `${added}, but what its screen shows now cannot be shared: a Wayland session or a text terminal is in front. Nobody can connect until an X11 screen is.`
+      : `${added}. It can be reached before anyone has signed in and while it is locked.`,
     rows: [
       { title: "Name", value: status.name },
       { title: "Server", value: `${status.online ? "Connected" : "Not connected"} · ${status.server}`, good: status.online },
@@ -54,19 +59,25 @@ export function serviceView(status: ServiceStatus | null): ServiceView {
   };
 }
 
+/** Who asks for an administrator when one of the service's settings is changed. */
+export function administratorAsks(system: string): string {
+  return system === "windows" ? "Windows asks" : "the system asks for an administrator's password";
+}
+
 export interface TakeOver { text: string; button: string }
 
 /**
- * The offer to let the Windows service take over a PC this app has added: the PC keeps its
+ * The offer to let the system service take over a PC this app has added: the PC keeps its
  * name and group, and can then be reached at the sign-in screen. Null when there is nothing to offer.
  */
-export function takeOver(now: { possible: boolean; installed: boolean; appAdded: boolean; status: ServiceStatus | null }): TakeOver | null {
+export function takeOver(now: { possible: boolean; installed: boolean; appAdded: boolean; status: ServiceStatus | null; system?: string }): TakeOver | null {
   if (!now.possible || !now.appAdded || (now.installed && now.status?.enrolled)) return null;
   return {
     text:
       "The Remvanta service lets this PC be reached before anyone has signed in, while it is locked, and after a restart. " +
-      "Setting it up needs an administrator of this PC once: Windows asks. The PC keeps its name and its group. " +
-      "After that the service shares this PC. This app stays added, to connect to other computers from here.",
+      `Setting it up needs an administrator of this PC once: ${administratorAsks(now.system ?? "windows")}. The PC keeps its name and its group. ` +
+      "After that the service shares this PC. This app stays added, to connect to other computers from here." +
+      (now.system === "linux" ? " Only an X11 screen can be shared this way, not Wayland." : ""),
     button: now.installed ? "Move this PC to the service…" : "Set up the service…",
   };
 }

@@ -1080,3 +1080,43 @@ func TestTheAppIsAComputerAgainOnceTheServicesEntryIsRemoved(t *testing.T) {
 	}
 	agent.do("POST", "/agent/handover", nil, 201)
 }
+
+// A Linux PC has a system service too (for a PC at its sign-in screen), so its app can
+// hand the PC over just as on Windows. A Mac has none.
+func TestALinuxPCHandsOverToItsServiceToo(t *testing.T) {
+	hn := newHarness(t)
+	owner, _, _ := hn.owner()
+	group := hn.defaultGroup(owner)
+	as := func(platform string, d *testDevice, code string) map[string]any {
+		body := hn.enrollBody(d, code, code)
+		body["platform"] = platform
+		return body
+	}
+	add := func(platform string) *testDevice {
+		d := &testDevice{}
+		d.key, d.pub = newKey(t)
+		code := owner.do("POST", "/enrollments", map[string]any{"group_id": group}, 201).body["code"].(string)
+		d.id = hn.client().do("POST", "/agent/enroll", as(platform, d, code), 201).body["device"].(map[string]any)["id"].(string)
+		return d
+	}
+	app := add("linux")
+	agent := hn.client()
+	agent.bearer = hn.deviceToken(app)
+	code := agent.do("POST", "/agent/handover", nil, 201).body["code"].(string)
+	// The code is for the same kind of computer only.
+	wrong := &testDevice{}
+	wrong.key, wrong.pub = newKey(t)
+	hn.client().do("POST", "/agent/enroll", as("windows", wrong, code), 400)
+	service := &testDevice{}
+	service.key, service.pub = newKey(t)
+	made := hn.client().do("POST", "/agent/enroll", as("linux", service, code), 201).body["device"].(map[string]any)
+	if made["handover_from"] != app.id || made["platform"] != "linux" {
+		t.Fatalf("the service's device: %v", made)
+	}
+	if was := owner.do("GET", "/devices/"+app.id, nil, 200).body; was["app_only"] != true {
+		t.Fatalf("the app's entry: %v", was)
+	}
+	mac := hn.client()
+	mac.bearer = hn.deviceToken(add("macos"))
+	mac.do("POST", "/agent/handover", nil, 404)
+}

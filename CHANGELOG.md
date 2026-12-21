@@ -4,11 +4,19 @@ Newest first.
 
 ## Unreleased
 
-**Use a browser at home: a guide and fixes for HTTPS behind a reverse proxy. The app stays added when a PC moves to the service.**
+**A Linux PC can be reached at its sign-in screen. Use a browser at home: a guide and fixes for HTTPS behind a reverse proxy. The app stays added when a PC moves to the service.**
 
 **Before you update:** update the server before the apps. The new app on a Windows PC expects the new server
 when a PC is moved to the service.
 
+- Linux: an optional system service, as on Windows. It starts with the PC, shows the sign-in screen, lets
+  you type the password from far, and is back after a restart with nobody signed in. Set it up once as an
+  administrator: `sudo ./Remvanta-<version>-x86_64.AppImage service-setup '<line>'`, or "Set up the
+  service" on the app's "This computer" page. It shares X11 screens only, not Wayland, and sends no sound.
+  See the README part "A Linux PC at its sign-in screen".
+- Linux: the service keeps itself up to date, shows a banner while someone is connected, asks the person
+  signed in when nobody-is-here is off, and keeps the clipboard shut at the sign-in screen.
+- The server lets a Linux PC hand over to its service, as it did for Windows.
 - New README part "HTTPS with a reverse proxy", with the lines for Caddy and nginx. A browser can connect to
   a computer that runs the app only when the console is opened by an https address.
 - Fixed: a computer that reaches the server through a proxy whose certificate comes from your own authority

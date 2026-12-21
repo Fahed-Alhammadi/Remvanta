@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { appInfo, permissionAsk, permissions, quit, send, serviceStatus, serviceSwitch, useCore } from "../bridge";
-import { permissionRows, serviceView, takeOver } from "./thiscomputer-logic";
+import { administratorAsks, permissionRows, serviceView, takeOver } from "./thiscomputer-logic";
 import type { Permissions, ServiceStatus } from "./thiscomputer-logic";
 import type { State } from "../core";
 
@@ -89,7 +89,10 @@ function SystemPermissions() {
   );
 }
 
-/** On a PC the Windows service makes reachable: what the service says, and its one switch. */
+/** The system this app runs on, as far as the service cares: only Windows and Linux have one. */
+const thisSystem = navigator.userAgent.includes("Windows") ? "windows" : "linux";
+
+/** On a PC the system service makes reachable: what the service says, and its one switch. */
 export function ServicePanel() {
   const [status, setStatus] = useState<ServiceStatus | null>(null);
   const [failed, setFailed] = useState("");
@@ -115,14 +118,14 @@ export function ServicePanel() {
           )}
         </div>
       )}
-      {view.unattended !== null && <p className="muted small">Changing it needs an administrator of this PC: Windows asks. {view.unattended ? "" : "While it is off, a person signed in here is asked for each connection, and nobody can connect at the sign-in screen."}</p>}
+      {view.unattended !== null && <p className="muted small">Changing it needs an administrator of this PC: {administratorAsks(thisSystem)}. {view.unattended ? "" : "While it is off, a person signed in here is asked for each connection, and nobody can connect at the sign-in screen."}</p>}
       {failed && <p className="banner danger" role="alert">{failed}</p>}
       {view.connected && <p className="muted small">{view.connected} A banner at the top of the screen shows while someone is connected; a click on it ends the connection.</p>}
     </>
   );
 }
 
-/** Whether the Windows service makes this PC reachable (then the app itself does not), and whether this system has such a service at all. Looked at again and again: the service can be set up while the page is open. */
+/** Whether the system service makes this PC reachable (then the app itself does not), and whether this system has such a service at all. Looked at again and again: the service can be set up while the page is open. */
 function useService(): { service: boolean; possible: boolean } {
   const [known, setKnown] = useState({ service: false, possible: false });
   useEffect(() => {
@@ -145,7 +148,7 @@ function TakeOverOffer({ installed }: { installed: boolean }) {
     const timer = window.setInterval(look, 3000);
     return () => window.clearInterval(timer);
   }, [installed]);
-  const offer = takeOver({ possible: true, installed, appAdded: true, status });
+  const offer = takeOver({ possible: true, installed, appAdded: true, status, system: thisSystem });
   if (!offer) return null;
   return (
     <>

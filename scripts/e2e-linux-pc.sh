@@ -1,0 +1,252 @@
+#!/bin/sh
+# The system service on a real Linux PC: a small virtual one (KVM) with systemd, a login
+# service and a LightDM sign-in screen, started from Debian's own cloud image.
+#
+#   sh scripts/e2e-linux-pc.sh remvanta:test
+#
+#   1. The packaged app, run once as an administrator with the console's line, installs the
+#      service (a systemd unit) and adds the PC.
+#   2. Another computer sees the sign-in screen with nobody asked, and the clipboard stays
+#      shut there.
+#   3. It types the name and the password from far: the person's desktop appears in the
+#      same connection, and the clipboard opens.
+#   4. The PC is restarted: with nobody signed in, it is back and can be reached again.
+#   5. The service finds a newer version on a feed made for this run, checks it, puts it in
+#      place and starts again as it; the PC is still the same computer.
+#   6. Removing the service leaves no unit and no program behind.
+#
+# By hand, before a release: it needs /dev/kvm (x86_64), Docker, Go and openssl, and the
+# internet the first time (Debian's cloud image and the desktop's packages; both are kept
+# in the volume remvanta-e2e-pc-cache). Builds two development AppImages. Never reads Keys/.
+# Starts the containers remvanta-e2e-pc, -b and -vm and the network remvanta-e2e-pc,
+# publishes no ports, and removes them afterwards. REMVANTA_E2E_SHOTS=<folder> keeps what
+# the other computer saw. REMVANTA_E2E_KEEP=1 leaves the PC running after a failure.
+set -eu
+
+IMAGE="${1:?usage: scripts/e2e-linux-pc.sh <image>}"
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=scripts/lib/go.sh
+. "$ROOT/scripts/lib/go.sh"
+NAME=remvanta-e2e-pc
+B=$NAME-b   # the other computer, which runs the test agent
+VM=$NAME-vm # the machine the test PC runs in
+AGENT=/target/debug/remvanta-agent
+STATE=/var/lib/remvanta-dev
+STATUS=/run/remvanta-dev/status.json
+UNIT=remvanta-dev
+PORT=18096
+# Changing what the prepared PC holds? Change this name, so it is prepared afresh.
+PREPARED=prepared-3.qcow2
+CLOUD=https://cloud.debian.org/images/cloud/trixie/latest
+WORK=$(mktemp -d)
+[ -c /dev/kvm ] || { echo "this test needs /dev/kvm" >&2; exit 1; }
+
+cleanup() {
+    status=$?
+    if [ "$status" -ne 0 ]; then
+        echo "---- the service on the PC" >&2
+        pc "sudo systemctl status $UNIT --no-pager 2>&1 | head -12; sudo tail -8 $STATE/service/logs/remvanta.log; sudo tail -12 $STATE/logs/remvanta.log; sudo cat $STATUS" 2>/dev/null | cut -c1-300 >&2 || true
+        echo "---- its sign-in screen's log" >&2
+        pc "sudo grep -i 'authenticat\|session\|user' /var/log/lightdm/lightdm.log | tail -12" 2>/dev/null | cut -c1-200 >&2 || true
+        echo "---- the PC's own messages" >&2
+        docker exec "$VM" sh -c 'tail -5 /work/serial.log' 2>/dev/null | cut -c1-200 >&2 || true
+    fi
+    if [ -n "${REMVANTA_E2E_SHOTS:-}" ]; then
+        mkdir -p "$REMVANTA_E2E_SHOTS"
+        docker cp -q "$B:/work/shots/." "$REMVANTA_E2E_SHOTS/" 2>/dev/null || true
+    fi
+    rm -rf "${WORK:?}"
+    # REMVANTA_E2E_KEEP=1: after a failure the PC and the two containers stay for a look.
+    # The next run removes them, or: docker rm -fv <the three names>; docker network rm <name>.
+    if [ "$status" -ne 0 ] && [ "${REMVANTA_E2E_KEEP:-0}" = 1 ]; then
+        echo "kept for a look: $VM $B $NAME" >&2
+        exit "$status"
+    fi
+    docker rm -fv "$VM" "$B" "$NAME" >/dev/null 2>&1 || true
+    docker network rm "$NAME" >/dev/null 2>&1 || true
+    exit "$status"
+}
+trap cleanup EXIT INT TERM
+docker rm -fv "$VM" "$B" "$NAME" >/dev/null 2>&1 || true
+docker network rm "$NAME" >/dev/null 2>&1 || true
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+pass() { echo "ok: $*"; }
+b() { docker exec "$B" "$@"; }
+# A command on the test PC, as its user (who may use sudo).
+pc() { docker exec "$VM" pc-ssh "$1"; }
+within() {
+    left=$1
+    shift
+    until "$@" >/dev/null 2>&1; do
+        left=$((left - 1))
+        [ "$left" -gt 0 ] || return 1
+        sleep 1
+    done
+}
+
+VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/apps/desktop/src-tauri/Cargo.toml" | head -1)
+# The newer one is built first, so the program left in the build volume is this version's.
+REMVANTA_TEST_VERSION=99.0.0 sh "$ROOT/apps/desktop/package.sh" debug >"$WORK/package-new.log" 2>&1 || { tail -20 "$WORK/package-new.log" >&2; fail "the newer AppImage was not built"; }
+sh "$ROOT/apps/desktop/package.sh" debug >"$WORK/package.log" 2>&1 || { tail -20 "$WORK/package.log" >&2; fail "the AppImage was not built"; }
+OLD="Remvanta-Dev-$VERSION-x86_64.AppImage"
+NEW="Remvanta-Dev-99.0.0-x86_64.AppImage"
+gobuild "$WORK/testowner" ./cmd/remvanta-testowner linux amd64
+gobuild "$WORK/updatesign" ./cmd/remvanta-updatesign
+openssl genpkey -algorithm ed25519 -out "$WORK/test.pem" 2>/dev/null
+PUBLIC=$("$WORK/updatesign" public -key "$WORK/test.pem")
+mkdir -p "$WORK/feed"
+docker run --rm -v remvanta-desktop-target:/target:ro -v "$WORK":/out remvanta-desktop-build \
+    sh -c "cp /target/appimage/$OLD /target/appimage/$NEW /out/feed/ && chown -R $(id -u):$(id -g) /out/feed"
+"$WORK/updatesign" sign -key "$WORK/test.pem" -public "$PUBLIC" -version 99.0.0 -notes "A test release." -out "$WORK/feed/latest.json" \
+    "linux-x86_64,appimage,http://127.0.0.1:$PORT/$NEW,$WORK/feed/$NEW"
+mv "$WORK/feed/$OLD" "$WORK/$OLD"
+
+docker build -q -t remvanta-e2e-pc-vm -f "$ROOT/scripts/lib/pc.Dockerfile" "$ROOT/scripts/lib" >/dev/null
+PASSWORD="e2e-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
+URL="http://$NAME:8080"
+docker network create "$NAME" >/dev/null
+docker run -d --name "$NAME" --network "$NAME" \
+    --security-opt no-new-privileges:true --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
+    -e REMVANTA_RELAY_HOST="$NAME" -e REMVANTA_ADMIN_USERNAME=admin -e REMVANTA_ADMIN_PASSWORD="$PASSWORD" "$IMAGE" >/dev/null
+docker run -d --name "$B" --network "$NAME" -v remvanta-linux-target:/target:ro remvanta-linux-build sh -c 'mkdir -p /work/shots && sleep infinity' >/dev/null
+docker cp -q "$WORK/testowner" "$B:/work/testowner"
+b test -x "$AGENT" || fail "the test agent is missing: run core/build.sh"
+docker run -d --name "$VM" --network "$NAME" --device /dev/kvm -v remvanta-e2e-pc-cache:/cache remvanta-e2e-pc-vm sleep infinity >/dev/null
+within 60 b curl -fsS "$URL/readyz" || fail "the server did not become ready"
+
+# The PC's disk: Debian's cloud image, checked against Debian's own list, then started
+# once to install a desktop with a sign-in screen. Kept for the next run.
+docker exec -e CLOUD="$CLOUD" -e PREPARED="$PREPARED" "$VM" sh -c '
+    set -eu
+    cd /cache
+    [ -f key ] || ssh-keygen -q -t ed25519 -N "" -C "remvanta test PC" -f key
+    [ -f "$PREPARED" ] && exit 0
+    file=debian-13-generic-amd64.qcow2
+    curl -fsSL -A remvanta-test -o base.part "$CLOUD/$file"
+    curl -fsSL -A remvanta-test "$CLOUD/SHA512SUMS" | grep " $file\$" | sed "s/ $file\$/ base.part/" | sha512sum -c - >/dev/null
+    qemu-img resize -q base.part 12G
+    cat > user-data <<DATA
+#cloud-config
+hostname: den-pc
+users:
+  - name: tester
+    gecos: Tester
+    shell: /bin/bash
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    lock_passwd: false
+    plain_text_passwd: testpc
+    ssh_authorized_keys:
+      - $(cat key.pub)
+package_update: true
+packages: [lightdm, lightdm-gtk-greeter, xserver-xorg, xfce4-session, xfwm4, xfdesktop4, xfce4-panel, xfce4-terminal, dbus-x11, fuse3, xclip, python3, libasound2t64, x11-utils, xdotool]
+runcmd:
+  - systemctl set-default graphical.target
+power_state:
+  mode: poweroff
+  condition: true
+DATA
+    printf "instance-id: remvanta-test-pc\nlocal-hostname: den-pc\n" > meta-data
+    cloud-localds seed.iso user-data meta-data
+    timeout 1500 qemu-system-x86_64 -enable-kvm -cpu host -smp 4 -m 3072 -display none -vga std -serial file:/cache/prepare.log \
+        -drive file=base.part,if=virtio -drive file=seed.iso,format=raw,if=virtio \
+        -netdev user,id=n -device virtio-net-pci,netdev=n -device virtio-rng-pci
+    grep -q "Cloud-init .* finished" prepare.log
+    rm -f prepared-*.qcow2 seed.iso user-data meta-data
+    mv base.part "$PREPARED"' || fail "the test PC could not be prepared: $(docker exec "$VM" sh -c 'tail -3 /cache/prepare.log' 2>/dev/null | cut -c1-300)"
+
+# This run's PC is a layer on top of the prepared one, thrown away afterwards.
+docker exec "$VM" qemu-img create -q -f qcow2 -b "/cache/$PREPARED" -F qcow2 /work/pc.qcow2
+docker exec -d "$VM" sh -c "echo \$\$ > /work/pc.pid; exec qemu-system-x86_64 -enable-kvm -cpu host -smp 4 -m 3072 -display none -vga std -serial file:/work/serial.log \
+    -drive file=/work/pc.qcow2,if=virtio -netdev user,id=n,hostfwd=tcp:127.0.0.1:2222-:22 -device virtio-net-pci,netdev=n -device virtio-rng-pci"
+within 180 pc true || fail "the test PC did not start"
+# The PC finds the server by the name the other computer uses.
+ADDRESS=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$NAME")
+pc "echo '$ADDRESS $NAME' | sudo tee -a /etc/hosts >/dev/null"
+within 60 pc "pgrep -x lightdm-gtk-gre" || fail "the PC shows no sign-in screen"
+docker exec -i "$VM" pc-ssh "cat > Remvanta.AppImage && chmod +x Remvanta.AppImage" <"$WORK/$OLD"
+
+owner() { b /work/testowner -state /work/owner.json "$@"; }
+agent() { b "$AGENT" --state /work/controller "$@"; }
+owner -server "$URL" -password "$PASSWORD" setup >/dev/null
+owner allow view control clipboard files >/dev/null
+owner unattended on >/dev/null
+agent server "$URL" >/dev/null 2>&1
+agent enroll "$(owner code)" "Test controller" >/dev/null 2>&1
+docker exec -d "$B" sh -c "$AGENT --state /work/controller sign-in > /work/sign-in 2>&1"
+sleep 3
+owner approve "$(b sed -n 's/^OPEN //p' /work/sign-in)" >/dev/null
+sleep 2
+# One connection from the other computer. $1 names its log; the rest are the agent's options.
+reach() {
+    log=$1
+    shift
+    b sh -c "timeout 120 $AGENT --state /work/controller connect $DEVICE --unattended $* > /work/$log.log 2>&1"
+}
+said() { b sh -c "grep -v OpenH264 /work/$1.log | tail -2" | cut -c1-300; }
+# Whether the picture the other computer got shows the banner: its dark blue, a little
+# below the top edge, a third of the way across the banner's width from the middle.
+banner_in() {
+    docker cp -q "$B:/work/shots/$1" "$WORK/$1"
+    # Video does not keep a colour exactly: near enough to #142A50 counts.
+    docker run --rm -v "$WORK":/w:ro remvanta-desktop-build sh -c \
+        "convert /w/$1 -gravity North -crop 1x1+200+4 -format '%[fx:(abs(u.r-0.078)<0.04&&abs(u.g-0.165)<0.04&&abs(u.b-0.314)<0.06)?1:0]' info:" | grep -q '^1$'
+}
+
+# 1. One step as an administrator: install the service and add the PC.
+SETUP=$(pc "sudo ./Remvanta.AppImage service-setup '$URL#$(owner code)' 'PC in the den' 2>&1") || fail "the service was not set up: $SETUP"
+[ "$(pc "systemctl is-enabled $UNIT; systemctl is-active $UNIT" | tr '\n' ' ')" = "enabled active " ] || fail "the unit is not enabled and running"
+within 30 pc "sudo grep -q '\"online\":true' $STATUS" || fail "the service does not say it is connected"
+pc "sudo test -x /opt/remvanta-dev-service/AppRun && test \"\$(stat -c '%U %a' $STATE)\" = 'root 700'" || fail "the program or the PC's own folder is not as expected"
+DEVICE=$(pc "sudo sed -n 's/.*\"device_id\" *: *\"\\([^\"]*\\)\".*/\\1/p' $STATE/identity.json")
+[ -n "$DEVICE" ] || fail "the PC has no device id"
+pass "the packaged app, run once as an administrator, installed the service and added the PC"
+
+# 2. The sign-in screen, with nobody signed in.
+[ -z "$(pc "loginctl list-sessions --no-legend | grep -v greeter | grep seat0" || true)" ] || fail "somebody is signed in already"
+reach greeter --frames 30 --snapshot /work/shots/01-sign-in-screen.png || fail "the sign-in screen could not be seen: $(said greeter)"
+b grep -q '"distinct_colours":[0-9][0-9]' /work/greeter.log || fail "the picture of the sign-in screen is blank: $(said greeter)"
+banner_in 01-sign-in-screen.png || fail "no banner shows at the sign-in screen while someone is connected"
+if reach shut --frames 5 --clipboard-file /work/taken --clipboard-fetch; then fail "the clipboard was read at the sign-in screen"; fi
+pass "the other computer sees the PC's sign-in screen with nobody asked, and the clipboard stays shut there"
+
+# 3. Sign in from far: the name, Enter, the password, Enter, in one connection.
+reach signin --keys KeyT,KeyE,KeyS,KeyT,KeyE,KeyR,Enter,wait:2500,KeyT,KeyE,KeyS,KeyT,KeyP,KeyC,Enter,wait:25000 --frames 30 --snapshot /work/shots/02-desktop.png ||
+    fail "signing in from far did not go through: $(said signin)"
+banner_in 02-desktop.png || fail "the banner is gone from the screen once the person is signed in"
+within 20 pc "loginctl list-sessions --no-legend | grep tester | grep -q seat0" || fail "nobody is signed in after the password was typed: $(pc 'loginctl list-sessions --no-legend')"
+b sh -c 'printf %s "typed far away" > /work/clip'
+reach clip --frames 5 --clipboard-file /work/clip --clipboard-send || fail "the clipboard stays shut on the person's own desktop: $(said clip)"
+pass "the name and the password typed from far signed the person in, in the same connection, and the clipboard opened"
+
+# 4. A restart. Nobody signs in; the PC must be back by itself.
+pc "sudo systemctl reboot" || true
+sleep 15
+within 180 pc true || fail "the PC did not come back from its restart"
+within 90 pc "sudo grep -q '\"online\":true' $STATUS" || fail "after the restart the service is not connected"
+[ -z "$(pc "loginctl list-sessions --no-legend | grep -v greeter | grep seat0" || true)" ] || fail "somebody is signed in after the restart"
+reach restarted --frames 30 --snapshot /work/shots/03-after-restart.png || fail "the PC cannot be reached after its restart: $(said restarted)"
+banner_in 03-after-restart.png || fail "no banner shows after the restart"
+pass "after a restart, with nobody signed in, the PC is back and can be reached"
+
+# 5. An update, from a feed on the PC itself that a key made for this run signed.
+docker exec "$VM" pc-ssh "mkdir -p feed" && for file in latest.json "$NEW"; do
+    docker exec -i "$VM" pc-ssh "cat > feed/$file" <"$WORK/feed/$file"
+done
+docker exec -d "$VM" pc-ssh "cd feed && exec python3 -m http.server $PORT --bind 127.0.0.1 >/dev/null 2>&1"
+within 20 pc "curl -fsS -o /dev/null http://127.0.0.1:$PORT/latest.json || python3 -c 'import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:$PORT/latest.json\")'" || fail "the feed on the PC does not answer"
+pc "echo '{\"feed\":\"http://127.0.0.1:$PORT/latest.json\",\"public_key\":\"$PUBLIC\"}' | sudo tee $STATE/service/update-test.json >/dev/null && sudo systemctl restart $UNIT"
+within 180 pc "sudo grep -q '\"version\":\"99.0.0\"' $STATUS && sudo grep -q '\"online\":true' $STATUS" ||
+    fail "the service did not become the new version: $(pc "sudo tail -3 $STATE/service/logs/remvanta.log" | cut -c1-300)"
+[ "$(pc "sudo cat $STATE/service/updated-to")" = 99.0.0 ] || fail "the service did not note the version it took"
+[ "$(pc "sudo sed -n 's/.*\"device_id\" *: *\"\\([^\"]*\\)\".*/\\1/p' $STATE/identity.json")" = "$DEVICE" ] || fail "the PC is another computer after the update"
+reach updated --frames 10 || fail "the PC cannot be reached after its update: $(said updated)"
+pass "the service found version 99.0.0, checked it, put it in place and started again as it; the PC is still the same computer"
+
+# 6. Removing it.
+REMOVED=$(pc "sudo /opt/remvanta-dev-service/AppRun service-uninstall 2>&1") || fail "the service was not removed: $REMOVED"
+pc "! test -e /etc/systemd/system/$UNIT.service && ! test -e /opt/remvanta-dev-service && ! pgrep -f 'remvanta (service|helper)' >/dev/null" ||
+    fail "removing the service left something: $(pc "ls /etc/systemd/system/$UNIT.service /opt 2>&1; pgrep -af remvanta" | tr '\n' ' ')"
+pass "removing the service leaves no unit, no program and no process"
+
+echo "all checks passed"

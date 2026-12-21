@@ -21,14 +21,14 @@ mod windows;
 use tauri::Manager;
 
 fn main() {
-    // On Windows the same program is also the system service and its helper: a first word
-    // picks that role, and the app itself never starts.
-    #[cfg(windows)]
+    // On Windows and Linux the same program is also the system service and its helper: a
+    // first word picks that role, and the app itself never starts.
+    #[cfg(any(windows, target_os = "linux"))]
     {
         let arguments: Vec<String> = std::env::args().skip(1).collect();
         match service::word(&arguments) {
             service::Word::App => {}
-            role => std::process::exit(service::win::run(role)),
+            role => std::process::exit(service::system::run(role)),
         }
     }
     // A development build is an app of its own: it never stands in for an installed Remvanta.

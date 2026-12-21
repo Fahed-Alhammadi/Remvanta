@@ -123,7 +123,7 @@ export function browserReach(secure: boolean, webrtc: boolean): string {
 }
 
 /**
- * What to say about a device on a PC that the Windows service shares: the app's own entry
+ * What to say about a device on a PC that the system service shares: the app's own entry
  * there, or the PC itself after the service took the app's place. Nothing for any other.
  */
 export function serviceNote(d: { app_only?: boolean; handover_from?: string }): string {

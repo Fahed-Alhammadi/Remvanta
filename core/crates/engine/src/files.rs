@@ -423,6 +423,14 @@ impl Transfers {
                     let _ = std::fs::remove_file(&temp);
                     return self.fail_incoming(id, if whole { "checksum" } else { "bad_data" });
                 }
+                // Whoever may read the folder may read the file: it was written as its owner's alone.
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+                    if let Ok(folder) = std::fs::metadata(&self.dir) {
+                        let _ = std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600 | (folder.mode() & 0o044)));
+                    }
+                }
                 // A hard link fails if the name is taken, so nothing is ever replaced.
                 let mut saved = None;
                 for attempt in 1..=999 {
@@ -679,6 +687,27 @@ mod tests {
             &long,
         ] {
             assert_eq!(safe_name(bad), None, "{bad:?}");
+        }
+    }
+
+    // A folder made for everyone to read (the service's, or a person's Downloads) gets
+    // files they can read; a folder that is its owner's alone keeps them the owner's.
+    #[cfg(unix)]
+    #[test]
+    fn a_received_file_can_be_read_by_whoever_may_read_its_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        for (folder, file) in [(0o755, 0o644), (0o750, 0o640), (0o700, 0o600)] {
+            let dir = scratch(&format!("rights-{folder:o}"));
+            let source = dir.join("from/note.txt");
+            std::fs::write(&source, b"hello").unwrap();
+            std::fs::create_dir_all(dir.join("to")).unwrap();
+            std::fs::set_permissions(dir.join("to"), std::fs::Permissions::from_mode(folder)).unwrap();
+            let (mut sender, mut host) = (side(&dir.join("unused"), false), side(&dir.join("to"), true));
+            sender.transfers.send_file(&source);
+            settle(&mut sender, &mut host);
+            let saved = host.updates.iter().find(|u| u.state == "done").expect("saved");
+            assert_eq!(std::fs::metadata(&saved.path).unwrap().permissions().mode() & 0o777, file, "folder {folder:o}");
+            std::fs::remove_dir_all(dir).unwrap();
         }
     }
 

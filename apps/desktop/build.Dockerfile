@@ -28,4 +28,7 @@ RUN cargo install cargo-about --version 0.9.3 --locked --features cli && chmod -
 COPY --from=node:26.15.1-trixie-slim /usr/local/bin/node /usr/local/bin/node
 COPY --from=node:26.15.1-trixie-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -s ../lib/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack || true
+# For scripts/e2e-linux-service.sh: reads and sets the clipboard of the test's screen, and a
+# small lock screen that only holds the keyboard.
+RUN apt-get update && apt-get install -y --no-install-recommends xclip xtrlock && rm -rf /var/lib/apt/lists/*
 WORKDIR /src

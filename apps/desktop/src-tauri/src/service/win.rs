@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use remvanta_engine::{AudioMode, ClipboardMode, Command, Config, Engine, Event, InputMode, UpdateConfig, Uuid};
+use remvanta_engine::{AudioMode, ClipboardMode, Config, InputMode, UpdateConfig, Uuid};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, ERROR_CALL_NOT_IMPLEMENTED, GetLastError, HANDLE, LocalFree, NO_ERROR, WAIT_TIMEOUT,
 };
@@ -40,7 +40,7 @@ use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{MB_DEFBUTTON2, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO};
 
 use super::banner::{self, Banner};
-use super::{Step, Word};
+use super::{Step, Word, host};
 use crate::paths::DEV;
 
 fn wide(text: &str) -> Vec<u16> {
@@ -258,22 +258,7 @@ fn set_unattended(on: bool) -> Result<String, String> {
     if !service_exists() {
         return Err("Install the service first: remvanta service-install".into());
     }
-    let wish = state_dir().join("set.json");
-    std::fs::write(&wish, serde_json::json!({ "unattended": on }).to_string())
-        .map_err(|e| format!("{}: {e} (run this as an administrator)", wish.display()))?;
-    let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(15) {
-        if !wish.exists() {
-            return Ok(if on {
-                "People in this PC's group can connect when nobody is here.".into()
-            } else {
-                "Nobody connects to this PC without a yes from a person signed in here.".into()
-            });
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    let _ = std::fs::remove_file(&wish);
-    Err("The service did not answer.".into())
+    host::set_unattended(&state_dir(), on)
 }
 
 const POLICIES: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System";
@@ -388,25 +373,7 @@ fn join(line: &str, name: Option<&str>, ask: bool) -> Result<String, String> {
     if !service_exists() {
         return Err("Install the service first: remvanta service-install".into());
     }
-    let folder = state_dir();
-    let (request, answer) = (folder.join("join.json"), folder.join("join-result.json"));
-    let _ = std::fs::remove_file(&answer);
-    let text = serde_json::json!({ "line": line, "name": name.unwrap_or_default(), "unattended": !ask }).to_string();
-    std::fs::write(&request, text).map_err(|e| format!("{}: {e} (run this as an administrator)", request.display()))?;
-    let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(60) {
-        if let Ok(text) = std::fs::read_to_string(&answer) {
-            let _ = std::fs::remove_file(&answer);
-            let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-            return match value["ok"].as_bool() {
-                Some(true) => Ok(format!("This PC is added as \"{}\".", value["name"].as_str().unwrap_or_default())),
-                _ => Err(value["error"].as_str().unwrap_or("The PC could not be added.").to_string()),
-            };
-        }
-        std::thread::sleep(Duration::from_millis(300));
-    }
-    let _ = std::fs::remove_file(&request);
-    Err("The service did not answer. Is someone's session, or the sign-in screen, on this PC's screen?".into())
+    host::join(&state_dir(), line, name, ask)
 }
 
 // ---------------------------------------------------------------- Ctrl+Alt+Delete
@@ -833,7 +800,6 @@ fn config(state_dir: PathBuf) -> Config {
     }
 }
 
-/// A request an administrator left in the computer's folder, carried out once.
 /// Puts the question to the person at the PC, in Windows' own message with Yes and No, and
 /// sends the answer back. No answer in time is a no.
 fn ask_person(session_id: Uuid, text: String, answers: mpsc::Sender<(Uuid, bool)>) {
@@ -863,32 +829,6 @@ fn ask_person(session_id: Uuid, text: String, answers: mpsc::Sender<(Uuid, bool)
     });
 }
 
-fn take_wish(folder: &Path, engine: &Engine) {
-    let wish = folder.join("set.json");
-    let Ok(text) = std::fs::read_to_string(&wish) else { return };
-    let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-    if let Some(enabled) = value["unattended"].as_bool() {
-        remvanta_engine::note(if enabled {
-            "helper: an administrator turned on connections with nobody here"
-        } else {
-            "helper: an administrator turned off connections with nobody here"
-        });
-        engine.send(Command::SetUnattended { enabled });
-    }
-    let _ = std::fs::remove_file(&wish);
-}
-
-fn tell_status(status: &super::Status, told: &mut Option<super::Status>) {
-    if told.as_ref() == Some(status) {
-        return;
-    }
-    let file = status_file();
-    let draft = file.with_extension("new");
-    if std::fs::write(&draft, serde_json::to_vec(status).unwrap_or_default()).is_ok() && std::fs::rename(&draft, &file).is_ok() {
-        *told = Some(status.clone());
-    }
-}
-
 /// Where received files go, when the folder is Windows' own: a folder an ordinary user
 /// made or turned into a link is not written to by the system. No folder, no files.
 fn received_files() -> Option<PathBuf> {
@@ -902,124 +842,35 @@ fn received_files() -> Option<PathBuf> {
     }
 }
 
-fn take_join(folder: &Path, engine: &Engine, waiting: &mut Option<Instant>) {
-    let request = folder.join("join.json");
-    let Ok(text) = std::fs::read_to_string(&request) else { return };
-    let _ = std::fs::remove_file(&request);
-    let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-    let (Some(line), name) = (value["line"].as_str(), value["name"].as_str().unwrap_or_default()) else { return };
-    engine.send(Command::Join { line: line.into(), name: name.into(), unattended: value["unattended"].as_bool().unwrap_or(true) });
-    *waiting = Some(Instant::now());
+/// What the helper needs from Windows.
+struct Desk {
+    banner: Banner,
 }
 
-fn answer_join(folder: &Path, value: serde_json::Value) {
-    let _ = std::fs::write(folder.join("join-result.json"), value.to_string());
+impl host::Seat for Desk {
+    fn banner(&self, text: Option<String>) {
+        self.banner.show(text);
+    }
+
+    fn banner_clicked(&self) -> bool {
+        self.banner.clicked()
+    }
+
+    fn own_desk(&self) -> bool {
+        super::may_ask(&banner::desktop_on_screen())
+    }
+
+    fn ask(&self, session_id: Uuid, text: String, answers: mpsc::Sender<(Uuid, bool)>) {
+        ask_person(session_id, text, answers);
+    }
 }
 
 fn helper() -> i32 {
     let folder = state_dir();
-    let (events, received) = mpsc::channel::<Event>();
-    let engine = match Engine::start(config(folder.clone()), move |event| drop(events.send(event)), None) {
-        Ok(engine) => engine,
-        Err(_) => return 1,
-    };
-    let _ = std::fs::remove_file(busy_note());
     remvanta_engine::on_secure_attention(ask_for_sas);
     // The clipboard is the signed-in person's. At the lock and sign-in screens it stays shut:
     // whoever connects then has not shown that they are that person.
     remvanta_engine::set_clipboard_gate(|| super::may_ask(&banner::desktop_on_screen()));
-    remvanta_engine::note("helper: started");
-    // Set while an administrator's `service-join` waits for its answer.
-    let mut joining: Option<Instant> = None;
-    // Who is connected now, in the order they came: the banner names them.
-    let banner = Banner::start();
-    let mut connected = Vec::new();
-    // What the app on this PC is told, and the answers of the person who was asked.
-    let mut status = super::Status { version: env!("CARGO_PKG_VERSION").into(), ..Default::default() };
-    let mut told = None;
-    let (answers, answered) = mpsc::channel::<(Uuid, bool)>();
-    let mut asked: Vec<(Uuid, Vec<String>)> = Vec::new();
-    loop {
-        take_join(&folder, &engine, &mut joining);
-        take_wish(&folder, &engine);
-        tell_status(&status, &mut told);
-        while let Ok((session_id, approve)) = answered.try_recv() {
-            if let Some(at) = asked.iter().position(|(id, _)| *id == session_id) {
-                let (_, capabilities) = asked.remove(at);
-                remvanta_engine::note(if approve { "helper: the person here said yes" } else { "helper: the person here did not say yes" });
-                // A yes covers what the question named, nothing else.
-                engine.send(Command::Decide {
-                    session_id,
-                    approve,
-                    capabilities: if approve { super::asked_capabilities(&capabilities) } else { Vec::new() },
-                });
-            }
-        }
-        // A click on the banner is a person at this PC ending it.
-        if banner.clicked() {
-            remvanta_engine::note("helper: the banner was clicked, the sessions are ended");
-            for (session_id, _) in &connected {
-                engine.send(Command::End { session_id: *session_id });
-            }
-        }
-        match received.recv_timeout(Duration::from_millis(200)) {
-            Ok(Event::Session { session_id, role, state, peer_name, .. }) if role == "host" => {
-                connected.retain(|(id, _)| *id != session_id);
-                if state != "ended" {
-                    connected.push((session_id, peer_name));
-                }
-                // The service puts no new version in place while this note is there.
-                if connected.is_empty() {
-                    let _ = std::fs::remove_file(busy_note());
-                } else {
-                    let _ = std::fs::write(busy_note(), "");
-                }
-                let names: Vec<String> = connected.iter().map(|(_, name)| name.clone()).collect();
-                banner.show(super::banner_text(&names));
-                status.connected = names;
-            }
-            // A request that needs a yes is put to a person signed in at their own desktop.
-            // At the lock or sign-in screen nobody can be asked, and it is refused. A session
-            // with nobody asked never becomes this event.
-            Ok(Event::SessionRequested { session_id, user_name, controller_name, capabilities, .. }) => {
-                if super::may_ask(&banner::desktop_on_screen()) {
-                    remvanta_engine::note("helper: a request that needs a yes is put to the person here");
-                    asked.push((session_id, capabilities.clone()));
-                    ask_person(session_id, super::question_text(&user_name, &controller_name, &capabilities), answers.clone());
-                } else {
-                    remvanta_engine::note("helper: a request that needs a person was refused, nobody can be asked here");
-                    engine.send(Command::Decide { session_id, approve: super::ANSWER_WHEN_ASKED, capabilities: Vec::new() });
-                }
-            }
-            Ok(Event::State {
-                server, organization, enrolled, device_name, verification_code, online, unattended, key_protection, ..
-            }) => {
-                if joining.is_some() && enrolled && unattended {
-                    joining = None;
-                    answer_join(&folder, serde_json::json!({ "ok": true, "name": device_name }));
-                }
-                status = super::Status {
-                    enrolled,
-                    name: device_name,
-                    server,
-                    organization,
-                    online,
-                    unattended,
-                    verification_code,
-                    key_protection,
-                    ..status
-                };
-            }
-            Ok(Event::Error { message, .. }) if joining.is_some() => {
-                joining = None;
-                answer_join(&folder, serde_json::json!({ "ok": false, "error": message }));
-            }
-            Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => return 1,
-        }
-        if joining.is_some_and(|since| since.elapsed() > Duration::from_secs(45)) {
-            joining = None;
-            answer_join(&folder, serde_json::json!({ "ok": false, "error": "The server did not answer in time." }));
-        }
-    }
+    let places = host::Places { folder: folder.clone(), busy: busy_note(), status: status_file(), version: env!("CARGO_PKG_VERSION") };
+    host::run(config(folder), places, &Desk { banner: Banner::start() })
 }

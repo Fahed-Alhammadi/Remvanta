@@ -1,5 +1,5 @@
-//! The system service: a Windows PC that can be reached before anyone has signed in, and
-//! while it is locked. Design: docs/superpowers/specs/2026-12-21-system-service-design.md.
+//! The system service: a PC that can be reached before anyone has signed in, and while it
+//! is locked. Windows first (ADR 0016), then Linux with an X11 screen (ADR 0017). Design: docs/superpowers/specs/2026-12-21-system-service-design.md.
 //!
 //! The same program runs in three roles, picked by its first word:
 //! - `service`: started by Windows itself, as the system, with no screen. It keeps one
@@ -189,14 +189,18 @@ pub fn worth_taking(offered: &str, taken_before: Option<&str>) -> bool {
     taken_before.map(str::trim) != Some(offered.trim())
 }
 
-/// Whether the system service is set up on this computer. Only Windows has one.
+/// Whether the system service is set up on this computer. Windows and Linux have one.
 pub fn installed() -> bool {
     #[cfg(windows)]
     {
         let key = format!(r"SYSTEM\CurrentControlSet\Services\{}", service_name(crate::paths::DEV));
         windows_registry::LOCAL_MACHINE.open(key).is_ok()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::installed()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     false
 }
 
@@ -248,6 +252,10 @@ pub struct Status {
     pub key_protection: String,
     /// The people connected now.
     pub connected: Vec<String>,
+    /// Linux: what the screen shows now cannot be shared (a Wayland session, or a text
+    /// terminal), so nobody can connect until that changes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_screen: bool,
 }
 
 /// What the app starts as an administrator to let the service take the PC over: the
@@ -356,6 +364,18 @@ pub const ANSWER_WHEN_ASKED: bool = false;
 mod banner;
 #[cfg(windows)]
 pub mod win;
+/// The service of the system this program was built for.
+#[cfg(target_os = "linux")]
+pub use linux as system;
+#[cfg(windows)]
+pub use win as system;
+#[cfg(any(windows, target_os = "linux"))]
+mod host;
+#[cfg(target_os = "linux")]
+pub mod linux;
+pub mod seat;
+#[cfg(target_os = "linux")]
+mod x11;
 
 #[cfg(test)]
 mod tests {

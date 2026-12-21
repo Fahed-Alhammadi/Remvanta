@@ -1,0 +1,640 @@
+//! The Linux side of the system service: what needs Linux itself. The decisions are in
+//! `service.rs` and `seat.rs`; this file carries them out.
+//!
+//! The service is a systemd unit that runs as root. It keeps one helper alive on the X
+//! screen that is in front: the sign-in screen's, then a signed-in person's. The helper is
+//! the host. Only X11 screens can be shared (see `seat.rs`).
+
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command as Program, Stdio};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use remvanta_engine::{AudioMode, ClipboardMode, Config, InputMode, UpdateConfig, Uuid};
+
+use super::seat::{self, Change, Facts, Screen};
+use super::{Status, Word, host, x11};
+use crate::paths::DEV;
+
+/// The version this program says it is (a test build may say another one).
+const VERSION: &str = env!("REMVANTA_VERSION_SAID");
+
+fn state_dir() -> PathBuf {
+    seat::state_dir(DEV)
+}
+
+fn status_file() -> PathBuf {
+    seat::status_dir(DEV).join("status.json")
+}
+
+fn busy_note() -> PathBuf {
+    state_dir().join("busy")
+}
+
+fn unit_file() -> PathBuf {
+    Path::new("/etc/systemd/system").join(seat::unit_name(DEV))
+}
+
+/// Runs the role and gives the process's exit code.
+pub fn run(word: Word) -> i32 {
+    match word {
+        Word::App => 0,
+        Word::Wrong(text) => told(Err(text.into())),
+        _ if !is_root() => told(Err("This needs root. Start it with sudo.".into())),
+        // Neither role goes on with a folder somebody else may have prepared.
+        Word::Service | Word::Helper if make_dir(&state_dir(), 0o700).is_err() => 1,
+        Word::Service => service(),
+        Word::Helper => helper(),
+        Word::Install => told(install()),
+        Word::Uninstall => told(uninstall()),
+        Word::Join { line, name } => told(join(&line, name.as_deref(), asks())),
+        Word::Unattended(on) => told(set_unattended(on)),
+        Word::Setup { line, name } => told(install().and_then(|installed| match line {
+            Some(line) => join(&line, name.as_deref(), asks()).map(|added| format!("{installed}\n{added}")),
+            None => Ok(installed),
+        })),
+    }
+}
+
+/// An administrator's command says what happened, in the terminal it was typed in.
+fn told(result: Result<String, String>) -> i32 {
+    match result {
+        Ok(text) => {
+            println!("{text}");
+            0
+        }
+        Err(text) => {
+            eprintln!("{text}");
+            1
+        }
+    }
+}
+
+fn is_root() -> bool {
+    std::fs::read_to_string("/proc/self/status").ok().and_then(|status| seat::acting_user(&status)) == Some(0)
+}
+
+fn asks() -> bool {
+    super::asks(&std::env::args().collect::<Vec<_>>())
+}
+
+// ---------------------------------------------------------------- folders
+
+fn trusted(folder: &Path) -> Result<(), String> {
+    let about = std::fs::symlink_metadata(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    seat::folder_trusted(about.is_dir(), about.file_type().is_symlink(), about.uid(), about.mode())
+        .map_err(|why| format!("{} cannot be used: {why}", folder.display()))
+}
+
+/// Makes a folder of root's own with these rights, or checks the one that is there.
+fn make_dir(folder: &Path, mode: u32) -> Result<(), String> {
+    if std::fs::symlink_metadata(folder).is_err() {
+        std::fs::DirBuilder::new().recursive(true).mode(mode).create(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        // The rights asked for, whatever this process's mask took away.
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(mode)).map_err(|e| format!("{}: {e}", folder.display()))?;
+    }
+    trusted(folder)
+}
+
+/// A program root starts runs with the system's own folders to look in and nothing else of
+/// what this process was given: no setting of whoever called it reaches it.
+fn plain(program: &mut Program) -> &mut Program {
+    program.env_clear().env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+}
+
+fn tool(name: &str, arguments: &[&str]) -> Result<String, String> {
+    let output = plain(Program::new(name).args(arguments)).stdin(Stdio::null()).output().map_err(|e| format!("{name}: {e}"))?;
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if output.status.success() {
+        Ok(text)
+    } else {
+        Err(format!("{name} {}: {}", arguments.first().unwrap_or(&""), String::from_utf8_lossy(&output.stderr).trim()))
+    }
+}
+
+// ---------------------------------------------------------------- for the app
+
+/// Whether the service is set up on this computer.
+pub fn installed() -> bool {
+    unit_file().exists()
+}
+
+/// What the service says about itself, for the app. None when it has not said anything.
+pub fn read_status() -> Option<Status> {
+    serde_json::from_slice(&std::fs::read(status_file()).ok()?).ok()
+}
+
+fn as_administrator(program: &Path, words: &str) -> Result<(), String> {
+    let command = seat::as_administrator(program, words);
+    let mut asked = Program::new(&command[0]).args(&command[1..]).stdin(Stdio::null()).spawn().map_err(|_| {
+        format!("This needs an administrator, and this PC has no pkexec to ask one. In a terminal: sudo \"{}\" {words}", program.display())
+    })?;
+    // It ends when the administrator has answered and the command is done: nothing of it stays.
+    std::thread::spawn(move || {
+        let _ = asked.wait();
+    });
+    Ok(())
+}
+
+/// Starts one of the administrator's commands with the service's own program, which only
+/// root can change. The system asks for an administrator.
+pub fn elevate(words: &str) -> Result<(), String> {
+    let folder = seat::program_dir(DEV);
+    as_administrator(&seat::program(&folder, folder.join("AppRun").exists()), words)
+}
+
+/// The file this app was started from: the package itself when it runs from one.
+fn own_program() -> Result<PathBuf, String> {
+    match std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|file| file.is_file()) {
+        Some(package) => Ok(package),
+        None => std::env::current_exe().map_err(|e| e.to_string()),
+    }
+}
+
+/// Lets the service take over a PC the app has added: starts the setup step as an
+/// administrator, from this very program, with the line the server gave for it.
+pub fn take_over(line: &str, unattended: bool) -> Result<(), String> {
+    let words = super::take_over_arguments(line, unattended).ok_or("The server's line could not be used.")?;
+    as_administrator(&own_program()?, &words)
+}
+
+// ---------------------------------------------------------------- the administrator's commands
+
+/// Takes a packaged app apart into `into`, which is made new, and gives the folder with
+/// the program in it. The package's own first part does this; no mounting is needed.
+fn unpack(package: &Path, into: &Path) -> Result<PathBuf, String> {
+    let _ = std::fs::remove_dir_all(into);
+    std::fs::DirBuilder::new().mode(0o700).create(into).map_err(|e| format!("{}: {e}", into.display()))?;
+    let done = plain(&mut Program::new(package))
+        .arg("--appimage-extract")
+        .current_dir(into)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| format!("{}: {e}", package.display()))?;
+    let folder = into.join("squashfs-root");
+    if !done.success() || !seat::program(&folder, true).is_file() || !seat::program(&folder, false).is_file() {
+        return Err(format!("{} could not be taken apart", package.display()));
+    }
+    // Whatever rights the package gave its files: nobody but root changes the service's.
+    tool("chmod", &["-R", "go-w", &folder.to_string_lossy()])?;
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    Ok(folder)
+}
+
+/// Puts `new` where the service's program lives, in two renames, keeping the one that was
+/// there as `.old` until the next start.
+fn put_in_place(new: &Path) -> Result<(), String> {
+    let folder = seat::program_dir(DEV);
+    let old = folder.with_extension("old");
+    let _ = std::fs::remove_dir_all(&old);
+    let had = folder.exists();
+    if had {
+        std::fs::rename(&folder, &old).map_err(|e| format!("move the old program away: {e}"))?;
+    }
+    if let Err(error) = std::fs::rename(new, &folder) {
+        if had {
+            let _ = std::fs::rename(&old, &folder);
+        }
+        return Err(format!("put the program in place: {error}"));
+    }
+    Ok(())
+}
+
+fn install() -> Result<String, String> {
+    let unit = seat::unit_name(DEV);
+    let folder = seat::program_dir(DEV);
+    let own = std::env::current_exe().map_err(|e| e.to_string())?;
+    let scratch = folder.with_extension("new");
+    if installed() {
+        let _ = tool("systemctl", &["stop", unit]);
+    }
+    if own.starts_with(&folder) {
+        // Started from the service's own copy: it is in place already.
+    } else if let Some(package) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|file| file.is_file()) {
+        let unpacked = unpack(&package, &scratch)?;
+        put_in_place(&unpacked)?;
+    } else {
+        // A program that is no package (a development build): it runs with this PC's own libraries.
+        let _ = std::fs::remove_dir_all(&scratch);
+        let bin = seat::program(&scratch, false);
+        std::fs::DirBuilder::new().recursive(true).mode(0o755).create(bin.parent().ok_or("no folder")?).map_err(|e| e.to_string())?;
+        std::fs::copy(&own, &bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+        put_in_place(&scratch)?;
+    }
+    let _ = std::fs::remove_dir_all(&scratch);
+    let _ = std::fs::remove_dir_all(folder.with_extension("old"));
+    trusted(&folder)?;
+    make_dir(&state_dir(), 0o700)?;
+    make_dir(&seat::files_dir(DEV), 0o755)?;
+    let program = seat::program(&folder, folder.join("AppRun").exists());
+    std::fs::write(unit_file(), seat::unit(&program)).map_err(|e| format!("{}: {e}", unit_file().display()))?;
+    tool("systemctl", &["daemon-reload"])?;
+    tool("systemctl", &["enable", unit])?;
+    tool("systemctl", &["restart", unit])?;
+    Ok(format!("The Remvanta service is installed and running ({unit})."))
+}
+
+fn uninstall() -> Result<String, String> {
+    let unit = seat::unit_name(DEV);
+    if installed() {
+        let _ = tool("systemctl", &["disable", "--now", unit]);
+        std::fs::remove_file(unit_file()).map_err(|e| format!("{}: {e}", unit_file().display()))?;
+        let _ = tool("systemctl", &["daemon-reload"]);
+    }
+    let folder = seat::program_dir(DEV);
+    for gone in [folder.clone(), folder.with_extension("old"), folder.with_extension("new"), seat::status_dir(DEV)] {
+        let _ = std::fs::remove_dir_all(gone);
+    }
+    Ok(format!(
+        "The Remvanta service is removed. This PC's identity stays in {}, and files it received in {}.",
+        state_dir().display(),
+        seat::files_dir(DEV).display()
+    ))
+}
+
+/// Whether a service answers on this computer: set up, or started by hand.
+fn serving() -> bool {
+    let running = || {
+        let pid = std::fs::read_to_string(seat::status_dir(DEV).join("service.pid")).ok()?;
+        Path::new("/proc").join(pid.trim()).exists().then_some(())
+    };
+    installed() || running().is_some()
+}
+
+fn join(line: &str, name: Option<&str>, ask: bool) -> Result<String, String> {
+    if !serving() {
+        return Err("Install the service first: sudo remvanta service-install".into());
+    }
+    host::join(&state_dir(), line, name, ask)
+}
+
+fn set_unattended(on: bool) -> Result<String, String> {
+    if !serving() {
+        return Err("Install the service first: sudo remvanta service-install".into());
+    }
+    host::set_unattended(&state_dir(), on)
+}
+
+// ---------------------------------------------------------------- the screen in front
+
+/// What the system says about a process: who runs it, whether its program is the system's
+/// own, and which terminal it holds.
+fn facts(process: &Path, auth: Option<&Path>) -> Option<Facts> {
+    let owner = seat::real_user(&std::fs::read_to_string(process.join("status")).ok()?)?;
+    let program = std::fs::read_link(process.join("exe")).ok()?;
+    // Read through the process, so it is the file that really runs, wherever it was moved.
+    let file = std::fs::metadata(process.join("exe")).ok()?;
+    let program_trusted = file.uid() == 0 && file.mode() & 0o022 == 0 && program.is_absolute();
+    let links: Vec<String> = std::fs::read_dir(process.join("fd"))
+        .ok()?
+        .flatten()
+        .filter_map(|file| Some(std::fs::read_link(file.path()).ok()?.to_string_lossy().into_owned()))
+        .collect();
+    let terminal =
+        seat::vt_of_links(&links).or_else(|| std::fs::read_to_string(process.join("stat")).ok().and_then(|stat| seat::vt_of_stat(&stat)));
+    // The path itself, not what a link there leads to; a file that is gone is nobody's.
+    let named =
+        auth.map(|path| std::fs::symlink_metadata(path).map(|about| (about.file_type().is_file(), about.uid())).unwrap_or((false, 0)));
+    Some(Facts {
+        owner,
+        program: program.file_name()?.to_string_lossy().into_owned(),
+        program_trusted,
+        terminal,
+        display: display_of(process),
+        auth_trusted: seat::auth_trusted(named, owner),
+    })
+}
+
+/// The display a process listens on itself, whatever its command line says.
+fn display_of(process: &Path) -> Option<u32> {
+    let inodes: Vec<u64> = std::fs::read_dir(process.join("fd"))
+        .ok()?
+        .flatten()
+        .filter_map(|file| std::fs::read_link(file.path()).ok()?.to_str()?.strip_prefix("socket:[")?.strip_suffix(']')?.parse().ok())
+        .collect();
+    seat::display_of_sockets(&std::fs::read_to_string("/proc/net/unix").ok()?, &inodes)
+}
+
+fn x_servers() -> Vec<seat::XServer> {
+    let Ok(processes) = std::fs::read_dir("/proc") else { return Vec::new() };
+    processes
+        .flatten()
+        .filter_map(|entry| {
+            let pid: u32 = entry.file_name().to_str()?.parse().ok()?;
+            let process = entry.path();
+            let name = std::fs::read_to_string(process.join("comm")).ok()?;
+            let line = std::fs::read(process.join("cmdline")).ok()?;
+            let arguments: Vec<String> = line
+                .split(|byte| *byte == 0)
+                .filter(|part| !part.is_empty())
+                .map(|part| String::from_utf8_lossy(part).into_owned())
+                .collect();
+            let claimed = seat::x_server(pid, name.trim(), &arguments)?;
+            let facts = facts(&process, claimed.auth.as_deref())?;
+            seat::settle(claimed, &facts)
+        })
+        .collect()
+}
+
+fn screen_in_front() -> Option<Screen> {
+    let active = std::fs::read_to_string("/sys/class/tty/tty0/active").ok().and_then(|text| seat::active_vt(&text));
+    seat::on_screen(active, &x_servers())
+}
+
+// ---------------------------------------------------------------- updates
+
+static RESTART: AtomicBool = AtomicBool::new(false);
+
+/// Where updates come from. A development build never asks the real feed by itself: it
+/// looks only where a test told it to, in a file only root can write.
+fn update_config(folder: &Path) -> Option<UpdateConfig> {
+    if !DEV {
+        return Some(UpdateConfig::released());
+    }
+    let text = std::fs::read_to_string(folder.join("update-test.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    Some(UpdateConfig { feed: value["feed"].as_str()?.into(), public_key: value["public_key"].as_str()?.into(), executable: None })
+}
+
+/// Looks for a newer version, takes the program out of its signed package and puts it in
+/// place of this one. Gives the version when that happened.
+fn update_once() -> Result<Option<String>, String> {
+    let program = seat::program_dir(DEV);
+    // Only a program that came out of a package can be replaced by one.
+    if !seat::program(&program, true).is_file() {
+        return Ok(None);
+    }
+    let folder = state_dir().join("service");
+    let Some(config) = update_config(&folder) else { return Ok(None) };
+    let taken = folder.join("updated-to");
+    let before = std::fs::read_to_string(&taken).ok();
+    let wanted = |offered: &str| super::worth_taking(offered, before.as_deref());
+    let Some((version, package)) = remvanta_engine::update::fetch(&config, VERSION, wanted).map_err(|e| format!("{e:#}"))? else {
+        return Ok(None);
+    };
+    // Next to the program's folder, so that putting it in place is a rename.
+    let work = program.with_extension("new");
+    let _ = std::fs::remove_dir_all(&work);
+    let file = state_dir().join("service").join("update.AppImage");
+    std::fs::write(&file, package).map_err(|e| e.to_string())?;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    let unpacked = unpack(&file, &work);
+    let _ = std::fs::remove_file(&file);
+    let unpacked = unpacked?;
+    // The signature covers the file, not the number the feed gave it: the program says itself
+    // which version it is.
+    let inside = std::fs::read(seat::program(&unpacked, false)).ok().and_then(|bytes| seat::version_in(&bytes));
+    if let Err(refused) = super::swap_allowed(&version, inside.as_deref(), VERSION) {
+        let _ = std::fs::remove_dir_all(&work);
+        return Err(refused);
+    }
+    // Someone may have connected during the download. The next look takes it.
+    if busy_note().exists() {
+        let _ = std::fs::remove_dir_all(&work);
+        return Ok(None);
+    }
+    put_in_place(&unpacked)?;
+    let _ = std::fs::write(&taken, &version);
+    let _ = std::fs::remove_dir_all(&work);
+    Ok(Some(version))
+}
+
+fn serve_updates() {
+    std::thread::spawn(|| {
+        let mut looked: Option<Instant> = None;
+        loop {
+            if super::update_now(busy_note().exists(), looked.map(|at| at.elapsed())) {
+                looked = Some(Instant::now());
+                match update_once() {
+                    Ok(Some(version)) => {
+                        remvanta_engine::note(&format!("service: version {version} is in place, starting again as it"));
+                        RESTART.store(true, Ordering::SeqCst);
+                        return;
+                    }
+                    Ok(None) => {}
+                    Err(error) => remvanta_engine::note(&format!("service: the update was not installed: {error}")),
+                }
+            }
+            std::thread::sleep(Duration::from_secs(30));
+        }
+    });
+}
+
+// ---------------------------------------------------------------- the service
+
+struct Helper {
+    child: Child,
+    screen: Screen,
+    started: Instant,
+}
+
+impl Helper {
+    fn alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    fn stop(mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn start_helper(screen: &Screen) -> Result<Helper, String> {
+    let own = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut helper = Program::new(own);
+    helper.arg("helper").env("DISPLAY", &screen.display).env_remove("WAYLAND_DISPLAY").stdin(Stdio::null());
+    match &screen.auth {
+        Some(file) => helper.env("XAUTHORITY", file),
+        None => helper.env_remove("XAUTHORITY"),
+    };
+    let child = helper.spawn().map_err(|e| e.to_string())?;
+    Ok(Helper { child, screen: screen.clone(), started: Instant::now() })
+}
+
+/// Tells the app that nobody can connect now, and why, when no helper runs to say it.
+fn tell_no_screen(told: &mut bool) {
+    if *told {
+        return;
+    }
+    let status = Status { online: false, connected: Vec::new(), no_screen: true, ..read_status().unwrap_or_default() };
+    *told = host::write_status(&status_file(), &status);
+}
+
+fn service() -> i32 {
+    let state = state_dir();
+    if let Err(why) = make_dir(&seat::status_dir(DEV), 0o755) {
+        eprintln!("{why}");
+        return 1;
+    }
+    // Made again if an administrator took it away; without it no file is taken.
+    let _ = make_dir(&seat::files_dir(DEV), 0o755);
+    remvanta_engine::log_to(&state.join("service"));
+    remvanta_engine::note(&format!("service: {VERSION} started"));
+    let _ = std::fs::write(seat::status_dir(DEV).join("service.pid"), std::process::id().to_string());
+    // What an update, or an install that was cut short, left behind.
+    let _ = std::fs::remove_dir_all(seat::program_dir(DEV).with_extension("old"));
+    let _ = std::fs::remove_file(busy_note());
+    serve_updates();
+
+    let mut helper: Option<Helper> = None;
+    let mut failures = 0u32;
+    let mut not_before = Instant::now();
+    let mut told_no_screen = false;
+    loop {
+        if RESTART.load(Ordering::SeqCst) {
+            if let Some(helper) = helper.take() {
+                helper.stop();
+            }
+            // systemd starts the service again, as the new program.
+            return 1;
+        }
+        if helper.as_mut().is_some_and(|helper| !helper.alive()) {
+            let ended = helper.take().expect("just seen");
+            failures = if ended.started.elapsed() < Duration::from_secs(20) { failures + 1 } else { 0 };
+            not_before = Instant::now() + super::wait_before_start(failures);
+            remvanta_engine::note(&format!("service: the helper on screen {} ended", ended.screen.display));
+        }
+        let front = screen_in_front();
+        match seat::change(front.as_ref(), helper.as_ref().map(|helper| &helper.screen)) {
+            Change::Nothing => {}
+            Change::Stop => {
+                if let Some(helper) = helper.take() {
+                    remvanta_engine::note(&format!(
+                        "service: screen {} is no longer in front, its helper is stopped",
+                        helper.screen.display
+                    ));
+                    helper.stop();
+                }
+                let _ = std::fs::remove_file(busy_note());
+            }
+            Change::Start if Instant::now() >= not_before => match start_helper(front.as_ref().expect("a screen to start on")) {
+                Ok(started) => {
+                    remvanta_engine::note(&format!("service: a helper is started on screen {}", started.screen.display));
+                    helper = Some(started);
+                    told_no_screen = false;
+                }
+                Err(error) => {
+                    failures += 1;
+                    not_before = Instant::now() + super::wait_before_start(failures);
+                    remvanta_engine::note(&format!("service: the helper could not be started: {error}"));
+                }
+            },
+            Change::Start => {}
+        }
+        if helper.is_none() && front.is_none() {
+            tell_no_screen(&mut told_no_screen);
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+}
+
+// ---------------------------------------------------------------- the helper
+
+/// Whether a signed-in person's own desktop is in front, unlocked: what the system's login
+/// service says, asked at most once a second.
+fn own_desk() -> bool {
+    static LAST: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    let mut last = LAST.lock().expect("own desk");
+    if let Some((at, answer)) = *last
+        && at.elapsed() < Duration::from_secs(1)
+    {
+        return answer;
+    }
+    // A lock screen that tells the login service nothing still takes the keyboard for itself.
+    let answer = seat::own_desk(session_in_front().as_ref()) && !x11::keyboard_taken();
+    *last = Some((Instant::now(), answer));
+    answer
+}
+
+fn session_in_front() -> Option<seat::Session> {
+    // A test in a container has no login service: a file only root can write stands in.
+    if DEV && let Ok(text) = std::fs::read_to_string(state_dir().join("service").join("desk-test")) {
+        return Some(seat::session(&text));
+    }
+    let id = seat::active_session(&tool("loginctl", &["show-seat", "seat0", "-p", "ActiveSession"]).ok()?)?;
+    Some(seat::session(&tool("loginctl", &["show-session", &id, "-p", "Class", "-p", "LockedHint"]).ok()?))
+}
+
+/// What the helper needs from the screen it runs on.
+struct Desk {
+    strip: x11::Strip,
+    /// The service that started this helper.
+    service: u32,
+}
+
+impl host::Seat for Desk {
+    fn banner(&self, text: Option<String>) {
+        self.strip.show(text);
+    }
+
+    fn banner_clicked(&self) -> bool {
+        self.strip.clicked()
+    }
+
+    fn own_desk(&self) -> bool {
+        own_desk()
+    }
+
+    fn ask(&self, session_id: Uuid, text: String, answers: mpsc::Sender<(Uuid, bool)>) {
+        std::thread::spawn(move || {
+            let _ = answers.send((session_id, x11::ask(&text, Duration::from_secs(50))));
+        });
+    }
+
+    fn gone(&self) -> bool {
+        std::os::unix::process::parent_id() != self.service
+    }
+}
+
+/// Where received files go, when the folder is root's own. No folder, no files.
+fn received_files() -> Option<PathBuf> {
+    let folder = seat::files_dir(DEV);
+    match trusted(&folder) {
+        Ok(()) => Some(folder),
+        Err(why) => {
+            remvanta_engine::note(&format!("helper: no files are taken, {why}"));
+            None
+        }
+    }
+}
+
+fn config(state_dir: PathBuf) -> Config {
+    let os = os_info::get();
+    Config {
+        state_dir,
+        platform: "linux".into(),
+        os_version: super::system_name(&format!("{} {}", os.os_type(), os.version())),
+        app_version: VERSION.into(),
+        computer_name: gethostname::gethostname().to_string_lossy().into_owned(),
+        can_host: true,
+        input: InputMode::System,
+        // The clipboard is the one of the screen the helper is on. A file sent here goes to
+        // the folder every user of the PC can read.
+        clipboard: ClipboardMode::System,
+        files_dir: received_files(),
+        test_pattern: false,
+        fail_capture: false,
+        // Sound belongs to a person's own session; root has none to pass on.
+        audio: AudioMode::Off,
+        audio_playout: false,
+        audio_stats: false,
+        update: None::<UpdateConfig>,
+        hardware: None,
+    }
+}
+
+fn helper() -> i32 {
+    let folder = state_dir();
+    // The clipboard is the signed-in person's. At the lock and sign-in screens it stays shut:
+    // whoever connects then has not shown that they are that person.
+    remvanta_engine::set_clipboard_gate(own_desk);
+    let places = host::Places { folder: folder.clone(), busy: busy_note(), status: status_file(), version: VERSION };
+    let desk = Desk { strip: x11::Strip::start(), service: std::os::unix::process::parent_id() };
+    host::run(config(folder), places, &desk)
+}

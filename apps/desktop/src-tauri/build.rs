@@ -2,6 +2,13 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         swift_part();
     }
+    // The version the program says it is, readable in its file (`service/seat.rs`). A test
+    // build may say another one, so that an update to it can be tried; never a release.
+    let said = std::env::var("REMVANTA_TEST_VERSION").ok().filter(|version| {
+        !version.is_empty() && std::env::var("PROFILE").as_deref() == Ok("debug") && version.chars().all(|c| c.is_ascii_digit() || c == '.')
+    });
+    println!("cargo:rustc-env=REMVANTA_VERSION_SAID={}", said.unwrap_or_else(|| std::env::var("CARGO_PKG_VERSION").expect("version")));
+    println!("cargo:rerun-if-env-changed=REMVANTA_TEST_VERSION");
     tauri_build::build()
 }
 

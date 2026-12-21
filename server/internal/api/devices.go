@@ -52,7 +52,7 @@ type device struct {
 	Readiness          *readiness `json:"readiness,omitempty"`
 	LastSeenAt         *time.Time `json:"last_seen_at,omitempty"`
 	CreatedAt          time.Time  `json:"created_at"`
-	// AppOnly: the app on a PC that the Windows service shares. It connects to other
+	// AppOnly: the app on a PC that the system service shares. It connects to other
 	// computers; nobody connects to it. HandoverFrom is, on the service's device, the
 	// app's entry whose place it took.
 	AppOnly      bool       `json:"app_only,omitempty"`
@@ -276,7 +276,7 @@ func (s *Server) revokeDevice(q *request) error {
 		if _, err := tx.Exec(q.ctx(), `DELETE FROM device_tokens WHERE device_id=$1`, id); err != nil {
 			return err
 		}
-		// A PC the Windows service shared: with its entry gone, the app on it is an
+		// A PC the system service shared: with its entry gone, the app on it is an
 		// ordinary computer again, under the PC's name, and says itself what it can share.
 		if _, err := tx.Exec(q.ctx(), `UPDATE devices a SET app_only=false, name=regexp_replace(a.name, ' \(app\)$', '')
 			FROM devices pc WHERE pc.id=$1 AND a.id=pc.handover_from AND a.app_only AND a.revoked_at IS NULL`, id); err != nil {
@@ -326,13 +326,13 @@ func (s *Server) createEnrollment(q *request) error {
 }
 
 // agentHandover gives an enrolled device a code with which another key takes its place: the
-// same name and group, a new device, and this one removed. The Windows app uses it when the
+// same name and group, a new device, and this one kept as an app only. The app uses it when the
 // system service takes over the PC, whose key the service cannot use. Only the device
 // itself can ask, and a new code makes an older one of the same device worthless.
 func (s *Server) agentHandover(q *request) error {
-	// Only a Windows PC has a service to hand over to. For every other device the key it
-	// was added with stays the only way to be that device.
-	if q.dev.Platform != "windows" {
+	// Only a Windows or Linux PC has a service to hand over to. For every other device the
+	// key it was added with stays the only way to be that device.
+	if q.dev.Platform != "windows" && q.dev.Platform != "linux" {
 		return errNotFound
 	}
 	var appOnly bool

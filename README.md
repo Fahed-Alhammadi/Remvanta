@@ -59,6 +59,7 @@ the networks allow it and through your own relay when they do not.
 - [Desktop apps](#desktop-apps)
 - [Set a computer up once](#set-a-computer-up-once)
 - [A Windows PC at its sign-in screen](#a-windows-pc-at-its-sign-in-screen)
+- [A Linux PC at its sign-in screen](#a-linux-pc-at-its-sign-in-screen)
 - [Computers without the app (RDP and VNC)](#computers-without-the-app-rdp-and-vnc)
 - [When a session fails](#when-a-session-fails)
 - [Updating](#updating)
@@ -256,11 +257,12 @@ What to know:
 - **Your server is trusted for this.** With nobody there, the computer lets in whoever your server says is
   signed in and in its group. Keep the server safe: HTTPS, two-step sign-in for everyone, updates. See
   [`docs/adr/0013-unattended-trusts-the-server.md`](docs/adr/0013-unattended-trusts-the-server.md).
-- **After a restart, someone must be signed in, except on Windows with the service.** The app runs in a
-  signed-in desktop session. A Mac or a Linux computer that restarts and waits at its sign-in screen cannot
-  be reached until someone signs in; for a computer nobody visits, turn on automatic sign-in in the system's
-  settings. A Windows PC can run the Remvanta service instead: see
-  [A Windows PC at its sign-in screen](#a-windows-pc-at-its-sign-in-screen).
+- **After a restart, someone must be signed in, except on a PC with the service.** The app runs in a
+  signed-in desktop session. A Mac that restarts and waits at its login window cannot be reached until
+  someone signs in; for a Mac nobody visits, turn on automatic login in its settings. A Windows or Linux PC
+  can run the Remvanta service instead: see
+  [A Windows PC at its sign-in screen](#a-windows-pc-at-its-sign-in-screen) and
+  [A Linux PC at its sign-in screen](#a-linux-pc-at-its-sign-in-screen).
 - **Both sides need 0.3.0 or newer.** Update the server first, then the apps. A computer with an older app
   can only be watched from a browser.
 - **Updates with nobody there.** A computer whose group may use it when nobody is here installs a new
@@ -309,6 +311,66 @@ What to know:
   the whole PC in its group. See [`docs/adr/0016-system-service-on-windows.md`](docs/adr/0016-system-service-on-windows.md).
 - Tested on one Windows 11 test machine with development builds, by a script. Not tested: a real sign-in
   screen and lock screen, typing a password there, Windows' administrator question answered by a person.
+
+## A Linux PC at its sign-in screen
+
+Optional, new after 0.5.0. The Remvanta service starts with the PC, before anyone signs in. With it a Linux
+PC is reachable after a restart and at its sign-in screen, and you can type the password from far.
+
+It shares **X11 screens only**. It cannot share a Wayland session or a Wayland sign-in screen: while one is
+in front, nobody can connect, and the app on the PC says so. Ubuntu and Fedora use Wayland unless you choose
+otherwise: for GNOME, set `WaylandEnable=false` in `/etc/gdm3/custom.conf` (`/etc/gdm/custom.conf` on
+Fedora) and restart. Desktops with LightDM (Xfce, MATE, Cinnamon, Linux Mint) use X11 already.
+
+Set it up in one of two ways. Each needs an administrator of the PC once.
+
+- **A new PC**, in a terminal, with the line from the console:
+  `sudo ./Remvanta-<version>-x86_64.AppImage service-setup '<line>'`. Add a name in quotes after the line
+  to choose the PC's name.
+- **A PC the app has already added:** open Remvanta on it, go to "This computer" and choose
+  **Set up the service**. The system asks for an administrator's password. The PC keeps its name and its
+  group, and the app stays added under the PC's name with "(app)" after it, as on Windows.
+
+<p align="center">
+  <img src="screenshots/desktop/linux/08-service-sign-in-screen.png" width="620" alt="A Linux PC's sign-in screen as another computer sees it through Remvanta, with the banner at the top that says who is connected and that a click ends it">
+</p>
+
+The picture is what a second test computer received from a test PC (Debian 13 with LightDM) that nobody was
+signed in to.
+
+What to know:
+
+- The service is a systemd unit, `remvanta.service`. Its program is a copy in `/opt/remvanta-service/`; the
+  AppImage you started it from is no longer needed for it.
+- The switch "people in this PC's group connect when nobody is here" is on the app's "This computer" page
+  and needs an administrator. In a terminal: `sudo /opt/remvanta-service/AppRun service-unattended on` or
+  `off`.
+- With the switch off, the person signed in is asked for each connection, with Yes and No. At the sign-in
+  screen nobody can answer, so nobody can connect then.
+- A banner is at the top of the screen while someone is connected. A click on it ends the connection.
+  Names in it show Latin letters only.
+- Received files go to `/srv/remvanta/`, which every user of the PC can read. Clipboard text goes to the
+  person signed in; at the sign-in screen and at a lock screen that tells the system it is locked, the
+  clipboard is shut.
+- No sound from a PC that the service shares.
+- The service keeps itself up to date from the same signed releases, when nobody is connected.
+- Remove it with `sudo /opt/remvanta-service/AppRun service-uninstall`. The PC's identity stays in
+  `/var/lib/remvanta/` and received files stay; the command says so.
+- The service runs as root, and so does the part of it that shows the screen. Put only people you trust
+  with the whole PC in its group. See
+  [`docs/adr/0017-system-service-on-linux.md`](docs/adr/0017-system-service-on-linux.md).
+- With GNOME's sign-in screen on X11, signing in moves to another screen, so the connection ends there.
+  Connect again to reach the desktop. With LightDM the same connection carries on.
+- Tested by scripts with development builds: in containers, and on one small virtual PC (Debian 13, LightDM,
+  Xfce) where the sign-in screen was seen, the password typed from far, the PC restarted and the service
+  updated. Not tested: GNOME, KDE, Wayland of any kind, a lock screen, other distributions, and the app's
+  buttons that lead to the administrator's password.
+
+## A Mac at its login window
+
+Not possible yet. A Mac needs its person signed in and the app running. For a Mac nobody visits, turn on
+automatic login in System Settings (it is not offered while FileVault is on). What it would take is written
+in [`docs/adr/0017-system-service-on-linux.md`](docs/adr/0017-system-service-on-linux.md).
 
 ## Computers without the app (RDP and VNC)
 
@@ -550,6 +612,11 @@ Said plainly, because remote control software has to be trusted.
   moves the mouse to its buttons), in both roles: adding the computer with one pasted line, the question
   and the banner, sign-in, the list, a session with mouse, keys, clipboard and a file, Settings, Account,
   About, the start-up entry, the tray, and updates ([`scripts/e2e-desktop.sh`](scripts/e2e-desktop.sh)).
+- The Linux service: in containers ([`scripts/e2e-linux-service.sh`](scripts/e2e-linux-service.sh): hand-over,
+  control with nobody asked, banner, question, clipboard, files, a pretend screen of a normal user), and on
+  a small virtual PC with a real sign-in screen ([`scripts/e2e-linux-pc.sh`](scripts/e2e-linux-pc.sh), by
+  hand before a release: set up from the AppImage, sign-in screen, password typed from far, restart, update,
+  removal).
 - The desktop app on this one Mac, as a development build: added with a key made in the Secure Enclave,
   signed in, connected to another computer. The old Mac app added the Mac and the new app carried on with
   the same key. A test copy updated itself to a newer test copy with nobody asked.
@@ -735,8 +802,10 @@ your own computer only.
   Remvanta makes no certificate itself: see [HTTPS with a reverse proxy](#https-with-a-reverse-proxy).
 - "Send keys" has Ctrl+Alt+Del for a Windows computer only when the Remvanta service runs there. Windows
   takes that key only from a system service.
-- A Mac or a Linux computer that restarted and waits at its sign-in screen cannot be reached until someone
-  signs in there. Automatic sign-in is the way around it. A Windows PC can run the service.
+- A Mac that restarted and waits at its login window cannot be reached until someone signs in there.
+  Automatic login is the way around it. A Windows or Linux PC can run the service.
+- The Linux service shares X11 screens only, not Wayland, and sends no sound. The packaged app needs the
+  system's sound library (`libasound2`), which desktops have.
 - The Windows service is new: a real sign-in screen, a lock screen and typing a password there were not
   tested. It has no way back to an older version when a new one does not start.
 - Started at sign-in, the app shows no window and sits in the tray or menu bar. A Linux desktop without a

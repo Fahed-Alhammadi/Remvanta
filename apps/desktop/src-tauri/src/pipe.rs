@@ -118,20 +118,20 @@ fn config(app: &AppHandle) -> Result<Config, String> {
     })
 }
 
-/// The server gave the line with which the Windows service takes this PC over. An
-/// administrator sets the service up with it (Windows asks); once the service says the PC
+/// The server gave the line with which the system service takes this PC over. An
+/// administrator sets the service up with it (the system asks); once the service says the PC
 /// is added, the server keeps this app's own entry as an app only, and the app stops sharing.
 /// Not on the core's own thread, which must stay free.
 fn take_over(app: &AppHandle, line: &str) {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         let (app, line) = (app.clone(), line.to_owned());
         std::thread::spawn(move || {
-            use crate::service::{taken_over, win};
-            let before = win::read_status();
+            use crate::service::{system, taken_over};
+            let before = system::read_status();
             let server = app.state::<Pipe>().server.lock().map(|known| known.clone()).unwrap_or_default();
             // A PC whose person is asked for each connection stays that way.
-            if let Err(message) = win::take_over(&line, app.state::<Shell>().is_unattended()) {
+            if let Err(message) = system::take_over(&line, app.state::<Shell>().is_unattended()) {
                 let _ = app.emit(
                     "core",
                     serde_json::json!({"event": "error", "code": "SERVICE_SETUP", "message": message, "session_id": null}).to_string(),
@@ -141,7 +141,7 @@ fn take_over(app: &AppHandle, line: &str) {
             // The code lives ten minutes; the administrator may take a while to agree.
             for _ in 0..300 {
                 std::thread::sleep(std::time::Duration::from_secs(2));
-                if taken_over(before.as_ref(), win::read_status().as_ref(), &server) {
+                if taken_over(before.as_ref(), system::read_status().as_ref(), &server) {
                     remvanta_engine::note("the service has taken this PC over; the app stays added and no longer shares it");
                     for command in crate::service::stand_back() {
                         app.state::<Pipe>().send(command);
@@ -151,7 +151,7 @@ fn take_over(app: &AppHandle, line: &str) {
             }
         });
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     let _ = (app, line);
 }
 

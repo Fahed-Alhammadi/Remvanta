@@ -80,10 +80,10 @@ pub struct Info {
     install_updates_alone: bool,
     /// False for a copy that cannot register itself: the switch is then not shown.
     can_start_with_computer: bool,
-    /// Windows: the system service is set up on this PC and makes it reachable, so the app
+    /// The system service is set up on this PC and makes it reachable, so the app
     /// itself does not.
     service: bool,
-    /// This system can have the service at all (Windows).
+    /// This system can have the service at all (Windows, Linux).
     service_possible: bool,
 }
 
@@ -98,31 +98,31 @@ pub fn app_info(app: AppHandle, shell: tauri::State<'_, Shell>) -> Info {
         install_updates_alone: shell.installs_alone(),
         can_start_with_computer: autostart::supported(),
         service: crate::service::installed(),
-        service_possible: cfg!(windows),
+        service_possible: cfg!(any(windows, target_os = "linux")),
     }
 }
 
-/// What the Windows service on this PC says about itself. None where there is no service,
-/// or when it has said nothing yet.
+/// What the service on this PC says about itself. None where there is no service, or when
+/// it has said nothing yet.
 #[tauri::command]
 pub fn service_status() -> Option<crate::service::Status> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
-        crate::service::win::read_status()
+        crate::service::system::read_status()
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     None
 }
 
-/// Asks an administrator (Windows' own question) to turn the service's "connect when nobody
-/// is here" on or off.
+/// Asks an administrator (the system's own question) to turn the service's "connect when
+/// nobody is here" on or off.
 #[tauri::command]
 pub fn service_switch(on: bool) -> Result<(), String> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
-        crate::service::win::elevate(if on { "service-unattended on" } else { "service-unattended off" })
+        crate::service::system::elevate(if on { "service-unattended on" } else { "service-unattended off" })
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = on;
         Err("This computer has no Remvanta service.".into())

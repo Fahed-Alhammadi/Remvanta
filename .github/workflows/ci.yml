@@ -196,7 +196,7 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
-      - run: shellcheck -x apps/desktop/build.sh apps/desktop/build-inner.sh apps/desktop/package.sh apps/desktop/legal/notices.sh apps/desktop/windows/check-installer-on-linux.sh scripts/e2e-desktop.sh scripts/e2e-appimage.sh
+      - run: shellcheck -x apps/desktop/build.sh apps/desktop/build-inner.sh apps/desktop/package.sh apps/desktop/legal/notices.sh apps/desktop/windows/check-installer-on-linux.sh scripts/e2e-desktop.sh scripts/e2e-appimage.sh scripts/e2e-linux-service.sh scripts/e2e-linux-pc.sh
       - name: The Windows installer script is valid NSIS
         run: sh apps/desktop/windows/check-installer-on-linux.sh
       - name: Formatter, clippy, Rust and page tests, and a build, in the build image
@@ -207,6 +207,8 @@ jobs:
         run: REMVANTA_BUILD_JOBS=4 core/build.sh
       - name: The app on a virtual screen, against the server and another computer
         run: sh scripts/e2e-desktop.sh remvanta:ci
+      - name: The Linux system service on a screen started as a display manager starts one
+        run: sh scripts/e2e-linux-service.sh remvanta:ci
       - name: The AppImage on a machine without WebKitGTK, and a whole update, with a key made for this run
         run: REMVANTA_BUILD_JOBS=4 sh scripts/e2e-appimage.sh
 
