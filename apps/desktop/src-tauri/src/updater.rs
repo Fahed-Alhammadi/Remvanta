@@ -336,6 +336,15 @@ mod tests {
         assert!(updater.get("dangerousInsecureTransportProtocol").is_none());
     }
 
+    /// The Mac app before 0.4.0 updates itself with Sparkle. Sparkle's release tool signs a
+    /// build only when the app inside carries this key, and an unsigned build is refused.
+    #[test]
+    fn the_mac_bundle_carries_the_update_key_for_the_feed_of_older_mac_apps() {
+        let plist = include_str!("../Info.plist");
+        let wanted = format!("<key>SUPublicEDKey</key>\n\t<string>{}</string>", remvanta_engine::update::PUBLIC_KEY);
+        assert!(plist.contains(&wanted), "Info.plist has no SUPublicEDKey with this project's update key");
+    }
+
     #[test]
     fn a_version_is_installed_alone_only_when_allowed_and_nobody_is_connected() {
         let quiet = Alone { automatic: true, wanted: true, busy: false, offered: "0.4.1", tried: None };

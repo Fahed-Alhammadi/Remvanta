@@ -207,6 +207,8 @@ jobs:
           test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = io.remvanta.desktop
           # Macs with the app before 0.4.0 take this one only when its build number is higher.
           test "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" = "$BUILD_NUMBER"
+          # Sparkle's release tool signs the build for older Mac apps only when the app carries the key.
+          test "$(plutil -extract SUPublicEDKey raw "$app/Contents/Info.plist")" = "$(sed -n 's/^pub const PUBLIC_KEY: &str = "\(.*\)";$/\1/p' core/crates/engine/src/update.rs)"
         env:
           BUILD_NUMBER: ${{ github.run_number }}
       - name: Notarize and staple
