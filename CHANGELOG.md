@@ -4,6 +4,8 @@ Newest first.
 
 ## Unreleased
 
+## 0.4.0 (2026-12-21)
+
 **One desktop app for Mac, Windows and Linux.**
 
 **Before you update:**
@@ -33,8 +35,9 @@ Newest first.
 - Settings can be opened before a computer is added.
 - Development: the core's tests now also run on Windows in CI. The C library `core/crates/ffi` is removed.
 
-Not tested: a session with a Windows computer through the new app, the app on a real Linux desktop, and
-updating from the real release feed. See "What has been tested" in the README.
+Not tested: a session with an installed release copy on Windows (a development copy was used), the app on a
+real Linux desktop, the system service for a PC at its sign-in screen (not built yet), and updating from the
+real release feed. See "What has been tested" in the README.
 
 ## 0.3.0 (2026-12-20)
 
