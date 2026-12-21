@@ -4,6 +4,8 @@ Newest first.
 
 ## Unreleased
 
+## 0.6.0 (2026-12-21)
+
 **A Linux PC can be reached at its sign-in screen. Use a browser at home: a guide and fixes for HTTPS behind a reverse proxy. The app stays added when a PC moves to the service.**
 
 **Before you update:** update the server before the apps. The new app on a Windows PC expects the new server
