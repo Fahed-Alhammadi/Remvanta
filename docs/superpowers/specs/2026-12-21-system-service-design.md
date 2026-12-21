@@ -1,6 +1,6 @@
 # The system service: reaching a computer at its sign-in screen
 
-Date: 2026-12-21. Status: DRAFT, written by Claude for the owner to read. Nothing here is built.
+Date: 2026-12-21. Status: DRAFT, written by Claude for the owner to read. Building started the same day with the suggested answers; what is built and tested is in `docs/adr/0016-system-service-on-windows.md`.
 
 ## What it is for
 

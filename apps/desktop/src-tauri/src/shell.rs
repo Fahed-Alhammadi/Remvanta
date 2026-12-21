@@ -74,6 +74,9 @@ pub struct Info {
     install_updates_alone: bool,
     /// False for a copy that cannot register itself: the switch is then not shown.
     can_start_with_computer: bool,
+    /// Windows: the system service is set up on this PC and makes it reachable, so the app
+    /// itself does not.
+    service: bool,
 }
 
 #[tauri::command]
@@ -86,6 +89,7 @@ pub fn app_info(app: AppHandle, shell: tauri::State<'_, Shell>) -> Info {
         start_with_computer: settings.start_with_computer,
         install_updates_alone: shell.installs_alone(),
         can_start_with_computer: autostart::supported(),
+        service: crate::service::installed(),
     }
 }
 

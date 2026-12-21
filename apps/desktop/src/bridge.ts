@@ -75,7 +75,7 @@ export function input(sessionId: string, message: string | null): void {
   if (message) void invoke("core_send", { command: `{"cmd":"input","session_id":"${sessionId}","input":${message}}` });
 }
 
-export interface AppInfo { name: string; version: string; automatic_updates: boolean; start_with_computer: boolean; install_updates_alone: boolean; can_start_with_computer: boolean }
+export interface AppInfo { name: string; version: string; automatic_updates: boolean; start_with_computer: boolean; install_updates_alone: boolean; can_start_with_computer: boolean; service: boolean }
 
 /** The app's own name, version and switches. */
 export function appInfo(): Promise<AppInfo> {

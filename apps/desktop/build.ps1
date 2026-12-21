@@ -76,7 +76,7 @@ if ($Installer) {
     $setup = Join-Path $here "build\$($name -replace ' ', '-')-$version-x64-Setup.exe"
     Invoke-Checked {
         makensis /V2 /WX "/DVERSION=$version" '/DARCH=x64' "/DSOURCE=$app" "/DICON=$(Join-Path $tauri 'icons\icon.ico')" `
-            "/DWEBVIEW2=$webview" "/DOUTFILE=$setup" "/DAPP=$name" (Join-Path $here 'windows\remvanta.nsi')
+            "/DWEBVIEW2=$webview" "/DOUTFILE=$setup" "/DAPP=$name" "/DSERVICE_NAME=$($name -replace ' ', '')Service" (Join-Path $here 'windows\remvanta.nsi')
     }
     Write-Host "packaged $setup"
 }

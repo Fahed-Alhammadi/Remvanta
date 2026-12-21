@@ -84,7 +84,9 @@ fn config(app: &AppHandle) -> Result<Config, String> {
         os_version: format!("{} {}", os.os_type(), os.version()),
         app_version: app.package_info().version.to_string(),
         computer_name: gethostname::gethostname().to_string_lossy().into_owned(),
-        can_host: true,
+        // Where the system service is set up it is the host, with the computer's own
+        // identity. The app then only connects to other computers.
+        can_host: !crate::service::installed(),
         input: InputMode::System,
         // A test run keeps its clipboard in a file, away from the real one.
         clipboard: match hooks::dev_option("CLIPBOARD_FILE") {

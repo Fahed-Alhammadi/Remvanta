@@ -15,6 +15,13 @@
 ;   /R  start Remvanta again when done
 ; and the app looks for uninstall.exe next to itself to know it was installed this way.
 ;
+; The system service (reach this PC before anyone has signed in) is an option. It needs an
+; administrator once, and the line from the console that adds the PC:
+;   /SERVICE          set the service up (Windows asks for an administrator)
+;   /LINE=<line>      and add this PC with this line
+; The service updates itself. It runs the next version of this installer with
+;   /ONLYPROGRAM  only put the program in the folder given with /D=, and nothing else
+;
 ; The app draws its pages with Microsoft's WebView2, which Windows 11 has and nearly every
 ; Windows 10. Where it is missing, Microsoft's own small setup for it, carried inside this
 ; installer, puts it in for this person (give /DWEBVIEW2=<MicrosoftEdgeWebview2Setup.exe>).
@@ -49,6 +56,10 @@ SetCompressor /SOLID lzma
   !define APP "Remvanta"
 !endif
 !define EXE "Remvanta.exe"
+; How Windows knows the system service of this app (the program picks the same name).
+!ifndef SERVICE_NAME
+  !define SERVICE_NAME "RemvantaService"
+!endif
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP}"
 
 Name "${APP}"
@@ -65,9 +76,14 @@ VIAddVersionKey "LegalCopyright" "(c) Fahed Alhammadi"
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
 !include "LogicLib.nsh"
+!include "nsDialogs.nsh"
 
 Var Passive
 Var Restart
+Var ExtractOnly
+Var Service
+Var Line
+Var LineField
 
 !define MUI_ICON "${ICON}"
 !define MUI_UNICON "${ICON}"
@@ -76,6 +92,7 @@ Var Restart
 ; During an update no page asks anything.
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipWhenPassive
 !insertmacro MUI_PAGE_WELCOME
+Page custom ServicePage ServicePageLeave
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipWhenPassive
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${EXE}"
@@ -87,10 +104,53 @@ Var Restart
 
 !insertmacro MUI_LANGUAGE "English"
 
+; Reads /LINE=<line> from the options in $R0 into $Line and takes it out of $R0. The line
+; ends at the next space (it has none itself), or at the closing quote when it starts with one.
+; GetOptions cannot read it: it ends a value at the first slash, and the line is an address.
+Function TakeLine
+  StrCpy $Line ""
+  StrCpy $R7 0
+  ${Do}
+    StrCpy $R9 $R0 6 $R7
+    ${If} $R9 == ""
+      Return
+    ${EndIf}
+    ${If} $R9 == "/LINE="
+      ${ExitDo}
+    ${EndIf}
+    IntOp $R7 $R7 + 1
+  ${Loop}
+  StrCpy $R6 $R0 $R7        ; what stands before the option
+  IntOp $R7 $R7 + 6
+  StrCpy $R5 $R0 "" $R7     ; the line and what follows it
+  StrCpy $R8 " "
+  StrCpy $R9 $R5 1
+  ${If} $R9 == '"'
+    StrCpy $R8 '"'
+    StrCpy $R5 $R5 "" 1
+  ${EndIf}
+  StrCpy $R7 0
+  ${Do}
+    StrCpy $R9 $R5 1 $R7
+    ${If} $R9 == ""
+    ${OrIf} $R9 == $R8
+      ${ExitDo}
+    ${EndIf}
+    IntOp $R7 $R7 + 1
+  ${Loop}
+  StrCpy $Line $R5 $R7
+  IntOp $R7 $R7 + 1
+  StrCpy $R5 $R5 "" $R7
+  StrCpy $R0 "$R6 $R5"
+FunctionEnd
+
 Function .onInit
   StrCpy $Passive 0
   StrCpy $Restart 0
   ${GetParameters} $R0
+  ; The line first, and out of the way: it is an address, and its slashes must not be
+  ; read as options.
+  Call TakeLine
   ClearErrors
   ${GetOptions} $R0 "/P" $R1
   ${IfNot} ${Errors}
@@ -102,11 +162,62 @@ Function .onInit
   ${IfNot} ${Errors}
     StrCpy $Restart 1
   ${EndIf}
+  StrCpy $ExtractOnly 0
+  StrCpy $Service 0
+  ClearErrors
+  ${GetOptions} $R0 "/ONLYPROGRAM" $R1
+  ${IfNot} ${Errors}
+    StrCpy $ExtractOnly 1
+    SetSilent silent
+  ${EndIf}
+  ClearErrors
+  ${GetOptions} $R0 "/SERVICE" $R1
+  ${IfNot} ${Errors}
+    StrCpy $Service 1
+  ${EndIf}
   ClearErrors
   ; The app leaves this note when it installs an update by itself, with nobody at the PC:
   ; then nothing is shown at all. The app that starts afterwards puts the note away.
   ${If} ${FileExists} "$LOCALAPPDATA\${APP}\update-alone"
     SetSilent silent
+  ${EndIf}
+FunctionEnd
+
+; The page that offers the system service. Not shown during an update: the service, where
+; it is set up, updates itself.
+Var ServiceBox
+Function ServicePage
+  ${If} $Passive == 1
+    Abort
+  ${EndIf}
+  !insertmacro MUI_HEADER_TEXT "Reach this PC when nobody is signed in" "Optional. Needs an administrator once."
+  nsDialogs::Create 1018
+  Pop $R6
+  ${NSD_CreateCheckbox} 0 0 100% 12u "Also reach this PC at its sign-in screen and while it is locked"
+  Pop $ServiceBox
+  ${If} $Service == 1
+    ${NSD_Check} $ServiceBox
+  ${EndIf}
+  ${NSD_CreateLabel} 0 20u 100% 36u "This sets up the Remvanta service, which starts with Windows. People in this PC's group can then connect before anyone has signed in. In your Remvanta console choose Add device, press Show the line, and paste the line here:"
+  Pop $R6
+  ${NSD_CreateText} 0 60u 100% 12u "$Line"
+  Pop $LineField
+  ${NSD_CreateLabel} 0 78u 100% 24u "Leave the box unticked to use ${APP} as an ordinary app. It then makes this PC reachable only while you are signed in."
+  Pop $R6
+  nsDialogs::Show
+FunctionEnd
+
+Function ServicePageLeave
+  ${NSD_GetState} $ServiceBox $R6
+  ${NSD_GetText} $LineField $Line
+  ${If} $R6 == ${BST_CHECKED}
+    StrCpy $Service 1
+    ${If} $Line == ""
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Paste the line from your Remvanta console, or untick the box."
+      Abort
+    ${EndIf}
+  ${Else}
+    StrCpy $Service 0
   ${EndIf}
 FunctionEnd
 
@@ -163,6 +274,12 @@ FunctionEnd
 
 Section "Remvanta" SecMain
   SectionIn RO
+  ; For the service's own update: the program, into the folder that was given, and no more.
+  ${If} $ExtractOnly == 1
+    SetOutPath "$INSTDIR"
+    File "${SOURCE}\${EXE}"
+    Return
+  ${EndIf}
   Call WaitUntilClosed
 !ifdef WEBVIEW2
   Call FindWebView2
@@ -203,6 +320,18 @@ Section "Remvanta" SecMain
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   IntFmt $0 "0x%08X" $0
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "EstimatedSize" "$0"
+
+  ; The system service, when it was chosen. Windows asks for an administrator here, once.
+  ; Never during an update.
+  ${If} $Service == 1
+  ${AndIf} $Passive == 0
+    DetailPrint "Setting up the Remvanta service"
+    ${If} $Line == ""
+      ExecShellWait "runas" "$INSTDIR\${EXE}" "service-setup" SW_HIDE
+    ${Else}
+      ExecShellWait "runas" "$INSTDIR\${EXE}" 'service-setup "$Line"' SW_HIDE
+    ${EndIf}
+  ${EndIf}
 SectionEnd
 
 ; After an update the app starts again, as the person asked when they chose "Restart to update".
@@ -215,6 +344,15 @@ FunctionEnd
 ; The uninstaller removes the program. What the app saved (this PC's key and settings, in
 ; the person's AppData folder) stays, so that installing again finds it.
 Section "Uninstall"
+  ; The system service goes with the app (Windows asks for an administrator). This PC's
+  ; identity stays in ProgramData, as the app's stays in AppData.
+  SetRegView 64
+  ReadRegStr $R7 HKLM "SYSTEM\CurrentControlSet\Services\${SERVICE_NAME}" "ImagePath"
+  SetRegView lastused
+  ${If} $R7 != ""
+  ${AndIf} ${FileExists} "$INSTDIR\${EXE}"
+    ExecShellWait "runas" "$INSTDIR\${EXE}" "service-uninstall" SW_HIDE
+  ${EndIf}
   Delete "$SMPROGRAMS\${APP}.lnk"
   ${If} ${FileExists} "$INSTDIR\${EXE}"
     RMDir /r "$INSTDIR"

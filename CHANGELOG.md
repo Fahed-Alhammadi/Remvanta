@@ -4,6 +4,18 @@ Newest first.
 
 ## Unreleased
 
+**Windows: reach a PC before anyone has signed in (in progress, not released).**
+
+- New, optional: the Windows installer can set up the Remvanta service ("Also reach this PC at its sign-in
+  screen and while it is locked"). It needs an administrator once and the line from the console. The PC is
+  then reachable after a restart with nobody signed in, and while it is locked.
+- Ctrl+Alt+Del typed in a session reaches a Windows PC that runs the service.
+- A banner is on the PC's screen while someone is connected through the service. A click on it ends the session.
+- The service updates itself from the same signed feed, never while someone is connected.
+- Where the service is set up, the app on that PC only connects to other computers.
+- Not yet: the service's state in the app, files and the clipboard through the service, and a request that
+  needs a person's yes (it is refused). See `docs/adr/0016-system-service-on-windows.md` for what was tested.
+
 ## 0.4.0 (2026-12-21)
 
 **One desktop app for Mac, Windows and Linux.**

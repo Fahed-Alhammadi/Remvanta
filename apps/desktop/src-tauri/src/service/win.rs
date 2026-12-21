@@ -1,6 +1,7 @@
 //! The Windows side of the system service: what needs Windows itself. The decisions are in
 //! `service.rs`; this file carries them out.
 
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command as Program;
 use std::ptr::{null, null_mut};
@@ -58,6 +59,10 @@ pub fn run(word: Word) -> i32 {
         Word::Install => told(install()),
         Word::Uninstall => told(uninstall()),
         Word::Join { line, name } => told(join(&line, name.as_deref())),
+        Word::Setup { line, name } => told(install().and_then(|installed| match line {
+            Some(line) => join(&line, name.as_deref()).map(|added| format!("{installed}\n{added}")),
+            None => Ok(installed),
+        })),
         Word::Wrong(text) => told(Err(text.into())),
     }
 }
@@ -277,6 +282,92 @@ fn serve_sas() {
     });
 }
 
+// ---------------------------------------------------------------- the service's own updates
+
+/// Set when a new version is in place: the service stops its helper and ends without
+/// saying "stopped", so Windows starts it again, as the new version.
+static RESTART: AtomicBool = AtomicBool::new(false);
+
+fn busy_note() -> PathBuf {
+    state_dir().join("busy")
+}
+
+/// Where updates come from. A development build never asks the real feed by itself: it
+/// looks only where a test told it to, in a file only administrators can write.
+fn update_config(folder: &Path) -> Option<UpdateConfig> {
+    if !DEV {
+        return Some(UpdateConfig::released());
+    }
+    let text = std::fs::read_to_string(folder.join("update-test.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    Some(UpdateConfig { feed: value["feed"].as_str()?.into(), public_key: value["public_key"].as_str()?.into(), executable: None })
+}
+
+/// Looks for a newer version, takes the program out of its signed installer and puts it in
+/// place of this one. Gives the version when that happened.
+fn update_once() -> Result<Option<String>, String> {
+    let folder = state_dir().join("service");
+    let Some(config) = update_config(&folder) else { return Ok(None) };
+    let taken = folder.join("updated-to");
+    let before = std::fs::read_to_string(&taken).ok();
+    let wanted = |offered: &str| super::worth_taking(offered, before.as_deref());
+    let Some((version, installer)) =
+        remvanta_engine::update::fetch(&config, env!("CARGO_PKG_VERSION"), wanted).map_err(|e| format!("{e:#}"))?
+    else {
+        return Ok(None);
+    };
+    let work = folder.join("update");
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
+    let setup = work.join("Setup.exe");
+    std::fs::write(&setup, installer).map_err(|e| e.to_string())?;
+    let out = work.join("out");
+    let mut run = Program::new(&setup);
+    for argument in super::extract_arguments(&out) {
+        // As it is: the installer reads the folder to the end of the line, without quotes.
+        run.raw_arg(argument);
+    }
+    let status = run.status().map_err(|e| format!("the installer: {e}"))?;
+    let new = out.join("Remvanta.exe");
+    if !status.success() || !new.is_file() {
+        return Err(format!("the installer of {version} gave no program ({status})"));
+    }
+    // A running program cannot be overwritten, but it can be renamed.
+    let own = std::env::current_exe().map_err(|e| e.to_string())?;
+    let old = own.with_extension("old.exe");
+    let _ = std::fs::remove_file(&old);
+    std::fs::rename(&own, &old).map_err(|e| format!("move the old program away: {e}"))?;
+    if let Err(error) = std::fs::copy(&new, &own) {
+        let _ = std::fs::rename(&old, &own);
+        return Err(format!("put the new program in place: {error}"));
+    }
+    let _ = std::fs::write(&taken, &version);
+    let _ = std::fs::remove_dir_all(&work);
+    Ok(Some(version))
+}
+
+fn serve_updates() {
+    std::thread::spawn(|| {
+        let mut looked: Option<Instant> = None;
+        loop {
+            if super::update_now(busy_note().exists(), looked.map(|at| at.elapsed())) {
+                looked = Some(Instant::now());
+                match update_once() {
+                    Ok(Some(version)) => {
+                        remvanta_engine::note(&format!("service: version {version} is in place, starting again as it"));
+                        RESTART.store(true, Ordering::SeqCst);
+                        WAKE.1.notify_all();
+                        return;
+                    }
+                    Ok(None) => {}
+                    Err(error) => remvanta_engine::note(&format!("service: the update was not installed: {error}")),
+                }
+            }
+            std::thread::sleep(Duration::from_secs(30));
+        }
+    });
+}
+
 // ---------------------------------------------------------------- the service
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -413,11 +504,23 @@ unsafe extern "system" fn service_main(_count: u32, _arguments: *mut *mut u16) {
     remvanta_engine::note(&format!("service: {} started", env!("CARGO_PKG_VERSION")));
     report(SERVICE_RUNNING);
     serve_sas();
+    // What an update left behind: the program this one replaced.
+    if let Ok(own) = std::env::current_exe() {
+        let _ = std::fs::remove_file(own.with_extension("old.exe"));
+    }
+    serve_updates();
 
     let mut helper: Option<Helper> = None;
     let mut failures = 0u32;
     let mut not_before = Instant::now();
     while !STOP.load(Ordering::SeqCst) {
+        if RESTART.load(Ordering::SeqCst) {
+            if let Some(helper) = helper.take() {
+                helper.stop();
+            }
+            // No "stopped" is reported: to Windows the service failed, and it starts it again.
+            std::process::exit(1);
+        }
         if let Some(ended) = helper.take_if(|helper| !helper.alive()) {
             // A helper that ended within seconds could not run: the next one waits longer.
             failures = if ended.started.elapsed() < Duration::from_secs(20) { failures + 1 } else { 0 };
@@ -523,6 +626,7 @@ fn helper() -> i32 {
         Ok(engine) => engine,
         Err(_) => return 1,
     };
+    let _ = std::fs::remove_file(busy_note());
     remvanta_engine::on_secure_attention(ask_for_sas);
     remvanta_engine::note("helper: started");
     // Set while an administrator's `service-join` waits for its answer.
@@ -544,6 +648,12 @@ fn helper() -> i32 {
                 connected.retain(|(id, _)| *id != session_id);
                 if state != "ended" {
                     connected.push((session_id, peer_name));
+                }
+                // The service puts no new version in place while this note is there.
+                if connected.is_empty() {
+                    let _ = std::fs::remove_file(busy_note());
+                } else {
+                    let _ = std::fs::write(busy_note(), "");
                 }
                 let names: Vec<String> = connected.iter().map(|(_, name)| name.clone()).collect();
                 banner.show(super::banner_text(&names));

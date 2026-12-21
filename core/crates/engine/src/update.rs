@@ -116,6 +116,30 @@ fn replaceable(config: &UpdateConfig) -> bool {
     false
 }
 
+/// Looks for a version newer than `version` and downloads it. The download is refused when
+/// its signature does not fit the key. For a program that puts the new version in place
+/// itself (the Windows service). Gives the version and the file, or None when up to date
+/// or when `wanted` says no to the offered version.
+pub fn fetch(config: &UpdateConfig, version: &str, wanted: impl Fn(&str) -> bool) -> Result<Option<(String, Vec<u8>)>> {
+    let feed = Feed {
+        endpoints: vec![Url::parse(&config.feed).context("the update address")?],
+        pubkey: minisign_key(&config.public_key)?,
+        windows: None,
+    };
+    let current = Version::parse(version).context("this program's version")?;
+    let Some(update) =
+        UpdaterBuilder::new(current, feed).timeout(Duration::from_secs(30)).build()?.check().context("read the update feed")?
+    else {
+        return Ok(None);
+    };
+    // Asked before the download: a version the caller will not take is not fetched.
+    if !wanted(&update.version) {
+        return Ok(None);
+    }
+    let bytes = update.download().context("download the update")?;
+    Ok(Some((update.version.clone(), bytes)))
+}
+
 impl Updater {
     pub fn new(config: UpdateConfig, version: &str, state_dir: &Path, tell: impl Fn(Report) + Send + Sync + 'static) -> Self {
         Updater {

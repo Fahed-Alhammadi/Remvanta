@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { firstCommand } from "./first-logic";
+import { firstCommand, firstTexts } from "./first-logic";
 
 describe("what the first page sends", () => {
   it("adds this computer when the text is the console's line", () => {
@@ -16,5 +16,21 @@ describe("what the first page sends", () => {
 
   it("sends nothing for an empty field", () => {
     expect(firstCommand("   ", true)).toBeNull();
+  });
+});
+
+describe("firstTexts", () => {
+  it("asks for the console's line on a computer the app itself makes reachable", () => {
+    const texts = firstTexts(false, "this PC");
+    expect(texts.title).toBe("Add this PC to Remvanta");
+    expect(texts.switchShown).toBe(true);
+    expect(texts.label).toBe("Line from the console");
+  });
+  it("asks only for the server where the system service already makes the PC reachable", () => {
+    const texts = firstTexts(true, "this PC");
+    expect(texts.title).toBe("Use other computers from this PC");
+    expect(texts.switchShown).toBe(false);
+    expect(texts.label).toBe("Your server's address");
+    expect(texts.lead).toContain("Remvanta service");
   });
 });

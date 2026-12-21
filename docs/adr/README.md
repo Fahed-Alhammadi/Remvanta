@@ -21,3 +21,4 @@ the reason. Where a record and the kit disagree, the record wins.
 | [0013](0013-unattended-trusts-the-server.md) | With nobody there, the host trusts its server's signed word about who is asking; being in the group is the permission |
 | [0014](0014-one-desktop-app.md) | One desktop app for Mac, Windows and Linux, built with Tauri around the Rust core; the three separate apps are gone |
 | [0015](0015-updates-installed-with-nobody-asked.md) | A computer may install an update with nobody asked, when its switch is on and nobody is connected |
+| [0016](0016-system-service-on-windows.md) | A system service makes a Windows PC reachable before anyone signs in (proposed, built in part) |

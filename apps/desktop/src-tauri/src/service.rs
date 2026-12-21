@@ -29,6 +29,12 @@ pub enum Word {
         line: String,
         name: Option<String>,
     },
+    /// What the installer runs, once, as an administrator: install, and add the PC when
+    /// it was given the console's line.
+    Setup {
+        line: Option<String>,
+        name: Option<String>,
+    },
     /// A service word that cannot be followed: the text says why.
     Wrong(&'static str),
 }
@@ -45,6 +51,15 @@ pub fn word(arguments: &[String]) -> Word {
             [line] if line.contains('#') => Word::Join { line: line.clone(), name: None },
             [line, name] if line.contains('#') && !name.trim().is_empty() => Word::Join { line: line.clone(), name: Some(name.clone()) },
             _ => Word::Wrong("usage: remvanta service-join <the line from the console> [name]"),
+        },
+        Some("service-setup") => match rest {
+            [] => Word::Setup { line: None, name: None },
+            [line] if line.trim().is_empty() => Word::Setup { line: None, name: None },
+            [line] if line.contains('#') => Word::Setup { line: Some(line.clone()), name: None },
+            [line, name] if line.contains('#') => {
+                Word::Setup { line: Some(line.clone()), name: Some(name.clone()).filter(|name| !name.trim().is_empty()) }
+            }
+            _ => Word::Wrong("usage: remvanta service-setup [<the line from the console> [name]]"),
         },
         _ => Word::App,
     }
@@ -140,6 +155,39 @@ pub fn banner_text(names: &[String]) -> Option<String> {
         1 => format!("{who} and 1 other are connected to this PC with Remvanta. Click here to end it."),
         _ => format!("{who} and {rest} others are connected to this PC with Remvanta. Click here to end it."),
     })
+}
+
+/// How often the service looks for a newer version of itself.
+pub const UPDATE_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+
+/// Whether the service looks for an update now. Never while someone is connected: putting
+/// a new version in place restarts the helper and would cut them off.
+pub fn update_now(busy: bool, since_last_look: Option<std::time::Duration>) -> bool {
+    !busy && since_last_look.is_none_or(|since| since >= UPDATE_EVERY)
+}
+
+/// How the service runs the signed installer it downloaded: silently, and only to take the
+/// program out of it into `folder`. Nothing is installed for the system's own account.
+pub fn extract_arguments(folder: &Path) -> Vec<String> {
+    vec!["/S".into(), "/ONLYPROGRAM".into(), format!("/D={}", folder.display())]
+}
+
+/// Whether an offered version is put in place. One that was put in place before is not
+/// taken again: if it did not take, doing it again every time the service starts would
+/// keep the PC restarting its helper for nothing.
+pub fn worth_taking(offered: &str, taken_before: Option<&str>) -> bool {
+    taken_before.map(str::trim) != Some(offered.trim())
+}
+
+/// Whether the system service is set up on this computer. Only Windows has one.
+pub fn installed() -> bool {
+    #[cfg(windows)]
+    {
+        let key = format!(r"SYSTEM\CurrentControlSet\Services\{}", service_name(crate::paths::DEV));
+        windows_registry::LOCAL_MACHINE.open(key).is_ok()
+    }
+    #[cfg(not(windows))]
+    false
 }
 
 /// What the helper answers when someone asks to connect and a person would have to say
@@ -256,6 +304,44 @@ mod tests {
         let long = banner_text(&["x".repeat(500)]).expect("text");
         assert!(long.chars().count() < 140, "{}", long.chars().count());
         assert!(!banner_text(&["a\nb\tc".into()]).expect("text").contains(['\n', '\t']));
+    }
+
+    #[test]
+    fn the_installer_sets_up_with_or_without_the_line() {
+        assert_eq!(word(&arguments(&["service-setup"])), Word::Setup { line: None, name: None });
+        assert_eq!(word(&arguments(&["service-setup", "a#b"])), Word::Setup { line: Some("a#b".into()), name: None });
+        assert_eq!(
+            word(&arguments(&["service-setup", "a#b", "Front desk"])),
+            Word::Setup { line: Some("a#b".into()), name: Some("Front desk".into()) }
+        );
+        // An empty line is none: the installer passes what the person typed, which may be nothing.
+        assert_eq!(word(&arguments(&["service-setup", " "])), Word::Setup { line: None, name: None });
+        assert!(matches!(word(&arguments(&["service-setup", "only-an-address"])), Word::Wrong(_)));
+    }
+
+    #[test]
+    fn the_service_looks_for_updates_at_start_and_every_six_hours_but_never_while_someone_is_connected() {
+        use std::time::Duration;
+        assert!(update_now(false, None), "at start");
+        assert!(!update_now(false, Some(Duration::from_secs(60))));
+        assert!(update_now(false, Some(UPDATE_EVERY)));
+        assert!(!update_now(true, None));
+        assert!(!update_now(true, Some(UPDATE_EVERY * 4)));
+    }
+
+    #[test]
+    fn the_downloaded_installer_only_gives_its_program() {
+        let arguments = extract_arguments(Path::new("C:/ProgramData/Remvanta/service/update"));
+        assert_eq!(arguments, ["/S", "/ONLYPROGRAM", "/D=C:/ProgramData/Remvanta/service/update"]);
+        // NSIS reads the folder to the end of the line, so it must come last and without quotes.
+        assert!(arguments.last().is_some_and(|last| last.starts_with("/D=") && !last.contains('"')));
+    }
+
+    #[test]
+    fn a_version_that_was_put_in_place_once_is_not_taken_again() {
+        assert!(worth_taking("0.5.1", None));
+        assert!(worth_taking("0.5.1", Some("0.5.0")));
+        assert!(!worth_taking("0.5.1", Some("0.5.1\n")));
     }
 
     #[test]
