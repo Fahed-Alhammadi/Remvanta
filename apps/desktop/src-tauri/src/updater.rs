@@ -340,8 +340,9 @@ mod tests {
     /// build only when the app inside carries this key, and an unsigned build is refused.
     #[test]
     fn the_mac_bundle_carries_the_update_key_for_the_feed_of_older_mac_apps() {
-        let plist = include_str!("../Info.plist");
-        let wanted = format!("<key>SUPublicEDKey</key>\n\t<string>{}</string>", remvanta_engine::update::PUBLIC_KEY);
+        // Without the spaces and line ends: a checkout on Windows may end its lines differently.
+        let plist: String = include_str!("../Info.plist").split_whitespace().collect();
+        let wanted = format!("<key>SUPublicEDKey</key><string>{}</string>", remvanta_engine::update::PUBLIC_KEY);
         assert!(plist.contains(&wanted), "Info.plist has no SUPublicEDKey with this project's update key");
     }
 
