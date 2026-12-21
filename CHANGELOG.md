@@ -4,6 +4,8 @@ Newest first.
 
 ## Unreleased
 
+## 0.5.0 (2026-12-21)
+
 **Windows: reach a PC before anyone has signed in, while it is locked, and after a restart.**
 
 **Before you update:**

@@ -25,8 +25,9 @@ Remvanta is a remote desktop system you host yourself, for reaching your own com
 from its app. A small server signs people in and introduces the two sides to each other. The screen and input then travel between the two computers, encrypted, directly when
 the networks allow it and through your own relay when they do not.
 
-> **Status:** 0.4.0 is a preview for testing. Its desktop app is new: one app for Mac, Windows and Linux,
-> in place of the three separate apps before it. Computers with the old app move to it by updating.
+> **Status:** 0.5.0 is a preview for testing. New in it: an optional service for Windows that makes a PC
+> reachable at its sign-in screen and while it is locked. It was tested by a script on one Windows 11 test
+> machine, not yet at a real sign-in screen. The desktop app is one app for Mac, Windows and Linux since 0.4.0.
 > The app was tested on one Mac, one Windows 11 test machine and one Linux test machine, mostly with test
 > programs in place of the other computer, and with both ends of each session on the same network. RDP and
 > VNC were tested against Linux test computers only. It has not been used between two real computers over
@@ -205,7 +206,7 @@ What to know:
 
 ## A Windows PC at its sign-in screen
 
-Optional, Windows only, new and not yet released. The Remvanta service starts with Windows, before anyone
+Optional, Windows only, new in 0.5.0. The Remvanta service starts with Windows, before anyone
 signs in. With it a PC is reachable after a restart, at the sign-in screen and while it is locked, and
 Ctrl+Alt+Del from "Send keys" works.
 
