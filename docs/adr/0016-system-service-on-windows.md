@@ -143,9 +143,12 @@ service"), No pressed in the question, Remote Desktop sessions, the installer's 
 
 - The owner's six decisions in the design (`docs/superpowers/specs/2026-12-21-system-service-design.md`);
   the suggested answers were built.
-- After the hand-over the app on that PC is not added any more. Connecting to other computers from there
-  needs the app added again. One step for both would be better.
-- A revoked device that keeps knocking is counted by the server's limiter under its address, which the
-  service on the same PC shares. The app forgets its enrollment within seconds of the hand-over.
+- Changed after 0.5.0: the hand-over no longer removes the app's device. It stays as the app on that PC
+  (`app_only`, its name with " (app)"), with its key and tokens, so the person can still connect to other
+  computers from there. Nobody connects to it: the server refuses (`DEVICE_APP_ONLY`), drops what it says
+  it can share, and ends its sessions as a host at the hand-over. The service's device names it in
+  `handover_from`. This also ends the worry about a removed device that keeps knocking.
+- The way back: when the service's device is removed in the console, the app's entry is an ordinary
+  computer again, under the PC's name. Uninstalling the service does not remove its device by itself.
 - macOS and Linux have no such service. On those, automatic sign-in stays the way.
 - An outside look at the service before 1.0, as for the rest of the security design (0005).

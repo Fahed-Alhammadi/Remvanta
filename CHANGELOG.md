@@ -4,6 +4,27 @@ Newest first.
 
 ## Unreleased
 
+**Use a browser at home: a guide and fixes for HTTPS behind a reverse proxy. The app stays added when a PC moves to the service.**
+
+**Before you update:** update the server before the apps. The new app on a Windows PC expects the new server
+when a PC is moved to the service.
+
+- New README part "HTTPS with a reverse proxy", with the lines for Caddy and nginx. A browser can connect to
+  a computer that runs the app only when the console is opened by an https address.
+- Fixed: a computer that reaches the server through a proxy whose certificate comes from your own authority
+  was added but never came online. The app now trusts the certificates its system trusts for every
+  connection, not only for the first one.
+- Fixed: behind a proxy that puts its own name in the Host header (nginx without `proxy_set_header Host`), a
+  browser could not open a session, and computers were told to find the relay at the proxy's inner address.
+  Both now follow `REMVANTA_PUBLIC_URL`.
+- Windows: after a PC is moved to the service, the app on it stays added as a device of its own, named like
+  the PC with "(app)" after it. You can connect to other computers from that PC without adding the app again.
+  Nobody can connect to that entry.
+- The console marks such an entry "App only" and offers no Connect for it. The PC's own page says that the
+  service took the app's place and links to the app's entry. The app's list of computers leaves both out
+  where they are the PC it runs on.
+- API: `app_only` and `handover_from` on a device, and the refusal `DEVICE_APP_ONLY`.
+
 ## 0.5.0 (2026-12-21)
 
 **Windows: reach a PC before anyone has signed in, while it is locked, and after a restart.**

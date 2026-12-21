@@ -69,7 +69,7 @@ export function Devices() {
                         <div className="grow">
                           <Link to={`/devices/${d.id}`} className="link plain primary-text">{d.name}</Link>
                           <div className="muted small">{d.gateway ? `${connectionNames[d.connection]} to ${d.gateway.host}` : `${platformNames[d.platform]}${d.os_version ? ` ${d.os_version}` : ""}`}</div>
-                          {user.role !== "auditor" && <div className="muted small">{asked(d)}</div>}
+                          {user.role !== "auditor" && <div className="muted small">{d.app_only ? "App only: nobody connects to it" : asked(d)}</div>}
                         </div>
                       </div>
                     </td>
@@ -79,7 +79,7 @@ export function Devices() {
                     <td className="actions">
                       <span className="row end">
                         {d.gateway && user.role !== "auditor" && <Link to={`/devices/${d.id}/connect`} className="button primary compact">Connect</Link>}
-                        {!d.gateway && user.role !== "auditor" && d.status !== "OFFLINE" && !cannotReach && (
+                        {!d.gateway && !d.app_only && user.role !== "auditor" && d.status !== "OFFLINE" && !cannotReach && (
                           <Link to={`/devices/${d.id}/connect`} className="button primary compact">{user.role !== "viewer" && d.control_from_browser ? "Connect" : "Watch"}</Link>
                         )}
                         <Link to={`/devices/${d.id}`} className="button secondary compact">Details</Link>

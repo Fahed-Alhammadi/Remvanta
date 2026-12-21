@@ -9,6 +9,8 @@ export interface State {
 export interface Device {
   id: string; name: string; status: string; platform: string; capabilities: string[]; unattended_enabled: boolean; unattended_allowed: boolean;
   connection?: string; verification_code?: string; os_version?: string;
+  /** app_only: the app on a PC the Windows service shares. handover_from: on such a PC's own entry, that app's id. */
+  app_only?: boolean; handover_from?: string;
 }
 export interface Display { id: string; name: string }
 export interface Screens { displays: Display[]; current: string }

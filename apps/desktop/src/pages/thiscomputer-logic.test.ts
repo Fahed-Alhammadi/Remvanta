@@ -56,6 +56,8 @@ describe("handing this PC over to the service", () => {
     expect(offer?.text).toContain("before anyone has signed in");
     expect(offer?.text).toContain("administrator");
     expect(offer?.text).toContain("keeps its name and its group");
+    expect(offer?.text).toContain("This app stays added");
+    expect(offer?.text).not.toContain("add this app again");
   });
 
   it("is offered when the service is set up but the PC is not added through it", () => {

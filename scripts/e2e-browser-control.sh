@@ -16,6 +16,14 @@
 # It uses port 18089 on this machine's loopback address and only containers whose names
 # start with remvanta-e2e-bc. It removes those when it ends. Needs Go for the test owner.
 # REMVANTA_E2E_SHOTS=<folder> keeps screenshots there.
+#
+# REMVANTA_E2E_PROXY=caddy (or nginx) runs the same test the way a home server is meant to
+# be used from a browser: behind a reverse proxy with HTTPS, with a certificate from an
+# authority of the owner's own, as a home network without a public name has. The computers
+# are added with the line the server itself gives, which must name the https address, and
+# trust that authority the way a PC does: through the system's own certificates. nginx is
+# set up without a word about the Host header, so the server sees the proxy's name for it.
+# Also uses port 18443, and the browser must run in a container.
 set -eu
 
 IMAGE=${1:?give the image to test, for example remvanta:test}
@@ -25,8 +33,14 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 SERVER=remvanta-e2e-bc
 HOSTS=remvanta-e2e-bc-hosts
 BROWSER=remvanta-e2e-bc-browser
+PROXY=remvanta-e2e-bc-proxy
 PORT=18089
 URL="http://127.0.0.1:$PORT"
+BEHIND=${REMVANTA_E2E_PROXY:-}
+PUBLIC_NAME=remvanta.test
+PUBLIC="https://$PUBLIC_NAME:18443"
+CADDY=caddy:2.11.9
+NGINX=nginx:1.30.9-alpine
 AGENT=/target/debug/remvanta-agent
 WORK=$(mktemp -d)
 chmod 755 "$WORK"
@@ -40,13 +54,17 @@ cleanup() {
         done
         echo "---- $SERVER" >&2
         docker logs "$SERVER" 2>&1 | tail -30 >&2 || true
+        if [ -n "$BEHIND" ]; then
+            echo "---- $PROXY" >&2
+            docker logs "$PROXY" 2>&1 | tail -10 | cut -c1-400 >&2 || true
+        fi
     fi
-    docker rm -fv "$BROWSER" "$HOSTS" "$SERVER" >/dev/null 2>&1 || true
+    docker rm -fv "$BROWSER" "$HOSTS" "$PROXY" "$SERVER" >/dev/null 2>&1 || true
     rm -rf "${WORK:?}"
     exit "$status"
 }
 trap cleanup EXIT INT TERM
-docker rm -fv "$BROWSER" "$HOSTS" "$SERVER" >/dev/null 2>&1 || true
+docker rm -fv "$BROWSER" "$HOSTS" "$PROXY" "$SERVER" >/dev/null 2>&1 || true
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
@@ -54,15 +72,75 @@ gobuild "$WORK/testowner" ./cmd/remvanta-testowner
 PASSWORD="e2e-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
 
 echo "starting $IMAGE"
+# Behind the proxy the server is told the address people use, as the README says to.
+set -- -e REMVANTA_ORGANIZATION="Home Lab" -e REMVANTA_ADMIN_USERNAME=admin -e REMVANTA_ADMIN_PASSWORD="$PASSWORD"
+[ -z "$BEHIND" ] || set -- "$@" -e REMVANTA_PUBLIC_URL="$PUBLIC" -e REMVANTA_TRUSTED_PROXIES=172.16.0.0/12
 docker run -d --name "$SERVER" -p "127.0.0.1:$PORT:8080" \
     --security-opt no-new-privileges:true --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
-    -e REMVANTA_ORGANIZATION="Home Lab" -e REMVANTA_ADMIN_USERNAME=admin -e REMVANTA_ADMIN_PASSWORD="$PASSWORD" \
-    "$IMAGE" >/dev/null
+    "$@" "$IMAGE" >/dev/null
+set --
+# Behind the proxy the hosts know its name, and trust what a PC would trust (set below).
+[ -z "$BEHIND" ] || set -- --add-host "$PUBLIC_NAME:127.0.0.1" -e SSL_CERT_FILE=/work/roots.pem
 # The hosts: one container on this machine's network, running as the caller so that what
 # they write into the work folder can be read and removed from here.
-docker run -d --name "$HOSTS" --network host --user "$(id -u):$(id -g)" -e HOME=/work \
+docker run -d --name "$HOSTS" --network host --user "$(id -u):$(id -g)" -e HOME=/work "$@" \
     -v "$WORK":/work -v remvanta-linux-target:/target:ro remvanta-linux-build sleep infinity >/dev/null
+set --
 docker exec "$HOSTS" test -x "$AGENT" || fail "the test agent is missing: run core/build.sh"
+case $BEHIND in
+'') ;;
+nginx)
+    # nginx as it behaves when nothing is said about the Host header: the server sees the
+    # proxy's own name for it there. The certificate is signed by an authority made here.
+    docker exec -w /work -e NAME="$PUBLIC_NAME" "$HOSTS" sh -c '
+        set -eu
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 2 -subj "/CN=Remvanta test authority" \
+            -addext "basicConstraints=critical,CA:TRUE" -addext "keyUsage=critical,keyCertSign" -keyout authority.key -out proxy-root.crt
+        openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN=$NAME" -keyout proxy.key -out proxy.csr
+        printf "subjectAltName=DNS:%s\nextendedKeyUsage=serverAuth\n" "$NAME" > proxy.ext
+        openssl x509 -req -in proxy.csr -CA proxy-root.crt -CAkey authority.key -CAcreateserial -days 2 -extfile proxy.ext -out proxy.crt
+        chmod 644 proxy.key' >/dev/null 2>&1 || fail "the test certificate could not be made"
+    cat >"$WORK/nginx.conf" <<PROXYFILE
+events {}
+http {
+    access_log off;
+    map \$http_upgrade \$connection_upgrade { default upgrade; '' close; }
+    server {
+        listen 127.0.0.1:18443 ssl;
+        server_name $PUBLIC_NAME;
+        ssl_certificate /work/proxy.crt;
+        ssl_certificate_key /work/proxy.key;
+        location / {
+            proxy_pass http://127.0.0.1:$PORT;
+            proxy_http_version 1.1;
+            proxy_set_header X-Forwarded-Proto \$scheme;
+            proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+            proxy_set_header Upgrade \$http_upgrade;
+            proxy_set_header Connection \$connection_upgrade;
+            proxy_read_timeout 1h;
+        }
+    }
+}
+PROXYFILE
+    docker run -d --name "$PROXY" --network host -v "$WORK":/work:ro -v "$WORK/nginx.conf":/etc/nginx/nginx.conf:ro "$NGINX" >/dev/null
+    ;;
+*)
+    # Caddy, on this machine's loopback address only. Its certificate comes from an
+    # authority it makes for itself; its data goes with the container.
+    cat >"$WORK/Caddyfile" <<PROXYFILE
+{
+	admin off
+	auto_https disable_redirects
+}
+$PUBLIC {
+	bind 127.0.0.1
+	tls internal
+	reverse_proxy 127.0.0.1:$PORT
+}
+PROXYFILE
+    docker run -d --name "$PROXY" --network host -v "$WORK/Caddyfile":/etc/caddy/Caddyfile:ro "$CADDY" >/dev/null
+    ;;
+esac
 i=0
 until curl -fsS "$URL/readyz" >/dev/null 2>&1; do
     i=$((i + 1))
@@ -74,6 +152,24 @@ owner() { "$WORK/testowner" -state "$WORK/owner.json" "$@"; }
 owner -server "$URL" -password "$PASSWORD" setup
 owner allow view control clipboard
 
+# The line a computer is added with: the address and a fresh code.
+line() { echo "$URL#$(owner code)"; }
+if [ -n "$BEHIND" ]; then
+    i=0
+    until curl -fsSk --resolve "$PUBLIC_NAME:18443:127.0.0.1" "$PUBLIC/readyz" >/dev/null 2>&1; do
+        i=$((i + 1))
+        [ "$i" -le 60 ] || fail "the proxy did not answer"
+        sleep 0.5
+    done
+    # What a PC would have: the system's certificates and, added to them, the authority
+    # that signed the proxy's certificate.
+    [ "$BEHIND" = nginx ] || docker cp "$PROXY":/data/caddy/pki/authorities/local/root.crt "$WORK/proxy-root.crt" >/dev/null
+    docker exec "$HOSTS" sh -c 'cat /etc/ssl/certs/ca-certificates.crt /work/proxy-root.crt > /work/roots.pem'
+    # The line is the server's own: it must name the address people use, not the one behind the proxy.
+    line() { owner line; }
+    case $(line) in "$PUBLIC#"*) echo "ok: behind the proxy the server gives the https address in the line for adding a computer" ;; *) fail "the line does not name $PUBLIC" ;; esac
+fi
+
 agent() { # state folder, arguments
     state=$1
     shift
@@ -83,9 +179,9 @@ agent() { # state folder, arguments
 #   asked: its owner turned the switch off, so someone there is asked (the agent says yes).
 #   den:   added and left alone. Nobody is there, and nothing ever says yes.
 #   old:   runs a version from before browsers could control.
-agent asked join "$URL#$(owner code)" "Front desk PC" --ask >"$WORK/asked.log" 2>&1 || fail "the first computer could not be added: $(tail -2 "$WORK/asked.log")"
-agent den join "$URL#$(owner code)" "Den PC" >"$WORK/den.log" 2>&1 || fail "the second computer could not be added: $(tail -2 "$WORK/den.log")"
-agent old --update-version 0.2.0 join "$URL#$(owner code)" "Old laptop" --ask >"$WORK/old.log" 2>&1 || fail "the third computer could not be added: $(tail -2 "$WORK/old.log")"
+agent asked join "$(line)" "Front desk PC" --ask >"$WORK/asked.log" 2>&1 || fail "the first computer could not be added: $(tail -2 "$WORK/asked.log")"
+agent den join "$(line)" "Den PC" >"$WORK/den.log" 2>&1 || fail "the second computer could not be added: $(tail -2 "$WORK/den.log")"
+agent old --update-version 0.2.0 join "$(line)" "Old laptop" --ask >"$WORK/old.log" 2>&1 || fail "the third computer could not be added: $(tail -2 "$WORK/old.log")"
 printf 'from the front desk' >"$WORK/asked-clipboard.txt"
 # The test agent's `host` sets the switch each time it starts: on only with --unattended.
 docker exec -d "$HOSTS" sh -c "exec $AGENT --state /work/asked host --approve --test-pattern --input-log /work/asked-input.log --clipboard-file /work/asked-clipboard.txt >>/work/asked.log 2>&1"
@@ -96,16 +192,20 @@ docker exec -d "$HOSTS" sh -c "exec $AGENT --state /work/old --update-version 0.
 SECRET=$(sed -n 's/.*"secret": *"\([A-Z2-7=]*\)".*/\1/p' "$WORK/owner.json")
 [ -n "$SECRET" ] || fail "the test owner's second step was not set up"
 cat >"$WORK/env" <<VARS
-REMVANTA_E2E_URL=http://localhost:$PORT
+REMVANTA_E2E_URL=${BEHIND:+$PUBLIC}
 REMVANTA_E2E_PASSWORD=$PASSWORD
 REMVANTA_E2E_TOTP=$SECRET
+REMVANTA_E2E_PROXY_NAME=${BEHIND:+$PUBLIC_NAME}
 VARS
+[ -n "$BEHIND" ] || sed -i.bak "s|^REMVANTA_E2E_URL=.*|REMVANTA_E2E_URL=http://localhost:$PORT|" "$WORK/env"
 
 if [ -n "${REMVANTA_E2E_BROWSER_IMAGE:-}" ]; then
     PNPM=$(sed -n 's/.*"packageManager": *"pnpm@\([^"]*\)".*/\1/p' "$ROOT/apps/console/package.json")
     docker volume create remvanta-pnpm-store >/dev/null
     set -- --rm --name "$BROWSER" --network host --ipc host --env-file "$WORK/env" -e PNPM="$PNPM" -e CI=1 \
         -e REMVANTA_E2E_WORK=/hosts -v "$ROOT":/src:ro -v "$WORK":/hosts:ro -v remvanta-pnpm-store:/store
+    # The test also asks the server things itself, outside the browser: it needs the name too.
+    [ -z "$BEHIND" ] || set -- "$@" --add-host "$PUBLIC_NAME:127.0.0.1"
     if [ -n "${REMVANTA_E2E_SHOTS:-}" ]; then
         mkdir -p "$REMVANTA_E2E_SHOTS"
         set -- "$@" -v "$REMVANTA_E2E_SHOTS":/shots -e REMVANTA_E2E_SHOTS=/shots -e REMVANTA_SCREENSHOTS=1 -e SHOTS_OWNER="$(id -u):$(id -g)"
@@ -126,6 +226,7 @@ if [ -n "${REMVANTA_E2E_BROWSER_IMAGE:-}" ]; then
         [ -z "${SHOTS_OWNER:-}" ] || chown -R "$SHOTS_OWNER" /shots
         exit "$status"'
 else
+    [ -z "$BEHIND" ] || fail "behind the proxy the browser runs in a container: set REMVANTA_E2E_BROWSER_IMAGE"
     cd "$ROOT/apps/console"
     pnpm install --frozen-lockfile >/dev/null
     set -a
@@ -134,4 +235,4 @@ else
     set +a
     REMVANTA_E2E_WORK="$WORK" REMVANTA_SCREENSHOTS=${REMVANTA_E2E_SHOTS:+1} pnpm exec playwright test e2e/control.spec.ts --trace off
 fi
-echo "controlling a computer from the browser: passed"
+echo "controlling a computer from the browser${BEHIND:+, behind $BEHIND with HTTPS}: passed"

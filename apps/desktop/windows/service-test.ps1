@@ -16,7 +16,7 @@
 # The steps that look at the desktop use the GUI helper of the test PC (C:\tools\gui-helper)
 # and hold C:\work\_gui.lock from install to remove.
 param(
-    [Parameter(Mandatory, Position = 0)][ValidateSet('install', 'device', 'session', 'name', 'shot', 'transfer', 'status', 'switch', 'yes', 'asked', 'remove')][string]$Step,
+    [Parameter(Mandatory, Position = 0)][ValidateSet('install', 'device', 'session', 'name', 'shot', 'known', 'transfer', 'status', 'switch', 'yes', 'asked', 'remove')][string]$Step,
     [Parameter(Position = 1)][string]$Line = '',
     [Parameter(Position = 2)][string]$Name = ''
 )
@@ -42,6 +42,12 @@ function Ok([string]$text) { Write-Output "ok: $text" }
 # Runs PowerShell in the desktop of the person signed in, through the test PC's GUI helper,
 # and gives what it printed. As a program of its own: the helper writes straight to the screen.
 function Gui([string]$command) { (pwsh -NoProfile -File $gui -Command $command | Out-String).Trim() }
+# Stops the test's own copy of the app: only a process that runs from the folder this
+# test installs into. A copy left running would keep the next installer waiting.
+function Stop-TestApp {
+    $exe = Join-Path $installed 'Remvanta.exe'
+    Get-Process -Name Remvanta -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | Stop-Process -Force -ErrorAction SilentlyContinue
+}
 function Sas { $value = (Get-ItemProperty $sasKey -ErrorAction SilentlyContinue).SoftwareSASGeneration; if ($null -eq $value) { 'none' } else { "$value" } }
 
 # Runs one command line as the system account and waits for it: the PC's key belongs to it.
@@ -104,18 +110,39 @@ switch ($Step) {
         Ok 'a click on the banner ended the session'
         if (Test-Path (Join-Path $state 'busy')) { Fail 'the note that holds updates back is still there' }
     }
+    'known' {
+        # For a picture only: this PC knows the test server by a name, so the picture shows
+        # a name and not an address of the test network. One marked line in the hosts file;
+        # called with nothing, the line is taken out again.
+        $file = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
+        $mark = '# remvanta test'
+        $kept = @(Get-Content $file | Where-Object { $_ -notmatch [regex]::Escape($mark) })
+        if ($Line) { $kept += "$Line $mark" }
+        # Another program may hold the file for a moment.
+        foreach ($try in 1..10) {
+            try { Set-Content -Path $file -Value $kept; break } catch { if ($try -eq 10) { Fail "the hosts file could not be written: $_" }; Start-Sleep 1 }
+        }
+        Ok "the hosts file $(if ($Line) { "names the test server: $Line" } else { 'has no line of this test' })"
+    }
     'shot' {
-        # A picture of the app on this PC, which shows what the service does. In the light
-        # look, as the project's other pictures; the look is put back after.
+        # A picture of the app on this PC, which shows what the service does: the page
+        # itself, taken through the WebView (shot.mjs). In the light look, as the project's
+        # other pictures; the look is put back after.
         $theme = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
         $was = (Get-ItemProperty $theme).AppsUseLightTheme
         $exe = Join-Path $installed 'Remvanta.exe'
         $shot = Join-Path $notes 'shots\service-this-pc.png'
         New-Item -ItemType Directory -Force (Split-Path $shot) | Out-Null
+        Remove-Item $shot -ErrorAction SilentlyContinue
         Set-ItemProperty $theme AppsUseLightTheme 1
+        Stop-TestApp
+        $said = ''
         try {
-            $said = Gui "`$p = (Start-GuiApp -Path '$exe').Pid; `$w = Get-GuiWindow -ProcessId `$p -Timeout 30; Start-Sleep 6; Save-GuiShot `$w -Path '$shot'; Stop-Process -Id `$p -Force; 'taken'"
+            $started = Gui "`$p = (Start-GuiApp -Path '$exe' -WebViewDebugPort 9223).Pid; 'pid=' + `$p"
+            if ("$started" -notmatch 'pid=(\d+)') { Fail "the app did not start: $started" }
+            $said = node (Join-Path $PSScriptRoot 'shot.mjs') 9223 $shot 2>&1
         } finally {
+            Stop-TestApp
             Set-ItemProperty $theme AppsUseLightTheme $was
         }
         if ("$said" -notmatch 'taken' -or -not (Test-Path $shot)) { Fail "no picture of the app: $said" }
@@ -172,6 +199,7 @@ for ($i = 0; $i -lt 40; $i++) {
         Ok "the person's yes let the session in"
     }
     'remove' {
+        Stop-TestApp
         $key = ''
         if (Test-Path (Join-Path $state 'device.hwkey')) { $key = (Get-Content (Join-Path $state 'device.hwkey') -Raw).Trim() }
         $uninstall = Join-Path $installed 'uninstall.exe'

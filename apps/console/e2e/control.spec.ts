@@ -264,7 +264,7 @@ test("app computers are controlled from the browser, with nobody there", async (
   await page.getByRole("button", { name: "Done" }).click();
 
   // A fresh browser profile: nothing of the owner's is in it.
-  const techContext = await browser.newContext({ baseURL });
+  const techContext = await browser.newContext({ baseURL, ignoreHTTPSErrors: Boolean(process.env.REMVANTA_E2E_PROXY_NAME) });
   const tech = await techContext.newPage();
   watch(tech);
   await tech.goto(link);

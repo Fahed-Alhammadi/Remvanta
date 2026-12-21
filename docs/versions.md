@@ -11,6 +11,7 @@ Looked up at the source on 2026-12-18; every entry was checked again on 2026-12-
 | tokio-tungstenite | 0.30.0 | Core signaling, proof |
 | p256 / ed25519-dalek / sha2 | 0.14.0 / 3.0.0 / 0.11.3 | Core: device key, grant check, hashes |
 | reqwest / rustls | 0.13.5 / 0.23.49 | Core: API calls |
+| rustls-platform-verifier | 0.7.1 | Core: the signaling socket trusts the system's certificates, as reqwest already does |
 | core-graphics | 0.25.0 | Core on macOS: input and permission checks |
 | serde / serde_json / uuid | 1.0.230 / 1.0.157 / 1.29.3 | Core |
 | maxim-lobanov/setup-xcode | 1.7.0 | CI |
@@ -36,6 +37,7 @@ Looked up at the source on 2026-12-18; every entry was checked again on 2026-12-
 | TypeScript | 7.1.2 | Console |
 | Vitest | 5.1.2 | Console unit tests |
 | Playwright | 1.66.1 | Console end-to-end test |
+| Caddy, nginx (test images only) | 2.11.9, 1.30.9 | `scripts/e2e-browser-control.sh` with `REMVANTA_E2E_PROXY`: the reverse proxy in front of the server |
 | Inter (`@fontsource-variable/inter`) | 5.3.2 | Console typeface, served by the server itself |
 | qrcode-generator | 2.0.4 | Console, the two-step setup code |
 | Xcode | 27.2 on the development Mac, `^27.0` in CI | Desktop app on a Mac (its Swift part) |

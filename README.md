@@ -55,6 +55,7 @@ the networks allow it and through your own relay when they do not.
 - [Features](#features)
 - [How it works](#how-it-works)
 - [Install](#install)
+- [HTTPS with a reverse proxy](#https-with-a-reverse-proxy)
 - [Desktop apps](#desktop-apps)
 - [Set a computer up once](#set-a-computer-up-once)
 - [A Windows PC at its sign-in screen](#a-windows-pc-at-its-sign-in-screen)
@@ -143,11 +144,72 @@ authenticator app ready.
 The owner's username and password are read once, when the first account is created. Changing them in `.env`
 later does nothing.
 
-For use over the internet, put the server behind a reverse proxy with HTTPS, set `REMVANTA_PUBLIC_URL`, and
-open the relay ports listed under [Ports](#ports).
+To connect from a browser to a computer that runs the app, and for any use over the internet, put the server
+behind a reverse proxy with HTTPS: see [HTTPS with a reverse proxy](#https-with-a-reverse-proxy).
 
 The image is `ghcr.io/fahed-alhammadi/remvanta`, built for x86-64. The API behind the console is described in
 [`contracts/openapi.yaml`](contracts/openapi.yaml).
+
+## HTTPS with a reverse proxy
+
+A browser keeps its key only on an `https://` page. So the console must be opened by an https address before
+a browser can connect to a computer that runs the app. The apps, and RDP and VNC from the browser, also work
+over plain `http://` on your own network.
+
+Remvanta does not make certificates itself. Put a reverse proxy in front of it:
+
+1. In `docker-compose.yaml`, publish the console to the proxy only, when the proxy runs on the same machine:
+   `"127.0.0.1:8080:8080"`. The relay ports stay as they are: sessions do not go through the proxy.
+2. In `.env`, say the address people will use, and where the proxy is:
+
+   ```env
+   REMVANTA_PUBLIC_URL=https://remote.example.com
+   REMVANTA_TRUSTED_PROXIES=172.16.0.0/12
+   ```
+
+   `REMVANTA_TRUSTED_PROXIES` is the address the proxy's requests come from, as the container sees it. For a
+   proxy on the same machine that is Docker's own network, as above. For a proxy on another machine it is that
+   machine's address, for example `192.168.1.5/32`.
+3. Point the proxy at port 8080. With [Caddy](https://caddyserver.com) that is the whole file:
+
+   ```
+   remote.example.com {
+       reverse_proxy 127.0.0.1:8080
+   }
+   ```
+
+   With nginx, inside the `server` block that has your certificate:
+
+   ```nginx
+   location / {
+       proxy_pass http://127.0.0.1:8080;
+       proxy_http_version 1.1;
+       proxy_set_header Host $host;
+       proxy_set_header X-Forwarded-Proto $scheme;
+       proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+       proxy_set_header Upgrade $http_upgrade;
+       proxy_set_header Connection "upgrade";
+       proxy_read_timeout 1h;
+   }
+   ```
+
+   In Nginx Proxy Manager, turn on "Websockets Support" for the host. The sessions and the console's live
+   updates need WebSockets, and a connection stays open for as long as a computer is on.
+4. Restart Remvanta (`docker compose up -d`) and open the https address.
+
+Things to know:
+
+- **Computers are added with the https address from then on.** The line the console shows names it. Computers
+  added before keep the address they were added with, and that keeps working as long as port 8080 is still
+  reachable for them.
+- **A certificate of your own.** At home without a public name, the certificate often comes from an authority
+  you made yourself (Caddy's `tls internal`, mkcert, your router). Then every computer that runs the app, and
+  every browser, must trust that authority: add it to the system's certificates on each one. The app trusts
+  what its system trusts. A certificate from a public authority such as Let's Encrypt needs nothing.
+- **The relay.** Every computer is told to find the relay at the name in `REMVANTA_PUBLIC_URL`, also one
+  that reaches the server directly. When the proxy runs on another machine than Remvanta, that name leads to
+  the proxy, where no relay is: set the relay address in Settings to the machine Remvanta runs on.
+- **Passkeys** are tied to the address. See [Configuration](#configuration).
 
 ## Desktop apps
 
@@ -215,8 +277,16 @@ Set it up in one of three ways. Each needs an administrator of the PC once.
 - **A new PC:** in the installer, tick "Also reach this PC at its sign-in screen and while it is locked" and
   paste the line from the console. Without a person: `Remvanta-<version>-x64-Setup.exe /S /SERVICE /LINE=<line>`.
 - **A PC the app has already added:** open Remvanta on it, go to "This computer" and choose
-  **Set up the service**. Windows asks for an administrator. The PC keeps its name and its group.
+  **Set up the service**. Windows asks for an administrator. The PC keeps its name and its group. The app
+  there stays added too, under the PC's name with "(app)" after it, so you can still connect to other
+  computers from that PC. Nobody connects to that entry.
 - **By hand**, in a terminal opened as administrator: `Remvanta.exe service-setup <line>`.
+
+<p align="center">
+  <img src="screenshots/desktop/windows/01-service-this-pc.png" width="520" alt="The Remvanta app on a Windows PC that the service shares: the PC's name, the server it is connected to, its verification code, the service's version, and the switch for connecting when nobody is here">
+</p>
+
+The picture is from a test PC, added to a test server.
 
 What to know:
 
@@ -229,7 +299,9 @@ What to know:
 - Received files go to `C:\Users\Public\Downloads`. Clipboard text goes to the person signed in; at the
   lock screen and the sign-in screen the clipboard is shut.
 - Where the service is set up, the app on that PC no longer shares the PC. It only connects to other
-  computers, and for that it is added as a device of its own.
+  computers, and for that it is a device of its own. The console marks such an entry "App only". If the
+  service is removed later, remove the PC's own entry in the console: the app's entry is then an ordinary
+  computer again, under the PC's name.
 - The service keeps itself up to date from the same signed releases, when nobody is connected.
 - Uninstalling Remvanta removes the service. By hand: `remvanta service-uninstall` as administrator.
 - The service runs as the system, and so does the part of it that shows the screen. Someone who may connect
@@ -523,7 +595,11 @@ Said plainly, because remote control software has to be trusted.
 - Starting with the computer after a real restart. On Linux only the entry file was checked.
 - A browser reaching a computer through the relay. In the browser test both sides were on one machine and
   connected directly.
-- Safari and Firefox, a screen reader, a reverse proxy in front, a passkey on a real device, an Intel Mac.
+- Safari and Firefox, a screen reader, a passkey on a real device, an Intel Mac.
+- Behind a reverse proxy: only the browser control test was run, behind Caddy and behind nginx on the same
+  machine, with a certificate from an authority made for the test. Not tried: a proxy on another machine,
+  Nginx Proxy Manager, Traefik, a public certificate, RDP and VNC through the proxy, the relay behind it,
+  and a real Windows PC or Mac trusting a home-made authority.
 - RDP to a real Windows PC and VNC to a Mac's Screen Sharing. Only xrdp and TigerVNC on Linux were used.
   Checking the RDP certificate, a Windows domain, and keyboards other than US English were not tried.
 - Load, and upgrades between versions.
@@ -656,6 +732,7 @@ your own computer only.
   key in its storage; clearing the site data registers that browser again. With an app older than 0.3.0 on
   the computer, a browser can only watch.
 - From a browser, connecting to a computer that runs the app needs the console on HTTPS or localhost.
+  Remvanta makes no certificate itself: see [HTTPS with a reverse proxy](#https-with-a-reverse-proxy).
 - "Send keys" has Ctrl+Alt+Del for a Windows computer only when the Remvanta service runs there. Windows
   takes that key only from a system service.
 - A Mac or a Linux computer that restarted and waits at its sign-in screen cannot be reached until someone

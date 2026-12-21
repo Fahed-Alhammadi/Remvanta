@@ -263,6 +263,12 @@ jobs:
         run: |
           version=$(sed -n 's/.*"@playwright\/test": *"[^0-9]*\([0-9.]*\)".*/\1/p' apps/console/package.json)
           REMVANTA_E2E_BROWSER_IMAGE="mcr.microsoft.com/playwright:v$version-noble" sh scripts/e2e-browser-control.sh remvanta:ci
+      - name: The same behind a reverse proxy with HTTPS (Caddy, then nginx that renames the host)
+        run: |
+          version=$(sed -n 's/.*"@playwright\/test": *"[^0-9]*\([0-9.]*\)".*/\1/p' apps/console/package.json)
+          for proxy in caddy nginx; do
+            REMVANTA_E2E_PROXY=$proxy REMVANTA_E2E_BROWSER_IMAGE="mcr.microsoft.com/playwright:v$version-noble" sh scripts/e2e-browser-control.sh remvanta:ci
+          done
       - name: The core's updater against a local feed, signed with a key made for this run
         run: sh scripts/e2e-update.sh
 

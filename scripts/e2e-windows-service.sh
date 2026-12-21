@@ -40,8 +40,13 @@ pass() { echo "ok: $*"; }
 RELEASE=${REMVANTA_E2E_RELEASE:-0}
 windows() { ssh "$WINDOWS" "\$env:REMVANTA_TEST_RELEASE='$RELEASE'; pwsh -NoProfile -File C:\\work\\Remvanta\\apps\\desktop\\windows\\service-test.ps1 $*"; }
 
+# REMVANTA_E2E_SHOT_NAME=<name>, with REMVANTA_E2E_SHOTS=1: for the picture the PC is added by
+# this name in place of the address (one marked line in the PC's hosts file, taken out after).
+SHOT_NAME=${REMVANTA_E2E_SHOT_NAME:-}
+
 cleanup() {
     windows remove >/dev/null 2>&1 || true
+    [ -z "$SHOT_NAME" ] || windows known >/dev/null 2>&1 || echo "WARNING: the test's line may still be in the Windows PC's hosts file" >&2
     ssh "$LINUX" "docker rm -fv $NAME $NAME-b >/dev/null 2>&1; docker network rm $NAME >/dev/null 2>&1; rm -rf ~/Remvanta/_vm/winsvc" || true
 }
 trap cleanup EXIT INT TERM
@@ -95,15 +100,21 @@ REMOTE
 )
 case $LINE in http*'#'*) pass "a test server at ${LINE%%#*} and a second computer signed in to it" ;; *) fail "no line from the test server" ;; esac
 
+if [ -n "$SHOT_NAME" ]; then
+    windows known "'$ADDRESS $SHOT_NAME'" || fail "the name for the picture"
+    LINE="http://$SHOT_NAME:$PORT#${LINE#*#}"
+fi
 windows install "'$LINE'" || fail "the service was not set up"
 
-# The PC took the place of the computer that handed over: its name, and that one is gone.
+# The PC took the place of the computer that handed over and has its name. That one stays
+# as the app on the PC, to connect to other computers: nobody connects to it.
 windows name "'PC in the study'" || fail "the hand-over"
-# Asked of the server's own record, not by letting the old computer knock: wrong knocks
-# from one address are counted, and the PC under test shares that address in a home.
+LIST=$(ssh "$LINUX" "docker exec $NAME-b /work/testowner -state /work/owner.json devices")
+case "$LIST" in *'PC in the study|pc'*) ;; *) fail "the PC is not listed under its name: $LIST" ;; esac
+case "$LIST" in *'PC in the study (app)|app'*) ;; *) fail "the app's own entry is not kept as an app only: $LIST" ;; esac
 ssh "$LINUX" "docker exec $NAME-b /work/testowner -state /work/owner.json audit device.replaced" | grep -q . ||
-    fail "the server did not record that the old computer was replaced"
-pass "the server removed the computer that handed its place over, and recorded it"
+    fail "the server did not record the hand-over"
+pass "the service has the PC's name and group, and the app there stays added as an app only"
 
 DEVICE=$(windows device | tr -d '\r\n')
 [ -n "$DEVICE" ] || fail "the Windows PC has no device id"
@@ -148,6 +159,7 @@ windows asked || fail "the answer"
 windows switch on || fail "the switch back"
 windows status on || fail "the service's state after the switch back"
 windows remove || fail "removing it left something"
+[ -z "$SHOT_NAME" ] || windows known || fail "the name for the picture is still in the hosts file"
 trap - EXIT INT TERM
 ssh "$LINUX" "docker rm -fv $NAME $NAME-b >/dev/null; docker network rm $NAME >/dev/null; rm -rf ~/Remvanta/_vm/winsvc"
 pass "the test server and the second computer are removed"

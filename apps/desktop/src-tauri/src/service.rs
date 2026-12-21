@@ -14,6 +14,7 @@
 // Only Windows has the service; the decisions are still tested on every system.
 #![cfg_attr(not(windows), allow(dead_code))]
 
+use remvanta_engine::Command;
 use std::path::{Path, PathBuf};
 
 /// The role this start of the program has.
@@ -263,6 +264,12 @@ pub fn asks(arguments: &[String]) -> bool {
 pub fn taken_over(before: Option<&Status>, now: Option<&Status>, server: &str) -> bool {
     let same = |a: &str, b: &str| a.trim_end_matches('/').eq_ignore_ascii_case(b.trim_end_matches('/'));
     !before.is_some_and(|status| status.enrolled) && now.is_some_and(|status| status.enrolled && same(&status.server, server))
+}
+
+/// What the app tells its core once the service has taken the PC over: stop sharing it.
+/// The app stays added, as the way to connect to other computers from this PC.
+pub fn stand_back() -> [Command; 2] {
+    [Command::SetUnattended { enabled: false }, Command::SetHosting { enabled: false }]
 }
 
 /// What a yes to the question allows: only what the question named.
@@ -583,7 +590,7 @@ mod tests {
     }
 
     #[test]
-    fn the_app_forgets_its_own_enrollment_only_when_the_service_really_took_over() {
+    fn the_app_stands_back_only_when_the_service_really_took_over() {
         let added = |server: &str| Status { enrolled: true, server: server.into(), ..Status::default() };
         let not_added = Status::default();
         assert!(taken_over(None, Some(&added("https://r.example")), "https://r.example"));
@@ -594,6 +601,14 @@ mod tests {
         assert!(!taken_over(None, Some(&added("https://other.example")), "https://r.example"));
         assert!(!taken_over(None, Some(&not_added), "https://r.example"));
         assert!(!taken_over(None, None, "https://r.example"));
+    }
+
+    #[test]
+    fn after_the_service_took_over_the_app_stays_added_and_only_stops_sharing() {
+        let commands = stand_back();
+        assert!(matches!(commands[0], Command::SetUnattended { enabled: false }));
+        assert!(matches!(commands[1], Command::SetHosting { enabled: false }));
+        assert!(!commands.iter().any(|command| matches!(command, Command::Unenroll)));
     }
 
     #[test]

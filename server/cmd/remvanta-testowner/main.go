@@ -149,6 +149,11 @@ func main() {
 		groups := must("GET", "/groups", nil, 200)["items"].([]any)
 		code := must("POST", "/enrollments", map[string]any{"group_id": groups[0].(map[string]any)["id"]}, 201)["code"]
 		fmt.Println(code)
+	case "line":
+		// The whole line the console shows for adding a computer, with the address the
+		// server gives for itself.
+		groups := must("GET", "/groups", nil, 200)["items"].([]any)
+		fmt.Println(must("POST", "/enrollments", map[string]any{"group_id": groups[0].(map[string]any)["id"]}, 201)["join_line"])
 	case "allow":
 		// Lets the default policy offer more than viewing, as an owner would in the console.
 		policy := must("GET", "/policies", nil, 200)["items"].([]any)[0].(map[string]any)
@@ -170,6 +175,16 @@ func main() {
 		for _, item := range must("GET", "/audit?event="+url.QueryEscape(flag.Arg(1)), nil, 200)["items"].([]any) {
 			meta, _ := item.(map[string]any)["metadata"].(map[string]any)
 			fmt.Println(meta["direction"], meta["bytes"])
+		}
+	case "devices":
+		// Prints "name|app or pc" for each device, one a line.
+		for _, item := range must("GET", "/devices", nil, 200)["items"].([]any) {
+			device := item.(map[string]any)
+			kind := "pc"
+			if device["app_only"] == true {
+				kind = "app"
+			}
+			fmt.Printf("%v|%s\n", device["name"], kind)
 		}
 	case "lastend":
 		// Prints "end_reason end_detail" of the newest session ("-" when there is no detail).

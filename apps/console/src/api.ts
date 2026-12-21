@@ -30,6 +30,8 @@ export interface Device {
   unattended_enabled: boolean; unattended_allowed?: boolean;
   /** True when the app on it is new enough to be controlled from a browser (0.3.0). */
   control_from_browser?: boolean; capabilities: Capability[]; readiness?: Readiness; last_seen_at?: string; created_at: string;
+  /** app_only: the app on a PC the Windows service shares; nobody connects to it. handover_from: on the PC itself, that app's entry. */
+  app_only?: boolean; handover_from?: string;
 }
 export interface Gateway {
   host: string; port: number; security?: "any" | "nla" | "tls" | "rdp"; ignore_certificate?: boolean; domain?: string;

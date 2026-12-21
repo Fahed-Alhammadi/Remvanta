@@ -1,9 +1,13 @@
 // What the list of other computers says and what Connect sends. No drawing here.
 import type { Device } from "../core";
 
-/** The computers this app can connect to: not itself, and not one reached by RDP or VNC (a browser opens those). */
+/**
+ * The computers this app can connect to: not itself, not one reached by RDP or VNC (a browser
+ * opens those), not an app that only connects to others, and not the PC this app runs on
+ * when the Windows service shares it.
+ */
 export function others(devices: Device[], self: string | null): Device[] {
-  return devices.filter((device) => device.id !== self && (device.connection ?? "app") === "app");
+  return devices.filter((device) => device.id !== self && (device.connection ?? "app") === "app" && !device.app_only && !(self && device.handover_from === self));
 }
 
 const STATUS: Record<string, string> = {

@@ -1,7 +1,7 @@
 import { Fragment, useState } from "react";
 import { api } from "../api";
 import type { Device, Group, Page, Session } from "../api";
-import { browserReach, capabilityNames, capabilityOrder, connectionNames, dateTime, duration, platformNames, relativeTime } from "../format";
+import { browserReach, capabilityNames, capabilityOrder, connectionNames, dateTime, duration, platformNames, relativeTime, serviceNote } from "../format";
 import { useLoad } from "../hooks";
 import { navigate, useTitle } from "../router";
 import { useSession } from "../session";
@@ -54,7 +54,7 @@ export function DeviceDetail({ id }: { id: string }) {
       <PageHead title={d.name} sub={<span className="row"><DeviceStatusBadge status={d.status} /><span>{g ? (d.status === "BUSY" ? "Someone is connected to it" : `Reached by ${kind} through this server`)
         : d.status === "OFFLINE" ? `Last seen ${relativeTime(d.last_seen_at).toLowerCase()}` : "Connected to this server"}</span></span>}>
         {g && user.role !== "auditor" && <Link to={`/devices/${id}/connect`} className="button primary">Connect</Link>}
-        {!g && canReach && d.status !== "OFFLINE" && <Link to={`/devices/${id}/connect`} className="button primary">{user.role !== "viewer" && d.control_from_browser ? "Connect" : "Watch"}</Link>}
+        {!g && !d.app_only && canReach && d.status !== "OFFLINE" && <Link to={`/devices/${id}/connect`} className="button primary">{user.role !== "viewer" && d.control_from_browser ? "Connect" : "Watch"}</Link>}
         {!g && cannotReach && user.role !== "auditor" && <span className="muted small">{cannotReach}</span>}
         {isAdmin && <Button icon="edit" onClick={() => setEditing(true)}>Edit</Button>}
         {isAdmin && <Menu label="More actions" items={[{ label: g ? "Remove computer" : "Revoke device", icon: "revoke", danger: true, onSelect: () => setRevoking(true) }]} />}
@@ -86,6 +86,7 @@ export function DeviceDetail({ id }: { id: string }) {
             {isAdmin && <><dt>Group</dt><dd>{group ? <Link to={`/devices?group=${group.id}`} className="link">{group.name}</Link> : ""}</dd></>}
             <dt>Last seen</dt><dd>{d.last_seen_at ? dateTime(d.last_seen_at) : "Never"}</dd>
             <dt>Enrolled</dt><dd>{dateTime(d.created_at)}</dd>
+            {serviceNote(d) && <><dt>Remvanta service</dt><dd>{serviceNote(d)}{d.handover_from && <> <Link to={`/devices/${d.handover_from}`} className="link">The app's entry</Link></>}</dd></>}
             <dt>Verification code</dt><dd><span className="mono">{d.verification_code}</span><CopyButton value={d.verification_code ?? ""} label="Copy verification code" />
               <span className="muted small">Compare it with the code the device shows to be sure it is the same computer.</span></dd>
             <dt>Key fingerprint</dt><dd><span className="mono">{d.key_fingerprint}</span><CopyButton value={d.key_fingerprint ?? ""} label="Copy key fingerprint" /></dd>

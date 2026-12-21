@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -133,10 +134,25 @@ func (h *hub) drop(device uuid.UUID) {
 
 // ---------------------------------------------------------------- the connection
 
+// socketOptions is how a WebSocket is accepted. Apps send no Origin header. A browser page
+// does, and it must be this server's own: the address the request came to or, behind a
+// reverse proxy that puts its own name there, the public address the server was told.
+func (s *Server) socketOptions(protocol string) *websocket.AcceptOptions {
+	options := &websocket.AcceptOptions{Subprotocols: []string{protocol}}
+	if u, err := url.Parse(s.cfg.PublicURL); err == nil && u.Host != "" {
+		// A browser leaves the port out of Origin when it is the usual one for the scheme.
+		host := u.Host
+		if (u.Scheme == "https" && u.Port() == "443") || (u.Scheme == "http" && u.Port() == "80") {
+			host = u.Hostname()
+		}
+		options.OriginPatterns = []string{host}
+	}
+	return options
+}
+
 // signaling upgrades an authenticated device's request to a WebSocket and serves it.
 func (s *Server) signaling(q *request) error {
-	// Apps send no Origin header. A browser page does, and must be this server's own.
-	ws, err := websocket.Accept(q.w, q.r, &websocket.AcceptOptions{Subprotocols: []string{signalProtocol}})
+	ws, err := websocket.Accept(q.w, q.r, s.socketOptions(signalProtocol))
 	if err != nil {
 		return nil // Accept has already answered
 	}
@@ -144,7 +160,12 @@ func (s *Server) signaling(q *request) error {
 	ctx, cancel := context.WithCancel(context.WithoutCancel(q.ctx()))
 	defer cancel()
 
+	// The relay's name for this device: the one set in Settings, else the address people
+	// use (behind a proxy the Host header may be the proxy's own), else the one it came to.
 	host := s.set().Relay.Host
+	if u, err := url.Parse(s.cfg.PublicURL); host == "" && err == nil {
+		host = u.Hostname()
+	}
 	if host == "" {
 		if h, _, err := net.SplitHostPort(q.r.Host); err == nil {
 			host = h

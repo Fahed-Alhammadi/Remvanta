@@ -1014,12 +1014,28 @@ func TestHandoverMovesADeviceToANewKey(t *testing.T) {
 	if made["name"] != "Mac mini" || made["group_id"] != group || next.id == old.id {
 		t.Fatalf("the new device: %v", made)
 	}
-	// The old one is gone: not listed, its token dead, its key no longer signs in.
-	owner.do("GET", "/devices/"+old.id, nil, 404)
-	agent.do("POST", "/agent/heartbeat", heartbeat, 401)
-	id, nonce := hn.challenge()
-	hn.client().do("POST", "/agent/auth", map[string]any{"challenge_id": id, "device_id": old.id,
-		"signature": hn.sign(old.key, secure.DeviceAuthMessage(uuid.MustParse(old.id), nonce))}, 401)
+	if made["handover_from"] != old.id {
+		t.Fatalf("the new device does not say whose place it took: %v", made)
+	}
+	// The app on that PC keeps its own entry, to connect to other computers from there. It
+	// is marked as an app only: it says so in its name, offers nothing, and its word about
+	// what it can share is not taken any more.
+	// Whatever it says about itself from now on, also that it lets people in alone.
+	eager := map[string]any{}
+	for k, v := range heartbeat {
+		eager[k] = v
+	}
+	eager["unattended_enabled"] = true
+	agent.do("POST", "/agent/heartbeat", eager, 200)
+	app := owner.do("GET", "/devices/"+old.id, nil, 200).body
+	if app["name"] != "Mac mini (app)" || app["app_only"] != true || fmt.Sprint(app["capabilities"]) != "[]" || app["unattended_enabled"] != false {
+		t.Fatalf("the app's own entry: %v", app)
+	}
+	if made["app_only"] == true {
+		t.Fatalf("the PC itself is marked as an app only: %v", made)
+	}
+	// An app-only entry has no place to hand over.
+	agent.do("POST", "/agent/handover", nil, 404)
 	// The new one works, and the code is spent.
 	fresh := hn.client()
 	fresh.bearer = hn.deviceToken(next)
@@ -1032,4 +1048,35 @@ func TestHandoverMovesADeviceToANewKey(t *testing.T) {
 	if len(events) != 1 {
 		t.Fatalf("audit: %v", events)
 	}
+}
+
+// When the PC's own entry is removed (the service is gone, or the owner took the PC out),
+// the app there is an ordinary computer again: it can be shared, and can hand over anew.
+func TestTheAppIsAComputerAgainOnceTheServicesEntryIsRemoved(t *testing.T) {
+	hn := newHarness(t)
+	owner, secret, _ := hn.owner()
+	group := hn.defaultGroup(owner)
+	windows := func(d *testDevice, code string) map[string]any {
+		body := hn.enrollBody(d, code, code)
+		body["platform"] = "windows"
+		return body
+	}
+	old := &testDevice{}
+	old.key, old.pub = newKey(t)
+	first := owner.do("POST", "/enrollments", map[string]any{"group_id": group}, 201).body["code"].(string)
+	old.id = hn.client().do("POST", "/agent/enroll", windows(old, first), 201).body["device"].(map[string]any)["id"].(string)
+	agent := hn.client()
+	agent.bearer = hn.deviceToken(old)
+	code := agent.do("POST", "/agent/handover", nil, 201).body["code"].(string)
+	next := &testDevice{}
+	next.key, next.pub = newKey(t)
+	made := hn.client().do("POST", "/agent/enroll", windows(next, code), 201).body["device"].(map[string]any)
+	hn.stepUp(owner, secret)
+	owner.do("DELETE", "/devices/"+made["id"].(string), nil, 204)
+	agent.do("POST", "/agent/heartbeat", heartbeat, 200)
+	app := owner.do("GET", "/devices/"+old.id, nil, 200).body
+	if app["name"] != "Mac mini" || app["app_only"] == true || len(app["capabilities"].([]any)) == 0 {
+		t.Fatalf("the app's entry after the PC's entry was removed: %v", app)
+	}
+	agent.do("POST", "/agent/handover", nil, 201)
 }

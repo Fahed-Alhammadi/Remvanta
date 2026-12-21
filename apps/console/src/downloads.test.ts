@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { browserReach, downloads, suggestedDownload } from "./format";
+import { browserReach, downloads, serviceNote, suggestedDownload } from "./format";
 
 describe("downloads of the app", () => {
   it("suggests the one for this browser's system", () => {
@@ -41,5 +41,17 @@ describe("whether this browser can connect to a computer that runs the app", () 
 
   it("says when the browser has no WebRTC", () => {
     expect(browserReach(true, false)).toBe("This browser cannot show another computer's screen. Use a current Chrome, Edge, Firefox or Safari, or the Remvanta app.");
+  });
+});
+
+describe("what the console says about a PC the Windows service shares", () => {
+  it("says of the app's own entry that nobody connects to it", () => {
+    expect(serviceNote({ app_only: true })).toBe("The app on a PC that the Remvanta service shares. It connects to other computers; nobody connects to it. Connect to the PC itself.");
+  });
+  it("says of the PC itself that the service took the app's place", () => {
+    expect(serviceNote({ handover_from: "0199" })).toBe("Shared by the Remvanta service, which took the place of the app on this PC. The app there has its own entry, for connecting to other computers.");
+  });
+  it("says nothing about any other computer", () => {
+    expect(serviceNote({})).toBe("");
   });
 });

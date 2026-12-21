@@ -11,6 +11,11 @@ describe("the list of other computers", () => {
     expect(others(list, "me").map((d) => d.id)).toEqual(["a"]);
   });
 
+  it("leaves out an app that only connects to others, and the PC this app itself runs on", () => {
+    const list = [device({ id: "me", app_only: true }), device({ id: "pc", handover_from: "me" }), device({ id: "b", app_only: true }), device({ id: "c", handover_from: "b" })];
+    expect(others(list, "me").map((d) => d.id)).toEqual(["c"]);
+  });
+
   it("says how a computer can be reached right now", () => {
     expect(statusText(device({}))).toBe("Online");
     expect(statusText(device({ status: "BUSY" }))).toBe("Someone is connected");

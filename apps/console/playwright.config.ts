@@ -1,6 +1,10 @@
 import { defineConfig } from "@playwright/test";
 
 // Run through scripts/e2e-console.sh, which starts the server this test talks to.
+// Behind a test proxy: its name is this machine, and its certificate comes from an authority
+// made for the test, which this browser has no way to know.
+const proxyName = process.env.REMVANTA_E2E_PROXY_NAME;
+
 export default defineConfig({
   testDir: "e2e",
   timeout: 300_000,
@@ -16,5 +20,6 @@ export default defineConfig({
     viewport: { width: 1440, height: 900 },
     deviceScaleFactor: process.env.REMVANTA_SCREENSHOTS ? 2 : 1,
     colorScheme: "light",
+    ...(proxyName ? { ignoreHTTPSErrors: true, launchOptions: { args: [`--host-resolver-rules=MAP ${proxyName} 127.0.0.1`] } } : {}),
   },
 });

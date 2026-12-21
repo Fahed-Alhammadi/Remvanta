@@ -434,13 +434,13 @@ func (s *Server) requestSession(q *request) error {
 		var policyID uuid.UUID
 		var revision, maxSeconds, approvalSeconds int
 		var allowed, hostCaps, memberCaps []string
-		var policyUnattended, hostUnattended, unattendedClipboard bool
+		var policyUnattended, hostUnattended, unattendedClipboard, appOnly bool
 		err := tx.QueryRow(q.ctx(), `SELECT d.name, g.name, p.id, p.revision, p.max_session_seconds, p.approval_timeout_seconds,
-				p.allowed_capabilities, d.capabilities, p.unattended_allowed, d.unattended_enabled, p.unattended_clipboard_allowed, d.agent_version,
+				p.allowed_capabilities, d.capabilities, p.unattended_allowed, d.unattended_enabled, p.unattended_clipboard_allowed, d.agent_version, d.app_only,
 				(SELECT m.capabilities FROM group_members m WHERE m.group_id = d.group_id AND m.user_id = $3)
 			FROM devices d JOIN groups g ON g.id = d.group_id JOIN policies p ON p.id = g.policy_id
 			WHERE d.id=$1 AND d.tenant_id=$2 AND d.revoked_at IS NULL FOR SHARE OF d, p`, body.DeviceID, s.tenantID, me.ID).
-			Scan(&hostName, &groupName, &policyID, &revision, &maxSeconds, &approvalSeconds, &allowed, &hostCaps, &policyUnattended, &hostUnattended, &unattendedClipboard, &hostVersion, &memberCaps)
+			Scan(&hostName, &groupName, &policyID, &revision, &maxSeconds, &approvalSeconds, &allowed, &hostCaps, &policyUnattended, &hostUnattended, &unattendedClipboard, &hostVersion, &appOnly, &memberCaps)
 		if isNoRows(err) {
 			return errNotFound
 		} else if err != nil {
@@ -449,6 +449,10 @@ func (s *Server) requestSession(q *request) error {
 		admin := seesAllDevices(me.Role)
 		if !admin && memberCaps == nil {
 			return errNotFound
+		}
+		// The app on a PC that the Windows service shares: the PC is another device.
+		if appOnly {
+			return &apiError{Status: http.StatusForbidden, Code: "DEVICE_APP_ONLY", Message: "This is the app on a computer that the Remvanta service shares. Connect to the computer itself."}
 		}
 		// The host must be reachable right now: it is the one that asks its person.
 		if !s.hub.connected(body.DeviceID) {

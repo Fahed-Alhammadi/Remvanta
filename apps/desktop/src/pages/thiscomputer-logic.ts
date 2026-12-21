@@ -66,7 +66,7 @@ export function takeOver(now: { possible: boolean; installed: boolean; appAdded:
     text:
       "The Remvanta service lets this PC be reached before anyone has signed in, while it is locked, and after a restart. " +
       "Setting it up needs an administrator of this PC once: Windows asks. The PC keeps its name and its group. " +
-      "After that the service shares this PC and this app no longer does; to connect to other computers from here, add this app again.",
+      "After that the service shares this PC. This app stays added, to connect to other computers from here.",
     button: now.installed ? "Move this PC to the service…" : "Set up the service…",
   };
 }

@@ -122,6 +122,16 @@ export function browserReach(secure: boolean, webrtc: boolean): string {
   return "";
 }
 
+/**
+ * What to say about a device on a PC that the Windows service shares: the app's own entry
+ * there, or the PC itself after the service took the app's place. Nothing for any other.
+ */
+export function serviceNote(d: { app_only?: boolean; handover_from?: string }): string {
+  if (d.app_only) return "The app on a PC that the Remvanta service shares. It connects to other computers; nobody connects to it. Connect to the PC itself.";
+  if (d.handover_from) return "Shared by the Remvanta service, which took the place of the app on this PC. The app there has its own entry, for connecting to other computers.";
+  return "";
+}
+
 /** The desktop system this browser runs on, or nothing for a phone or an unknown one. */
 export function suggestedDownload(userAgent: string): DesktopSystem | "" {
   if (/Android|iPhone|iPad|iPod|Mobile/.test(userAgent)) return "";

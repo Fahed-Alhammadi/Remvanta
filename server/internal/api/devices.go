@@ -52,12 +52,18 @@ type device struct {
 	Readiness          *readiness `json:"readiness,omitempty"`
 	LastSeenAt         *time.Time `json:"last_seen_at,omitempty"`
 	CreatedAt          time.Time  `json:"created_at"`
+	// AppOnly: the app on a PC that the Windows service shares. It connects to other
+	// computers; nobody connects to it. HandoverFrom is, on the service's device, the
+	// app's entry whose place it took.
+	AppOnly      bool       `json:"app_only,omitempty"`
+	HandoverFrom *uuid.UUID `json:"handover_from,omitempty"`
 }
 
 const deviceColumns = `d.id, d.name, d.group_id, d.platform, d.os_version, d.agent_version, d.public_key, COALESCE(d.key_protection, ''),
 	d.unattended_enabled, d.capabilities, d.readiness, d.last_seen_at, d.created_at,
 	` + deviceBusySQL + `, d.connection, COALESCE(d.gateway_host, ''), COALESCE(d.gateway_port, 0), d.gateway_options, d.gateway_secret IS NOT NULL,
-	COALESCE((SELECT p.unattended_allowed FROM groups g JOIN policies p ON p.id = g.policy_id WHERE g.id = d.group_id), false)`
+	COALESCE((SELECT p.unattended_allowed FROM groups g JOIN policies p ON p.id = g.policy_id WHERE g.id = d.group_id), false),
+	d.app_only, d.handover_from`
 
 // deviceStatus is worked out from the last heartbeat and from whether the device is
 // hosting a session right now.
@@ -89,7 +95,7 @@ func (s *Server) scanDevice(row pgx.Row) (device, error) {
 	var host string
 	var port int
 	if err := row.Scan(&d.ID, &d.Name, &d.GroupID, &d.Platform, &d.OSVersion, &d.AgentVersion, &key, &d.KeyProtection,
-		&d.UnattendedEnabled, &d.Capabilities, &ready, &d.LastSeenAt, &d.CreatedAt, &busy, &d.Connection, &host, &port, &options, &stored, &d.UnattendedAllowed); err != nil {
+		&d.UnattendedEnabled, &d.Capabilities, &ready, &d.LastSeenAt, &d.CreatedAt, &busy, &d.Connection, &host, &port, &options, &stored, &d.UnattendedAllowed, &d.AppOnly, &d.HandoverFrom); err != nil {
 		return d, err
 	}
 	if d.Connection != "app" {
@@ -270,6 +276,12 @@ func (s *Server) revokeDevice(q *request) error {
 		if _, err := tx.Exec(q.ctx(), `DELETE FROM device_tokens WHERE device_id=$1`, id); err != nil {
 			return err
 		}
+		// A PC the Windows service shared: with its entry gone, the app on it is an
+		// ordinary computer again, under the PC's name, and says itself what it can share.
+		if _, err := tx.Exec(q.ctx(), `UPDATE devices a SET app_only=false, name=regexp_replace(a.name, ' \(app\)$', '')
+			FROM devices pc WHERE pc.id=$1 AND a.id=pc.handover_from AND a.app_only AND a.revoked_at IS NULL`, id); err != nil {
+			return err
+		}
 		if err := s.revokeSessions(q.ctx(), tx, out, "device_revoked", `(s.host_device_id=$2 OR s.controller_device_id=$2)`, id); err != nil {
 			return err
 		}
@@ -321,6 +333,14 @@ func (s *Server) agentHandover(q *request) error {
 	// Only a Windows PC has a service to hand over to. For every other device the key it
 	// was added with stays the only way to be that device.
 	if q.dev.Platform != "windows" {
+		return errNotFound
+	}
+	var appOnly bool
+	if err := s.db.QueryRow(q.ctx(), `SELECT app_only FROM devices WHERE id=$1`, q.dev.ID).Scan(&appOnly); err != nil {
+		return err
+	}
+	// The app's own entry on a PC the service already shares has no place to hand over.
+	if appOnly {
 		return errNotFound
 	}
 	id, code, expires := uuid.Must(uuid.NewV7()), secure.NewCode(), s.now().Add(enrollmentTTL)
@@ -436,28 +456,27 @@ func (s *Server) agentEnroll(q *request) error {
 		} else if err != nil {
 			return err
 		}
-		// A handover: the device that asked for the code goes, and the new one takes its
-		// name and, as the code says, its group. A device that is gone already hands nothing over.
+		// A handover: the new key is the PC from now on, with the PC's name and the group
+		// it is in now (not the one it was in when the code was made). The device that
+		// asked for the code stays as the app on that PC, to connect to other computers:
+		// nobody connects to it any more. The same kind of computer only; refused, the
+		// code is not spent.
 		if replaced != nil {
-			// The same kind of computer only, and the group is the one the PC is in now, not
-			// the one it was in when the code was made. Refused, the code is not spent.
-			err := tx.QueryRow(q.ctx(), `UPDATE devices SET revoked_at=$3 WHERE id=$1 AND tenant_id=$2 AND revoked_at IS NULL AND platform=$4 RETURNING name, group_id`,
-				*replaced, s.tenantID, s.now(), body.Platform).Scan(&body.Name, &groupID)
+			err := tx.QueryRow(q.ctx(), `UPDATE devices d SET app_only=true, name=left(d.name, 122) || ' (app)', unattended_enabled=false, capabilities='{}'
+				FROM devices was WHERE was.id=d.id AND d.id=$1 AND d.tenant_id=$2 AND d.revoked_at IS NULL AND NOT d.app_only AND d.platform=$3
+				RETURNING was.name, d.group_id`, *replaced, s.tenantID, body.Platform).Scan(&body.Name, &groupID)
 			if isNoRows(err) {
 				return errEnrollment
 			} else if err != nil {
 				return err
 			}
-			if _, err := tx.Exec(q.ctx(), `DELETE FROM device_tokens WHERE device_id=$1`, *replaced); err != nil {
-				return err
-			}
-			if err := s.revokeSessions(q.ctx(), tx, out, "device_revoked", `(s.host_device_id=$2 OR s.controller_device_id=$2)`, *replaced); err != nil {
+			if err := s.revokeSessions(q.ctx(), tx, out, "device_changed", `s.host_device_id=$2`, *replaced); err != nil {
 				return err
 			}
 		}
 		id := uuid.Must(uuid.NewV7())
-		created, err = s.scanDevice(tx.QueryRow(q.ctx(), `INSERT INTO devices AS d (id, tenant_id, group_id, name, platform, os_version, agent_version, public_key, key_protection)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING `+deviceColumns, id, s.tenantID, groupID, body.Name, body.Platform, body.OSVersion, body.AgentVersion, raw, body.KeyProtection))
+		created, err = s.scanDevice(tx.QueryRow(q.ctx(), `INSERT INTO devices AS d (id, tenant_id, group_id, name, platform, os_version, agent_version, public_key, key_protection, handover_from)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING `+deviceColumns, id, s.tenantID, groupID, body.Name, body.Platform, body.OSVersion, body.AgentVersion, raw, body.KeyProtection, replaced))
 		if isUnique(err) {
 			return errConflict("KEY_ALREADY_ENROLLED", "This device is already enrolled.")
 		} else if err != nil {
@@ -483,9 +502,6 @@ func (s *Server) agentEnroll(q *request) error {
 	}
 	if err != nil {
 		return err
-	}
-	if replaced != nil && !failed {
-		s.hub.drop(*replaced)
 	}
 	if failed {
 		s.limiter.fail(key, s.now())
@@ -618,7 +634,8 @@ func (s *Server) agentHeartbeat(q *request) error {
 	}
 	now := s.now()
 	var busy bool
-	if err := s.db.QueryRow(q.ctx(), `UPDATE devices d SET agent_version=$2, os_version=$3, capabilities=$4, unattended_enabled=$5, readiness=$6, last_seen_at=$7 WHERE id=$1
+	if err := s.db.QueryRow(q.ctx(), `UPDATE devices d SET agent_version=$2, os_version=$3, capabilities=CASE WHEN d.app_only THEN '{}' ELSE $4::text[] END,
+			unattended_enabled=$5 AND NOT d.app_only, readiness=$6, last_seen_at=$7 WHERE id=$1
 		RETURNING EXISTS (SELECT 1 FROM sessions x WHERE x.host_device_id = d.id AND x.state IN ('AUTHORIZED','NEGOTIATING','CONNECTED','RECONNECTING'))`,
 		q.dev.ID, body.AgentVersion, body.OSVersion, caps, *body.UnattendedEnabled, ready, now).Scan(&busy); err != nil {
 		return err

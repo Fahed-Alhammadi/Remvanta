@@ -517,6 +517,25 @@ struct Core {
 
 /// What this device says about itself with every heartbeat, because a person can change a
 /// permission or a switch while the app runs.
+/// Whether a signaling address is a secure one.
+fn secure_socket(address: &str) -> bool {
+    address.get(..6).is_some_and(|start| start.eq_ignore_ascii_case("wss://"))
+}
+
+/// Whether the switch "connect when nobody is here" may be set. Turning it off is always
+/// possible, also where this app does not share the computer: a stored yes must not stay.
+fn may_set_unattended(can_host: bool, enrolled: bool, enabled: bool) -> bool {
+    enrolled && (can_host || !enabled)
+}
+
+/// The signaling socket trusts the certificates the computer itself trusts, as the HTTP
+/// calls do. A server behind a proxy whose certificate comes from the owner's own authority
+/// is reached once that authority is added to the system, the same way a browser is told.
+fn system_trust() -> Result<tokio_tungstenite::Connector> {
+    use rustls_platform_verifier::ConfigVerifierExt as _;
+    Ok(tokio_tungstenite::Connector::Rustls(Arc::new(rustls::ClientConfig::with_platform_verifier()?)))
+}
+
 fn status_report(config: &Config, unattended: bool) -> Value {
     let system = crate::permissions::current();
     let control = match &config.input {
@@ -1129,7 +1148,7 @@ impl Core {
                 self.emit_state();
             }
             Command::SetUnattended { enabled } => {
-                if !self.config.can_host || !self.enrolled() {
+                if !may_set_unattended(self.config.can_host, self.enrolled(), enabled) {
                     return self.emit_state();
                 }
                 self.identity.unattended = enabled;
@@ -2170,9 +2189,12 @@ async fn connect_once(
     // "HTTPS://..." is a valid way to write it too.
     let rest = server.get(..4).filter(|start| start.eq_ignore_ascii_case("http")).and_then(|_| server.get(4..));
     let address = format!("ws{}/ws/v1", rest.ok_or_else(|| anyhow!("bad server address"))?);
-    let mut request = address.into_client_request()?;
+    let mut request = address.as_str().into_client_request()?;
     request.headers_mut().insert("Authorization", format!("Bearer {token}").parse()?);
-    let (socket, _) = tokio_tungstenite::connect_async(request).await?;
+    // Only a secure address needs certificates. A plain one on the owner's own network must
+    // not fail because this computer has none.
+    let trust = if secure_socket(&address) { Some(system_trust()?) } else { None };
+    let (socket, _) = tokio_tungstenite::connect_async_tls_with_config(request, None, false, trust).await?;
     let (mut write, mut read) = socket.split();
     let (sender, mut outgoing) = mpsc::unbounded_channel::<wire::Envelope>();
     *outbox.lock().expect("outbox") = Some(sender);
@@ -2242,5 +2264,26 @@ async fn wait_for_code(listener: TcpListener, state: &str) -> Result<String, Api
         if ok {
             return Ok(query["code"].clone());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{may_set_unattended, secure_socket};
+
+    #[test]
+    fn only_a_secure_address_needs_the_systems_certificates() {
+        assert!(secure_socket("wss://remote.example/ws/v1"));
+        assert!(secure_socket("WSS://remote.example/ws/v1"));
+        assert!(!secure_socket("ws://192.168.1.7:8080/ws/v1"));
+        assert!(!secure_socket("ws"));
+    }
+
+    #[test]
+    fn nobody_is_here_can_always_be_turned_off_but_on_only_where_the_app_shares() {
+        assert!(may_set_unattended(true, true, true));
+        assert!(may_set_unattended(false, true, false));
+        assert!(!may_set_unattended(false, true, true));
+        assert!(!may_set_unattended(true, false, false));
     }
 }

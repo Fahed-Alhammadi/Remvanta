@@ -227,7 +227,7 @@ func (s *Server) gatewayTunnel(q *request) error {
 		return busy
 	}
 
-	ws, err := websocket.Accept(q.w, q.r, &websocket.AcceptOptions{Subprotocols: []string{tunnelProtocol}})
+	ws, err := websocket.Accept(q.w, q.r, s.socketOptions(tunnelProtocol))
 	if err != nil {
 		// Accept has already answered. The session is of no use to anyone now.
 		s.finishTunnel(sess, tunnelEnd{"FAILED", "connection_failed", "gateway_failed"})

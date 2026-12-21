@@ -600,9 +600,10 @@ paths:
       description: >
         Asked by an enrolled Windows device with its own token (any other device gets 404). The
         answer is an enrollment code, valid as long as any other, that names this device: a Windows
-        device enrolled with it gets this one's name and the group this one is in at that moment,
-        and this one is removed in the same step, with its tokens and sessions. Enrolling another
-        platform with the code is refused and does not spend it. A new
+        device enrolled with it gets this one's name and the group this one is in at that moment
+        (`handover_from` names this one). This one stays, as the app on that PC: its name gets
+        " (app)", it is marked `app_only`, sessions to it end and no new one starts. Enrolling
+        another platform with the code is refused and does not spend it. An `app_only` device gets 404. A new
         code makes an older one of the same device worthless. The Windows app uses it when the
         system service takes over the PC: the service runs under another account and cannot use
         the app's key. The audit log records `device.handover` and `device.replaced`.
@@ -1248,6 +1249,8 @@ components:
         unattended_enabled: { type: boolean, description: "The host's own local opt-in." }
         unattended_allowed: { type: boolean, description: "The policy of the device's group allows sessions that nobody there answers." }
         control_from_browser: { type: boolean, description: "The app there is 0.3.0 or newer: a browser can control it, not only watch." }
+        app_only: { type: boolean, description: "The app on a PC that the Windows service shares. It connects to other computers; nobody connects to it (DEVICE_APP_ONLY)." }
+        handover_from: { allOf: [{ $ref: "#/components/schemas/Uuid" }], description: "On the service's device: the app's entry on the same PC, whose place it took." }
         capabilities: { $ref: "#/components/schemas/Capabilities" }
         readiness: { $ref: "#/components/schemas/Readiness" }
         last_seen_at: { $ref: "#/components/schemas/Timestamp" }

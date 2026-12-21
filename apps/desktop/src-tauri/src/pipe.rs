@@ -120,7 +120,7 @@ fn config(app: &AppHandle) -> Result<Config, String> {
 
 /// The server gave the line with which the Windows service takes this PC over. An
 /// administrator sets the service up with it (Windows asks); once the service says the PC
-/// is added, the server has removed this app's own enrollment, and the app forgets it too.
+/// is added, the server keeps this app's own entry as an app only, and the app stops sharing.
 /// Not on the core's own thread, which must stay free.
 fn take_over(app: &AppHandle, line: &str) {
     #[cfg(windows)]
@@ -142,8 +142,10 @@ fn take_over(app: &AppHandle, line: &str) {
             for _ in 0..300 {
                 std::thread::sleep(std::time::Duration::from_secs(2));
                 if taken_over(before.as_ref(), win::read_status().as_ref(), &server) {
-                    remvanta_engine::note("the service has taken this PC over; the app no longer shares it");
-                    app.state::<Pipe>().send(Command::Unenroll);
+                    remvanta_engine::note("the service has taken this PC over; the app stays added and no longer shares it");
+                    for command in crate::service::stand_back() {
+                        app.state::<Pipe>().send(command);
+                    }
                     return;
                 }
             }

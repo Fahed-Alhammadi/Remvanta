@@ -1197,3 +1197,49 @@ func TestUnattendedClipboardSwitch(t *testing.T) {
 		t.Fatalf("an attended request lost the clipboard: %v (%v)", m.Payload, res.body)
 	}
 }
+
+// Nobody connects to an entry that is an app only: the PC it runs on is reached through
+// the service, which is another device.
+func TestNoSessionToAnAppOnlyDevice(t *testing.T) {
+	w := newWorld(t)
+	if _, err := w.hn.s.db.Exec(context.Background(), `UPDATE devices SET app_only=true WHERE id=$1`, w.host.dev.id); err != nil {
+		t.Fatal(err)
+	}
+	res := w.tech.do("POST", "/sessions", map[string]any{"device_id": w.host.dev.id, "capabilities": []string{"view"}}, 403)
+	if res.code() != "DEVICE_APP_ONLY" {
+		t.Fatalf("got %s", res.code())
+	}
+}
+
+// Behind a reverse proxy that puts its own name in the Host header, a browser page's
+// signaling connection still comes from the address people use, and only from there.
+func TestSignalingFromTheBrowserBehindAProxyThatRewritesTheHost(t *testing.T) {
+	w := newWorld(t)
+	// Written with the port every https address has anyway, which a browser leaves out.
+	w.hn.s.cfg.PublicURL = "https://remote.example:443"
+	dial := func(origin string) (*websocket.Conn, *http.Response, error) {
+		return websocket.Dial(context.Background(), "ws"+strings.TrimPrefix(w.srv.URL, "http")+"/ws/v1", &websocket.DialOptions{
+			Subprotocols: []string{"remvanta.v1", "bearer." + w.ctrl.token}, HTTPHeader: http.Header{"Origin": {origin}}})
+	}
+	ws, _, err := dial("https://remote.example")
+	if err != nil {
+		t.Fatalf("a page at the public address was refused: %v", err)
+	}
+	ws.CloseNow() //nolint:errcheck
+	if _, res, err := dial("https://elsewhere.example"); err == nil || res == nil || res.StatusCode != http.StatusForbidden {
+		t.Fatalf("a page from another site was let in: %v %v", res, err)
+	}
+}
+
+// Behind a reverse proxy that puts its own name in the Host header, the relay is still
+// named by the address people use: the address behind the proxy means nothing to a device.
+func TestTheRelayIsNamedByThePublicAddressBehindAProxy(t *testing.T) {
+	hn := newHarness(t)
+	hn.s.cfg.PublicURL = "https://remote.example:8443"
+	w := &world{hn: hn, srv: hn.wsServer()}
+	w.owner, w.secret, _ = hn.owner()
+	w.host = hn.connect(w.srv, hn.enroll(w.owner, hn.defaultGroup(w.owner)))
+	if got := hn.s.hub.relayHost(uuid.MustParse(w.host.dev.id)); got != "remote.example" {
+		t.Fatalf("the relay is named %q", got)
+	}
+}
