@@ -33,7 +33,20 @@ os_info = { version = "3.15.0", default-features = false }
 [target.'cfg(windows)'.dependencies]
 windows-registry = "0.101.0"
 # The TPM, through Windows' own key storage (CNG).
-windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+# And, for the system service: Windows' services, sessions, tokens and processes.
+windows-sys = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Services",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
 sha2 = "0.11.3"
 
 [target.'cfg(windows)'.dev-dependencies]

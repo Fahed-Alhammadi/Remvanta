@@ -1,0 +1,265 @@
+//! The system service: a Windows PC that can be reached before anyone has signed in, and
+//! while it is locked. Design: docs/superpowers/specs/2026-12-21-system-service-design.md.
+//!
+//! The same program runs in three roles, picked by its first word:
+//! - `service`: started by Windows itself, as the system, with no screen. It keeps one
+//!   helper alive in the session that owns the screen and keyboard.
+//! - `helper`: started by the service, as the system, inside that session. It is the host:
+//!   it runs the core with the computer's own identity.
+//! - `service-install`, `service-uninstall`, `service-join <line> [name]`: run once by an
+//!   administrator.
+//!
+//! This file holds what can be decided without Windows, so it is tested everywhere.
+
+// Only Windows has the service; the decisions are still tested on every system.
+#![cfg_attr(not(windows), allow(dead_code))]
+
+use std::path::{Path, PathBuf};
+
+/// The role this start of the program has.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Word {
+    /// The app, as always.
+    App,
+    Service,
+    Helper,
+    Install,
+    Uninstall,
+    Join {
+        line: String,
+        name: Option<String>,
+    },
+    /// A service word that cannot be followed: the text says why.
+    Wrong(&'static str),
+}
+
+/// Reads the role from the arguments (without the program's own name).
+pub fn word(arguments: &[String]) -> Word {
+    let rest = arguments.get(1..).unwrap_or_default();
+    match arguments.first().map(String::as_str) {
+        Some("service") => Word::Service,
+        Some("helper") => Word::Helper,
+        Some("service-install") => Word::Install,
+        Some("service-uninstall") => Word::Uninstall,
+        Some("service-join") => match rest {
+            [line] if line.contains('#') => Word::Join { line: line.clone(), name: None },
+            [line, name] if line.contains('#') && !name.trim().is_empty() => Word::Join { line: line.clone(), name: Some(name.clone()) },
+            _ => Word::Wrong("usage: remvanta service-join <the line from the console> [name]"),
+        },
+        _ => Word::App,
+    }
+}
+
+/// How Windows knows the service. A development build is a service of its own.
+pub fn service_name(dev: bool) -> &'static str {
+    if dev { "RemvantaDevService" } else { "RemvantaService" }
+}
+
+pub fn display_name(dev: bool) -> &'static str {
+    if dev { "Remvanta Dev Service" } else { "Remvanta Service" }
+}
+
+/// The computer's own identity: under the folder all users share (`C:\ProgramData`), never
+/// in one person's folder. Only administrators and the system may open it.
+pub fn machine_state_dir(program_data: &Path, dev: bool) -> PathBuf {
+    program_data.join(crate::paths::app_name(dev))
+}
+
+/// Where the service's copy of the program lives: under `C:\Program Files`, which a person
+/// without administrator rights cannot write. The app's own folder is writable by its
+/// user, and a program the system runs must never come from there.
+pub fn service_exe(program_files: &Path, dev: bool) -> PathBuf {
+    program_files.join(if dev { "Remvanta Dev Service" } else { "Remvanta Service" }).join("remvanta.exe")
+}
+
+/// The command line of a role, with the program's path in quotes.
+pub fn command_line(exe: &Path, word: &str) -> String {
+    format!("\"{}\" {word}", exe.display())
+}
+
+/// Windows' number for "no session owns the screen right now".
+pub const NO_SESSION: u32 = 0xFFFF_FFFF;
+
+/// What the service does about its helper.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Step {
+    /// The right helper runs, or there is no screen to serve.
+    Nothing,
+    /// Start one in this session.
+    Start(u32),
+    /// The helper serves a session that no longer owns the screen: stop it.
+    Stop,
+}
+
+/// Decides from the session that owns the screen and the session of the helper that runs,
+/// if one does. Called again after every step, so one thing at a time is enough.
+pub fn step(console: u32, helper: Option<u32>) -> Step {
+    match helper {
+        Some(session) if session == console => Step::Nothing,
+        Some(_) => Step::Stop,
+        None if console == NO_SESSION => Step::Nothing,
+        None => Step::Start(console),
+    }
+}
+
+/// How long the service waits before it starts a helper again, after `failures` helpers in
+/// a row ended within seconds. A helper that cannot run must not spin the computer.
+pub fn wait_before_start(failures: u32) -> std::time::Duration {
+    std::time::Duration::from_secs(match failures {
+        0 => 0,
+        1 => 2,
+        2 => 10,
+        _ => 60,
+    })
+}
+
+/// Windows lets a program send Ctrl+Alt+Delete only when a setting allows it
+/// (`SoftwareSASGeneration`: 1 services, 2 ease of access apps, 3 both). Gives the value to
+/// write so that services may, or None when the setting already allows them. What was
+/// allowed before stays allowed.
+pub fn sas_policy(existing: Option<u32>) -> Option<u32> {
+    match existing.unwrap_or(0) {
+        1 | 3 => None,
+        2 => Some(3),
+        _ => Some(1),
+    }
+}
+
+/// What the banner says while someone is connected: on every screen Windows shows, the
+/// sign-in screen included, so a person who walks up to the PC sees it. `names` are the
+/// computers connected now. None when nobody is.
+pub fn banner_text(names: &[String]) -> Option<String> {
+    let first = names.first()?;
+    // One line of plain text, however a far computer calls itself.
+    let clean: String = first.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let clean = clean.trim();
+    let who: String = if clean.is_empty() { "Someone".into() } else { clean.chars().take(60).collect() };
+    let rest = names.len() - 1;
+    Some(match rest {
+        0 => format!("{who} is connected to this PC with Remvanta. Click here to end it."),
+        1 => format!("{who} and 1 other are connected to this PC with Remvanta. Click here to end it."),
+        _ => format!("{who} and {rest} others are connected to this PC with Remvanta. Click here to end it."),
+    })
+}
+
+/// What the helper answers when someone asks to connect and a person would have to say
+/// yes. Until the app in a person's session can show that question for the service, there
+/// is nobody to ask: the request is refused. Sessions with nobody asked never come here.
+pub const ANSWER_WHEN_ASKED: bool = false;
+
+#[cfg(windows)]
+mod banner;
+#[cfg(windows)]
+pub mod win;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arguments(words: &[&str]) -> Vec<String> {
+        words.iter().map(|word| word.to_string()).collect()
+    }
+
+    #[test]
+    fn the_first_word_picks_the_role_and_anything_else_is_the_app() {
+        assert_eq!(word(&arguments(&[])), Word::App);
+        assert_eq!(word(&arguments(&["--background"])), Word::App);
+        assert_eq!(word(&arguments(&["service"])), Word::Service);
+        assert_eq!(word(&arguments(&["helper"])), Word::Helper);
+        assert_eq!(word(&arguments(&["service-install"])), Word::Install);
+        assert_eq!(word(&arguments(&["service-uninstall"])), Word::Uninstall);
+        // A role is only its first word: the app is never turned into a service by an option.
+        assert_eq!(word(&arguments(&["--background", "service"])), Word::App);
+    }
+
+    #[test]
+    fn joining_needs_the_line_from_the_console() {
+        assert_eq!(
+            word(&arguments(&["service-join", "https://r.example#ABCD-EFGH"])),
+            Word::Join { line: "https://r.example#ABCD-EFGH".into(), name: None }
+        );
+        assert_eq!(
+            word(&arguments(&["service-join", "https://r.example#ABCD-EFGH", "Front desk"])),
+            Word::Join { line: "https://r.example#ABCD-EFGH".into(), name: Some("Front desk".into()) }
+        );
+        assert!(matches!(word(&arguments(&["service-join"])), Word::Wrong(_)));
+        assert!(matches!(word(&arguments(&["service-join", "https://r.example"])), Word::Wrong(_)), "an address without a code");
+        assert!(matches!(word(&arguments(&["service-join", "a#b", "  "])), Word::Wrong(_)), "an empty name");
+        assert!(matches!(word(&arguments(&["service-join", "a#b", "c", "d"])), Word::Wrong(_)));
+    }
+
+    #[test]
+    fn a_development_build_is_a_service_of_its_own_with_its_own_folders() {
+        assert_ne!(service_name(true), service_name(false));
+        assert_ne!(display_name(true), display_name(false));
+        let data = Path::new("C:/ProgramData");
+        assert_eq!(machine_state_dir(data, false), Path::new("C:/ProgramData/Remvanta"));
+        assert_ne!(machine_state_dir(data, true), machine_state_dir(data, false));
+        let files = Path::new("C:/Program Files");
+        assert_eq!(service_exe(files, false), Path::new("C:/Program Files/Remvanta Service/remvanta.exe"));
+        assert_ne!(service_exe(files, true), service_exe(files, false));
+    }
+
+    #[test]
+    fn a_path_with_spaces_is_one_word_on_the_command_line() {
+        assert_eq!(
+            command_line(Path::new("C:/Program Files/Remvanta Service/remvanta.exe"), "helper"),
+            "\"C:/Program Files/Remvanta Service/remvanta.exe\" helper"
+        );
+    }
+
+    #[test]
+    fn one_helper_runs_in_the_session_that_owns_the_screen() {
+        assert_eq!(step(1, None), Step::Start(1), "nobody serves the screen yet");
+        assert_eq!(step(1, Some(1)), Step::Nothing);
+        assert_eq!(step(2, Some(1)), Step::Stop, "another person's session took the screen");
+        assert_eq!(step(2, None), Step::Start(2), "and then the new session gets its helper");
+        assert_eq!(step(NO_SESSION, None), Step::Nothing, "no screen at all, while sessions change");
+        assert_eq!(step(NO_SESSION, Some(1)), Step::Stop);
+    }
+
+    #[test]
+    fn a_helper_that_keeps_ending_is_started_ever_more_slowly() {
+        assert_eq!(wait_before_start(0).as_secs(), 0);
+        assert!(wait_before_start(1) < wait_before_start(2));
+        assert!(wait_before_start(2) < wait_before_start(3));
+        assert_eq!(wait_before_start(3), wait_before_start(50), "and never slower than a minute");
+        assert_eq!(wait_before_start(50).as_secs(), 60);
+    }
+
+    #[test]
+    fn ctrl_alt_delete_is_allowed_for_services_and_nothing_is_taken_away() {
+        assert_eq!(sas_policy(None), Some(1));
+        assert_eq!(sas_policy(Some(0)), Some(1));
+        assert_eq!(sas_policy(Some(2)), Some(3), "ease of access apps keep their right");
+        assert_eq!(sas_policy(Some(1)), None);
+        assert_eq!(sas_policy(Some(3)), None);
+    }
+
+    #[test]
+    fn the_banner_names_who_is_connected_and_says_how_to_end_it() {
+        assert_eq!(banner_text(&[]), None);
+        assert_eq!(
+            banner_text(&["Fahed's Mac".into()]).as_deref(),
+            Some("Fahed's Mac is connected to this PC with Remvanta. Click here to end it.")
+        );
+        assert_eq!(
+            banner_text(&["Fahed's Mac".into(), "Office PC".into()]).as_deref(),
+            Some("Fahed's Mac and 1 other are connected to this PC with Remvanta. Click here to end it.")
+        );
+        assert_eq!(
+            banner_text(&["A".into(), "B".into(), "C".into()]).as_deref(),
+            Some("A and 2 others are connected to this PC with Remvanta. Click here to end it.")
+        );
+        // A name is shown as text on one line, whatever a far computer calls itself.
+        assert_eq!(banner_text(&["  ".into()]).as_deref(), Some("Someone is connected to this PC with Remvanta. Click here to end it."));
+        let long = banner_text(&["x".repeat(500)]).expect("text");
+        assert!(long.chars().count() < 140, "{}", long.chars().count());
+        assert!(!banner_text(&["a\nb\tc".into()]).expect("text").contains(['\n', '\t']));
+    }
+
+    #[test]
+    fn with_nobody_to_ask_a_request_that_needs_a_yes_is_refused() {
+        assert!(!ANSWER_WHEN_ASKED);
+    }
+}

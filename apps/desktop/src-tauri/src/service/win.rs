@@ -1,0 +1,573 @@
+//! The Windows side of the system service: what needs Windows itself. The decisions are in
+//! `service.rs`; this file carries them out.
+
+use std::path::{Path, PathBuf};
+use std::process::Command as Program;
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
+use std::sync::{Condvar, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use remvanta_engine::{AudioMode, ClipboardMode, Command, Config, Engine, Event, InputMode, UpdateConfig};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_CALL_NOT_IMPLEMENTED, GetLastError, HANDLE, NO_ERROR, WAIT_TIMEOUT};
+use windows_sys::Win32::Security::{DuplicateTokenEx, SecurityImpersonation, SetTokenInformation, TokenPrimary, TokenSessionId};
+use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows_sys::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
+use windows_sys::Win32::System::Services::{
+    RegisterServiceCtrlHandlerExW, SERVICE_ACCEPT_SESSIONCHANGE, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_CONTROL_INTERROGATE,
+    SERVICE_CONTROL_SESSIONCHANGE, SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_RUNNING, SERVICE_START_PENDING, SERVICE_STATUS,
+    SERVICE_STATUS_HANDLE, SERVICE_STOP_PENDING, SERVICE_STOPPED, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS, SetServiceStatus,
+    StartServiceCtrlDispatcherW,
+};
+use windows_sys::Win32::System::Threading::{
+    CREATE_NO_WINDOW, CreateEventW, CreateProcessAsUserW, GetCurrentProcess, OpenEventW, OpenProcessToken, PROCESS_INFORMATION,
+    STARTUPINFOW, SetEvent, TerminateProcess, WaitForSingleObject,
+};
+
+use super::banner::Banner;
+use super::{Step, Word};
+use crate::paths::DEV;
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn folder_from(variable: &str, fallback: &str) -> PathBuf {
+    std::env::var_os(variable).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(fallback))
+}
+
+fn state_dir() -> PathBuf {
+    super::machine_state_dir(&folder_from("ProgramData", r"C:\ProgramData"), DEV)
+}
+
+fn installed_exe() -> PathBuf {
+    super::service_exe(&folder_from("ProgramW6432", r"C:\Program Files"), DEV)
+}
+
+fn system_tool(name: &str) -> PathBuf {
+    folder_from("SystemRoot", r"C:\Windows").join("System32").join(name)
+}
+
+/// Runs the role and gives the process's exit code.
+pub fn run(word: Word) -> i32 {
+    match word {
+        Word::App => 0,
+        Word::Service => service(),
+        Word::Helper => helper(),
+        Word::Install => told(install()),
+        Word::Uninstall => told(uninstall()),
+        Word::Join { line, name } => told(join(&line, name.as_deref())),
+        Word::Wrong(text) => told(Err(text.into())),
+    }
+}
+
+/// An administrator's command says what happened, in the terminal it was typed in.
+fn told(result: Result<String, String>) -> i32 {
+    // SAFETY: no arguments to get wrong; without a terminal it does nothing.
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    match result {
+        Ok(text) => {
+            println!("{text}");
+            0
+        }
+        Err(text) => {
+            eprintln!("{text}");
+            1
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the administrator's commands
+
+fn tool(name: &str, arguments: &[&str]) -> Result<String, String> {
+    let output = Program::new(system_tool(name)).args(arguments).output().map_err(|e| format!("{name}: {e}"))?;
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if output.status.success() { Ok(text) } else { Err(format!("{name} {}: {text}", arguments.first().unwrap_or(&""))) }
+}
+
+fn service_exists() -> bool {
+    tool("sc.exe", &["query", super::service_name(DEV)]).is_ok()
+}
+
+/// The computer's own folder, for administrators and the system only. Nothing is inherited
+/// from the folder above, which every user may read.
+fn make_state_dir() -> Result<PathBuf, String> {
+    let folder = state_dir();
+    std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    // S-1-5-18 is the system, S-1-5-32-544 the administrators: the same on every Windows.
+    tool(
+        "icacls.exe",
+        &[&folder.to_string_lossy(), "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "/grant:r", "*S-1-5-32-544:(OI)(CI)F"],
+    )?;
+    Ok(folder)
+}
+
+const POLICIES: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System";
+const SAS: &str = "SoftwareSASGeneration";
+
+fn sas_setting() -> Option<u32> {
+    let text = tool("reg.exe", &["query", POLICIES, "/v", SAS]).ok()?;
+    let value = text.split_whitespace().last()?.strip_prefix("0x")?;
+    u32::from_str_radix(value, 16).ok()
+}
+
+/// Lets services ask Windows for Ctrl+Alt+Delete, and notes what the setting was, so that
+/// removing the service puts it back.
+fn allow_sas(folder: &Path) -> Result<(), String> {
+    let before = sas_setting();
+    let Some(value) = super::sas_policy(before) else { return Ok(()) };
+    let note = folder.join("service").join("sas-before");
+    if !note.exists() {
+        std::fs::create_dir_all(folder.join("service")).map_err(|e| e.to_string())?;
+        std::fs::write(&note, before.map_or("none".into(), |value| value.to_string())).map_err(|e| e.to_string())?;
+    }
+    tool("reg.exe", &["add", POLICIES, "/v", SAS, "/t", "REG_DWORD", "/d", &value.to_string(), "/f"]).map(drop)
+}
+
+fn restore_sas(folder: &Path) {
+    let note = folder.join("service").join("sas-before");
+    let Ok(before) = std::fs::read_to_string(&note) else { return };
+    let _ = match before.trim().parse::<u32>() {
+        Ok(value) => tool("reg.exe", &["add", POLICIES, "/v", SAS, "/t", "REG_DWORD", "/d", &value.to_string(), "/f"]),
+        Err(_) => tool("reg.exe", &["delete", POLICIES, "/v", SAS, "/f"]),
+    };
+    let _ = std::fs::remove_file(note);
+}
+
+fn stop_service() {
+    let name = super::service_name(DEV);
+    let _ = tool("sc.exe", &["stop", name]);
+    for _ in 0..40 {
+        match tool("sc.exe", &["query", name]) {
+            Ok(text) if !text.contains("STOPPED") => std::thread::sleep(Duration::from_millis(250)),
+            _ => break,
+        }
+    }
+}
+
+fn install() -> Result<String, String> {
+    let name = super::service_name(DEV);
+    let own = std::env::current_exe().map_err(|e| e.to_string())?;
+    let target = installed_exe();
+    if service_exists() {
+        stop_service();
+    }
+    if own != target {
+        let folder = target.parent().ok_or("no folder for the service")?;
+        std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e} (run this as an administrator)", folder.display()))?;
+        // The copy that just stopped may hold its file for a moment longer.
+        let mut tries = 0;
+        while let Err(error) = std::fs::copy(&own, &target) {
+            tries += 1;
+            if tries > 40 {
+                return Err(format!("{}: {error} (run this as an administrator)", target.display()));
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+    let state = make_state_dir()?;
+    allow_sas(&state)?;
+    let command = super::command_line(&target, "service");
+    if service_exists() {
+        tool("sc.exe", &["config", name, "binPath=", &command, "start=", "auto"])?;
+    } else {
+        tool("sc.exe", &["create", name, "binPath=", &command, "start=", "auto", "DisplayName=", super::display_name(DEV)])?;
+    }
+    tool(
+        "sc.exe",
+        &["description", name, "Lets people you allowed reach this PC with Remvanta before anyone has signed in and while it is locked."],
+    )?;
+    // Started again if it ever ends by itself: after 5 s, 5 s, then a minute.
+    tool("sc.exe", &["failure", name, "reset=", "86400", "actions=", "restart/5000/restart/5000/restart/60000"])?;
+    tool("sc.exe", &["start", name])?;
+    Ok(format!("{} is installed and running.", super::display_name(DEV)))
+}
+
+fn uninstall() -> Result<String, String> {
+    let name = super::service_name(DEV);
+    if service_exists() {
+        stop_service();
+        tool("sc.exe", &["delete", name])?;
+    }
+    restore_sas(&state_dir());
+    if let Some(folder) = installed_exe().parent() {
+        // The helper may need a moment to be gone before its file can be.
+        for _ in 0..20 {
+            if std::fs::remove_dir_all(folder).is_ok() || !folder.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+    Ok(format!("{} is removed. This PC's identity stays in {}.", super::display_name(DEV), state_dir().display()))
+}
+
+/// Adds the computer to a server. The helper does it, not this command: the computer's key
+/// belongs to the system's account, and a key made here would belong to the administrator.
+fn join(line: &str, name: Option<&str>) -> Result<String, String> {
+    if !service_exists() {
+        return Err("Install the service first: remvanta service-install".into());
+    }
+    let folder = state_dir();
+    let (request, answer) = (folder.join("join.json"), folder.join("join-result.json"));
+    let _ = std::fs::remove_file(&answer);
+    let text = serde_json::json!({ "line": line, "name": name.unwrap_or_default() }).to_string();
+    std::fs::write(&request, text).map_err(|e| format!("{}: {e} (run this as an administrator)", request.display()))?;
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(60) {
+        if let Ok(text) = std::fs::read_to_string(&answer) {
+            let _ = std::fs::remove_file(&answer);
+            let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+            return match value["ok"].as_bool() {
+                Some(true) => Ok(format!("This PC is added as \"{}\".", value["name"].as_str().unwrap_or_default())),
+                _ => Err(value["error"].as_str().unwrap_or("The PC could not be added.").to_string()),
+            };
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    let _ = std::fs::remove_file(&request);
+    Err("The service did not answer. Is someone's session, or the sign-in screen, on this PC's screen?".into())
+}
+
+// ---------------------------------------------------------------- Ctrl+Alt+Delete
+
+/// The signal between the helper and the service. Made by the service, so only the system
+/// and administrators can open it: a normal user of the PC cannot raise it.
+fn sas_signal_name() -> Vec<u16> {
+    wide(&format!(r"Global\{}Sas", super::service_name(DEV)))
+}
+
+/// The helper's side: raises the signal.
+fn ask_for_sas() {
+    /// The right to set an event (EVENT_MODIFY_STATE).
+    const MODIFY: u32 = 0x0002;
+    // SAFETY: the name ends in zero; the handle is closed here.
+    unsafe {
+        let signal = OpenEventW(MODIFY, 0, sas_signal_name().as_ptr());
+        if !signal.is_null() {
+            SetEvent(signal);
+            CloseHandle(signal);
+        }
+    }
+}
+
+/// The service's side: waits for the signal and asks Windows for Ctrl+Alt+Delete each time.
+/// Windows does it only for a service, and only where its setting allows services to ask.
+fn serve_sas() {
+    type SendSas = unsafe extern "system" fn(i32);
+    std::thread::spawn(|| {
+        // SAFETY: the library is Windows' own, loaded from the system folder only; SendSAS
+        // takes one number (0: not on behalf of the signed-in person). The event and the
+        // library live as long as the service.
+        unsafe {
+            let signal = CreateEventW(null(), 0, 0, sas_signal_name().as_ptr());
+            let module = LoadLibraryExW(wide("sas.dll").as_ptr(), null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32);
+            if signal.is_null() || module.is_null() {
+                remvanta_engine::note("service: Ctrl+Alt+Delete cannot be passed on here");
+                return;
+            }
+            let Some(function) = GetProcAddress(module, c"SendSAS".as_ptr().cast()) else { return };
+            let send: SendSas = std::mem::transmute(function);
+            while WaitForSingleObject(signal, u32::MAX) == 0 {
+                send(0);
+                remvanta_engine::note("service: Ctrl+Alt+Delete was asked of Windows");
+            }
+        }
+    });
+}
+
+// ---------------------------------------------------------------- the service
+
+static STOP: AtomicBool = AtomicBool::new(false);
+static WAKE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
+static STATUS: AtomicPtr<core::ffi::c_void> = AtomicPtr::new(null_mut());
+
+fn report(state: u32) {
+    let status = SERVICE_STATUS {
+        dwServiceType: SERVICE_WIN32_OWN_PROCESS,
+        dwCurrentState: state,
+        dwControlsAccepted: if state == SERVICE_RUNNING {
+            SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN | SERVICE_ACCEPT_SESSIONCHANGE
+        } else {
+            0
+        },
+        dwWin32ExitCode: NO_ERROR,
+        dwServiceSpecificExitCode: 0,
+        dwCheckPoint: 0,
+        dwWaitHint: if state == SERVICE_RUNNING || state == SERVICE_STOPPED { 0 } else { 10_000 },
+    };
+    // SAFETY: the handle came from RegisterServiceCtrlHandlerExW and `status` is valid.
+    unsafe { SetServiceStatus(STATUS.load(Ordering::SeqCst) as SERVICE_STATUS_HANDLE, &status) };
+}
+
+unsafe extern "system" fn control(code: u32, _kind: u32, _data: *mut core::ffi::c_void, _context: *mut core::ffi::c_void) -> u32 {
+    match code {
+        SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => {
+            report(SERVICE_STOP_PENDING);
+            STOP.store(true, Ordering::SeqCst);
+            WAKE.1.notify_all();
+            NO_ERROR
+        }
+        // Someone signed in or out, or another session took the screen: look now.
+        SERVICE_CONTROL_SESSIONCHANGE => {
+            WAKE.1.notify_all();
+            NO_ERROR
+        }
+        SERVICE_CONTROL_INTERROGATE => NO_ERROR,
+        _ => ERROR_CALL_NOT_IMPLEMENTED,
+    }
+}
+
+/// A helper the service started.
+struct Helper {
+    process: HANDLE,
+    session: u32,
+    started: Instant,
+}
+
+impl Helper {
+    fn alive(&self) -> bool {
+        // SAFETY: the handle is ours until `drop`.
+        unsafe { WaitForSingleObject(self.process, 0) == WAIT_TIMEOUT }
+    }
+
+    fn stop(&self) {
+        // SAFETY: as above.
+        unsafe {
+            TerminateProcess(self.process, 0);
+            WaitForSingleObject(self.process, 5_000);
+        }
+    }
+}
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        // SAFETY: closed once.
+        unsafe { CloseHandle(self.process) };
+    }
+}
+
+/// Starts this program again as the helper: as the system, inside `session`.
+fn start_helper(session: u32) -> Result<Helper, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut command = wide(&super::command_line(&exe, "helper"));
+    // The helper starts on the session's normal desktop and follows the one on screen itself.
+    let mut desktop = wide(r"winsta0\default");
+    // SAFETY: every pointer is valid for its call, and every handle opened here is closed here
+    // except the process's, which the `Helper` owns.
+    unsafe {
+        let mut own: HANDLE = null_mut();
+        if OpenProcessToken(GetCurrentProcess(), 0xF01FF, &mut own) == 0 {
+            return Err(format!("OpenProcessToken {}", GetLastError()));
+        }
+        let mut copy: HANDLE = null_mut();
+        let copied = DuplicateTokenEx(own, 0x0200_0000, null(), SecurityImpersonation, TokenPrimary, &mut copy);
+        CloseHandle(own);
+        if copied == 0 {
+            return Err(format!("DuplicateTokenEx {}", GetLastError()));
+        }
+        if SetTokenInformation(copy, TokenSessionId, &session as *const u32 as *const _, 4) == 0 {
+            let error = GetLastError();
+            CloseHandle(copy);
+            return Err(format!("SetTokenInformation {error} (the service must run as the system)"));
+        }
+        let mut startup: STARTUPINFOW = std::mem::zeroed();
+        startup.cb = size_of::<STARTUPINFOW>() as u32;
+        startup.lpDesktop = desktop.as_mut_ptr();
+        let mut made: PROCESS_INFORMATION = std::mem::zeroed();
+        let ok = CreateProcessAsUserW(
+            copy,
+            null(),
+            command.as_mut_ptr(),
+            null(),
+            null(),
+            0,
+            CREATE_NO_WINDOW,
+            null(),
+            null(),
+            &startup,
+            &mut made,
+        );
+        let error = GetLastError();
+        CloseHandle(copy);
+        if ok == 0 {
+            return Err(format!("CreateProcessAsUserW {error}"));
+        }
+        CloseHandle(made.hThread);
+        Ok(Helper { process: made.hProcess, session, started: Instant::now() })
+    }
+}
+
+unsafe extern "system" fn service_main(_count: u32, _arguments: *mut *mut u16) {
+    let name = wide(super::service_name(DEV));
+    // SAFETY: the name ends in zero and `control` lives as long as the program.
+    let handle = unsafe { RegisterServiceCtrlHandlerExW(name.as_ptr(), Some(control), null()) };
+    if handle.is_null() {
+        return;
+    }
+    STATUS.store(handle as *mut _, Ordering::SeqCst);
+    report(SERVICE_START_PENDING);
+    // Its own log, next to the helper's: two programs never write one file.
+    remvanta_engine::log_to(&state_dir().join("service"));
+    remvanta_engine::note(&format!("service: {} started", env!("CARGO_PKG_VERSION")));
+    report(SERVICE_RUNNING);
+    serve_sas();
+
+    let mut helper: Option<Helper> = None;
+    let mut failures = 0u32;
+    let mut not_before = Instant::now();
+    while !STOP.load(Ordering::SeqCst) {
+        if let Some(ended) = helper.take_if(|helper| !helper.alive()) {
+            // A helper that ended within seconds could not run: the next one waits longer.
+            failures = if ended.started.elapsed() < Duration::from_secs(20) { failures + 1 } else { 0 };
+            not_before = Instant::now() + super::wait_before_start(failures);
+            remvanta_engine::note(&format!("service: the helper in session {} ended", ended.session));
+        }
+        // SAFETY: no arguments.
+        let console = unsafe { WTSGetActiveConsoleSessionId() };
+        match super::step(console, helper.as_ref().map(|helper| helper.session)) {
+            Step::Stop => {
+                if let Some(old) = helper.take() {
+                    old.stop();
+                    remvanta_engine::note(&format!(
+                        "service: the helper in session {} was stopped, session {console} has the screen",
+                        old.session
+                    ));
+                }
+                continue;
+            }
+            Step::Start(session) if Instant::now() >= not_before => match start_helper(session) {
+                Ok(started) => {
+                    remvanta_engine::note(&format!("service: helper started in session {session}"));
+                    helper = Some(started);
+                }
+                Err(error) => {
+                    failures += 1;
+                    not_before = Instant::now() + super::wait_before_start(failures);
+                    remvanta_engine::note(&format!("service: the helper could not start in session {session}: {error}"));
+                }
+            },
+            _ => {}
+        }
+        let guard = WAKE.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _ = WAKE.1.wait_timeout(guard, Duration::from_secs(1));
+    }
+    if let Some(helper) = helper.take() {
+        helper.stop();
+    }
+    remvanta_engine::note("service: stopped");
+    report(SERVICE_STOPPED);
+}
+
+fn service() -> i32 {
+    let mut name = wide(super::service_name(DEV));
+    let table = [
+        SERVICE_TABLE_ENTRYW { lpServiceName: name.as_mut_ptr(), lpServiceProc: Some(service_main) },
+        SERVICE_TABLE_ENTRYW { lpServiceName: null_mut(), lpServiceProc: None },
+    ];
+    // SAFETY: the table ends with an empty entry and lives until the call returns, which
+    // is when the service has stopped.
+    if unsafe { StartServiceCtrlDispatcherW(table.as_ptr()) } == 0 {
+        // Not started by Windows: a person typed the word.
+        return told(Err("This word is for Windows itself. To set the service up: remvanta service-install".into()));
+    }
+    0
+}
+
+// ---------------------------------------------------------------- the helper
+
+fn config(state_dir: PathBuf) -> Config {
+    let os = os_info::get();
+    Config {
+        state_dir,
+        platform: "windows".into(),
+        os_version: format!("{} {}", os.os_type(), os.version()),
+        app_version: env!("CARGO_PKG_VERSION").into(),
+        computer_name: gethostname::gethostname().to_string_lossy().into_owned(),
+        can_host: true,
+        input: InputMode::System,
+        // The system's account has no clipboard and no Downloads folder of a person. Both
+        // come with the app as the service's face.
+        clipboard: ClipboardMode::default(),
+        files_dir: None,
+        test_pattern: false,
+        fail_capture: false,
+        audio: AudioMode::System,
+        audio_playout: false,
+        audio_stats: false,
+        update: None::<UpdateConfig>,
+        hardware: crate::tpm::key_store(),
+    }
+}
+
+/// A request an administrator left in the computer's folder, carried out once.
+fn take_join(folder: &Path, engine: &Engine, waiting: &mut Option<Instant>) {
+    let request = folder.join("join.json");
+    let Ok(text) = std::fs::read_to_string(&request) else { return };
+    let _ = std::fs::remove_file(&request);
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    let (Some(line), name) = (value["line"].as_str(), value["name"].as_str().unwrap_or_default()) else { return };
+    engine.send(Command::Join { line: line.into(), name: name.into(), unattended: true });
+    *waiting = Some(Instant::now());
+}
+
+fn answer_join(folder: &Path, value: serde_json::Value) {
+    let _ = std::fs::write(folder.join("join-result.json"), value.to_string());
+}
+
+fn helper() -> i32 {
+    let folder = state_dir();
+    let (events, received) = mpsc::channel::<Event>();
+    let engine = match Engine::start(config(folder.clone()), move |event| drop(events.send(event)), None) {
+        Ok(engine) => engine,
+        Err(_) => return 1,
+    };
+    remvanta_engine::on_secure_attention(ask_for_sas);
+    remvanta_engine::note("helper: started");
+    // Set while an administrator's `service-join` waits for its answer.
+    let mut joining: Option<Instant> = None;
+    // Who is connected now, in the order they came: the banner names them.
+    let banner = Banner::start();
+    let mut connected = Vec::new();
+    loop {
+        take_join(&folder, &engine, &mut joining);
+        // A click on the banner is a person at this PC ending it.
+        if banner.clicked() {
+            remvanta_engine::note("helper: the banner was clicked, the sessions are ended");
+            for (session_id, _) in &connected {
+                engine.send(Command::End { session_id: *session_id });
+            }
+        }
+        match received.recv_timeout(Duration::from_millis(200)) {
+            Ok(Event::Session { session_id, role, state, peer_name, .. }) if role == "host" => {
+                connected.retain(|(id, _)| *id != session_id);
+                if state != "ended" {
+                    connected.push((session_id, peer_name));
+                }
+                let names: Vec<String> = connected.iter().map(|(_, name)| name.clone()).collect();
+                banner.show(super::banner_text(&names));
+            }
+            // Nobody is here to say yes, so a request that needs a person is refused. A
+            // session with nobody asked never becomes this event.
+            Ok(Event::SessionRequested { session_id, .. }) => {
+                remvanta_engine::note("helper: a request that needs a person was refused, nobody can be asked here");
+                engine.send(Command::Decide { session_id, approve: super::ANSWER_WHEN_ASKED, capabilities: Vec::new() });
+            }
+            Ok(Event::State { enrolled: true, unattended: true, device_name, .. }) if joining.is_some() => {
+                joining = None;
+                answer_join(&folder, serde_json::json!({ "ok": true, "name": device_name }));
+            }
+            Ok(Event::Error { message, .. }) if joining.is_some() => {
+                joining = None;
+                answer_join(&folder, serde_json::json!({ "ok": false, "error": message }));
+            }
+            Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return 1,
+        }
+        if joining.is_some_and(|since| since.elapsed() > Duration::from_secs(45)) {
+            joining = None;
+            answer_join(&folder, serde_json::json!({ "ok": false, "error": "The server did not answer in time." }));
+        }
+    }
+}

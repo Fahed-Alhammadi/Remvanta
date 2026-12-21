@@ -43,3 +43,13 @@ pub use update::UpdateConfig;
 pub fn note(text: &str) {
     log::write(format_args!("{text}"));
 }
+
+/// Starts the log file in `folder` for a program around the core that runs no engine (the
+/// Windows service, which only keeps its helper alive).
+pub fn log_to(folder: &std::path::Path) {
+    log::init(folder);
+}
+
+/// Windows: what Ctrl+Alt+Delete from a controller does. See `windows.rs`.
+#[cfg(windows)]
+pub use windows::on_secure_attention;

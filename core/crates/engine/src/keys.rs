@@ -67,6 +67,12 @@ pub fn from_windows(scan: u16, extended: bool) -> Option<&'static Key> {
     KEYS.iter().find(|key| key.windows == scan && key.extended == extended && scan != 0)
 }
 
+/// Whether this key press completes Ctrl+Alt+Delete. Windows takes that combination only
+/// from the system itself, never as ordinary typed keys, so a host handles it apart.
+pub fn secure_attention(control_held: bool, alt_held: bool, code: &str, down: bool) -> bool {
+    down && control_held && alt_held && matches!(code, "Delete" | "NumpadDecimal")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,5 +101,15 @@ mod tests {
         assert!(from_windows(0, false).is_none());
         // Every name fits the rule the control channel checks before it gets here.
         assert!(KEYS.iter().all(|k| k.code.len() <= 32 && k.code.bytes().all(|b| b.is_ascii_alphanumeric())));
+    }
+
+    #[test]
+    fn ctrl_alt_delete_is_the_press_of_delete_with_both_held() {
+        assert!(secure_attention(true, true, "Delete", true));
+        assert!(secure_attention(true, true, "NumpadDecimal", true), "the Del key of the number block counts, as on a real keyboard");
+        assert!(!secure_attention(true, true, "Delete", false), "letting go is not a second one");
+        assert!(!secure_attention(false, true, "Delete", true));
+        assert!(!secure_attention(true, false, "Delete", true));
+        assert!(!secure_attention(true, true, "Backspace", true));
     }
 }

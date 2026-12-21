@@ -20,7 +20,12 @@ fs4 = { version = "1.1.1", default-features = false }
 # The Tauri updater as a library of its own (ADR 0010).
 cargo-packager-updater = "0.2.3"
 x11rb = { version = "0.14.0", features = ["xtest"] }
-windows-sys = { version = "0.101.0", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_System_StationsAndDesktops",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
 ed25519-dalek = "3.0.0"
 futures-util = "0.3.34"
 getrandom = "0.4.4"

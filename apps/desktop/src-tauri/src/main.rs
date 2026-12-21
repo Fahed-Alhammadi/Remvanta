@@ -9,6 +9,7 @@ mod links;
 mod mac;
 mod paths;
 mod pipe;
+mod service;
 mod settings;
 mod shell;
 mod tpm;
@@ -20,6 +21,16 @@ mod windows;
 use tauri::Manager;
 
 fn main() {
+    // On Windows the same program is also the system service and its helper: a first word
+    // picks that role, and the app itself never starts.
+    #[cfg(windows)]
+    {
+        let arguments: Vec<String> = std::env::args().skip(1).collect();
+        match service::word(&arguments) {
+            service::Word::App => {}
+            role => std::process::exit(service::win::run(role)),
+        }
+    }
     // A development build is an app of its own: it never stands in for an installed Remvanta.
     let mut context = tauri::generate_context!();
     if paths::DEV {

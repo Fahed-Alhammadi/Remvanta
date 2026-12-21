@@ -1,14 +1,16 @@
 //! Windows: input applied with SendInput.
 //!
 //! Windows has no permission to ask for. Its own rule applies instead: a program cannot
-//! send input to a window that runs with higher rights than itself (an elevated program,
-//! the secure desktop of a UAC prompt, the sign-in screen).
-//!
-//! NOT BUILT OR RUN YET: this file was written on a Mac. Build and test it on Windows
-//! before trusting it.
+//! send input to a window that runs with higher rights than itself (an elevated program),
+//! and only the system may type on the screens Windows protects (the sign-in screen, the
+//! lock screen, the question before a program gets administrator rights). The app in a
+//! person's session stops there. The helper of the system service runs as the system and
+//! goes on: when its input is refused it moves to the desktop that is on screen and tries
+//! once more. Ctrl+Alt+Delete is never typed: the service asks Windows for it.
 
 use std::collections::HashSet;
 
+use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, HDESK, OpenInputDesktop, SetThreadDesktop};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE,
     MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
@@ -29,7 +31,62 @@ pub struct SystemInput {
 
 fn send(input: INPUT) {
     // SAFETY: one fully initialised INPUT is passed with its exact size.
-    unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) };
+    let taken = unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) };
+    if taken == 0 && follow_desktop() {
+        // SAFETY: as above.
+        unsafe { SendInput(1, &input, size_of::<INPUT>() as i32) };
+    }
+}
+
+thread_local! {
+    /// The desktop this thread moved to, kept open while the thread is on it.
+    static DESKTOP: std::cell::Cell<HDESK> = const { std::cell::Cell::new(std::ptr::null_mut()) };
+}
+
+/// Moves this thread to the desktop that is on screen now. Windows refuses input from a
+/// thread on another desktop. Only the system may open the protected desktops, so for the
+/// app in a person's session this changes nothing and gives false.
+fn follow_desktop() -> bool {
+    /// Every right on the desktop (GENERIC_ALL).
+    const ALL: u32 = 0x1000_0000;
+    // SAFETY: the handle that is opened is either made this thread's desktop and kept in
+    // DESKTOP, or closed; the one it replaces is closed after the thread has left it.
+    unsafe {
+        let desktop = OpenInputDesktop(0, 0, ALL);
+        if desktop.is_null() {
+            return false;
+        }
+        if SetThreadDesktop(desktop) == 0 {
+            CloseDesktop(desktop);
+            return false;
+        }
+        let before = DESKTOP.replace(desktop);
+        if !before.is_null() {
+            CloseDesktop(before);
+        }
+        true
+    }
+}
+
+/// What to do when Ctrl+Alt+Delete arrives. Windows does it only when its own service
+/// asks, so the program around the core says how: the helper of the system service passes
+/// the wish on to the service. Without this nothing happens, as on a real keyboard that
+/// Windows does not trust.
+static SECURE_ATTENTION: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+
+/// Sets what Ctrl+Alt+Delete does on this computer, once.
+pub fn on_secure_attention(action: impl Fn() + Send + Sync + 'static) {
+    let _ = SECURE_ATTENTION.set(Box::new(action));
+}
+
+fn secure_attention() {
+    match SECURE_ATTENTION.get() {
+        Some(action) => {
+            action();
+            log!("input: Ctrl+Alt+Delete was passed on to Windows");
+        }
+        None => log!("input: Ctrl+Alt+Delete was not sent, only the system service can ask Windows for it"),
+    }
 }
 
 /// A mouse event. With a position, x and y run from 0 to 65535 across the primary screen,
@@ -118,6 +175,12 @@ impl InputSink for SystemInput {
             InputEvent::Key { code, down } => {
                 let Some(found) = crate::keys::find(code) else { return };
                 if found.windows == 0 {
+                    return;
+                }
+                // Scan codes 29 and 56 are Ctrl and Alt, on either side of the keyboard.
+                let holds = |scan: u16| self.keys.iter().any(|(held, _)| *held == scan);
+                if crate::keys::secure_attention(holds(29), holds(56), code, *down) {
+                    secure_attention();
                     return;
                 }
                 let held = (found.windows, found.extended);

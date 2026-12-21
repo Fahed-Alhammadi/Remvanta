@@ -78,6 +78,7 @@ fn main() -> Result<()> {
     let frames_wanted: u64 = take("--frames").map(|v| v.parse()).transpose()?.unwrap_or(30);
     let stay: u64 = take("--stay").map(|v| v.parse()).transpose()?.unwrap_or(0);
     let snapshot = take("--snapshot");
+    let keys = take("--keys");
     let display: Option<usize> = take("--display").map(|v| v.parse()).transpose()?;
     let (update_feed, update_key, update_file, update_version) =
         (take("--update-feed"), take("--update-key"), take("--update-file"), take("--update-version"));
@@ -309,7 +310,7 @@ fn main() -> Result<()> {
             let device_id = Uuid::parse_str(args.get(1).context("connect DEVICE_ID")?)?;
             wait("the server connection", 30, Box::new(online))?;
             let mut capabilities = vec!["view".to_owned()];
-            if control {
+            if control || keys.is_some() {
                 capabilities.push("control".into());
             }
             if clipboard_file.is_some() {
@@ -399,6 +400,34 @@ fn main() -> Result<()> {
                     InputEvent::Move { x: 7.0, y: 0.5 }, // out of range: must never arrive
                 ] {
                     engine.send(Command::Input { session_id, input });
+                }
+            }
+            // --keys "ControlLeft+AltLeft+Delete,wait:3000,Escape,click:0.5:0.02": presses each
+            // group (down in order, up in reverse), waits where it says, in milliseconds, and
+            // clicks where it says.
+            for step in keys.as_deref().unwrap_or_default().split(',').filter(|step| !step.is_empty()) {
+                if let Some(pause) = step.strip_prefix("wait:") {
+                    std::thread::sleep(Duration::from_millis(pause.parse()?));
+                    continue;
+                }
+                // "click:0.5:0.02" clicks there, as fractions of the picture.
+                if let Some(place) = step.strip_prefix("click:") {
+                    let (x, y) = place.split_once(':').context("click:X:Y")?;
+                    let (x, y): (f64, f64) = (x.parse()?, y.parse()?);
+                    for input in [
+                        InputEvent::Move { x, y },
+                        InputEvent::Button { button: remvanta_engine::input::Button::Left, down: true, x, y },
+                        InputEvent::Button { button: remvanta_engine::input::Button::Left, down: false, x, y },
+                    ] {
+                        engine.send(Command::Input { session_id, input });
+                        std::thread::sleep(Duration::from_millis(60));
+                    }
+                    continue;
+                }
+                let codes: Vec<&str> = step.split('+').collect();
+                for (code, down) in codes.iter().map(|code| (code, true)).chain(codes.iter().rev().map(|code| (code, false))) {
+                    engine.send(Command::Input { session_id, input: InputEvent::Key { code: code.to_string(), down } });
+                    std::thread::sleep(Duration::from_millis(40));
                 }
             }
             if send_file.is_some() || receive_file {
