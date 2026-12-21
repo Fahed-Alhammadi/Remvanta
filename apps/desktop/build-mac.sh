@@ -26,9 +26,8 @@ if [ -n "${REMVANTA_TEST_VERSION:-}" ]; then
     version=$REMVANTA_TEST_VERSION
     export TAURI_CONFIG="{\"version\":\"$version\"}"
 fi
-# The build number must grow with every release: the Mac app before 0.4.0 updates itself
-# with Sparkle, which compares this number, not the version. Releases pass the workflow's
-# run number, as they always did; a build by hand follows the version (1.2.3 is 10203).
+# The build number grows with every release. Releases pass the workflow's run number, as
+# they always did; a build by hand follows the version (1.2.3 is 10203).
 build=${BUILD_NUMBER:-$(echo "$version" | awk -F. '{ print $1 * 10000 + $2 * 100 + $3 }')}
 flag=
 [ "$profile" = release ] && flag=--release

@@ -230,9 +230,10 @@ missing), on a Mac the system's WebKit; the AppImage carries its own.
 
 See [Set a computer up once](#set-a-computer-up-once) for what to do in the app.
 
-**Coming from 0.3.0 or older:** the old app updates itself into the new one (Mac and Linux), or run the new
-installer over it (Windows; the old app's updater does this too). The computer stays added, with the same
-device key. Nothing has to be done at the server.
+**Coming from 0.3.0 or older:** on Linux the old app updates itself into the new one. On Windows run the new
+installer over it (the old app's updater does this too). On a Mac download the new app once by hand and put
+it in place of the old one: the old Mac app's own update feed is no longer published. The computer stays
+added, with the same device key. Nothing has to be done at the server.
 
 ## Set a computer up once
 

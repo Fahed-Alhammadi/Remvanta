@@ -41,7 +41,6 @@ Looked up at the source on 2026-12-18; every entry was checked again on 2026-12-
 | Inter (`@fontsource-variable/inter`) | 5.3.2 | Console typeface, served by the server itself |
 | qrcode-generator | 2.0.4 | Console, the two-step setup code |
 | Xcode | 27.2 on the development Mac, `^27.0` in CI | Desktop app on a Mac (its Swift part) |
-| Sparkle (tools only) | 2.11.0 | The release writes `appcast.xml` for Mac apps before 0.4.0 |
 | x11rb | 0.14.0 | Core on Linux: mouse and keyboard through XTEST. Desktop app on Linux: the service's banner and question |
 | Debian cloud image, QEMU (test only) | Debian 13 "generic", QEMU from Debian 13 | `scripts/e2e-linux-pc.sh`: the small virtual PC with a sign-in screen |
 | windows-sys | 0.101.0 | Core on Windows: mouse and keyboard through SendInput. Desktop app on Windows: the device key in the TPM |

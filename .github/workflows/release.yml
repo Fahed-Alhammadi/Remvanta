@@ -1,7 +1,7 @@
 name: Release
 
 # Makes a release from a tag such as v0.2.0: the server image, the three desktop apps, the
-# two files the apps read to update themselves (latest.json, appcast.xml), and the GitHub
+# file the apps read to update themselves (latest.json), and the GitHub
 # release that holds them.
 #
 # Secrets, all in the environment "desktop-release":
@@ -205,10 +205,8 @@ jobs:
           entitlements=$(codesign -d --entitlements - "$app" 2>/dev/null || true)
           case "$entitlements" in *get-task-allow*) echo "the app asks for get-task-allow" >&2; exit 1 ;; esac
           test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = io.remvanta.desktop
-          # Macs with the app before 0.4.0 take this one only when its build number is higher.
+          # The build number grows with every release.
           test "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" = "$BUILD_NUMBER"
-          # Sparkle's release tool signs the build for older Mac apps only when the app carries the key.
-          test "$(plutil -extract SUPublicEDKey raw "$app/Contents/Info.plist")" = "$(sed -n 's/^pub const PUBLIC_KEY: &str = "\(.*\)";$/\1/p' core/crates/engine/src/update.rs)"
         env:
           BUILD_NUMBER: ${{ github.run_number }}
       - name: Notarize and staple
@@ -227,8 +225,9 @@ jobs:
           xcrun stapler staple "$app"
           spctl --assess --type execute --verbose=2 "$app"
           mkdir out
+          # The download for a person: unzip and move to Applications.
           ditto -c -k --keepParent "$app" "out/Remvanta-$VERSION-macos-$(uname -m).zip"
-          # The same app once more, in the form the new app's own updater takes.
+          # The same app once more, in the form the app's own updater takes.
           # COPYFILE_DISABLE: without it the Mac's tar adds "._" files, and the updater refuses the package.
           COPYFILE_DISABLE=1 tar -czf "out/Remvanta-$VERSION-macos-$(uname -m).app.tar.gz" -C "$(dirname "$app")" Remvanta.app
           listed=$(tar -tzf "out/Remvanta-$VERSION-macos-$(uname -m).app.tar.gz")
@@ -247,8 +246,7 @@ jobs:
   publish:
     name: Sign the updates and publish the release
     needs: [check, image, linux, windows, macos]
-    # A Mac, because Sparkle's generate_appcast only runs there.
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: desktop-release
     permissions:
@@ -269,10 +267,8 @@ jobs:
           path: in
       - name: Put the files of the release in one folder
         run: |
-          mkdir release mac
-          cp in/linux/*.AppImage in/windows/*.exe release/
-          cp in/macos/*.zip mac/
-          cp in/macos/*.app.tar.gz release/
+          mkdir release
+          cp in/linux/*.AppImage in/windows/*.exe in/macos/*.zip in/macos/*.app.tar.gz release/
       - name: The release tool
         working-directory: server
         run: go build -o "$RUNNER_TEMP/updatesign" ./cmd/remvanta-updatesign
@@ -292,25 +288,13 @@ jobs:
             "linux-x86_64,appimage,$DOWNLOADS/$appimage,release/$appimage" \
             "windows-x86_64,nsis,$DOWNLOADS/$setup,release/$setup" \
             "darwin-aarch64,app,$DOWNLOADS/$mac,release/$mac"
-      - name: Sign the Mac build and write appcast.xml (Sparkle's own tool; the Mac app before 0.4.0 reads it)
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/Sparkle.tar.xz" https://github.com/sparkle-project/Sparkle/releases/download/2.11.0/Sparkle-2.11.0.tar.xz
-          echo "34940e60a4f8a0b1c3bcbb8a6ecc15a0708b55d0b667e9a3bfc732df354bb89e  $RUNNER_TEMP/Sparkle.tar.xz" | shasum -a 256 -c -
-          mkdir "$RUNNER_TEMP/sparkle" && tar -xf "$RUNNER_TEMP/Sparkle.tar.xz" -C "$RUNNER_TEMP/sparkle" bin
-          seed="$RUNNER_TEMP/sparkle.key"
-          (umask 077 && "$RUNNER_TEMP/updatesign" sparkle-key -key "$RUNNER_TEMP/update.pem" > "$seed")
-          "$RUNNER_TEMP/sparkle/bin/generate_appcast" --ed-key-file "$seed" --download-url-prefix "$DOWNLOADS/" \
-            --link "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --maximum-deltas 0 -o release/appcast.xml mac
-          rm "$seed"
-          grep -q 'sparkle:edSignature=' release/appcast.xml
-          cp mac/*.zip release/
       - name: Remove the key files
         if: always()
-        run: rm -f "$RUNNER_TEMP/update.pem" "$RUNNER_TEMP/sparkle.key"
-      - name: Publish (the newest release must carry latest.json and appcast.xml)
+        run: rm -f "$RUNNER_TEMP/update.pem"
+      - name: Publish (the newest release must carry latest.json)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          test -s release/latest.json && test -s release/appcast.xml
+          test -s release/latest.json
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Remvanta $VERSION" \
             --notes-file in/notes/notes.md --latest release/*

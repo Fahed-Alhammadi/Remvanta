@@ -1,4 +1,5 @@
-//! Updates for the Windows and Linux apps (docs/adr/0010). The Mac app uses Sparkle.
+//! The core's own updater (docs/adr/0010), used by the test agent. The desktop app uses
+//! Tauri's updater with the same feed and key (docs/adr/0014).
 //!
 //! The work is done by `cargo-packager-updater`: it reads the feed, downloads the new
 //! build, checks its signature and puts it in place. This file decides when that happens
@@ -19,8 +20,7 @@ use sha2::{Digest, Sha256};
 pub const FEED: &str = "https://github.com/Fahed-Alhammadi/Remvanta/releases/latest/download/latest.json";
 /// Where a build that cannot replace itself sends the person.
 pub const RELEASES: &str = "https://github.com/Fahed-Alhammadi/Remvanta/releases/latest";
-/// The public half of this project's update key: 32 bytes in base64, the same text the
-/// Mac app has as `SUPublicEDKey`.
+/// The public half of this project's update key: 32 bytes in base64.
 pub const PUBLIC_KEY: &str = "mEBbNvaGH4Jr2472c0n/0zG6ub1AOT9OH/VGR9NOlKQ=";
 
 /// Where updates come from and how they are checked.

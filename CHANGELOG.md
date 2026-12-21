@@ -4,6 +4,13 @@ Newest first.
 
 ## Unreleased
 
+**Before you update:** a Mac that still runs the app before 0.4.0 no longer updates itself. Download the new
+app once by hand from the release page and put it in place of the old one. The Mac stays added. From 0.4.0
+on the app updates itself as before.
+
+- Releases no longer publish `appcast.xml`, the update feed that only the Mac app before 0.4.0 read. The
+  app has used `latest.json` on all three systems since 0.4.0. The Mac download (the zip) stays.
+
 ## 0.6.0 (2026-12-21)
 
 **A Linux PC can be reached at its sign-in screen. Use a browser at home: a guide and fixes for HTTPS behind a reverse proxy. The app stays added when a PC moves to the service.**

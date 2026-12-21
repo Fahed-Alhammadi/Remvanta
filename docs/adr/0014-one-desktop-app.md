@@ -5,6 +5,10 @@ is easy to add features and less work, because the three platforms use the same 
 part of [0001](0001-scope-and-order.md) (SwiftUI, WinUI 3 and Qt 6), [0007](0007-core-as-a-c-library.md)
 (the core as a C library) and the updater of [0010](0010-updates-on-windows-and-linux.md).
 
+Changed 2026-12-21: the owner confirmed that no Mac runs an app before 0.4.0, so releases stopped publishing
+`appcast.xml` and the app no longer carries the Sparkle key. What point 6 and "What it costs" say about the
+Sparkle feed is history. The zip stays as the Mac download.
+
 ## Decision
 
 1. **One app, `apps/desktop`, for all three systems.** It is a Tauri 2 program in Rust. Its windows are web

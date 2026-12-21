@@ -8,7 +8,5 @@
 	<string>Remvanta sends the sound this Mac plays to a person you allowed to hear it during a session.</string>
 	<key>NSDownloadsFolderUsageDescription</key>
 	<string>Remvanta saves files that are sent to this Mac during a session in the Remvanta folder inside Downloads.</string>
-	<key>SUPublicEDKey</key>
-	<string>mEBbNvaGH4Jr2472c0n/0zG6ub1AOT9OH/VGR9NOlKQ=</string>
 </dict>
 </plist>

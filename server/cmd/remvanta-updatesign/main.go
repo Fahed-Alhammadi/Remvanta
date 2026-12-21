@@ -4,10 +4,6 @@
 //	remvanta-updatesign public -key KEY.pem
 //	    prints the public half the way the apps hold it (32 bytes, base64)
 //
-//	remvanta-updatesign sparkle-key -key KEY.pem
-//	    prints the private key the way Sparkle's generate_appcast reads it (the 32-byte seed,
-//	    base64), for `generate_appcast --ed-key-file -`. Pipe it; never save or show it.
-//
 //	remvanta-updatesign sign -key KEY.pem -public BASE64 -version 0.2.0 [-notes TEXT] -out latest.json \
 //	    linux-x86_64,appimage,URL,FILE [windows-x86_64,nsis,URL,FILE] [darwin-aarch64,app,URL,FILE]
 //	    signs each FILE and writes the feed. -public is the key the apps hold: a private key
@@ -45,7 +41,7 @@ func main() {
 
 func run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("an action is required: public, sparkle-key or sign")
+		return errors.New("an action is required: public or sign")
 	}
 	switch args[0] {
 	case "public":
@@ -59,18 +55,6 @@ func run(args []string) error {
 			return err
 		}
 		fmt.Println(base64.StdEncoding.EncodeToString(key.Public().(ed25519.PublicKey)))
-		return nil
-	case "sparkle-key":
-		flags := flag.NewFlagSet("sparkle-key", flag.ContinueOnError)
-		keyPath := flags.String("key", "", "the Ed25519 private key (PKCS#8 PEM)")
-		if err := flags.Parse(args[1:]); err != nil {
-			return err
-		}
-		key, err := readKey(*keyPath)
-		if err != nil {
-			return err
-		}
-		fmt.Println(base64.StdEncoding.EncodeToString(key.Seed()))
 		return nil
 	case "sign":
 		return sign(args[1:])

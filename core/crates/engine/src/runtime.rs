@@ -110,7 +110,7 @@ pub struct Config {
     /// and stops. For tests.
     pub audio_stats: bool,
     /// Where this app's updates come from. None in a build that never updates itself: a
-    /// development build, and the Mac app, which uses Sparkle.
+    /// development build, and the desktop app, which uses Tauri's updater.
     pub update: Option<crate::update::UpdateConfig>,
     /// The computer's secure hardware for the device key, when the app can reach it.
     pub hardware: Option<crate::devkey::Hardware>,
