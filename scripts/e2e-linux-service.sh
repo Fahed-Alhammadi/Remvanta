@@ -276,10 +276,12 @@ a grep -q '"online":true' "$STATUS" || fail "the PC went away when a user starte
 a grep -q no_screen "$STATUS" && fail "the service lost its screen to a pretend one"
 # shellcheck disable=SC2016  # the container's shell expands this, not this one
 [ "$(a cat /proc/"$LINKED"/comm)" = Xorg ] || fail "the test's link does not carry an X server's name"
+# shellcheck disable=SC2016  # the container's shell expands this, not this one
 a sh -c 'kill "$(cat /tmp/fake.pid)" "$(cat /tmp/link.pid)" '"$LINKED"' 2>/dev/null' || true
 pass "a program a normal user names like an X server does not take the screen away, nor does a link to one that becomes root"
 
 # 7. The screen goes and comes back; then the service stops.
+# shellcheck disable=SC2016  # the container's shell expands this, not this one
 a sh -c 'kill "$(cat /work/x.pid)"'
 within 30 a grep -q '"no_screen":true' "$STATUS" || fail "the app is not told that there is no screen to share"
 a grep -q '"online":false' "$STATUS" || fail "the app is told the PC is connected with no screen"
@@ -287,6 +289,7 @@ screen_start
 within 60 sh -c "docker exec $A grep -q '\"online\":true' $STATUS && ! docker exec $A grep -q no_screen $STATUS" || fail "the helper did not come back with the screen"
 b sh -c "timeout 60 $AGENT --state /work/controller connect $DEVICE --unattended --frames 5 > /work/back.log 2>&1" ||
     fail "the PC cannot be reached after its screen came back: $(b sh -c 'grep -v OpenH264 /work/back.log | tail -2' | cut -c1-300)"
+# shellcheck disable=SC2016  # the container's shell expands this, not this one
 a sh -c 'kill "$(cat /work/service.pid)"'
 within 15 sh -c "! docker exec $A pgrep -f '$APP helper' | grep -q ." || fail "the helper stays when its service is gone"
 pass "the helper follows the screen, the app is told when there is none, and the helper ends with its service"

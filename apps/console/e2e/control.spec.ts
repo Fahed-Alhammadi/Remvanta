@@ -196,6 +196,9 @@ test("app computers are controlled from the browser, with nobody there", async (
   await expect.poll(() => remote.evaluate(() => navigator.clipboard.readText())).toBe("from the front desk");
   await remote.getByRole("button", { name: "Send text" }).click();
   const send = remote.getByRole("dialog", { name: "Send text to that computer" });
+  // The box starts with what is on this computer's clipboard; typing before that has arrived
+  // would put both texts in it.
+  await expect(send.getByLabel("Text")).toHaveValue("from the front desk");
   await send.getByLabel("Text").fill("from the browser, ünïcode too");
   // A host answers two clipboard requests a second at most, and a script is quicker than a person.
   await remote.waitForTimeout(700);
