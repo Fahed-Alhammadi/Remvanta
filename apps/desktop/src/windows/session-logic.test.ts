@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clipboardNote, fileNote, screenName, stateText } from "./session-logic";
+import { clipboardNote, fileNote, peerSystem, screenName, stateText } from "./session-logic";
 import type { Session, Transfer } from "../core";
 
 const session = (over: Partial<Session>): Session => ({ session_id: "s1", role: "controller", state: "connected", peer_device_id: null, peer_name: "Den PC",
@@ -40,5 +40,21 @@ describe("what the session window says", () => {
     expect(fileNote(file({ state: "failed", error: "no_space" }))).toEqual({ text: "a.txt could not be sent: the other computer has no room for it.", bad: true });
     expect(fileNote(file({ state: "cancelled" }))).toEqual({ text: "a.txt was cancelled.", bad: false });
     expect(fileNote(file({ size: 0, done: 0 }))).toEqual({ text: "Sending a.txt", bad: false });
+  });
+});
+
+describe("what the other computer runs", () => {
+  const device = { id: "d", name: "Den PC", status: "ONLINE", platform: "windows", capabilities: [], unattended_enabled: true, unattended_allowed: true, os_version: "Windows 11 (service)" };
+  const saved = { device_id: "d", name: "Den PC", platform: "linux", address: "192.168.1.20", last_used: 0, system: "Debian 13" };
+
+  it("comes from the server's list, and from the computer itself in a direct session", () => {
+    expect(peerSystem(session({ peer_device_id: "d" }), [device], [saved])).toEqual({ platform: "windows", os_version: "Windows 11 (service)" });
+    expect(peerSystem(session({ peer_device_id: "d", via: "direct" }), [device], [saved])).toEqual({ platform: "linux", os_version: "Debian 13" });
+    expect(peerSystem(session({ peer_device_id: "x" }), [device], [])).toEqual({ platform: "", os_version: "" });
+    expect(peerSystem(undefined, [], [])).toEqual({ platform: "", os_version: "" });
+  });
+
+  it("says that access was taken back", () => {
+    expect(stateText(session({ state: "ended", reason: "unattended_off", via: "direct" }))).toBe("Access was taken back on that computer.");
   });
 });

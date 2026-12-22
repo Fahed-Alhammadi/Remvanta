@@ -324,6 +324,8 @@ pub struct Known {
     pub address: String,
     /// Unix seconds; 0 for a computer this one connects to.
     pub last_used: u64,
+    /// What a computer this one connects to said it runs.
+    pub system: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

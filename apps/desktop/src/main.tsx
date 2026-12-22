@@ -29,6 +29,11 @@ function Main() {
       if (line) void send({ cmd: "join", line, name: name.join(" "), unattended: true });
     });
   }, [empty]);
+  // Test hook: commands for the core (a JSON list), given once when the app has started.
+  const loaded = core.loaded;
+  useEffect(() => {
+    if (loaded) void devOption("COMMANDS").then((text) => { if (text) for (const command of JSON.parse(text) as { cmd: string }[]) void send(command); });
+  }, [loaded]);
   // Test hook: connect to this computer (its id) as soon as the person is signed in, to look only.
   const signedIn = core.state?.signed_in === true;
   useEffect(() => {

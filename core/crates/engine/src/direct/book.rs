@@ -33,6 +33,9 @@ pub struct Saved {
     pub name: String,
     pub platform: String,
     pub address: String,
+    /// What it said it runs, the last time.
+    #[serde(default)]
+    pub system: String,
 }
 
 /// This computer's earlier key naming the one it has now (`contracts/direct.md`).

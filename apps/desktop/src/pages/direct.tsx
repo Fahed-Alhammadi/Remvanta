@@ -4,7 +4,7 @@ import { firewallOpen, firewallState, send, serviceDirect, useCore } from "../br
 import type { ServiceDirect } from "./thiscomputer-logic";
 import type { Direct, Known, Recent } from "../core";
 import { Confirm, Row, Switch } from "../ui";
-import { directCommand, failedText, openFor, passwordProblem, reachText, recentText, suggestPassword, usedText } from "./direct-logic";
+import { directCommand, directError, failedText, openFor, passwordProblem, reachText, recentText, suggestPassword, usedText } from "./direct-logic";
 
 const random = (n: number) => crypto.getRandomValues(new Uint8Array(n));
 
@@ -90,7 +90,7 @@ export function DirectHost({ direct, onServer }: { direct: Direct; onServer: boo
     for (const command of commands) void send(command);
     if (commands.some((command) => command.cmd === "direct_host" && command.enabled)) askFirewall();
   };
-  return <Host direct={direct} onServer={onServer} act={act} failed={error && !error.session_id ? error.message : ""} firewall />;
+  return <Host direct={direct} onServer={onServer} act={act} failed={directError(error)} firewall />;
 }
 
 /** Those of the service that shares this PC. Every change is made by an administrator, so nothing changes before one agreed. */

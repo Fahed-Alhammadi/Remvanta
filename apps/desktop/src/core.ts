@@ -26,7 +26,7 @@ export interface Session {
   via?: string;
 }
 /** A computer in one of the lists of direct connections. */
-export interface Known { device_id: string; name: string; platform: string; address: string; last_used: number }
+export interface Known { device_id: string; name: string; platform: string; address: string; last_used: number; system?: string }
 export interface Recent { at: number; name: string; address: string; seconds: number; result: string }
 export interface Direct {
   possible: string; enabled: boolean; has_password: boolean; port: number; listening: boolean; problem: string; addresses: string[];

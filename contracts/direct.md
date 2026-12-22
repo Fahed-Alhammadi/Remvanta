@@ -24,7 +24,7 @@ network: private, link-local and unique local ones count, and 100.64.0.0/10 only
 | 2a | caller that knows the host | `caller_proof` | see below; sent only when the host's key is the stored one |
 | 2b | caller with the password | `login1`, answered by `login2`, then `login3` | OPAQUE messages |
 | 3b | the same caller | `caller_proof` | after `login3`, in the same go |
-| 4 | host | `welcome` | `session_id`, `name`, `platform`, `key_protection`, `capabilities`, `expires_at` |
+| 4 | host | `welcome` | `session_id`, `name`, `platform`, `key_protection`, `capabilities`, `expires_at`, `system` (what it runs, in the words a server is told; the menu of keys follows it) |
 
 `caller_proof` holds `device_id`, `public_key`, `signature` over *caller*, `name`, `platform`, `key_protection` and the
 `capabilities` asked for.

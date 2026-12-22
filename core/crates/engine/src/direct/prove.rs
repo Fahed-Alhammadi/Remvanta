@@ -56,6 +56,8 @@ pub enum Message {
         capabilities: Vec<String>,
         /// Unix seconds, by the host's clock.
         expires_at: u64,
+        #[serde(default)]
+        system: String,
     },
     Refused {
         code: String,
@@ -127,6 +129,8 @@ pub struct End {
     pub key: Arc<Key>,
     pub name: String,
     pub platform: String,
+    /// What it says it runs, as a server is told it: a Windows PC the service shares says so here.
+    pub system: String,
 }
 
 /// What the far computer knows while someone is at the door.
@@ -153,6 +157,8 @@ pub enum Wanted<'a> {
 pub struct Proven {
     pub peer: wire::Peer,
     pub capabilities: Vec<String>,
+    /// Caller: what the host says it runs.
+    pub system: String,
     pub session_id: Uuid,
     pub expires_at: u64,
     pub by_password: bool,
@@ -160,12 +166,18 @@ pub struct Proven {
     pub round: u64,
 }
 
-/// A name as it may stand in a text: one line, nothing that turns the text around.
+/// A name as it may stand in a text.
 fn clean(name: &str) -> String {
+    let name = shown(name);
+    if name.is_empty() { "Computer".into() } else { name }
+}
+
+/// A text of the other side: one line, not long, nothing that turns the text around.
+fn shown(name: &str) -> String {
     let hidden =
         |c: char| c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
     let name: String = name.chars().filter(|c| !hidden(*c)).take(LONGEST_NAME).collect();
-    if name.trim().is_empty() { "Computer".into() } else { name.trim().to_owned() }
+    name.trim().to_owned()
 }
 
 fn word(text: &str, allowed: &[&str]) -> String {
@@ -262,6 +274,7 @@ pub async fn prove_host<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(Proven {
         peer: peer(device_id, public_key, &name, &platform, &key_protection)?,
         capabilities: granted(&capabilities).ok_or(Refusal::Broken)?,
+        system: String::new(),
         session_id: Uuid::new_v4(),
         expires_at: 0,
         by_password,
@@ -283,6 +296,7 @@ pub async fn welcome<S: AsyncRead + AsyncWrite + Unpin>(
         key_protection: end.key.protection().into(),
         capabilities: proven.capabilities.clone(),
         expires_at,
+        system: end.system.clone(),
     };
     channel.say(&message).await
 }
@@ -346,7 +360,9 @@ pub async fn prove_caller<S: AsyncRead + AsyncWrite + Unpin>(
         capabilities: capabilities.to_vec(),
     };
     channel.say(&proof).await?;
-    let Message::Welcome { session_id, name, platform, key_protection, capabilities: given, expires_at } = channel.message().await? else {
+    let Message::Welcome { session_id, name, platform, key_protection, capabilities: given, expires_at, system } =
+        channel.message().await?
+    else {
         return Err(Refusal::Broken);
     };
     // The host gives what was asked for or less, never something else.
@@ -356,6 +372,7 @@ pub async fn prove_caller<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(Proven {
         peer: peer(device_id, public_key, &name, &platform, &key_protection)?,
         capabilities: given,
+        system: shown(&system),
         session_id,
         expires_at,
         by_password,
@@ -385,6 +402,7 @@ mod tests {
             key: Arc::new(Key::Software(DeviceKey::generate().unwrap())),
             name: name.into(),
             platform: "linux".into(),
+            system: "Windows 11 (service)".into(),
         }
     }
 
@@ -480,6 +498,7 @@ mod tests {
         assert_eq!(near.peer.public_key, host.saved().public_key);
         assert_eq!((near.session_id, &near.capabilities, near.expires_at), (far.session_id, &wants(), 1_900_000_000));
         assert!(near.by_password && far.by_password);
+        assert_eq!(near.system, "Windows 11 (service)");
         assert_eq!(*host.wrong.lock().unwrap(), 0);
 
         let (near, far) = meet(&host, &me, Wanted::Known(&host.saved())).await;

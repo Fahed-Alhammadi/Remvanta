@@ -102,14 +102,21 @@ impl Door {
             return Err(Refusal::Changed);
         }
         let kept = self.change(|book| match book.saved.iter_mut().find(|s| s.device_id == peer.device_id) {
-            Some(saved) if proven.by_password => saved.address = address.to_owned(),
-            Some(saved) => saved.public_key = peer.public_key.clone(),
+            Some(saved) => {
+                saved.system = proven.system.clone();
+                if proven.by_password {
+                    saved.address = address.to_owned();
+                } else {
+                    saved.public_key = peer.public_key.clone();
+                }
+            }
             None if proven.by_password => book.saved.push(Saved {
                 device_id: peer.device_id,
                 public_key: peer.public_key.clone(),
                 name: peer.name.clone(),
                 platform: peer.platform.clone(),
                 address: address.to_owned(),
+                system: proven.system.clone(),
             }),
             // Removed from the list while it was being called.
             None => {}
@@ -485,7 +492,7 @@ mod tests {
 
     fn end() -> End {
         let key = Arc::new(Key::Software(DeviceKey::generate().unwrap()));
-        End { device_id: Uuid::new_v4(), key, name: "PC".into(), platform: "linux".into() }
+        End { device_id: Uuid::new_v4(), key, name: "PC".into(), system: String::new(), platform: "linux".into() }
     }
 
     /// A far computer on a port of its own, and the news it gives.
@@ -577,7 +584,15 @@ mod tests {
             key_protection: String::new(),
             platform: "linux".into(),
         };
-        Proven { peer, capabilities: vec!["view".into()], session_id: Uuid::new_v4(), expires_at: 0, by_password, round: 0 }
+        Proven {
+            peer,
+            capabilities: vec!["view".into()],
+            system: String::new(),
+            session_id: Uuid::new_v4(),
+            expires_at: 0,
+            by_password,
+            round: 0,
+        }
     }
 
     #[tokio::test]

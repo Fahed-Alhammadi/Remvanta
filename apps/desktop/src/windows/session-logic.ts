@@ -1,6 +1,6 @@
 // What the session window says. No drawing here.
 import { fileSize } from "../../../console/src/format";
-import type { Session, Transfer } from "../core";
+import type { Device, Known, Session, Transfer } from "../core";
 
 // The words the core gives for an end (core/crates/engine/src/ending.rs and the server's reasons).
 const ENDS: Record<string, string> = {
@@ -34,9 +34,22 @@ export function stateText(session: Session): string {
     case "requested": return session.unattended ? `Connecting to ${peer}` : `Waiting for someone at ${peer} to allow it`;
     case "connecting": return `Connecting to ${peer}`;
     case "reconnecting": return "The connection was lost. Trying again";
-    case "ended": return ENDS[session.reason] ?? "The session ended.";
+    case "ended":
+      if (session.via === "direct" && session.reason === "unattended_off") return "Access was taken back on that computer.";
+      return ENDS[session.reason] ?? "The session ended.";
     default: return "";
   }
+}
+
+/** What the other computer runs: from the server's list, or for a direct session from what it said itself. */
+export function peerSystem(session: Session | undefined, devices: Device[], saved: Known[]): { platform: string; os_version: string } {
+  const id = session?.peer_device_id;
+  if (session?.via === "direct") {
+    const peer = saved.find((computer) => computer.device_id === id);
+    return { platform: peer?.platform ?? "", os_version: peer?.system ?? "" };
+  }
+  const peer = devices.find((device) => device.id === id);
+  return { platform: peer?.platform ?? "", os_version: peer?.os_version ?? "" };
 }
 
 /** A screen is named by its place. What its system calls it (often the same word for all) is only a hint. */

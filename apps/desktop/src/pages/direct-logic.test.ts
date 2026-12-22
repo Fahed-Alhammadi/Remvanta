@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Known } from "../core";
-import { directCommand, failedText, openFor, passwordProblem, reachText, recentText, suggestPassword, usedText } from "./direct-logic";
+import { directCommand, directError, failedText, openFor, passwordProblem, reachText, recentText, suggestPassword, usedText } from "./direct-logic";
 
 const saved = (address: string, device_id = "a"): Known => ({ device_id, name: "Office PC", platform: "windows", address, last_used: 0 });
 const failed = (code: string, wait = 0) => failedText({ address: "192.168.1.20", device_id: null, code, wait });
@@ -65,6 +65,12 @@ describe("a connection that did not come about", () => {
 });
 
 describe("the far computer's page", () => {
+  it("shows only what went wrong with direct connections", () => {
+    expect(directError({ code: "PASSWORD_NOT_SET", message: "No.", session_id: "" })).toBe("No.");
+    expect(directError({ code: "SIGNED_OUT", message: "Sign in first.", session_id: "" })).toBe("");
+    expect(directError(null)).toBe("");
+  });
+
   it("says why it cannot be reached", () => {
     expect(reachText({ possible: "wayland", enabled: false, listening: false, problem: "", port: 47820 })).toContain("Wayland");
     expect(reachText({ possible: "", enabled: true, listening: false, problem: "port_taken", port: 5000 })).toContain("5000");

@@ -1,6 +1,6 @@
 // What the pages say and send about direct connections: one computer uses another by its
 // address and password, with no server (contracts/direct.md). No drawing here.
-import type { Direct, DirectFailed, Known, Recent } from "../core";
+import type { CoreError, Direct, DirectFailed, Known, Recent } from "../core";
 import { EXTRAS } from "./devices-logic";
 
 export const PORT = 47820;
@@ -66,6 +66,13 @@ export function failedText(failed: DirectFailed): { text: string; askPassword: b
     ? `Too many wrong passwords. Wait ${minutes(failed.wait)}. Computers that connected before still get in.`
     : FAILURES[failed.code] ?? "The connection did not come about. Try again.";
   return { text, askPassword: failed.code === "wrong_password" || failed.code === "not_known" };
+}
+
+const ERRORS = ["PASSWORD_NEEDED", "NOT_POSSIBLE", "PASSWORD_NOT_SET", "STORAGE", "NO_KEY", "NOT_GIVEN", "NOT_TAKEN", "SERVICE_SETUP"];
+
+/** What the core said went wrong here. Errors about other things (a server, a session) have their own place. */
+export function directError(error: CoreError | null): string {
+  return error && !error.session_id && ERRORS.includes(error.code) ? error.message : "";
 }
 
 /** Why other computers cannot reach this one, or "". */

@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { chord, keyMessage, keysToSend, pictureBox, pointerMessage, RELEASE, wheelMessage } from "../../../console/src/viewer/input";
 import { input, pickFile, send, useCore, watchWindow } from "../bridge";
 import { Painter } from "../screen/draw";
-import { clipboardNote, fileNote, screenName, stateText } from "./session-logic";
+import { clipboardNote, fileNote, screenName, stateText, peerSystem } from "./session-logic";
 
 /** The other computer's screen, with the mouse and keyboard when the session allows them. */
 export function SessionWindow({ sessionId }: { sessionId: string }) {
@@ -39,9 +39,9 @@ export function SessionWindow({ sessionId }: { sessionId: string }) {
   }, [sessionId]);
 
   // The other computer's system decides which keys the menu offers.
-  useEffect(() => { void send({ cmd: "devices" }); }, []);
-  const peer = core.devices.find((device) => device.id === session?.peer_device_id);
-  const platform = peer?.platform ?? "";
+  const direct = session?.via === "direct";
+  useEffect(() => { if (!direct) void send({ cmd: "devices" }); }, [direct]);
+  const { platform, os_version } = peerSystem(session, core.devices, core.direct?.saved ?? []);
 
   // The mouse and the keyboard, while this session may control.
   useEffect(() => {
@@ -122,7 +122,7 @@ export function SessionWindow({ sessionId }: { sessionId: string }) {
           {control && (
             <span className="menu-holder">
               <button className="button secondary compact" aria-haspopup="menu" aria-expanded={keys} onClick={() => setKeys(!keys)}>Send keys</button>
-              {keys && <span className="menu" role="menu">{keysToSend(platform, peer?.os_version).map(([label, codes]) => <button key={label} role="menuitem" className="menu-item" onClick={() => press(codes)}>{label}</button>)}</span>}
+              {keys && <span className="menu" role="menu">{keysToSend(platform, os_version).map(([label, codes]) => <button key={label} role="menuitem" className="menu-item" onClick={() => press(codes)}>{label}</button>)}</span>}
             </span>
           )}
           {can("clipboard") && <button className="button secondary compact" onClick={() => void send({ cmd: "clipboard_send", session_id: sessionId })}>Send clipboard</button>}

@@ -131,6 +131,7 @@ impl Core {
             key: Arc::new(key),
             name: self.config.computer_name.clone(),
             platform: self.config.platform.clone(),
+            system: self.config.os_version.clone(),
         };
         let door = Arc::new(Door::open(store, end, book));
         self.direct.door = Some(door.clone());
@@ -212,6 +213,7 @@ impl Core {
                             platform: c.platform.clone(),
                             address: c.address.clone(),
                             last_used: c.last_used,
+                            system: String::new(),
                         })
                         .collect(),
                     saved: book
@@ -223,6 +225,7 @@ impl Core {
                             platform: s.platform.clone(),
                             address: s.address.clone(),
                             last_used: 0,
+                            system: s.system.clone(),
                         })
                         .collect(),
                     recent: Recent::all(&door.store),
@@ -600,6 +603,7 @@ fn proven_again(proven: &Proven) -> Proven {
     Proven {
         peer: proven.peer.clone(),
         capabilities: proven.capabilities.clone(),
+        system: String::new(),
         session_id: proven.session_id,
         expires_at: proven.expires_at,
         by_password: proven.by_password,
@@ -656,7 +660,11 @@ mod tests {
         let store = Store::open(&dir).unwrap();
         let book = Book::open(&store).unwrap();
         let key = Arc::new(Key::generate(None).unwrap());
-        let door = Arc::new(Door::open(store, End { device_id: book.device_id, key, name: "PC".into(), platform: "linux".into() }, book));
+        let door = Arc::new(Door::open(
+            store,
+            End { device_id: book.device_id, key, name: "PC".into(), platform: "linux".into(), system: String::new() },
+            book,
+        ));
         let port = net::bind(0).unwrap()[0].local_addr().unwrap().port();
         let mut direct = Direct::default();
         for _ in 0..20 {
