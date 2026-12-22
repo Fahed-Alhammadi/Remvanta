@@ -78,6 +78,13 @@ host() {
         "exec $AGENT --state /work/$state host --direct --test-pattern --commands /work/$state.do --input-log /work/$state.input --clipboard-file /work/$state.clip --files-dir /work/files $* >> /work/$state.log 2>&1"
     until_true 20 "$state does not wait for callers" docker exec "$box" grep -q '"listening":true' "/work/$state.log"
 }
+# opened <box> <state> <times>: an agent that was started before opens the port by itself, and
+# then carries out its options, each of which closes the port and opens it again. Someone who
+# calls in between is cut off, so this waits for the last opening.
+opened() {
+    until_true 20 "$2 did not open its port $3 times" \
+        docker exec "$1" sh -c "[ \"\$(grep -c '^remvanta: direct: other computers can connect on port' /work/$2.log)\" -ge $3 ]"
+}
 stop_host() { # box, state
     docker exec "$1" sh -c "pkill -f 'state /work/$2 ' ; sleep 0.5; rm -f /work/$2.log" || true
 }
@@ -127,6 +134,7 @@ pass "the second time no password is needed; keys, clipboard text and a file arr
 
 stop_host "$FAR" far
 host "$FAR" far
+opened "$FAR" far 2
 connect "$NEAR" near "$IP" || fail "after a restart the far computer did not know the near one: $(tail -1 "$WORK/near.log")"
 pass "after a restart the far computer still listens and still knows who may connect"
 
@@ -157,6 +165,7 @@ refused CHANGED "$NEAR" near "$IP"
 stop_host "$FAR" stranger
 refused NO_ANSWER "$NEAR" near "$IP"
 host "$FAR" far "--direct-port 5000"
+opened "$FAR" far 3
 FAR_ID=$(docker exec "$FAR" sed -n 's/^  "device_id": "\([0-9a-f-]*\)".*/\1/p' /work/far/direct/book.json)
 docker exec "$NEAR" "$AGENT" --state /work/near tell "{\"cmd\":\"direct_saved\",\"device_id\":\"$FAR_ID\",\"address\":\"$IP:5000\"}" >/dev/null 2>&1
 connect "$NEAR" near "$IP:5000" || fail "the new address did not repair the saved computer: $(tail -1 "$WORK/near.log")"
