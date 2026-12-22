@@ -139,6 +139,22 @@ function TakeOverOffer({ installed }: { installed: boolean }) {
   );
 }
 
+/** The service shares this PC, but this app still holds direct connections: it was set up in another way, or moving them did not work. */
+function MoveOffer({ listening }: { listening: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState("");
+  const start = () => { setBusy(true); setFailed(""); void serviceSetUp(true).catch((error) => setFailed(String(error))).finally(() => setBusy(false)); };
+  return (
+    <div className="banner warning" role="status">
+      <span>
+        {!listening && <strong>Nobody can connect by this PC's address right now. </strong>}The Remvanta service shares this PC now, and the password and the computers
+        that may connect are still with this app. {failed}
+      </span>
+      <button className="button secondary compact" disabled={busy} onClick={start}>{busy ? "Waiting for the administrator…" : "Move them to the service…"}</button>
+    </div>
+  );
+}
+
 /** The same for a PC that is on no server: the service takes over its direct connections. */
 function SetUpOffer() {
   const [busy, setBusy] = useState(false);
@@ -165,7 +181,7 @@ export function ThisComputer({ onAddServer }: { onAddServer: () => void }) {
   const { service, possible } = useService();
   if (!state) return null;
   // Where the service shares this PC, its panel shows the service's own.
-  const directly = direct && !service && <DirectHost direct={direct} onServer={state.enrolled} />;
+  const directly = direct && (service ? direct.enabled && <MoveOffer listening={direct.listening} /> : <DirectHost direct={direct} onServer={state.enrolled} />);
   if (!state.server) {
     return (
       <section className="page">

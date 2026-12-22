@@ -23,7 +23,7 @@ export async function connect(): Promise<void> {
 
 /** One command for the core, as docs/core-interface.md names it. */
 export function send(command: { cmd: string; [key: string]: unknown }): Promise<void> {
-  take({ event: "sent" });
+  take({ event: "sent", cmd: command.cmd });
   return invoke("core_send", { command: JSON.stringify(command) });
 }
 
@@ -123,14 +123,14 @@ export function serviceDirect(command: { cmd: string; [key: string]: unknown }):
   return invoke("service_direct", { command });
 }
 
-/** Sets the system service up on a PC that is on no server, and hands it the direct connections. */
-export function serviceSetUp(): Promise<void> {
-  return invoke("service_set_up");
+/** Sets the system service up on a PC that is on no server, and hands it the direct connections. `moveOnly`: the service is there already. */
+export function serviceSetUp(moveOnly = false): Promise<void> {
+  return invoke("service_set_up", { moveOnly });
 }
 
 /** How this computer's firewall stands to direct connections. `hint`: a command to run on Linux. */
-export function firewallState(port: number): Promise<{ blocked: boolean; hint: string }> {
-  return invoke("firewall_state", { port });
+export function firewallState(port: number, service = false): Promise<{ blocked: boolean; hint: string }> {
+  return invoke("firewall_state", { port, service });
 }
 
 /** Windows: asks an administrator to let other computers reach this program. */

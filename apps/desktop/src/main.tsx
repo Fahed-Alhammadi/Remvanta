@@ -59,7 +59,11 @@ function Frame({ enrolled, server }: { enrolled: boolean; server: string }) {
   const [serviceDirectly, setServiceDirectly] = useState(false);
   useEffect(() => { void serviceStatus().then((status) => setServiceDirectly(!!status?.direct?.enabled)).catch(() => undefined); }, [core.direct]);
   const [way, setWay] = useState<"" | "without" | "server">("");
-  const without = way === "without" || (way === "" && (usedDirectly(core.direct) || serviceDirectly));
+  // Once it is used that way the page does not change under the person, also when the switch
+  // goes off or moves to the service.
+  const directly = usedDirectly(core.direct) || serviceDirectly;
+  useEffect(() => { if (directly) setWay((now) => now || "without"); }, [directly]);
+  const without = way === "without" || (way === "" && directly);
   const pages = pagesFor(enrolled, without);
   const [chosen, setPage] = useState<PageName>(pages[0]!);
   // Once this computer is added the other computers are what the person came for.

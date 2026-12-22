@@ -50,7 +50,7 @@ export type CoreEvent =
   | ({ event: "direct_failed" } & DirectFailed)
   | ({ event: "error" } & CoreError)
   // Made by the pages themselves: a command was sent, so an older error no longer applies.
-  | { event: "sent" }
+  | { event: "sent"; cmd: string }
   // Made by the pages themselves: the person closed the note about an ended session.
   | { event: "dismiss"; session_id: string };
 
@@ -113,7 +113,9 @@ export function reduce(snapshot: Snapshot, incoming: CoreEvent): Snapshot {
       return { ...snapshot, error };
     }
     case "sent":
-      return snapshot.error || snapshot.directFailed ? { ...snapshot, error: null, directFailed: null } : snapshot;
+      // The list of computers is asked for again and again; that does not answer why a direct
+      // connection failed.
+      return { ...snapshot, error: null, directFailed: incoming.cmd.startsWith("direct_") ? null : snapshot.directFailed };
     case "dismiss": {
       const without = <T,>(all: Record<string, T>) => { const { [incoming.session_id]: _, ...rest } = all; return rest; };
       return { ...snapshot, sessions: without(snapshot.sessions), screens: without(snapshot.screens), clipboard: without(snapshot.clipboard), files: without(snapshot.files) };

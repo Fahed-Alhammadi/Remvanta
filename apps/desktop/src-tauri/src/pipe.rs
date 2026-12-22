@@ -26,6 +26,8 @@ pub struct Pipe {
     server: Mutex<String>,
     /// Who waits for the direct connections this app hands over to the service.
     given: Mutex<Option<std::sync::mpsc::Sender<serde_json::Value>>>,
+    /// Others can reach this app by the computer's address right now.
+    listening: std::sync::atomic::AtomicBool,
 }
 
 impl Pipe {
@@ -36,6 +38,7 @@ impl Pipe {
             reach: Mutex::new((false, false, true)),
             server: Mutex::new(String::new()),
             given: Mutex::new(None),
+            listening: false.into(),
         }
     }
 
@@ -135,12 +138,16 @@ fn take_over(app: &AppHandle, line: &str) {
             let server = app.state::<Pipe>().server.lock().map(|known| known.clone()).unwrap_or_default();
             // A PC whose person is asked for each connection stays that way.
             let words = crate::service::take_over_arguments(&line, app.state::<Shell>().is_unattended());
-            let done = words.ok_or("The server's line could not be used.".to_owned()).and_then(|words| set_up(&app, &words));
-            if let Err(message) = done {
+            let done = words.ok_or("The server's line could not be used.".to_owned()).and_then(|words| set_up(&app, false, &words));
+            // The PC may have moved to the service although its direct connections did not:
+            // that is told, and the page offers to move them again.
+            if let Ok(Some(message)) | Err(message) = &done {
                 let _ = app.emit(
                     "core",
                     serde_json::json!({"event": "error", "code": "SERVICE_SETUP", "message": message, "session_id": null}).to_string(),
                 );
+            }
+            if done.is_err() {
                 return;
             }
             // The code lives ten minutes; the administrator may take a while to agree.
@@ -162,33 +169,49 @@ fn take_over(app: &AppHandle, line: &str) {
 
 /// Sets the system service up, from this very program, and hands it the direct connections
 /// this app had, in the one question an administrator is asked. The other computers notice
-/// nothing: the app's key signs that the service's key takes its place.
+/// nothing: the app's key signs that the service's key takes its place. `there`: the service
+/// is set up already, and its own program is used.
+///
+/// An error: nothing was set up. A text: the service is there, but why the direct
+/// connections did not move. This app keeps them then, and the page offers to try again.
 #[cfg(any(windows, target_os = "linux"))]
-pub fn set_up(app: &AppHandle, words: &str) -> Result<(), String> {
-    use serde_json::json;
+pub fn set_up(app: &AppHandle, there: bool, words: &str) -> Result<Option<String>, String> {
     let direct = app.state::<Shell>().is_direct();
-    crate::service::system::converse(false, words, |talk| {
-        if !direct {
-            return Ok(());
-        }
-        let key = talk.ask(&json!({ "cmd": "direct_key" }))?;
-        let key = key["public_key"].as_str().ok_or("The service gave no key.")?.to_owned();
-        let pipe = app.state::<Pipe>();
-        let (sender, given) = std::sync::mpsc::channel();
-        if let Ok(mut slot) = pipe.given.lock() {
-            *slot = Some(sender);
-        }
-        pipe.send(Command::DirectGive { public_key: key });
-        let given = given.recv_timeout(std::time::Duration::from_secs(15)).map_err(|_| "Direct connections were not handed over.")?;
-        // Closed here first: both programs want the same port.
+    crate::service::system::converse(there, words, |talk| Ok(if direct { hand_over(app, talk).err() } else { None }))
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn hand_over(app: &AppHandle, talk: &mut crate::service::direct::Talk) -> Result<(), String> {
+    use serde_json::json;
+    let failed = |why: &str| format!("The service is set up, but the direct connections were not moved to it: {why}");
+    let key = talk.ask(&json!({ "cmd": "direct_key" })).map_err(|e| failed(&e))?;
+    let key = key["public_key"].as_str().ok_or_else(|| failed("it gave no key."))?.to_owned();
+    let pipe = app.state::<Pipe>();
+    let (sender, given) = std::sync::mpsc::channel();
+    if let Ok(mut slot) = pipe.given.lock() {
+        *slot = Some(sender);
+    }
+    pipe.send(Command::DirectGive { public_key: key });
+    let given = given.recv_timeout(std::time::Duration::from_secs(15)).map_err(|_| failed("this app did not give them."))?;
+    // Closed here first: both programs want the same port.
+    let listening = pipe.listening.load(std::sync::atomic::Ordering::Relaxed);
+    if listening {
         pipe.send(Command::DirectHost { enabled: false });
         std::thread::sleep(std::time::Duration::from_millis(500));
-        let taken = talk.ask(&json!({ "cmd": "direct_take", "given": given }));
-        if taken.is_err() {
-            pipe.send(Command::DirectHost { enabled: true });
+    }
+    match talk.ask(&json!({ "cmd": "direct_take", "given": given })) {
+        Ok(_) => {
+            // From now on they are the service's, also if it is removed one day.
+            pipe.send(Command::DirectHost { enabled: false });
+            Ok(())
         }
-        taken.map(drop)
-    })
+        Err(error) => {
+            if listening {
+                pipe.send(Command::DirectHost { enabled: true });
+            }
+            Err(failed(&error))
+        }
+    }
 }
 
 /// Starts the core. Every event goes to the pages as the Tauri event `core`.
@@ -216,7 +239,10 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
                     *known = (*enrolled, *online, *hosting);
                 }
             }
-            Event::Direct { enabled, possible, .. } => handle.state::<Shell>().directly(*enabled && possible.is_empty()),
+            Event::Direct { enabled, listening, .. } => {
+                handle.state::<Shell>().directly(*enabled);
+                handle.state::<Pipe>().listening.store(*listening, std::sync::atomic::Ordering::Relaxed);
+            }
             _ => {}
         }
         let actions = handle.state::<Pipe>().track.lock().map(|mut track| track.apply(&json)).unwrap_or_default();
@@ -227,7 +253,7 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
             let shared = pipe.track.lock().map(|track| track.shared()).unwrap_or_default();
             // Not from this thread: changing the tray waits for the app's main thread, and
             // when the app stops the main thread waits for this one.
-            let direct = handle.state::<Shell>().is_direct();
+            let direct = pipe.listening.load(std::sync::atomic::Ordering::Relaxed);
             let app = handle.clone();
             let _ = handle.run_on_main_thread(move || {
                 if let Some(tray) = app.try_state::<Tray>() {

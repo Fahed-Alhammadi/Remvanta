@@ -304,6 +304,8 @@ within 20 b grep -q '"listening":true' /work/before.log || fail "the app of befo
 b sh -c "timeout 60 $AGENT --state /work/friend connect --direct $B_IP --direct-password-file /work/word --frames 5 > /work/friend.log 2>&1" || fail "the app of before was not reached"
 # shellcheck disable=SC2016  # the container's shell expands this, not this one
 b sh -c 'kill "$(cat /work/before.pid)"'
+# Asked while the helper is only starting, as right after the setup: the answer is still the key.
+a sh -c "kill \$(pgrep -f '$APP helper' | head -1)"
 KEY=$(echo '{"cmd":"direct_key"}' | admin | sed -n 's/.*"public_key":"\([^"]*\)".*/\1/p')
 [ -n "$KEY" ] || fail "the service gave no key"
 GIVEN=$(b "$AGENT" --state /work/before tell "{\"cmd\":\"direct_give\",\"public_key\":\"$KEY\"}" 2>/dev/null | sed -n 's/^{"event":"direct_given","given":\(.*\)}$/\1/p')

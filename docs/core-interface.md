@@ -70,6 +70,7 @@ Until 0.3.0 three separate apps linked the core as a C library (`crates/ffi`). T
 | `direct_remove` | `device_id` | Removes a saved computer. |
 | `direct_password_file` | `file`, `forget` | `direct_password` with the password's record in its place, for the system service. |
 | `direct_key` | | Asks for this program's key for direct connections. Answered with `direct_key`. |
+| `direct_mark` | `id` | Answered with `direct_marked` (`id`) once everything sent before it is done. |
 | `direct_give` | `public_key` | Hands direct connections over to the program on this computer that has that key. Answered with `direct_given`. |
 | `direct_take` | `given` | Takes over what `direct_given` holds. Refused (`NOT_TAKEN`) unless the old key signed for this program's key. |
 | `direct_forget` | `device_id` | Removes a computer that may connect to this one without the password, and ends its session. |
@@ -93,8 +94,9 @@ Until 0.3.0 three separate apps linked the core as a C library (`crates/ffi`). T
 | `displays` | `session_id`, `displays`, `current` | Controller: the host's screens (`id`, `name`) in its system's order and the `id` of the one that is shared. Comes once after connecting and after each `display_select`. An empty list means the host offers no choice; show a way to choose only when there are two or more. A `name` may be empty: label screens by their place in the list. After a change the `session` event comes again with the new `width` and `height`. |
 | `direct` | `possible`, `enabled`, `has_password`, `port`, `listening`, `problem`, `addresses`, `callers`, `saved`, `recent`: everything about direct connections, at the start and after each change. `possible` is empty, or why this computer cannot be reached this way: `service` (this program does not share it) or `wayland`. `problem` is empty or `port_taken` (tried again every ten seconds). `callers` may use this computer without the password, `saved` are the ones this computer uses; both hold `device_id`, `name`, `platform`, `address`, `last_used` (Unix seconds, 0 for `saved`) and `system` (what a saved one said it runs). `recent` holds the last 200 connections and wrong passwords, oldest first: `at`, `name`, `address`, `seconds`, `result` (`connected`, `wrong_password`, `too_many`, `not_known` or `busy`). |
 | `direct_key` | `public_key` |
+| `direct_marked` | `id` |
 | `direct_given` | `given`: goes to the program that takes over and nowhere else; it holds the password's record |
-| `direct_failed` | `address`, `device_id`, `code`, `wait` | A direct connection did not come about. `code`: `bad_address`, `not_own_network`, `no_answer`, `older` or `newer` (the other app is), `wrong_password`, `too_many` (wait `wait` seconds), `not_known` (it wants the password again), `busy`, `changed` (another computer than the one that was saved), `broken`. |
+| `direct_failed` | `address`, `device_id`, `code`, `wait` | A direct connection did not come about. `code`: `bad_address`, `not_own_network`, `no_answer`, `older` or `newer` (the other app is), `wrong_password`, `too_many` (wait `wait` seconds), `not_known` (it wants the password again), `busy`, `changed` (another computer than the one that was saved), `itself` (this computer's own address), `broken`. |
 | `error` | `code`, `message`, `session_id` |
 
 `state` of a session: `requested`, `connecting`, `connected`, `reconnecting`, `ended`.

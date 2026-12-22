@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use remvanta_engine::{AudioMode, ClipboardMode, Config, InputMode, UpdateConfig, Uuid};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_CALL_NOT_IMPLEMENTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree, NO_ERROR,
-    WAIT_TIMEOUT,
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_CALL_NOT_IMPLEMENTED, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, GetLastError, HANDLE,
+    INVALID_HANDLE_VALUE, LocalFree, NO_ERROR, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
@@ -27,7 +27,9 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
-use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT};
+use windows_sys::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, PIPE_NOWAIT, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, SetNamedPipeHandleState,
+};
 use windows_sys::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSGetActiveConsoleSessionId, WTSSendMessageW};
 use windows_sys::Win32::System::Services::{
     RegisterServiceCtrlHandlerExW, SERVICE_ACCEPT_SESSIONCHANGE, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_CONTROL_INTERROGATE,
@@ -60,7 +62,7 @@ fn state_dir() -> PathBuf {
     super::machine_state_dir(&folder_from("ProgramData", r"C:\ProgramData"), DEV)
 }
 
-fn installed_exe() -> PathBuf {
+pub fn installed_exe() -> PathBuf {
     super::service_exe(&folder_from("ProgramW6432", r"C:\Program Files"), DEV)
 }
 
@@ -165,7 +167,8 @@ fn make_talk(name: &str) -> Result<std::fs::File, String> {
         let handle = CreateNamedPipeW(
             path.as_ptr(),
             PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
-            PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            // Not waiting yet: see `joined`.
+            PIPE_TYPE_BYTE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS,
             1,
             1 << 16,
             1 << 16,
@@ -184,9 +187,25 @@ fn make_talk(name: &str) -> Result<std::fs::File, String> {
 /// Waits until the administrator's program is at the other end.
 fn joined(pipe: std::fs::File) -> Result<direct::Talk, String> {
     use std::os::windows::io::AsRawHandle;
-    // SAFETY: the pipe is open. An error here means that the other side is there already, or
-    // that it is gone, and then reading says so.
-    unsafe { ConnectNamedPipe(pipe.as_raw_handle(), null_mut()) };
+    let started = Instant::now();
+    loop {
+        // SAFETY: the pipe is open, and asked only whether someone is at the other end.
+        let there = unsafe {
+            ConnectNamedPipe(pipe.as_raw_handle(), null_mut()) == 0 && matches!(GetLastError(), ERROR_PIPE_CONNECTED | ERROR_NO_DATA)
+        };
+        if there {
+            break;
+        }
+        if started.elapsed() > Duration::from_secs(60) {
+            return Err("The administrator's program did not start.".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // From here on reading waits for what comes.
+    // SAFETY: the pipe is open and the mode lives through the call.
+    if unsafe { SetNamedPipeHandleState(pipe.as_raw_handle(), &PIPE_WAIT, null(), null()) } == 0 {
+        return Err("the private pipe could not be used".into());
+    }
     let says = pipe.try_clone().map_err(|e| e.to_string())?;
     Ok(direct::Talk { hears: Box::new(std::io::BufReader::new(pipe)), says: Box::new(says) })
 }
@@ -454,9 +473,6 @@ fn install() -> Result<String, String> {
     )?;
     // Started again if it ever ends by itself: after 5 s, 5 s, then a minute.
     tool("sc.exe", &["failure", name, "reset=", "86400", "actions=", "restart/5000/restart/5000/restart/60000"])?;
-    // So that the service can be reached directly too, if that is ever turned on.
-    // A PC with another firewall may refuse it; the service works through a server all the same.
-    let _ = firewall::set(true, &target, &firewall::rule_name(true, DEV));
     tool("sc.exe", &["start", name])?;
     Ok(format!("{} is installed and running.", super::display_name(DEV)))
 }

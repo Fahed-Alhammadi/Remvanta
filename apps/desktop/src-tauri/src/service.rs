@@ -385,6 +385,15 @@ pub use linux as system;
 #[cfg(windows)]
 pub use win as system;
 pub mod direct;
+
+/// Opens Windows' firewall for the service. Done when its direct connections are turned on,
+/// not when it is installed: a service that updated itself from an older version gets it too.
+fn let_others_in() {
+    #[cfg(windows)]
+    if let Err(error) = crate::firewall::set(true, &win::installed_exe(), &crate::firewall::rule_name(true, crate::paths::DEV)) {
+        remvanta_engine::note(&format!("the firewall could not be opened for the service: {error}"));
+    }
+}
 #[cfg(any(windows, target_os = "linux"))]
 mod host;
 #[cfg(target_os = "linux")]

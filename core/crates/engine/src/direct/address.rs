@@ -67,6 +67,14 @@ pub fn usable(found: &[IpAddr], over_vpn: impl Fn(IpAddr) -> bool) -> Vec<IpAddr
     found.iter().copied().filter(|ip| own_network(*ip, false) || own_network(*ip, over_vpn(*ip))).collect()
 }
 
+/// The address this computer has on the network its other traffic goes through. The address
+/// asked about is one of those kept for examples, and nothing is sent to it.
+fn usual() -> Option<IpAddr> {
+    let socket = UdpSocket::bind(("0.0.0.0", 0)).ok()?;
+    socket.connect(("192.0.2.1", 9)).ok()?;
+    Some(socket.local_addr().ok()?.ip())
+}
+
 /// This computer's addresses worth telling a person: where another one can reach it.
 pub fn here() -> Vec<IpAddr> {
     let mut all: Vec<IpAddr> = if_addrs::get_if_addrs()
@@ -75,8 +83,10 @@ pub fn here() -> Vec<IpAddr> {
         .filter(|i| !i.is_loopback() && !i.is_link_local() && own_network(i.ip(), vpn_interface(&i.name)))
         .map(|i| i.ip())
         .collect();
-    // The short ones first: that is what a person types.
-    all.sort_by_key(IpAddr::is_ipv6);
+    // First the one this computer uses to reach others: not one of a virtual network inside it.
+    // Then the short ones: that is what a person types.
+    let usual = usual();
+    all.sort_by_key(|ip| (Some(*ip) != usual, ip.is_ipv6()));
     all.dedup();
     all
 }

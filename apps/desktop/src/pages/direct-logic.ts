@@ -50,13 +50,14 @@ const minutes = (seconds: number) => { const n = Math.max(1, Math.ceil(seconds /
 const FAILURES: Record<string, string> = {
   bad_address: "That is not an address. Type a number like 192.168.1.20 or the computer's name.",
   not_own_network: "This address is on the internet. Direct connections work on your own network or over a VPN.",
-  no_answer: "Nothing answered at this address. On the other computer, check that Remvanta is running, that Direct connections is on under This computer, and that its firewall lets Remvanta through.",
+  no_answer: "Nothing answered at this address. On the other computer, check that Remvanta is running, that Direct connections is on under This computer, that its firewall lets Remvanta through, and whether it has a new address.",
   older: "Remvanta on the other computer is too old for this version. Update it there.",
   newer: "Remvanta on this computer is too old for the other one. Update it here.",
   wrong_password: "The password is not right.",
   not_known: "That computer wants its password again.",
   busy: "Somebody is connected to that computer right now.",
   changed: "This is not the computer that was here before. It may have a new address now, or Remvanta was set up again on it. Change the address, or remove it and add it again.",
+  itself: "That is this computer's own address. Type the address of the other one.",
   broken: "The connection stopped before it was ready. Try again.",
 };
 

@@ -24,7 +24,8 @@ struct Known {
     enrolled: bool,
     /// People of its group may use it when nobody is at it.
     unattended: bool,
-    /// It is reached directly, by its address. None until the core has said so.
+    /// Its direct connections are turned on, whether or not they work right now. None until
+    /// the core has said so.
     direct: Option<bool>,
 }
 
@@ -186,15 +187,16 @@ pub fn service_direct(command: serde_json::Value) -> Result<serde_json::Value, S
 }
 
 /// Sets the service up on a PC that is on no server, and hands it the direct connections.
+/// `move_only`: the service is there already and only takes them over.
 #[tauri::command(async)]
-pub fn service_set_up(app: AppHandle) -> Result<(), String> {
+pub fn service_set_up(app: AppHandle, move_only: bool) -> Result<(), String> {
     #[cfg(any(windows, target_os = "linux"))]
     {
-        crate::pipe::set_up(&app, "service-setup")
+        crate::pipe::set_up(&app, move_only, if move_only { "service-direct" } else { "service-setup" })?.map_or(Ok(()), Err)
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
-        let _ = app;
+        let _ = (app, move_only);
         Err("This computer has no Remvanta service.".into())
     }
 }

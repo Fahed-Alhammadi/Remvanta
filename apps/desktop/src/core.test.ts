@@ -61,7 +61,7 @@ describe("what the pages know, from the core's events", () => {
   it("keeps the last error until something is sent again", () => {
     const failed = reduce(empty, { event: "error", code: "CODE_INVALID", message: "That code is not valid.", session_id: "" });
     expect(failed.error?.code).toBe("CODE_INVALID");
-    expect(reduce(failed, { event: "sent" }).error).toBeNull();
+    expect(reduce(failed, { event: "sent", cmd: "devices" }).error).toBeNull();
   });
 
   it("ignores an event it does not know", () => {
@@ -99,7 +99,8 @@ describe("what the pages know, from the core's events", () => {
     expect(known.direct).toEqual(direct);
     const failed = reduce(known, { event: "direct_failed", address: "192.168.1.30", device_id: null, code: "no_answer", wait: 0 });
     expect(failed.directFailed?.code).toBe("no_answer");
-    expect(reduce(failed, { event: "sent" }).directFailed).toBeNull();
-    expect(reduce(failed, { event: "sent" }).direct).toEqual(direct);
+    expect(reduce(failed, { event: "sent", cmd: "direct_open" }).directFailed).toBeNull();
+    expect(reduce(failed, { event: "sent", cmd: "devices" }).directFailed?.code).toBe("no_answer");
+    expect(reduce(failed, { event: "sent", cmd: "direct_open" }).direct).toEqual(direct);
   });
 });

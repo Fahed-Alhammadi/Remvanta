@@ -9,24 +9,29 @@ import { directCommand, directError, failedText, openFor, passwordProblem, reach
 const random = (n: number) => crypto.getRandomValues(new Uint8Array(n));
 
 /** Turning the switch on is the moment to ask Windows, if it does not let others in yet. A no is shown on the page. */
-function askFirewall() {
-  void firewallState(0).then((state) => (state.blocked ? firewallOpen() : undefined)).catch(() => undefined);
+async function askFirewall() {
+  try {
+    if (!(await firewallState(0)).blocked) return;
+    await firewallOpen();
+    // The administrator said yes; the rule takes a moment.
+    for (let i = 0; i < 20 && (await firewallState(0)).blocked; i++) await new Promise((next) => window.setTimeout(next, 500));
+  } catch { /* the page says that others cannot reach this PC yet */ }
 }
 
 /** What the firewall still keeps out, and the way to change that. */
-function FirewallNote({ port }: { port: number }) {
+function FirewallNote({ port, service, onAllow }: { port: number; service: boolean; onAllow: () => void }) {
   const [state, setState] = useState({ blocked: false, hint: "" });
   useEffect(() => {
-    const look = () => void firewallState(port).then(setState).catch(() => undefined);
+    const look = () => void firewallState(port, service).then(setState).catch(() => undefined);
     look();
     const timer = window.setInterval(look, 4000);
     return () => window.clearInterval(timer);
-  }, [port]);
+  }, [port, service]);
   if (state.blocked) {
     return (
       <div className="banner warning" role="status">
         <span>Windows does not let other computers reach this PC yet.</span>
-        <button className="button secondary compact" onClick={() => void firewallOpen().catch(() => undefined)}>Allow…</button>
+        <button className="button secondary compact" onClick={onAllow}>Allow…</button>
       </div>
     );
   }
@@ -35,10 +40,12 @@ function FirewallNote({ port }: { port: number }) {
 }
 
 /** Carries out one of the core's commands: in this app, or in the service through an administrator. */
-type Act = (command: { cmd: string; [key: string]: unknown }) => void;
+type Command = { cmd: string; [key: string]: unknown };
+/** Gives whether it was done: an administrator may say no. */
+type Act = (commands: Command[]) => Promise<boolean>;
 
 /** Sets this computer's password. `first`: it also turns the switch on. */
-function PasswordForm({ first, act, onClose }: { first: boolean; act: (commands: Parameters<Act>[0][]) => void; onClose: () => void }) {
+function PasswordForm({ first, act, onClose }: { first: boolean; act: Act; onClose: () => void }) {
   const [password, setPassword] = useState(() => suggestPassword(random));
   const [forget, setForget] = useState(true);
   const problem = passwordProblem(password);
@@ -46,8 +53,8 @@ function PasswordForm({ first, act, onClose }: { first: boolean; act: (commands:
     event.preventDefault();
     if (problem) return;
     const set = { cmd: "direct_password", password, forget: !first && forget };
-    act(first ? [set, { cmd: "direct_host", enabled: true }] : [set]);
-    onClose();
+    // Stays open until it is done, so that the password is not lost when an administrator says no.
+    void act(first ? [set, { cmd: "direct_host", enabled: true }] : [set]).then((done) => { if (done) onClose(); });
   };
   return (
     <form className="panel card" onSubmit={submit} aria-label="Password of this computer">
@@ -71,7 +78,7 @@ function PortForm({ port, act, onClose }: { port: number; act: Act; onClose: () 
   const wanted = Number(text);
   const fine = Number.isInteger(wanted) && wanted >= 1024 && wanted <= 65535;
   return (
-    <form className="panel card" aria-label="Port" onSubmit={(event) => { event.preventDefault(); if (!fine) return; act({ cmd: "direct_port", port: wanted }); onClose(); }}>
+    <form className="panel card" aria-label="Port" onSubmit={(event) => { event.preventDefault(); if (!fine) return; void act([{ cmd: "direct_port", port: wanted }]).then((done) => { if (done) onClose(); }); }}>
       <label className="field"><span className="label">Port, from 1024 to 65535</span>
         <input className="input mono" autoFocus inputMode="numeric" value={text} onChange={(e) => setText(e.target.value)} /></label>
       <p className="muted small">Other computers then need the address with this port, like 192.168.1.20:{fine ? wanted : 5000}.</p>
@@ -86,11 +93,14 @@ function PortForm({ port, act, onClose }: { port: number; act: Act; onClose: () 
 /** This app's own direct connections. */
 export function DirectHost({ direct, onServer }: { direct: Direct; onServer: boolean }) {
   const { error } = useCore();
-  const act = (commands: Parameters<Act>[0][]) => {
-    for (const command of commands) void send(command);
-    if (commands.some((command) => command.cmd === "direct_host" && command.enabled)) askFirewall();
+  const act: Act = async (commands) => {
+    // First the firewall: once the port is open Windows asks a question of its own, and its
+    // Cancel would keep others out.
+    if (commands.some((command) => command.cmd === "direct_host" && command.enabled)) await askFirewall();
+    for (const command of commands) await send(command);
+    return true;
   };
-  return <Host direct={direct} onServer={onServer} act={act} failed={directError(error)} firewall />;
+  return <Host direct={direct} onServer={onServer} act={act} failed={directError(error)} service={false} onAllow={() => void firewallOpen().catch(() => undefined)} />;
 }
 
 /** Those of the service that shares this PC. Every change is made by an administrator, so nothing changes before one agreed. */
@@ -98,30 +108,34 @@ export function ServiceDirectHost({ direct, onServer }: { direct: ServiceDirect;
   const [failed, setFailed] = useState("");
   const [busy, setBusy] = useState(false);
   const [recent, setRecent] = useState<Recent[] | null>(null);
-  const run = async (commands: Parameters<Act>[0][]) => {
+  const run: Act = async (commands) => {
+    if (busy) return false;
     setFailed("");
     setBusy(true);
+    let done = true;
     try {
       // One question to an administrator for all of them.
       const after = await serviceDirect(commands.length === 1 ? commands[0]! : { cmd: "all", commands });
       if (commands[0]?.cmd === "state") setRecent(after.recent);
     } catch (error) {
       setFailed(String(error));
+      done = false;
     }
     setBusy(false);
+    return done;
   };
   const shown: Direct = { ...direct, possible: "", callers: direct.callers.map((caller) => ({ ...caller, address: "" })), saved: [], recent: recent ?? [] };
   return (
     <>
-      <Host direct={shown} onServer={onServer} act={(commands) => void run(commands)} failed={failed} onRecent={recent ? undefined : () => void run([{ cmd: "state" }])} />
+      <Host direct={shown} onServer={onServer} act={run} failed={failed} service onAllow={() => void run([{ cmd: "direct_host", enabled: true }])} onRecent={recent ? undefined : () => void run([{ cmd: "state" }])} />
       <p className="muted small">{busy ? "Waiting for the administrator…" : "The Remvanta service does this on this PC. Each change needs an administrator."}</p>
     </>
   );
 }
 
 /** The switch, the password, and who may connect. `onRecent`: the list has to be asked for first. */
-function Host({ direct, onServer, act, failed, firewall, onRecent }: {
-  direct: Direct; onServer: boolean; act: (commands: Parameters<Act>[0][]) => void; failed: string; firewall?: boolean; onRecent?: () => void;
+function Host({ direct, onServer, act, failed, service, onAllow, onRecent }: {
+  direct: Direct; onServer: boolean; act: Act; failed: string; service: boolean; onAllow: () => void; onRecent?: () => void;
 }) {
   const [form, setForm] = useState<"" | "first" | "password" | "port">("");
   const [removing, setRemoving] = useState<Known | null>(null);
@@ -129,9 +143,11 @@ function Host({ direct, onServer, act, failed, firewall, onRecent }: {
   const reason = reachText(direct);
   const change = (on: boolean) => {
     if (on && !direct.has_password) setForm("first");
-    else act([{ cmd: "direct_host", enabled: on }]);
+    else void act([{ cmd: "direct_host", enabled: on }]);
   };
   const address = direct.addresses[0] ? `${direct.addresses[0]}${direct.port === 47820 ? "" : `:${direct.port}`}` : "This computer is on no network";
+  const [copied, setCopied] = useState(false);
+  const copy = () => void navigator.clipboard.writeText(address).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 2000); });
   const last = [...direct.recent].reverse().slice(0, 20);
   return (
     <>
@@ -142,7 +158,7 @@ function Host({ direct, onServer, act, failed, firewall, onRecent }: {
         </Row>
         {direct.enabled && !direct.possible && (
           <>
-            <Row title="Address"><code>{address}</code></Row>
+            <Row title="Address"><code>{address}</code>{direct.addresses[0] && <> <button className="button secondary compact" onClick={copy}>{copied ? "Copied" : "Copy"}</button></>}</Row>
             {direct.addresses.length > 1 && <Row title="Also at"><span className="muted small">{direct.addresses.slice(1).join(", ")}</span></Row>}
             <Row title="Password">Set <button className="button secondary compact" aria-label="Change password" onClick={() => setForm("password")}>Change…</button></Row>
             <Row title="Port"><code>{direct.port}</code> <button className="button secondary compact" aria-label="Change port" onClick={() => setForm("port")}>Change…</button></Row>
@@ -150,7 +166,7 @@ function Host({ direct, onServer, act, failed, firewall, onRecent }: {
         )}
       </div>
       {reason && <p className={direct.possible ? "muted small" : "banner danger"} role={direct.possible ? undefined : "alert"}>{reason}</p>}
-      {firewall && direct.enabled && !direct.possible && <FirewallNote port={direct.port} />}
+      {direct.enabled && !direct.possible && <FirewallNote port={direct.port} service={service} onAllow={onAllow} />}
       {failed && <p className="banner danger" role="alert">{failed}</p>}
       {!direct.possible && (
         <p className="muted small">
@@ -161,7 +177,7 @@ function Host({ direct, onServer, act, failed, firewall, onRecent }: {
         </p>
       )}
       {(form === "first" || form === "password") && <PasswordForm first={form === "first"} act={act} onClose={() => setForm("")} />}
-      {form === "port" && <PortForm port={direct.port} act={(command) => act([command])} onClose={() => setForm("")} />}
+      {form === "port" && <PortForm port={direct.port} act={act} onClose={() => setForm("")} />}
       {direct.enabled && direct.callers.length > 0 && (
         <>
           <h2>Computers that connect without the password</h2>
@@ -184,7 +200,7 @@ function Host({ direct, onServer, act, failed, firewall, onRecent }: {
       )}
       {removing && <Confirm title={`Remove ${removing.name}?`} action="Remove computer" danger onClose={() => setRemoving(null)}
         text="Its session ends now, and it needs the password to connect again. If someone else may know the password, change it too."
-        onConfirm={() => act([{ cmd: "direct_forget", device_id: removing.device_id }])} />}
+        onConfirm={() => void act([{ cmd: "direct_forget", device_id: removing.device_id }])} />}
     </>
   );
 }

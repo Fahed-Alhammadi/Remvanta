@@ -71,6 +71,10 @@ pub fn wish(line: &Value) -> Result<Value, String> {
 /// The administrator's side: does what the app says until it is gone.
 pub fn serve(folder: &Path, talk: &mut Talk) {
     while let Some(line) = talk.hear() {
+        // Turned on, or taken over: other computers must get through this PC's firewall too.
+        if line["cmd"] == "direct_take" || (line["cmd"] == "direct_host" && line["enabled"] == true) {
+            super::let_others_in();
+        }
         let answer = wish(&line).and_then(|wish| carry_out(folder, &wish)).unwrap_or_else(|error| json!({ "ok": false, "error": error }));
         if talk.say(&answer).is_err() {
             return;
@@ -99,11 +103,24 @@ fn carry_out(folder: &Path, wish: &Value) -> Result<Value, String> {
     Err("The service did not answer. Is someone's session, or the sign-in screen, on this PC's screen?".into())
 }
 
-/// The helper's side of one change at a time.
+/// The helper's side of one change at a time. The core does what it is sent in order, so
+/// what it says between a change and the mark sent right after it is what came of the change.
 #[derive(Default)]
 pub struct Wishes {
-    waiting: Option<Instant>,
+    waiting: Option<Waiting>,
 }
+
+struct Waiting {
+    mark: String,
+    /// The change asks for the service's key: nothing else is an answer.
+    key: bool,
+    said: Option<Value>,
+    failed: Option<String>,
+}
+
+/// What can go wrong with direct connections; other errors of the core belong to something else.
+const ERRORS: [&str; 8] =
+    ["PASSWORD_NEEDED", "NOT_POSSIBLE", "PASSWORD_NOT_SET", "STORAGE", "NO_KEY", "NOT_GIVEN", "NOT_TAKEN", "UNKNOWN_COMMAND"];
 
 impl Wishes {
     /// Takes a change an administrator left, once.
@@ -114,25 +131,44 @@ impl Wishes {
         match serde_json::from_str::<Command>(&text) {
             Ok(command) => {
                 remvanta_engine::note("helper: an administrator changed direct connections");
-                self.waiting = Some(Instant::now());
-                engine.send(command);
+                engine.send(command.clone());
+                engine.send(Command::DirectMark { id: self.wait_for(&command) });
             }
             Err(_) => leave(folder, &json!({ "ok": false, "error": "The service does not know that setting." })),
         }
     }
 
-    /// The core said something: is it the answer?
+    fn wait_for(&mut self, command: &Command) -> String {
+        let mark = remvanta_engine::Uuid::new_v4().to_string();
+        let key = matches!(command, Command::DirectKey);
+        self.waiting = Some(Waiting { mark: mark.clone(), key, said: None, failed: None });
+        mark
+    }
+
+    /// The core said something. Leaves the answer once the change is done.
     pub fn hear(&mut self, folder: &Path, event: &Event) {
-        if self.waiting.is_none_or(|since| since.elapsed() > Duration::from_secs(40)) {
-            return;
+        if let Some(answer) = self.answer(event) {
+            leave(folder, &answer);
         }
-        let answer = match event {
-            Event::Direct { .. } | Event::DirectKey { .. } => json!({ "ok": true, "event": event }),
-            Event::Error { message, session_id: None, .. } => json!({ "ok": false, "error": message }),
-            _ => return,
-        };
-        self.waiting = None;
-        leave(folder, &answer);
+    }
+
+    fn answer(&mut self, event: &Event) -> Option<Value> {
+        let waiting = self.waiting.as_mut()?;
+        match event {
+            Event::DirectKey { .. } if waiting.key => waiting.said = Some(json!(event)),
+            Event::Direct { .. } if !waiting.key => waiting.said = Some(json!(event)),
+            Event::Error { code, message, session_id: None } if ERRORS.contains(&code.as_str()) => waiting.failed = Some(message.clone()),
+            Event::DirectMarked { id } if *id == waiting.mark => {
+                let done = self.waiting.take()?;
+                return Some(match (done.failed, done.said) {
+                    (Some(error), _) => json!({ "ok": false, "error": error }),
+                    (None, Some(event)) => json!({ "ok": true, "event": event }),
+                    (None, None) => json!({ "ok": false, "error": "The service did not say what came of it." }),
+                });
+            }
+            _ => {}
+        }
+        None
     }
 }
 
@@ -214,6 +250,55 @@ mod tests {
             assert!(wish(&json!({ "cmd": other })).is_err(), "{other}");
         }
         assert_eq!(wish(&json!({"cmd": "direct_port", "port": 5000})).unwrap()["port"], 5000);
+    }
+
+    fn stands(enabled: bool) -> Event {
+        Event::Direct {
+            possible: String::new(),
+            enabled,
+            has_password: true,
+            port: 47820,
+            listening: enabled,
+            problem: String::new(),
+            addresses: Vec::new(),
+            callers: Vec::new(),
+            saved: Vec::new(),
+            recent: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn what_the_core_says_at_its_start_is_not_the_answer() {
+        // The change was left before the helper ran: the core's first words come in between.
+        let mut wishes = Wishes::default();
+        let id = wishes.wait_for(&Command::DirectKey);
+        assert!(wishes.answer(&stands(false)).is_none());
+        assert!(wishes.answer(&Event::DirectMarked { id: "another".into() }).is_none());
+        assert!(wishes.answer(&Event::DirectKey { public_key: "abc".into() }).is_none(), "only once it is done");
+        let answer = wishes.answer(&Event::DirectMarked { id }).unwrap();
+        assert_eq!((answer["ok"].as_bool(), answer["event"]["public_key"].as_str()), (Some(true), Some("abc")));
+
+        // For a change the last word counts, not the first.
+        let id = wishes.wait_for(&Command::DirectHost { enabled: true });
+        assert!(wishes.answer(&stands(false)).is_none());
+        assert!(wishes.answer(&stands(true)).is_none());
+        assert_eq!(wishes.answer(&Event::DirectMarked { id }).unwrap()["event"]["enabled"], true);
+    }
+
+    #[test]
+    fn a_change_that_failed_is_told_and_another_things_error_is_not_its_own() {
+        let mut wishes = Wishes::default();
+        let error = |code: &str| Event::Error { code: code.into(), message: "No.".into(), session_id: None };
+        let id = wishes.wait_for(&Command::DirectHost { enabled: true });
+        assert!(wishes.answer(&error("OFFLINE")).is_none());
+        assert!(wishes.answer(&stands(true)).is_none());
+        assert_eq!(wishes.answer(&Event::DirectMarked { id }).unwrap()["ok"], true);
+        let id = wishes.wait_for(&Command::DirectHost { enabled: true });
+        assert!(wishes.answer(&error("PASSWORD_NEEDED")).is_none());
+        assert!(wishes.answer(&stands(false)).is_none());
+        assert_eq!(wishes.answer(&Event::DirectMarked { id }).unwrap()["error"], "No.");
+        let id = wishes.wait_for(&Command::DirectKey);
+        assert_eq!(wishes.answer(&Event::DirectMarked { id }).unwrap()["ok"], false, "no key is not a yes");
     }
 
     #[test]

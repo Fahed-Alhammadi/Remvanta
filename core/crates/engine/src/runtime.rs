@@ -272,6 +272,11 @@ pub enum Command {
         #[serde(default)]
         forget: bool,
     },
+    /// Answered with `direct_marked` once everything sent before it is done: what was said in
+    /// between is what came of it.
+    DirectMark {
+        id: String,
+    },
     /// Ask for this program's key for direct connections. Answered with `direct_key`.
     DirectKey,
     /// Hand direct connections over to the program on this computer that has this key.
@@ -413,6 +418,9 @@ pub enum Event {
     },
     DirectKey {
         public_key: String,
+    },
+    DirectMarked {
+        id: String,
     },
     /// The answer to `direct_give`, for `direct_take`. It holds the password's record: it goes to
     /// the program that takes over and nowhere else.
@@ -1033,6 +1041,7 @@ impl Core {
             Command::DirectPassword { password, forget } => self.direct_password(&password.0, forget).await,
             Command::DirectPasswordFile { file, forget } => self.direct_password_file(file, forget).await,
             Command::DirectKey => self.direct_key(),
+            Command::DirectMark { id } => self.emit(Event::DirectMarked { id }),
             Command::DirectGive { public_key } => self.direct_give(&public_key),
             Command::DirectTake { given } => self.direct_take(*given).await,
             Command::DirectPort { port } => self.direct_port(port).await,

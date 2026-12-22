@@ -85,6 +85,8 @@ pub enum Refusal {
     Busy,
     /// Another computer than the one that was here before.
     Changed,
+    /// The address is this computer's own.
+    Itself,
     /// The connection stopped, or said something it should not.
     Broken,
 }
@@ -102,6 +104,7 @@ impl Refusal {
             Refusal::NotKnown => "not_known",
             Refusal::Busy => "busy",
             Refusal::Changed => "changed",
+            Refusal::Itself => "itself",
             Refusal::Broken => "broken",
         }
     }
@@ -335,8 +338,11 @@ pub async fn prove_caller<S: AsyncRead + AsyncWrite + Unpin>(
             }
         }
         Wanted::Password(password) => {
-            if !itself || device_id == me.device_id {
+            if !itself {
                 return Err(Refusal::Broken);
+            }
+            if device_id == me.device_id {
+                return Err(Refusal::Itself);
             }
             let (login, first) = CallerLogin::start(password).map_err(|_| Refusal::Broken)?;
             channel.say(&Message::Login1 { data: protocol::encode(&first) }).await?;
@@ -434,6 +440,7 @@ mod tests {
                 name: "Office PC".into(),
                 platform: "linux".into(),
                 address: "192.168.1.20".into(),
+                system: String::new(),
             }
         }
     }
@@ -503,6 +510,14 @@ mod tests {
 
         let (near, far) = meet(&host, &me, Wanted::Known(&host.saved())).await;
         assert!(!near.unwrap().by_password && !far.unwrap().by_password);
+    }
+
+    #[tokio::test]
+    async fn this_computers_own_address_is_told() {
+        let host = Host::new(WORD);
+        let me = host.end.clone();
+        assert_eq!(meet(&host, &me, Wanted::Password(WORD)).await.0.err(), Some(Refusal::Itself));
+        assert_eq!(*host.wrong.lock().unwrap(), 0);
     }
 
     #[tokio::test]
