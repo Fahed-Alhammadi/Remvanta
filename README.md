@@ -44,7 +44,10 @@ the networks allow it and through your own relay when they do not.
 - **Or ask first.** A group's policy, or a switch on the computer itself, makes the person there be asked.
   They see who is asking and approve view, control, clipboard, files and audio separately.
 - **Always visible.** A banner with a Stop button stays on the computer's screen for the whole session.
-- **No open desktop port.** Hosts connect outward only. There is no reusable remote-access password.
+- **No open port unless you want one.** With a server, hosts connect outward only, and there is no reusable
+  remote-access password.
+- **Or no server at all.** Two computers with the app reach each other by address and password on your own network
+  or VPN. Off until you turn it on.
 - **Standard encryption.** WebRTC with DTLS-SRTP, plus device keys so two enrolled computers can check each other
   and not only trust the server.
 - **Or nothing to install.** A computer with Remote Desktop (RDP) or VNC turned on can be used from the
@@ -60,6 +63,7 @@ the networks allow it and through your own relay when they do not.
 - [HTTPS with a reverse proxy](#https-with-a-reverse-proxy)
 - [Desktop apps](#desktop-apps)
 - [Set a computer up once](#set-a-computer-up-once)
+- [Without a server](#without-a-server)
 - [A Windows PC at its sign-in screen](#a-windows-pc-at-its-sign-in-screen)
 - [A Linux PC at its sign-in screen](#a-linux-pc-at-its-sign-in-screen)
 - [Computers without the app (RDP and VNC)](#computers-without-the-app-rdp-and-vnc)
@@ -85,6 +89,8 @@ the networks allow it and through your own relay when they do not.
 - **Web console:** devices, groups, users and roles, policies, sessions, the audit log with CSV export,
   settings, light and dark appearance, a phone-sized layout.
 - **Desktop app for macOS, Windows and Linux.** Each one can be a host and a controller.
+- **Without a server.** Type another computer's address and its password into the app. The next time one click is
+  enough. macOS, Windows (Home too) and Linux.
 - **RDP and VNC from the browser.** Add a computer by its address and use it in the console: screen,
   keyboard, mouse and clipboard text. Nothing is installed on it.
 - **Control from the browser.** Open a computer that runs the Remvanta app and choose Connect: its screen, your
@@ -270,6 +276,44 @@ What to know:
   can only be watched from a browser.
 - **Updates with nobody there.** A computer whose group may use it when nobody is here installs a new
   version of the app by itself, when nobody is connected. See [Updating](#updating).
+
+## Without a server
+
+Two computers that have the Remvanta app can reach each other with no server, no account and no internet, on
+your own network or over a VPN such as WireGuard or Tailscale.
+
+1. Install the app on both. On the first page choose **Use without a server**.
+2. On the computer you want to reach, open **This computer** and turn on **Direct connections**. Set its password:
+   the app suggests one. It is shown only now, so write it down. On Windows an administrator is asked
+   once, to let other computers through the firewall.
+3. On the other computer, open **Computers**, type the address that the first one shows (for example
+   `192.168.1.20`), and then its password.
+
+From then on the two know each other and **Connect** is enough. The session is the same as with a server: view and
+control, clipboard text, files, sound, choosing a screen.
+
+<p align="center">
+  <img src="screenshots/desktop/linux/09-direct-this-computer.png" width="430" alt="The page This computer with direct connections on: the address, the password that is set, and the port">
+  <img src="screenshots/desktop/linux/10-direct-computers.png" width="430" alt="The page Computers with a field for an address and one saved computer with its Connect button">
+</p>
+
+What to know:
+
+- **Nobody is asked** at the computer you reach. The banner with Stop shows while you are connected. Who has the
+  password controls the computer, so use a strong one. There is no second sign-in step.
+- **It listens on every network the computer joins**, also a hotel's or a cafe's. Addresses on the internet are refused.
+  After 5 wrong passwords an address waits 15 minutes. Turn the switch off on a laptop you travel with, if you do not
+  need it. Never forward the port (47820, TCP) from your router; use a VPN.
+- **Take access back** on the computer itself: remove one computer from its list, or change the password, which also
+  removes all of them. A lost laptop has to be removed on each computer it connected to.
+- **A server does not see these connections.** A computer can be on a server and take direct connections as
+  well. The console then may show it as free while someone uses it directly.
+- **At the sign-in screen**, on Windows and on Linux with X11: choose **Set up the service** on the same page. The
+  service takes over the password and the list. After that each change needs an administrator. If you remove the service
+  later, turn direct connections on again in the app.
+- **Linux** can be reached only with an X11 desktop. With Wayland the switch is not offered. Any Linux desktop can
+  connect to others.
+- How it works and what was turned down: [`docs/adr/0018-direct-connection.md`](docs/adr/0018-direct-connection.md).
 
 ## A Windows PC at its sign-in screen
 
@@ -545,6 +589,9 @@ For the single container:
 
 On a LAN or over a VPN only the first one is needed.
 
+A computer that takes [direct connections](#without-a-server) listens on port 47820 (TCP) itself. That is on the
+computer, not on the server, and it is not to be forwarded from the internet.
+
 ### Relay over TLS
 
 Some networks (offices, hotels) block everything except TLS. A session from such a place can only be relayed
@@ -645,8 +692,16 @@ Said plainly, because remote control software has to be trusted.
   TigerVNC): adding them, connecting, typing there, sending clipboard text, a browser without `ImageDecoder`,
   a computer that does not answer and a wrong password ([`scripts/e2e-gateway.sh`](scripts/e2e-gateway.sh)).
 
+- Direct connections with no server ([`scripts/e2e-direct.sh`](scripts/e2e-direct.sh),
+  [`scripts/e2e-direct-app.sh`](scripts/e2e-direct-app.sh)): between Linux computers in containers, with the test agent and
+  with the app used by mouse and keyboard as either end; wrong passwords, a removed computer, another computer at
+  the same address, a network that is cut. The Windows service was reached this way from another machine through
+  Windows' own firewall.
+
 **Not tested:**
 
+- Direct connections between two real computers of a person, on Windows Home, over a VPN, and from Mac to Mac. The
+  administrator's question that opens the Windows firewall for the app was not answered by a person yet.
 - Two different computers with the internet between them. Every session so far had both ends on one Mac, in
   containers, or on one LAN.
 - On Windows: the tray, starting with Windows, files, the clipboard and sound, and a session with an

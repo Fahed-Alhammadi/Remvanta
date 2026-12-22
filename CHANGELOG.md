@@ -8,6 +8,14 @@ Newest first.
 app once by hand from the release page and put it in place of the old one. The Mac stays added. From 0.4.0
 on the app updates itself as before.
 
+- **Without a server:** two computers with the app reach each other by address and password, on your own
+  network or a VPN. Turn on "Direct connections" under This computer, set a password, and type the address
+  on the other computer. The next time one click is enough. Off until you turn it on. See the README part
+  "Without a server".
+- The first page has a new choice, "Use without a server". The page Computers has the new part "By address".
+- The Windows and Linux service can be reached this way too, also at the sign-in screen and without a
+  server. It takes the password and the known computers over from the app.
+- Windows: turning it on asks an administrator once, for a firewall rule that lets in your own network only.
 - Releases no longer publish `appcast.xml`, the update feed that only the Mac app before 0.4.0 read. The
   app has used `latest.json` on all three systems since 0.4.0. The Mac download (the zip) stays.
 

@@ -11,12 +11,14 @@
 #   pwsh apps\desktop\windows\service-test.ps1 switch on|off  the administrator's switch
 #   pwsh apps\desktop\windows\service-test.ps1 yes            presses Yes in the question on the desktop
 #   pwsh apps\desktop\windows\service-test.ps1 asked          checks that the person's yes let the session in
+#   pwsh apps\desktop\windows\service-test.ps1 direct <password>  lets others in by this PC's address, prints it
+#   pwsh apps\desktop\windows\service-test.ps1 directdone <password>  checks what the direct sessions left
 #   pwsh apps\desktop\windows\service-test.ps1 remove        uninstalls and removes all of it
 #
 # The steps that look at the desktop use the GUI helper of the test PC (C:\tools\gui-helper)
 # and hold C:\work\_gui.lock from install to remove.
 param(
-    [Parameter(Mandatory, Position = 0)][ValidateSet('install', 'device', 'session', 'name', 'shot', 'known', 'transfer', 'status', 'switch', 'yes', 'asked', 'remove')][string]$Step,
+    [Parameter(Mandatory, Position = 0)][ValidateSet('install', 'device', 'session', 'name', 'shot', 'known', 'transfer', 'status', 'switch', 'yes', 'asked', 'direct', 'directdone', 'remove')][string]$Step,
     [Parameter(Position = 1)][string]$Line = '',
     [Parameter(Position = 2)][string]$Name = ''
 )
@@ -198,10 +200,38 @@ for ($i = 0; $i -lt 40; $i++) {
         if ($text -notmatch 'the person here said yes') { Fail 'the yes did not reach the service' }
         Ok "the person's yes let the session in"
     }
+    'direct' {
+        # The lines the app says to the administrator's program, given to it as its input.
+        $words = Join-Path $notes 'direct-words.txt'
+        $answers = Join-Path $notes 'direct-answers.txt'
+        try {
+            Set-Content $words -Value "{`"cmd`":`"direct_password`",`"password`":`"$Line`"}", '{"cmd":"direct_host","enabled":true}'
+            $done = Start-Process $program -ArgumentList 'service-direct' -RedirectStandardInput $words -RedirectStandardOutput $answers -Wait -PassThru -WindowStyle Hidden
+            $said = @(Get-Content $answers)
+        } finally { Remove-Item $words, $answers -ErrorAction SilentlyContinue }
+        if ($done.ExitCode -ne 0 -or @($said | Where-Object { $_ -match '"ok":true' }).Count -ne 2) { Fail "the password and the switch were not taken: $said" }
+        for ($i = 0; $i -lt 20; $i++) {
+            $direct = (Get-Content $statusFile -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json).direct
+            if ($direct.listening) { break }
+            Start-Sleep -Milliseconds 500
+        }
+        if (-not $direct.listening) { Fail 'the status does not say that this PC can be reached directly' }
+        $rule = Get-NetFirewallRule -DisplayName "$app Service direct connection" -ErrorAction SilentlyContinue
+        if (-not $rule -or $rule.Action -ne 'Allow') { Fail 'there is no firewall rule for the service' }
+        $from = @(($rule | Get-NetFirewallAddressFilter).RemoteAddress)
+        if ($from -contains 'Any' -or $from.Count -lt 6) { Fail "the firewall rule lets in more than the own network: $from" }
+        Write-Output "address=$($direct.addresses | Where-Object { $_ -match '^\d+\.' } | Select-Object -First 1)"
+    }
+    'directdone' {
+        $status = Get-Content $statusFile -Raw
+        if (@(($status | ConvertFrom-Json).direct.callers).Count -ne 1) { Fail 'the list does not hold the one computer that connected' }
+        if (Get-ChildItem $state -Recurse -File | Select-String -SimpleMatch $Line -List) { Fail 'the password is written on this PC' }
+        if (-not (Test-Path (Join-Path $state 'direct\device.hwkey'))) { Fail 'the key for direct connections is not in the TPM' }
+        Ok 'the PC knows the computer that connected, its key is in the TPM, and the password is in no file'
+    }
     'remove' {
         Stop-TestApp
-        $key = ''
-        if (Test-Path (Join-Path $state 'device.hwkey')) { $key = (Get-Content (Join-Path $state 'device.hwkey') -Raw).Trim() }
+        $keys = @('device.hwkey', 'direct\device.hwkey' | ForEach-Object { Join-Path $state $_ } | Where-Object { Test-Path $_ } | ForEach-Object { (Get-Content $_ -Raw).Trim() })
         $uninstall = Join-Path $installed 'uninstall.exe'
         if (Test-Path $uninstall) {
             # _?= makes the uninstaller wait instead of working from a copy.
@@ -210,7 +240,8 @@ for ($i = 0; $i -lt 40; $i++) {
         }
         if (Get-Service $service -ErrorAction SilentlyContinue) { Fail 'the uninstaller left the service' }
         if (Test-Path "C:\Program Files\$app Service") { Fail "the uninstaller left the service's program" }
-        Ok 'uninstalling the app removed the service'
+        if (Get-NetFirewallRule -DisplayName "$app* direct connection" -ErrorAction SilentlyContinue) { Fail 'the uninstaller left a firewall rule' }
+        Ok 'uninstalling the app removed the service and its firewall rule'
         $before = Join-Path $notes 'service-test-sas.txt'
         if (Test-Path $before) {
             if ((Sas) -ne (Get-Content $before -Raw).Trim()) { Fail "the Ctrl+Alt+Del setting is $(Sas), it was $((Get-Content $before -Raw).Trim())" }
@@ -218,7 +249,7 @@ for ($i = 0; $i -lt 40; $i++) {
             Remove-Item $before
         }
         # What a person would keep, a test removes: the PC's identity and its key.
-        if ($key -like "$app device key *") {
+        foreach ($key in $keys | Where-Object { $_ -like "$app device key *" }) {
             $result = Invoke-AsSystem 'certutil.exe' "-user -csp `"Microsoft Platform Crypto Provider`" -delkey `"$key`""
             if ($result -ne 0) { Write-Output "note: the test key `"$key`" could not be deleted ($result)" }
         }

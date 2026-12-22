@@ -23,3 +23,4 @@ the reason. Where a record and the kit disagree, the record wins.
 | [0015](0015-updates-installed-with-nobody-asked.md) | A computer may install an update with nobody asked, when its switch is on and nobody is connected |
 | [0016](0016-system-service-on-windows.md) | A system service makes a Windows PC reachable before anyone signs in (proposed, built in part) |
 | [0017](0017-system-service-on-linux.md) | A system service makes a Linux PC reachable at its sign-in screen (proposed); a Mac at its login window is not built |
+| [0018](0018-direct-connection.md) | Two apps reach each other by address and password, on the own network, with no server |

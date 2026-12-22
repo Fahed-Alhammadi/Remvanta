@@ -100,7 +100,7 @@ type_over "$WORD"
 press "$id" /work/page.txt "Turn on" || fail "the password cannot be set"
 page "$APP_IP" || fail "the page does not show this computer's address"
 sleep 1
-shot "$id" 08-direct-this-computer
+shot "$id" 09-direct-this-computer
 docker exec -d -e REMVANTA_AGENT_NAME="Travel laptop" "$B" sh -c "$AGENT --state /work/near connect --direct $APP_IP --direct-password-file /work/word --control --frames 100000 > /work/near.log 2>&1"
 banner=$(window "Remvanta sharing banner" 40) || fail "no banner while someone is connected directly"
 until_b "the other computer did not see this screen" '"state":"connected"' /work/near.log
@@ -141,7 +141,7 @@ until a grep -q '^picture [0-9]' /work/page.txt.session 2>/dev/null; do
     sleep 0.5
 done
 sleep 1
-shot "$session" 09-direct-session
+shot "$session" 11-direct-session
 press "$session" /work/page.txt.session "End" || fail "there is no End button"
 until_b "End did not end the session" '"state":"ended"' /work/far.log
 press "$session" /work/page.txt.session "Close" || fail "the ended session's window has no Close"

@@ -158,6 +158,20 @@ sleep 6
 windows asked || fail "the answer"
 windows switch on || fail "the switch back"
 windows status on || fail "the service's state after the switch back"
+
+# Reached by its address and a password, with no server in between, through Windows' own
+# firewall. The second time no password is needed.
+WORD="meadow-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
+SAID=$(windows direct "$WORD" | tr -d '\r') || fail "direct connections: $SAID"
+PC=$(echo "$SAID" | sed -n 's/^address=//p')
+[ -n "$PC" ] || fail "the PC gave no address: $SAID"
+near() { ssh "$LINUX" "docker exec $NAME-b sh -c 'timeout 60 /target/debug/remvanta-agent --state /work/direct connect --direct $PC $1 --frames 5 > /work/direct.log 2>&1'"; }
+ssh "$LINUX" "docker exec $NAME-b sh -c 'echo $WORD > /work/word; echo not-$WORD > /work/wrong'"
+if near "--direct-password-file /work/wrong"; then fail "a wrong password let the other computer in"; fi
+near "--direct-password-file /work/word" || fail "the PC cannot be reached by its address: $(ssh "$LINUX" "docker exec $NAME-b sh -c 'grep -v OpenH264 /work/direct.log | tail -2'" | cut -c1-300)"
+near "" || fail "the second time a password is needed"
+windows directdone "$WORD" || fail "what the direct sessions left"
+pass "the PC is reached by its address and password through Windows' firewall, and then without the password"
 windows remove || fail "removing it left something"
 [ -z "$SHOT_NAME" ] || windows known || fail "the name for the picture is still in the hosts file"
 trap - EXIT INT TERM

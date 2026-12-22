@@ -42,6 +42,9 @@ In scope:
 - Connecting with nobody there without being in the computer's group, without two-step sign-in, against a
   policy or a computer's switch that is off, or with a forged or replayed statement of who the user is.
 - A browser session doing more than its grant: input in a view-only session, the clipboard without the right.
+- Direct connections without a server: getting in without the password or a known key, learning anything about the
+  password from either side, getting around the limits on wrong ones, access that goes on after it was taken back, or
+  a computer that takes connections from the internet.
 - Sign-in, MFA, enrollment, device identity and peer verification.
 - Access to devices, sessions or audit data outside a user's role or group.
 - The relay being used to reach addresses it should not reach.
@@ -67,6 +70,8 @@ Remvanta is a first preview. No independent security audit has been done.
 - Give each person the lowest role that does the job, and two-step sign-in. Since 0.3.0 everyone in a
   computer's group can use it with nobody there, when the group's policy allows unattended access and the
   computer's own switch is on. Put a computer in a group with only the people who should reach it.
+- Direct connections are off until you turn them on. Use the password the app suggests, never forward port 47820 from
+  the internet, and turn them off on a laptop that you take to other people's networks when you do not need them.
 - With nobody there, a computer trusts your server about who is asking. Someone who takes over the server
   can use every computer whose switch is on. Protect the server as you would the computers themselves.
 - On a computer that other people use, keep its switch off, so that someone there is asked each time.
