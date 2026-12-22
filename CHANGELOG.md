@@ -4,6 +4,10 @@ Newest first.
 
 ## Unreleased
 
+## 0.7.1 (2026-12-22)
+
+**Connections no longer fail while an app signs in to the server again.**
+
 - Fixed: messages between an app and the server could get lost while the app signed in to the server again,
   which it does every eight minutes, or after a short interruption. A connection then did not start, ended
   after half a minute although it worked, or left the computer "busy" for up to half a minute. The app now
