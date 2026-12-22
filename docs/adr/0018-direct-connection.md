@@ -42,12 +42,16 @@ The messages are in [`contracts/direct.md`](../../contracts/direct.md).
 
 A fresh reviewer read the core before the pages were built and found two important faults, both fixed with tests: a login begun with the old
 password still counted after a change, and another computer could take a saved one's place by claiming its id.
-No outside security review has been done.
+A second fresh reviewer read the whole and found that setting up the service on a PC without a server could leave it
+unreachable; that and four other faults are fixed. No outside security review has been done.
 
 - `core/crates/engine/src/direct/`: a lying host, a lying caller, someone in the middle, replays, limits with a
   clock of their own. The signed messages have vectors that a second implementation in Go checks.
 - `scripts/e2e-direct.sh`: computers in containers with no server at all.
 - `scripts/e2e-direct-app.sh`: the app, used with the mouse and keyboard, as both ends.
+- By hand on 2026-12-22, with development builds: the app on one Windows 11 test PC as both ends, driven through its window, and on one Mac as
+  the near end with its key in the Secure Enclave, each with a Linux test program at the other end. A firewall rule that blocks, as Windows'
+  own question leaves one, was found and removed.
 - `scripts/e2e-linux-service.sh` and `scripts/e2e-windows-service.sh`: the service on both systems, on Windows through its real firewall.
 
 ## Not tested

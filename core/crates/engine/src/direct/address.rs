@@ -75,6 +75,12 @@ fn usual() -> Option<IpAddr> {
     Some(socket.local_addr().ok()?.ip())
 }
 
+/// Where there are short addresses, the long ones are only noise to a person.
+fn worth_telling(all: Vec<IpAddr>) -> Vec<IpAddr> {
+    let short: Vec<IpAddr> = all.iter().copied().filter(IpAddr::is_ipv4).collect();
+    if short.is_empty() { all } else { short }
+}
+
 /// This computer's addresses worth telling a person: where another one can reach it.
 pub fn here() -> Vec<IpAddr> {
     let mut all: Vec<IpAddr> = if_addrs::get_if_addrs()
@@ -88,7 +94,7 @@ pub fn here() -> Vec<IpAddr> {
     let usual = usual();
     all.sort_by_key(|ip| (Some(*ip) != usual, ip.is_ipv6()));
     all.dedup();
-    all
+    worth_telling(all)
 }
 
 #[cfg(test)]
@@ -158,6 +164,12 @@ mod tests {
         assert!(own_network(ip("::ffff:100.80.1.4"), true));
         assert!(!own_network(ip("100.128.0.1"), true), "outside 100.64.0.0/10");
         assert!(!own_network(ip("8.8.8.8"), true), "a VPN makes nothing else local");
+    }
+
+    #[test]
+    fn long_addresses_are_told_only_when_there_is_no_short_one() {
+        assert_eq!(worth_telling(vec![ip("192.168.1.8"), ip("100.80.1.4"), ip("fd00::1")]), [ip("192.168.1.8"), ip("100.80.1.4")]);
+        assert_eq!(worth_telling(vec![ip("fd00::1")]), [ip("fd00::1")]);
     }
 
     #[test]

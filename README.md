@@ -309,7 +309,7 @@ What to know:
 - **A server does not see these connections.** A computer can be on a server and take direct connections as
   well. The console then may show it as free while someone uses it directly.
 - **At the sign-in screen**, on Windows and on Linux with X11: choose **Set up the service** on the same page. The
-  service takes over the password and the list. After that each change needs an administrator. If you remove the service
+  service takes over the password and the list. If it was set up in another way, the page offers to move them. After that each change needs an administrator. If you remove the service
   later, turn direct connections on again in the app.
 - **Linux** can be reached only with an X11 desktop. With Wayland the switch is not offered. Any Linux desktop can
   connect to others.
@@ -696,7 +696,8 @@ Said plainly, because remote control software has to be trusted.
   [`scripts/e2e-direct-app.sh`](scripts/e2e-direct-app.sh)): between Linux computers in containers, with the test agent and
   with the app used by mouse and keyboard as either end; wrong passwords, a removed computer, another computer at
   the same address, a network that is cut. The Windows service was reached this way from another machine through
-  Windows' own firewall.
+  Windows' own firewall. By hand, the app on that PC was used as either end and the app on one Mac as the near end,
+  each with a Linux test program on the other side.
 
 **Not tested:**
 

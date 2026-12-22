@@ -74,6 +74,7 @@ impl Shell {
         self.known.lock().map(|known| *known).unwrap_or_default()
     }
 
+    #[cfg(any(windows, target_os = "linux"))]
     pub fn is_direct(&self) -> bool {
         self.known().direct == Some(true)
     }
