@@ -4,6 +4,10 @@ Newest first.
 
 ## Unreleased
 
+- Fixed: when the Windows or Linux service lost the server for a moment while its question about a request to
+  connect was open, the question showed a second time, and an answer to the second one did nothing. One
+  request is one question now.
+
 ## 0.7.1 (2026-12-22)
 
 **Connections no longer fail while an app signs in to the server again.**

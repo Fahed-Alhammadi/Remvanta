@@ -16,7 +16,8 @@
 #   4. Clipboard text goes both ways and a file arrives, on a person's own desktop. At the
 #      sign-in screen the clipboard stays shut.
 #   5. With "connect when nobody is here" off, the person at the PC is asked: Yes lets the
-#      session in, No does not, and at the sign-in screen nobody is asked.
+#      session in, No does not, and at the sign-in screen nobody is asked. When the server
+#      restarts meanwhile the question does not show twice.
 #   6. A program a normal user names like an X server does not take the screen away, nor
 #      does a link of that name to a system program that becomes root.
 #   8. Direct connections, with the words the app says to the administrator's program: a
@@ -254,6 +255,21 @@ ask
 answer 3
 within 30 b test -s /work/asked.code || fail "the session a person said no to did not end"
 [ "$(b cat /work/asked.code)" != 0 ] || fail "a no let the session in"
+# The server goes away and comes back while the question is open, and passes it on again.
+b rm -f /work/asked.code
+ask
+within 20 a xdotool search --name '^Remvanta question$' || fail "no question shows before the server restarts"
+docker restart -t 5 "$NAME" >/dev/null
+within 20 a grep -q '"online":false' "$STATUS" || fail "the service did not notice that the server was away"
+within 30 a grep -q '"online":true' "$STATUS" || fail "the service did not come back to the server"
+sleep 2
+OPEN=$(a xdotool search --name '^Remvanta question$' | wc -l)
+[ "$OPEN" -eq 1 ] || fail "$OPEN questions show for one request after a reconnect"
+answer 1
+within 30 b test -s /work/asked.code || fail "the session a person said yes to after a reconnect did not end"
+[ "$(b cat /work/asked.code)" = 0 ] || fail "a yes after a reconnect did not let the session in: $(b sh -c 'grep -v OpenH264 /work/asked.log | tail -2' | cut -c1-300)"
+if a xdotool search --name '^Remvanta question$' >/dev/null 2>&1; then fail "a question is left after the answer"; fi
+pass "a reconnect while the question is open does not ask a second time, and the answer still counts"
 desk greeter no
 b rm -f /work/asked.code
 ask

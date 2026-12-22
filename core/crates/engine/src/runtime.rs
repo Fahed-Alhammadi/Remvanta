@@ -34,7 +34,7 @@ use crate::{
         password::PasswordFile,
     },
     files::{self, Transfers},
-    grant::{Asked, Here, Judged, UNATTENDED_REFUSED, judge, now_unix, unix},
+    grant::{Asked, Here, Judged, UNATTENDED_REFUSED, judge, note_request, now_unix, unix},
     input::{self, InputEvent, InputMode, InputSink},
     outbox::Outbox,
     rtc::{Emit, Peer, RtcEvent},
@@ -1653,15 +1653,15 @@ impl Core {
                     log!("session {id}: asked again, the answer is on its way");
                     return;
                 }
-                self.pending.retain(|_, a| a.since.elapsed() < Duration::from_secs(600));
-                self.pending.insert(
-                    id,
-                    Asked {
-                        controller: request.controller.device_id,
-                        capabilities: request.requested_capabilities.clone(),
-                        since: Instant::now(),
-                    },
-                );
+                let asked = Asked {
+                    controller: request.controller.device_id,
+                    capabilities: request.requested_capabilities.clone(),
+                    since: Instant::now(),
+                };
+                if !note_request(&mut self.pending, id, asked) {
+                    log!("session {id}: asked again, the question is still open");
+                    return;
+                }
                 log!("session {id}: a request to connect arrived");
                 self.emit(Event::SessionRequested {
                     session_id: id,

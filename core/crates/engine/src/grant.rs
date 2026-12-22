@@ -9,7 +9,7 @@
 
 use std::{
     collections::HashMap,
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Result, anyhow};
@@ -24,12 +24,26 @@ pub(crate) const UNATTENDED_REFUSED: &str = "unattended refused";
 /// seven days, the limit the server uses for the apps.
 pub(crate) const UNATTENDED_PROOF_MAX_AGE: u64 = 7 * 24 * 3600;
 
+/// Far longer than the server waits for an answer.
+const REQUEST_LIFE: Duration = Duration::from_secs(600);
+
 /// What a person at this computer was shown for one request, and later what they said yes
 /// to. The server's grant has to stay inside it.
 pub(crate) struct Asked {
     pub controller: Uuid,
     pub capabilities: Vec<String>,
     pub since: Instant,
+}
+
+/// Notes a request the server passes on. False when the person was already shown it and has
+/// not answered: the server says it again after every reconnect.
+pub(crate) fn note_request(pending: &mut HashMap<Uuid, Asked>, id: Uuid, asked: Asked) -> bool {
+    pending.retain(|_, a| a.since.elapsed() < REQUEST_LIFE);
+    if pending.contains_key(&id) {
+        return false;
+    }
+    pending.insert(id, asked);
+    true
 }
 
 /// What this device knows by itself.
@@ -244,6 +258,21 @@ mod tests {
 
     fn yes(controller: Uuid, capabilities: &[&str]) -> Asked {
         Asked { controller, capabilities: capabilities.iter().map(|c| c.to_string()).collect(), since: Instant::now() }
+    }
+
+    #[test]
+    fn a_request_the_server_repeats_is_put_to_the_person_once() {
+        let (id, other, sam, eve) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3), Uuid::from_u128(4));
+        let mut pending = HashMap::new();
+        assert!(note_request(&mut pending, id, yes(sam, &["view"])));
+        assert!(!note_request(&mut pending, id, yes(sam, &["view"])), "the question is still open");
+        // What the person sees is what an answer counts for, whatever the server says later.
+        assert!(!note_request(&mut pending, id, yes(eve, &["view", "control"])));
+        assert_eq!((pending[&id].controller, pending[&id].capabilities.len()), (sam, 1));
+        assert!(note_request(&mut pending, other, yes(sam, &["view"])), "another request is another question");
+        // Answered, and the answer never arrived: the person is asked again.
+        pending.remove(&id);
+        assert!(note_request(&mut pending, id, yes(sam, &["view"])));
     }
 
     fn refused(result: Result<Judged>, because: &str) {
