@@ -57,3 +57,11 @@ uuid = { version = "1.29.3", features = ["v4", "serde"] }
 
 [profile.release]
 lto = "thin"
+
+# The password of a direct connection is stretched on purpose. Unoptimized that takes many
+# seconds, longer than a caller is given.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

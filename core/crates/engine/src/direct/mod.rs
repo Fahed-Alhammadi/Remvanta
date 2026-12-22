@@ -2,4 +2,7 @@
 
 pub mod address;
 pub mod book;
+pub mod channel;
 pub mod limits;
+pub mod password;
+pub mod prove;
