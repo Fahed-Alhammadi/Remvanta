@@ -36,7 +36,9 @@ network: private, link-local and unique local ones count, and 100.64.0.0/10 only
 - OPAQUE uses Ristretto255, triple Diffie-Hellman with SHA-512, and Argon2id. Its context is the hash of the connection,
   so a password proof cannot be passed on to another one. The password never travels.
 - A caller that finds another key than the stored one stops there, unless `replaced` is signed by the stored key and names the new one.
-- After a proof by password each side stores the other's key.
+- After a proof by password each side stores the other's key. An id that is already stored with another key is refused:
+  the host answers `broken`, the caller treats it as another computer.
+- A password proof counts only while that password is still set when the host lets the caller in.
 
 A host may answer with `refused` (`code`, `wait` in seconds) in place of any message:
 

@@ -4,29 +4,8 @@ import { appInfo, permissionAsk, permissions, quit, send, serviceStatus, service
 import { administratorAsks, permissionRows, serviceView, takeOver } from "./thiscomputer-logic";
 import type { Permissions, ServiceStatus } from "./thiscomputer-logic";
 import type { State } from "../core";
-
-function Row({ title, children }: { title: string; children: React.ReactNode }) {
-  return <div className="setting"><span className="setting-title">{title}</span><span className="setting-value">{children}</span></div>;
-}
-
-function Switch({ label, checked, onChange }: { label: string; checked: boolean; onChange: (on: boolean) => void }) {
-  return <input type="checkbox" role="switch" className="switch" aria-label={label} checked={checked} onChange={(e) => onChange(e.target.checked)} />;
-}
-
-function Confirm({ title, text, action, danger, onConfirm, onClose }: { title: string; text: string; action: string; danger?: boolean; onConfirm: () => void; onClose: () => void }) {
-  return (
-    <div className="dialog-backdrop" role="presentation">
-      <div className="dialog" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-text">
-        <h2 id="confirm-title">{title}</h2>
-        <p id="confirm-text">{text}</p>
-        <div className="row end">
-          <button className="button secondary" autoFocus onClick={onClose}>Cancel</button>
-          <button className={`button ${danger ? "danger" : "primary"}`} onClick={() => { onConfirm(); onClose(); }}>{action}</button>
-        </div>
-      </div>
-    </div>
-  );
-}
+import { Confirm, Row, Switch } from "../ui";
+import { DirectHost } from "./direct";
 
 /** A server is chosen but this computer is not added: add it with a one-time code. */
 function AddWithCode({ state }: { state: State }) {
@@ -159,13 +138,27 @@ function TakeOverOffer({ installed }: { installed: boolean }) {
   );
 }
 
-export function ThisComputer() {
-  const state = useCore().state;
+export function ThisComputer({ onAddServer }: { onAddServer: () => void }) {
+  const { state, direct } = useCore();
   const [asking, setAsking] = useState<"" | "unattended" | "remove" | "quit">("");
   const [copied, setCopied] = useState(false);
   const { service, possible } = useService();
   if (!state) return null;
-  if (!state.enrolled) return <section className="page"><h1>This computer</h1>{service && <ServicePanel />}{service && <h2>This app</h2>}<AddWithCode state={state} /></section>;
+  const directly = direct && <DirectHost direct={direct} onServer={state.enrolled} />;
+  if (!state.server) {
+    return (
+      <section className="page">
+        <h1>This computer</h1>
+        {service && <ServicePanel />}
+        {directly}
+        {direct?.enabled && <SystemPermissions />}
+        <h2>Your server</h2>
+        <p className="muted">This computer is on no Remvanta server. With one you also reach your computers from a browser and from outside your network.</p>
+        <p className="row"><button className="button secondary" onClick={onAddServer}>Add to a server…</button></p>
+      </section>
+    );
+  }
+  if (!state.enrolled) return <section className="page"><h1>This computer</h1>{service && <ServicePanel />}{service && <h2>This app</h2>}<AddWithCode state={state} />{directly}</section>;
   const copy = () => void navigator.clipboard.writeText(state.verification_code).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 2000); });
   return (
     <section className="page">
@@ -199,8 +192,9 @@ export function ThisComputer() {
             : "Off. Every connection is asked on this computer first. Only someone at this computer can turn this on; your server's admin cannot."}
         </p>
       )}
-      {state.hosting && <SystemPermissions />}
+      {(state.hosting || direct?.enabled) && <SystemPermissions />}
       </>)}
+      {directly}
       {possible && <TakeOverOffer installed={service} />}
       {!service && <p className="muted small">Closing this window does not stop Remvanta: this computer stays reachable. Start Remvanta again to see this window.</p>}
       <p className="row"><button className="button secondary" onClick={() => setAsking("remove")}>Remove this computer…</button>

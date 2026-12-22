@@ -7,7 +7,7 @@ import { firstCommand, firstTexts } from "./first-logic";
 const thisComputer = navigator.userAgent.includes("Mac") ? "this Mac" : navigator.userAgent.includes("Windows") ? "this PC" : "this computer";
 
 /** The first page: one line from the console adds this computer. */
-export function First() {
+export function First({ onWithout }: { onWithout: () => void }) {
   const { error } = useCore();
   const [text, setText] = useState("");
   const [unattended, setUnattended] = useState(true);
@@ -43,6 +43,7 @@ export function First() {
         <p id="first-hint" className="muted small">{texts.hint}</p>
         {failed && <p className="banner danger" role="alert">{error.message}</p>}
         <div className="row end">
+          <button className="button secondary" type="button" onClick={onWithout}>Use without a server</button>
           <button className="button primary" type="submit" disabled={!text.trim() || (busy && !error)}>{busy && !error ? "Adding" : "Continue"}</button>
         </div>
       </form>

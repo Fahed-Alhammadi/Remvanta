@@ -59,3 +59,10 @@ remvanta-protocol = { path = "../../../core/crates/protocol" }
 [features]
 # Set by `tauri build`: the pages come from inside the app, not from the dev server.
 custom-protocol = ["tauri/custom-protocol"]
+
+# The password of a direct connection is stretched on purpose; see core/Cargo.toml.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

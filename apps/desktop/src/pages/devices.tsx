@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { send, useCore } from "../bridge";
 import type { Device } from "../core";
+import { ByAddress } from "./direct";
 import { asked, connectCommand, EXTRAS, others, reachable, statusText } from "./devices-logic";
 
 const EVERYTHING: ReadonlySet<string> = new Set(EXTRAS.map((extra) => extra.capability));
@@ -23,8 +24,20 @@ function Row({ device }: { device: Device }) {
   );
 }
 
-/** The other computers of the person's server, and the way in to each. */
+/** The other computers: those of the person's server, and the ones reached by their address. */
 export function Devices() {
+  const { state, direct } = useCore();
+  if (!state) return null;
+  return (
+    <section className="page">
+      <h1>Computers</h1>
+      {state.enrolled && <OnServer />}
+      {direct && <ByAddress direct={direct} />}
+    </section>
+  );
+}
+
+function OnServer() {
   const core = useCore();
   const state = core.state;
   const signedIn = state?.signed_in === true;
@@ -38,8 +51,6 @@ export function Devices() {
   if (!state) return null;
   if (!signedIn) {
     return (
-      <section className="page">
-        <h1>Computers</h1>
         <div className="panel card signin">
           <p>Sign in to {state.organization || "your server"} to see the computers you can use.</p>
           <p className="muted small">Signing in happens in your browser, on your server's own page. This app never sees your password.</p>
@@ -47,13 +58,11 @@ export function Devices() {
           {core.error && <p className="banner danger" role="alert">{core.error.message}</p>}
           <div className="row end"><button className="button primary" onClick={() => void send({ cmd: "sign_in" })}>{core.signInUrl ? "Open the sign-in page again" : "Sign in"}</button></div>
         </div>
-      </section>
     );
   }
   const list = others(core.devices, state.device_id);
   return (
-    <section className="page">
-      <h1>Computers</h1>
+    <>
       {core.error && !core.error.session_id && <p className="banner danger" role="alert">{core.error.message}</p>}
       {!core.devicesLoaded ? <p className="muted">Loading</p> : list.length === 0 ? (
         <div className="panel card empty-note">
@@ -62,6 +71,6 @@ export function Devices() {
         </div>
       ) : <ul className="panel devices">{list.map((device) => <Row key={device.id} device={device} />)}</ul>}
       <p className="muted small">A computer reached by RDP or VNC opens from the web console, not from this app.</p>
-    </section>
+    </>
   );
 }

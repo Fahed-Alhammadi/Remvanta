@@ -92,4 +92,14 @@ describe("what the pages know, from the core's events", () => {
     expect(next.screens).toEqual({});
     expect(next.clipboard).toEqual({});
   });
+
+  it("keeps what the core says about direct connections, and the last failure until the next command", () => {
+    const direct = { possible: "", enabled: true, has_password: true, port: 47820, listening: true, problem: "", addresses: ["192.168.1.20"], callers: [], saved: [], recent: [] };
+    const known = reduce(empty, { event: "direct", ...direct });
+    expect(known.direct).toEqual(direct);
+    const failed = reduce(known, { event: "direct_failed", address: "192.168.1.30", device_id: null, code: "no_answer", wait: 0 });
+    expect(failed.directFailed?.code).toBe("no_answer");
+    expect(reduce(failed, { event: "sent" }).directFailed).toBeNull();
+    expect(reduce(failed, { event: "sent" }).direct).toEqual(direct);
+  });
 });

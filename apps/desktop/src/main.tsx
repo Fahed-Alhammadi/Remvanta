@@ -4,7 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { connect, devOption, send, useCore, watchWindow } from "./bridge";
-import { pagesFor } from "./frame-logic";
+import { pagesFor, usedDirectly } from "./frame-logic";
 import type { PageName } from "./frame-logic";
 import { Devices } from "./pages/devices";
 import { First } from "./pages/first";
@@ -48,10 +48,14 @@ const TITLES: Record<PageName, string> = { devices: "Computers", this: "This com
 /** The main window: the other computers once this one is added, this computer, and Settings. */
 function Frame({ enrolled, server }: { enrolled: boolean; server: string }) {
   const core = useCore();
-  const pages = pagesFor(enrolled);
+  // Without a server: chosen on the first page, or used that way before. "server" is someone
+  // who used it that way and now wants to add this computer to one.
+  const [way, setWay] = useState<"" | "without" | "server">("");
+  const without = way === "without" || (way === "" && usedDirectly(core.direct));
+  const pages = pagesFor(enrolled, without);
   const [chosen, setPage] = useState<PageName>(pages[0]!);
   // Once this computer is added the other computers are what the person came for.
-  useEffect(() => setPage(pagesFor(enrolled)[0]!), [enrolled]);
+  useEffect(() => { setPage(pagesFor(enrolled, without)[0]!); if (enrolled) setWay(""); }, [enrolled]);
   const page = pages.includes(chosen) ? chosen : pages[0]!;
   // A version that waits for a restart is worth a dot on Settings.
   const waiting = core.update?.state === "ready" || core.update?.state === "manual";
@@ -64,7 +68,7 @@ function Frame({ enrolled, server }: { enrolled: boolean; server: string }) {
           </button>
         ))}
       </nav>
-      <div className="frame-page">{page === "devices" ? <Devices /> : page === "settings" ? <Settings /> : server ? <ThisComputer /> : <First />}</div>
+      <div className="frame-page">{page === "devices" ? <Devices /> : page === "settings" ? <Settings /> : server || without ? <ThisComputer onAddServer={() => setWay("server")} /> : <First onWithout={() => setWay("without")} />}</div>
     </div>
   );
 }

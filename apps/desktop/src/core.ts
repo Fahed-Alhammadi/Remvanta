@@ -22,7 +22,17 @@ export interface Request {
 export interface Session {
   session_id: string; role: "host" | "controller" | string; state: string; peer_device_id: string | null; peer_name: string; verification_code: string;
   trust: string; key_protection: string; capabilities: string[]; route: string; reason: string; width: number; height: number; unattended: boolean;
+  /** "direct" for a session no server knows of. */
+  via?: string;
 }
+/** A computer in one of the lists of direct connections. */
+export interface Known { device_id: string; name: string; platform: string; address: string; last_used: number }
+export interface Recent { at: number; name: string; address: string; seconds: number; result: string }
+export interface Direct {
+  possible: string; enabled: boolean; has_password: boolean; port: number; listening: boolean; problem: string; addresses: string[];
+  callers: Known[]; saved: Known[]; recent: Recent[];
+}
+export interface DirectFailed { address: string; device_id: string | null; code: string; wait: number }
 export interface CoreError { code: string; message: string; session_id: string }
 export interface Update { state: string; version?: string; notes?: string; error?: string; automatic?: boolean }
 
@@ -36,6 +46,8 @@ export type CoreEvent =
   | ({ event: "displays"; session_id: string } & Screens)
   | ({ event: "clipboard"; session_id: string } & Clip)
   | ({ event: "file"; session_id: string } & Transfer)
+  | ({ event: "direct" } & Direct)
+  | ({ event: "direct_failed" } & DirectFailed)
   | ({ event: "error" } & CoreError)
   // Made by the pages themselves: a command was sent, so an older error no longer applies.
   | { event: "sent" }
@@ -45,11 +57,12 @@ export type CoreEvent =
 export interface Snapshot {
   loaded: boolean; state: State | null; devices: Device[]; devicesLoaded: boolean; requests: Request[];
   sessions: Record<string, Session>; update: Update | null; signInUrl: string; error: CoreError | null;
+  direct: Direct | null; directFailed: DirectFailed | null;
   // By session id: the other computer's screens, the last word on the clipboard, and the files in the order they began.
   screens: Record<string, Screens>; clipboard: Record<string, Clip>; files: Record<string, Transfer[]>;
 }
 
-export const empty: Snapshot = { loaded: false, state: null, devices: [], devicesLoaded: false, requests: [], sessions: {}, update: null, signInUrl: "", error: null, screens: {}, clipboard: {}, files: {} };
+export const empty: Snapshot = { loaded: false, state: null, devices: [], devicesLoaded: false, requests: [], sessions: {}, update: null, signInUrl: "", error: null, direct: null, directFailed: null, screens: {}, clipboard: {}, files: {} };
 
 /** The next snapshot after one event. Never changes the one it is given. */
 export function reduce(snapshot: Snapshot, incoming: CoreEvent): Snapshot {
@@ -87,12 +100,20 @@ export function reduce(snapshot: Snapshot, incoming: CoreEvent): Snapshot {
       const after = known ? before.map((f) => (f.transfer_id === file.transfer_id ? file : f)) : [...before, file];
       return { ...snapshot, files: { ...snapshot.files, [session_id]: after } };
     }
+    case "direct": {
+      const { event: _, ...direct } = incoming;
+      return { ...snapshot, direct };
+    }
+    case "direct_failed": {
+      const { event: _, ...directFailed } = incoming;
+      return { ...snapshot, directFailed };
+    }
     case "error": {
       const { event: _, ...error } = incoming;
       return { ...snapshot, error };
     }
     case "sent":
-      return snapshot.error ? { ...snapshot, error: null } : snapshot;
+      return snapshot.error || snapshot.directFailed ? { ...snapshot, error: null, directFailed: null } : snapshot;
     case "dismiss": {
       const without = <T,>(all: Record<string, T>) => { const { [incoming.session_id]: _, ...rest } = all; return rest; };
       return { ...snapshot, sessions: without(snapshot.sessions), screens: without(snapshot.screens), clipboard: without(snapshot.clipboard), files: without(snapshot.files) };

@@ -133,7 +133,8 @@ pub struct End {
 pub trait Desk: Send + Sync {
     fn end(&self) -> &End;
     fn replaced(&self) -> Option<Replaced>;
-    fn password(&self) -> Option<PasswordFile>;
+    /// The password's record, and which one it is since the start.
+    fn password(&self) -> Option<(u64, PasswordFile)>;
     /// The stored key of a computer that may connect without the password.
     fn key_of(&self, caller: Uuid) -> Option<String>;
     fn may_try(&self, from: IpAddr) -> Result<(), u64>;
@@ -155,6 +156,8 @@ pub struct Proven {
     pub session_id: Uuid,
     pub expires_at: u64,
     pub by_password: bool,
+    /// Host: which password it was (`Desk::password`).
+    pub round: u64,
 }
 
 /// A name as it may stand in a text: one line, nothing that turns the text around.
@@ -217,14 +220,14 @@ pub async fn prove_host<S: AsyncRead + AsyncWrite + Unpin>(
     let proof = host_proof(desk, &hash).map_err(|_| Refusal::Broken)?;
     channel.say(&proof).await?;
     let mut message = channel.message().await?;
-    let mut by_password = false;
+    let (mut by_password, mut round) = (false, 0);
     if let Message::Login1 { data } = &message {
         if let Err(wait) = desk.may_try(from) {
             return Err(refuse(channel, Refusal::TooMany(wait)).await);
         }
         // From here on it counts as a wrong one until the last message proves otherwise.
         desk.began(from);
-        let Some(file) = desk.password() else {
+        let Some((which, file)) = desk.password() else {
             return Err(refuse(channel, Refusal::WrongPassword).await);
         };
         let first = protocol::decode(data).map_err(|_| Refusal::Broken)?;
@@ -239,7 +242,7 @@ pub async fn prove_host<S: AsyncRead + AsyncWrite + Unpin>(
             return Err(refuse(channel, Refusal::WrongPassword).await);
         }
         desk.right(from);
-        by_password = true;
+        (by_password, round) = (true, which);
         message = channel.message().await?;
     }
     let Message::CallerProof { device_id, public_key, signature, name, platform, key_protection, capabilities } = message else {
@@ -249,8 +252,12 @@ pub async fn prove_host<S: AsyncRead + AsyncWrite + Unpin>(
     if device_id == own || !signed_by(&public_key, &direct::caller_message(&hash, device_id, own), &signature) {
         return Err(Refusal::Broken);
     }
-    if !by_password && desk.key_of(device_id).as_ref() != Some(&public_key) {
-        return Err(refuse(channel, Refusal::NotKnown).await);
+    match desk.key_of(device_id) {
+        Some(key) if key == public_key => {}
+        // The password brings a new computer in. It does not let one take another's place.
+        None if by_password => {}
+        Some(_) if by_password => return Err(refuse(channel, Refusal::Broken).await),
+        _ => return Err(refuse(channel, Refusal::NotKnown).await),
     }
     Ok(Proven {
         peer: peer(device_id, public_key, &name, &platform, &key_protection)?,
@@ -258,6 +265,7 @@ pub async fn prove_host<S: AsyncRead + AsyncWrite + Unpin>(
         session_id: Uuid::new_v4(),
         expires_at: 0,
         by_password,
+        round,
     })
 }
 
@@ -351,6 +359,7 @@ pub async fn prove_caller<S: AsyncRead + AsyncWrite + Unpin>(
         session_id,
         expires_at,
         by_password,
+        round: 0,
     })
 }
 
@@ -418,8 +427,8 @@ mod tests {
         fn replaced(&self) -> Option<Replaced> {
             self.replaced.clone()
         }
-        fn password(&self) -> Option<PasswordFile> {
-            Some(self.file.clone())
+        fn password(&self) -> Option<(u64, PasswordFile)> {
+            Some((0, self.file.clone()))
         }
         fn key_of(&self, caller: Uuid) -> Option<String> {
             self.callers.lock().unwrap().iter().find(|(id, _)| *id == caller).map(|(_, key)| key.clone())
@@ -654,6 +663,13 @@ mod tests {
         assert_eq!(meet(&host, &me, Wanted::Known(&host.saved())).await.0.err(), Some(Refusal::NotKnown));
         host.callers.lock().unwrap().push((me.device_id, host.saved().public_key));
         assert_eq!(meet(&host, &me, Wanted::Known(&host.saved())).await.0.err(), Some(Refusal::NotKnown));
+    }
+
+    #[tokio::test]
+    async fn a_password_does_not_let_a_caller_take_a_known_ones_place() {
+        let (host, me) = (Host::new(WORD), end("Laptop"));
+        host.callers.lock().unwrap().push((me.device_id, host.saved().public_key));
+        assert!(meet(&host, &me, Wanted::Password(WORD)).await.1.is_err());
     }
 
     #[tokio::test]

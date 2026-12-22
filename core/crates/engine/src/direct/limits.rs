@@ -16,14 +16,15 @@ const PLACES: usize = 8;
 const PLACES_FROM_ONE: usize = 2;
 const PLACES_KEPT: usize = 4;
 
-/// An IPv6 network is one address here: a computer in it can take any number of them.
+/// An IPv6 network is one address here: a computer in it can take any number of them. Not the
+/// link-local ones, which all computers without a router share.
 fn counted(ip: IpAddr) -> IpAddr {
     match super::address::plain(ip) {
-        IpAddr::V6(v6) => {
+        IpAddr::V6(v6) if v6.segments()[0] & 0xffc0 != 0xfe80 => {
             let s = v6.segments();
             IpAddr::V6(Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
         }
-        v4 => v4,
+        whole => whole,
     }
 }
 
@@ -187,6 +188,14 @@ mod tests {
         }
         assert!(limits.may_try("fd00::99".parse().unwrap(), START).is_err());
         assert!(limits.may_try("fd00:0:0:1::1".parse().unwrap(), START).is_ok());
+    }
+
+    #[test]
+    fn neighbours_without_a_router_are_told_apart() {
+        let mut limits = Limits::default();
+        (0..5).for_each(|_| limits.began("fe80::1".parse().unwrap(), START));
+        assert!(limits.may_try("fe80::1".parse().unwrap(), START).is_err());
+        assert!(limits.may_try("fe80::2".parse().unwrap(), START).is_ok());
     }
 
     #[test]

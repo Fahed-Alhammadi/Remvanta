@@ -70,6 +70,11 @@ impl Store {
         Store::open(&self.dir.join("direct"))
     }
 
+    #[cfg(test)]
+    pub(crate) fn folder(&self) -> &Path {
+        &self.dir
+    }
+
     /// Whether direct connections were ever used here.
     pub fn has_direct(&self) -> bool {
         self.dir.join("direct").is_dir()

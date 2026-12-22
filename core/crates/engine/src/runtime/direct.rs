@@ -4,7 +4,7 @@
 use super::*;
 use crate::direct::{
     address,
-    book::{Book, Caller, Recent, Saved},
+    book::{Book, Caller, Recent},
     channel::Channel,
     net::{self, Call, Door, News, Tell},
     password,
@@ -99,20 +99,30 @@ impl Core {
 
     /// The door, made the first time it is needed: this computer's id and key for direct
     /// connections. They have nothing to do with the ones a server knows.
-    fn door(&mut self) -> Result<Arc<Door>> {
+    ///
+    /// `renew`: a person asked for something that needs them. Only then is a key in secure
+    /// hardware that does not answer given up and another made; a chip may be silent for a moment.
+    fn door(&mut self, renew: bool) -> Result<Arc<Door>> {
         if let Some(door) = &self.direct.door {
             return Ok(door.clone());
         }
         let store = self.store.direct()?;
-        let book = Book::open(&store)?;
+        let mut book = Book::open(&store)?;
         let key = match Key::load(&store, self.config.hardware.as_ref()) {
             Some(key) => key,
+            None if store.hardware_key().is_some() && !renew => {
+                return Err(anyhow!("this computer's secure hardware does not give the key"));
+            }
             None => {
                 let key = Key::generate(self.config.hardware.as_ref())?;
                 if let Err(error) = key.save(&store) {
                     key.destroy();
                     return Err(error);
                 }
+                // Another key is another computer to everyone else: it gets an id of its own.
+                book.device_id = Uuid::new_v4();
+                book.replaced = None;
+                book.save(&store)?;
                 key
             }
         };
@@ -130,7 +140,7 @@ impl Core {
     /// At the start: goes on as it was left, on a computer that used this before.
     pub(super) async fn direct_start(&mut self) {
         if self.store.has_direct() {
-            if let Err(error) = self.door() {
+            if let Err(error) = self.door(false) {
                 log!("direct connections could not be started: {error:#}");
             }
             self.direct_listen().await;
@@ -226,8 +236,18 @@ impl Core {
     /// Once a second: a port that was taken is tried again, and new addresses are told.
     pub(super) async fn direct_tick(&mut self) {
         self.direct.ticks += 1;
-        if self.direct.door.is_none() || !self.direct.ticks.is_multiple_of(LOOK_EVERY) {
+        if !self.direct.ticks.is_multiple_of(LOOK_EVERY) || !self.store.has_direct() {
             return;
+        }
+        if self.direct.door.is_none() {
+            if self.door(false).is_err() {
+                return;
+            }
+            self.direct_listen().await;
+            self.emit_direct();
+        }
+        if let Some(door) = &self.direct.door {
+            door.save_again();
         }
         if !self.direct.problem.is_empty() {
             self.direct_listen().await;
@@ -240,12 +260,21 @@ impl Core {
     }
 
     fn direct_change(&mut self, how: impl FnOnce(&mut Book)) -> bool {
-        match self.door().and_then(|door| door.change(how)) {
+        match self.door(true).and_then(|door| door.change(how)) {
             Ok(()) => true,
             Err(error) => {
                 self.error("STORAGE", &format!("Could not save the setting: {error:#}"), None);
                 false
             }
+        }
+    }
+
+    /// A change that takes access away. It holds even when it cannot be written.
+    fn direct_take_away(&mut self, how: impl FnOnce(&mut Book)) {
+        if let Some(door) = self.direct.door.clone()
+            && let Err(error) = door.take_away(how)
+        {
+            self.error("STORAGE", &format!("It is done, but could not be saved yet: {error:#}"), None);
         }
     }
 
@@ -263,7 +292,7 @@ impl Core {
     }
 
     pub(super) async fn direct_host(&mut self, enabled: bool) {
-        if enabled && !self.door().is_ok_and(|door| door.has_password()) {
+        if enabled && !self.door(false).is_ok_and(|door| door.has_password()) {
             self.error("PASSWORD_NEEDED", "Set a password first.", None);
             return self.emit_direct();
         }
@@ -272,10 +301,11 @@ impl Core {
             self.error("NOT_POSSIBLE", "Other computers cannot connect directly to this one.", None);
             return self.emit_direct();
         }
-        if self.direct_change(|book| book.enabled = enabled) || !enabled {
+        if enabled {
+            self.direct_change(|book| book.enabled = true);
             self.direct_listen().await;
-        }
-        if !enabled {
+        } else {
+            self.direct_take_away(|book| book.enabled = false);
             self.direct.stop().await;
             self.direct_end_hosted(None, "unattended_off");
         }
@@ -283,13 +313,14 @@ impl Core {
     }
 
     pub(super) async fn direct_password(&mut self, password: &str, forget: bool) {
-        let set = password::make(password).and_then(|file| self.door()?.set_password(file));
+        let set = password::make(password).and_then(|file| self.door(true)?.set_password(file));
         if let Err(error) = set {
             self.error("PASSWORD_NOT_SET", &format!("The password was not set: {error:#}."), None);
             return self.emit_direct();
         }
         log!("direct: the password was changed{}", if forget { ", and the known computers were removed" } else { "" });
-        if forget && self.direct_change(|book| book.callers.clear()) {
+        if forget {
+            self.direct_take_away(|book| book.callers.clear());
             self.direct_end_hosted(None, "unattended_off");
         }
         self.direct_listen().await;
@@ -304,7 +335,7 @@ impl Core {
     }
 
     pub(super) fn direct_forget(&mut self, device_id: Uuid) {
-        self.direct_change(|book| book.callers.retain(|c| c.device_id != device_id));
+        self.direct_take_away(|book| book.callers.retain(|c| c.device_id != device_id));
         self.direct_end_hosted(Some(device_id), "unattended_off");
         self.emit_direct();
     }
@@ -350,7 +381,7 @@ impl Core {
             Call::Known(saved) => (saved.address.clone(), Some(saved.device_id)),
             Call::Password { address, .. } => (address.trim().to_owned(), None),
         };
-        let me = match self.door() {
+        let me = match self.door(true) {
             Ok(door) => door.end.clone(),
             Err(error) => {
                 log!("direct: no identity: {error:#}");
@@ -375,9 +406,8 @@ impl Core {
         match news {
             News::Caller { channel, proven, from } => self.direct_caller(*channel, *proven, from).await,
             News::Connected { channel, proven, address } => self.direct_connected(*channel, *proven, address).await,
-            News::Wrong { from } => {
-                log!("direct: a wrong password from {from}");
-                self.direct_note(String::new(), from.to_string(), now_unix(), 0, "wrong_password");
+            News::Refused { from, code } => {
+                self.direct_refused(String::new(), from.to_string(), code);
                 self.emit_direct();
             }
             News::Failed { address, device_id, refusal } => self.direct_failed(address, device_id, &refusal),
@@ -396,14 +426,25 @@ impl Core {
         }
     }
 
+    /// Keeps that a caller was turned away. The same again within ten minutes is not kept, so
+    /// that knocking does not push the rest off the list. Wrong passwords are few enough.
+    fn direct_refused(&self, name: String, address: String, code: &str) {
+        let Some(door) = &self.direct.door else { return };
+        let now = now_unix();
+        let same = |r: &Recent| r.address == address && r.result == code && now.saturating_sub(r.at) < 600;
+        if code == "wrong_password" || !Recent::all(&door.store).iter().any(same) {
+            log!("direct: a caller from {address} was not let in: {code}");
+            self.direct_note(name, address, now, 0, code);
+        }
+    }
+
     /// Someone proved who they are. Let in, unless this computer is taken.
     async fn direct_caller(&mut self, channel: Channel<tokio::net::TcpStream>, mut proven: Proven, from: std::net::IpAddr) {
         let Some(door) = self.direct.door.clone() else { return };
         let id = proven.peer.device_id;
         // Looked at again here: the switch, the list or the password may have changed while the
         // caller was proving itself.
-        let known = door.book.lock().expect("book").callers.iter().any(|c| c.device_id == id && c.public_key == proven.peer.public_key);
-        if self.direct.listeners.is_empty() || !(proven.by_password || known) {
+        if self.direct.listeners.is_empty() || !door.lets_in(&proven) {
             return;
         }
         let caller = Caller {
@@ -421,7 +462,7 @@ impl Core {
         // The same computer connecting again takes the place of its own old session.
         self.direct_end_hosted(Some(id), "connection_lost");
         if self.sessions.values().any(|s| s.role == "host") {
-            log!("direct: {} was told that this computer is in use", proven.peer.name);
+            self.direct_refused(proven.peer.name.clone(), from.to_string(), "busy");
             tokio::spawn(net::busy(channel));
             return self.emit_direct();
         }
@@ -432,20 +473,10 @@ impl Core {
     }
 
     async fn direct_connected(&mut self, channel: Channel<tokio::net::TcpStream>, proven: Proven, address: String) {
-        let peer = &proven.peer;
-        self.direct_change(|book| match book.saved.iter_mut().find(|s| s.device_id == peer.device_id) {
-            Some(saved) => {
-                saved.public_key = peer.public_key.clone();
-                saved.address = address.clone();
-            }
-            None => book.saved.push(Saved {
-                device_id: peer.device_id,
-                public_key: peer.public_key.clone(),
-                name: peer.name.clone(),
-                platform: peer.platform.clone(),
-                address: address.clone(),
-            }),
-        });
+        let Some(door) = self.direct.door.clone() else { return };
+        if let Err(refusal) = door.keep(&proven, &address) {
+            return self.direct_failed(address, Some(proven.peer.device_id), &refusal);
+        }
         self.emit_direct();
         self.direct_session("controller", channel, proven, address, None).await;
     }
@@ -516,6 +547,7 @@ fn proven_again(proven: &Proven) -> Proven {
         session_id: proven.session_id,
         expires_at: proven.expires_at,
         by_password: proven.by_password,
+        round: proven.round,
     }
 }
 

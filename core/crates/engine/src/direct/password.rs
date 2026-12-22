@@ -36,10 +36,27 @@ pub struct PasswordFile {
     record: String,
 }
 
+/// Why a password is refused, or nothing. The page says the same (`direct-logic.ts`).
+fn weak(password: &str) -> Option<&'static str> {
+    let lower = password.to_lowercase();
+    let different: std::collections::HashSet<char> = lower.chars().collect();
+    let tried_first = ["password", "qwerty", "azerty", "remvanta", "abcdefgh"];
+    let rest = tried_first.iter().fold(lower.clone(), |text, word| text.replace(word, ""));
+    if password.chars().count() < SHORTEST {
+        Some("a password needs 10 characters or more")
+    } else if password.chars().all(|c| c.is_ascii_digit()) {
+        Some("use letters as well as numbers")
+    } else if different.len() < 5 || rest.chars().count() < 5 {
+        Some("this password is easy to guess")
+    } else {
+        None
+    }
+}
+
 /// Makes what is kept for a new password. Takes a moment on purpose.
 pub fn make(password: &str) -> Result<PasswordFile> {
-    if password.chars().count() < SHORTEST {
-        return Err(anyhow!("a password needs {SHORTEST} characters or more"));
+    if let Some(why) = weak(password) {
+        return Err(anyhow!(why));
     }
     let failed = |_| anyhow!("the password could not be set");
     let mut rng = OsRng;
@@ -136,8 +153,16 @@ mod tests {
     #[test]
     fn ten_characters_are_needed() {
         assert!(make("123456789").is_err());
-        assert!(make("1234567890").is_ok());
-        assert!(make("ääääääääää").is_ok(), "characters, not bytes");
+        assert!(make("äbcdéfghij").is_ok());
+        assert!(make("äääääbéé").is_err(), "characters are counted, not bytes");
+    }
+
+    #[test]
+    fn a_password_that_is_tried_first_is_refused() {
+        for weak in ["1234567890", "202612222026", "aaaaaaaaaaaa", "abababababab", "Password123", "qwertyuiop", "remvanta123"] {
+            assert!(make(weak).is_err(), "{weak}");
+        }
+        assert!(make("k7mw-p2xq-9rtd-hv4n").is_ok());
     }
 
     #[test]
