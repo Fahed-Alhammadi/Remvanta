@@ -20,14 +20,29 @@ import (
 
 const (
 	signalMaxBytes  = 64 * 1024
-	signalQueue     = 64
+	signalQueue     = 256 // more than heldMost, so that a device can be told all it missed
 	signalWriteWait = 10 * time.Second
 	signalPingEvery = 15 * time.Second
 	// A device may send this many messages at once, refilled at signalRate a second. ICE
 	// candidates arrive in bursts; anything far beyond that is a broken or hostile client.
 	signalBurst = 200
 	signalRate  = 50
+	// A device signs in again every few minutes and is away for a moment then. What it must
+	// not miss is held for it: this long, and no more than this.
+	heldFor   = 30 * time.Second
+	heldMost  = 128
+	heldBytes = 256 * 1024
 )
+
+// kept says which messages wait for a device that is away. Requests, grants and states do
+// not: resync tells it what holds now. The rest would be lost for good.
+func kept(typ string) bool {
+	switch typ {
+	case "rtc.hello", "rtc.offer", "rtc.answer", "rtc.ice", "session.ended", "session.revoked":
+		return true
+	}
+	return false
+}
 
 // envelope is the outside of every signaling message.
 type envelope struct {
@@ -62,16 +77,35 @@ func (s *Server) envelope(typ string, sessionID uuid.UUID, version int64, payloa
 type hub struct {
 	mu    sync.Mutex
 	conns map[uuid.UUID]*signalConn
+	held  map[uuid.UUID][]heldMessage
+}
+
+type heldMessage struct {
+	at  time.Time
+	raw []byte
+}
+
+type queued struct {
+	raw  []byte
+	keep bool
 }
 
 type signalConn struct {
 	device deviceAuth
 	host   string // the name the device used to reach this server; the relay is at the same name
-	queue  chan []byte
+	queue  chan queued
 	cancel context.CancelFunc
+	// The device was told what it missed. Until then, new messages wait behind the held ones.
+	caughtUp bool
+	// The device was disconnected on purpose: nothing it did not get is kept.
+	dropped bool
+	// A message that could not be written. Only the writer touches it, until it is done.
+	unsent *queued
 }
 
-func newHub() *hub { return &hub{conns: map[uuid.UUID]*signalConn{}} }
+func newHub() *hub {
+	return &hub{conns: map[uuid.UUID]*signalConn{}, held: map[uuid.UUID][]heldMessage{}}
+}
 
 func (h *hub) add(c *signalConn) {
 	h.mu.Lock()
@@ -83,12 +117,65 @@ func (h *hub) add(c *signalConn) {
 	}
 }
 
+// remove takes a connection out once its writer has stopped. What it did not get to send
+// goes to the device's newer connection or waits for the next one.
 func (h *hub) remove(c *signalConn) {
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	if h.conns[c.device.ID] == c {
 		delete(h.conns, c.device.ID)
 	}
-	h.mu.Unlock()
+	if c.dropped {
+		return
+	}
+	if c.unsent != nil && c.unsent.keep {
+		h.give(c.device.ID, *c.unsent)
+	}
+	for {
+		select {
+		case m := <-c.queue:
+			if m.keep {
+				h.give(c.device.ID, m)
+			}
+		default:
+			return
+		}
+	}
+}
+
+// catchUp sends a device what was held for it. It is called after resync, because a setup
+// message means nothing to a device that does not have the grant yet.
+func (h *hub) catchUp(c *signalConn) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.conns[c.device.ID] != c {
+		return
+	}
+	c.caughtUp = true
+	held := h.held[c.device.ID]
+	delete(h.held, c.device.ID)
+	for _, m := range held {
+		if time.Since(m.at) < heldFor {
+			h.give(c.device.ID, queued{m.raw, true})
+		}
+	}
+}
+
+// tidy forgets messages that nobody came back for.
+func (h *hub) tidy(now time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for id, held := range h.held {
+		if now.Sub(held[len(held)-1].at) >= heldFor {
+			delete(h.held, id)
+		}
+	}
+}
+
+func (h *hub) waiting(device uuid.UUID) int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.held[device])
 }
 
 func (h *hub) connected(device uuid.UUID) bool {
@@ -106,26 +193,51 @@ func (h *hub) relayHost(device uuid.UUID) string {
 	return ""
 }
 
-// send queues a message for a device. A device that is not connected misses it and catches
-// up when it reconnects; a device too slow to keep up is disconnected, never waited for.
-func (h *hub) send(device uuid.UUID, message []byte) {
+// send queues a message for a device. A device that is not connected gets it when it comes
+// back soon, if it is one to keep, and misses it otherwise; a device too slow to keep up is
+// disconnected, never waited for.
+func (h *hub) send(device uuid.UUID, message []byte, keep bool) {
 	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.give(device, queued{message, keep})
+}
+
+// give is send for a caller that holds the lock.
+func (h *hub) give(device uuid.UUID, m queued) {
 	c := h.conns[device]
-	h.mu.Unlock()
-	if c == nil {
+	if c == nil || (m.keep && !c.caughtUp) {
+		if m.keep {
+			h.hold(device, m.raw)
+		}
 		return
 	}
 	select {
-	case c.queue <- message:
+	case c.queue <- m:
 	default:
 		c.cancel()
 	}
 }
 
-// drop disconnects a device, for example when it is revoked.
+func (h *hub) hold(device uuid.UUID, raw []byte) {
+	held, size := append(h.held[device], heldMessage{time.Now(), raw}), 0
+	for _, m := range held {
+		size += len(m.raw)
+	}
+	for len(held) > heldMost || size > heldBytes {
+		size -= len(held[0].raw)
+		held = held[1:]
+	}
+	h.held[device] = held
+}
+
+// drop disconnects a device, for example when it is revoked. Nothing waits for it.
 func (h *hub) drop(device uuid.UUID) {
 	h.mu.Lock()
+	delete(h.held, device)
 	c := h.conns[device]
+	if c != nil {
+		c.dropped = true
+	}
 	h.mu.Unlock()
 	if c != nil {
 		c.cancel()
@@ -173,12 +285,18 @@ func (s *Server) signaling(q *request) error {
 			host = q.r.Host
 		}
 	}
-	conn := &signalConn{device: *q.dev, host: host, queue: make(chan []byte, signalQueue), cancel: cancel}
+	conn := &signalConn{device: *q.dev, host: host, queue: make(chan queued, signalQueue), cancel: cancel}
 	s.hub.add(conn)
-	defer s.hub.remove(conn)
+	written := make(chan struct{})
+	defer func() {
+		cancel()
+		<-written
+		s.hub.remove(conn)
+	}()
 
 	// Writer: the only goroutine that writes to the socket.
 	go func() {
+		defer close(written)
 		defer cancel()
 		ping := time.NewTicker(signalPingEvery)
 		defer ping.Stop()
@@ -188,9 +306,10 @@ func (s *Server) signaling(q *request) error {
 				return
 			case message := <-conn.queue:
 				wctx, done := context.WithTimeout(ctx, signalWriteWait)
-				err := ws.Write(wctx, websocket.MessageText, message)
+				err := ws.Write(wctx, websocket.MessageText, message.raw)
 				done()
 				if err != nil {
+					conn.unsent = &message
 					return
 				}
 			case <-ping.C:
@@ -206,10 +325,12 @@ func (s *Server) signaling(q *request) error {
 
 	s.hub.send(conn.device.ID, s.envelope("hello", uuid.Nil, 0, map[string]any{
 		"device_id": conn.device.ID, "lease_seconds": int(leaseDuration.Seconds()), "lease_renew_seconds": int(leaseRenewEvery.Seconds()),
-		"max_message_bytes": signalMaxBytes}))
+		"max_message_bytes": signalMaxBytes}), false)
 	if err := s.resync(ctx, conn.device.ID); err != nil {
 		s.log.Error("signaling resync failed", "device_id", conn.device.ID, "error", err.Error())
 	}
+
+	s.hub.catchUp(conn)
 
 	tokens, last := float64(signalBurst), time.Now()
 	for {
@@ -251,7 +372,7 @@ func (s *Server) handleSignal(ctx context.Context, conn *signalConn, data []byte
 			e.InReplyTo = &in.MessageID
 		}
 		out, _ := json.Marshal(e)
-		s.hub.send(conn.device.ID, out)
+		s.hub.send(conn.device.ID, out, false)
 	}
 	if err := json.Unmarshal(data, &in); err != nil || in.V != 1 || in.Type == "" {
 		fail(errInvalid("Not a version 1 message.", nil))
@@ -329,7 +450,7 @@ func (s *Server) refreshRelay(ctx context.Context, device deviceAuth, id uuid.UU
 	if !granted(sess.State) {
 		return errConflict("INVALID_STATE", "This session has ended.")
 	}
-	s.hub.send(device.ID, s.envelope("relay.credentials", sess.ID, sess.version, map[string]any{"ice_servers": s.iceServers(sess.ID, device.ID)}))
+	s.hub.send(device.ID, s.envelope("relay.credentials", sess.ID, sess.version, map[string]any{"ice_servers": s.iceServers(sess.ID, device.ID)}), false)
 	return nil
 }
 

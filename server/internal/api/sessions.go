@@ -209,7 +209,7 @@ func (s *Server) inTx(ctx context.Context, fn func(pgx.Tx, *outbox) error) error
 			s.tunnels.end(m.sessionID)
 		}
 		if m.to != uuid.Nil {
-			s.hub.send(m.to, s.envelope(m.typ, m.sessionID, m.version, m.payload))
+			s.hub.send(m.to, s.envelope(m.typ, m.sessionID, m.version, m.payload), kept(m.typ))
 		}
 	}
 	return nil
@@ -1131,6 +1131,7 @@ func (s *Server) resync(ctx context.Context, device uuid.UUID) error {
 // sweep applies every timeout that has passed. It runs once a second; each session is
 // handled in its own transaction, so one failure does not hold up the rest.
 func (s *Server) sweep(ctx context.Context) error {
+	s.hub.tidy(time.Now())
 	now := s.now()
 	rows, err := s.db.Query(ctx, `SELECT id FROM sessions WHERE tenant_id=$1 AND active AND (deadline_at <= $2 OR grant_expires_at <= $2
 		OR host_lease_expires_at <= $2 OR controller_lease_expires_at <= $2) ORDER BY id LIMIT 500`, s.tenantID, now)

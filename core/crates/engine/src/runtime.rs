@@ -4,7 +4,7 @@
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -36,6 +36,7 @@ use crate::{
     files::{self, Transfers},
     grant::{Asked, Here, Judged, UNATTENDED_REFUSED, judge, now_unix, unix},
     input::{self, InputEvent, InputMode, InputSink},
+    outbox::Outbox,
     rtc::{Emit, Peer, RtcEvent},
     store::{Identity, Pin, Store},
 };
@@ -61,6 +62,8 @@ const ASK_DISPLAYS: &str = r#"{"t":"displays"}"#;
 const DEVICE_PAGES: usize = 100;
 /// How long a person's yes to a request stays good while the server's grant is awaited.
 const APPROVAL_LIFE: Duration = Duration::from_secs(120);
+/// How long the server is heard out when a connection is closed.
+const GOODBYE: Duration = Duration::from_secs(2);
 const TOKEN_LIFE: Duration = Duration::from_secs(8 * 60);
 
 /// How long one connection to the server is kept before signing in again. A development
@@ -674,8 +677,8 @@ struct Core {
     tokens: Option<Tokens>,
     user: Value,
     device_token: Option<String>,
-    /// Messages to the server; None while offline.
-    outbox: Arc<Mutex<Option<mpsc::UnboundedSender<wire::Envelope>>>>,
+    /// Messages to the server. While it is not reached they wait there for a short time.
+    outbox: Outbox,
     connector: Option<tokio::task::JoinHandle<()>>,
     internal: mpsc::UnboundedSender<Internal>,
     internal_rx: Option<mpsc::UnboundedReceiver<Internal>>,
@@ -798,7 +801,7 @@ impl Core {
             tokens: None,
             user: Value::Null,
             device_token: None,
-            outbox: Arc::default(),
+            outbox: Outbox::default(),
             connector: None,
             internal,
             internal_rx: Some(internal_rx),
@@ -904,9 +907,7 @@ impl Core {
             }
             return;
         }
-        if let Some(outbox) = self.outbox.lock().expect("outbox").as_ref() {
-            let _ = outbox.send(envelope);
-        }
+        self.outbox.send(envelope);
     }
 
     async fn run(mut self, mut commands: mpsc::UnboundedReceiver<Command>) {
@@ -959,7 +960,7 @@ impl Core {
         if let Some(old) = self.connector.take() {
             old.abort();
         }
-        *self.outbox.lock().expect("outbox") = None;
+        self.outbox.clear();
         self.device_token = None;
         let (Some(api), Some(key), Some(device_id)) = (self.api.clone(), self.key.clone(), self.identity.device_id) else {
             return;
@@ -974,15 +975,20 @@ impl Core {
                 let started = Instant::now();
                 let ended = connect_once(&api, &server, &key, device_id, &config, &unattended, &internal, &outbox).await;
                 match &ended {
-                    Ok(()) => log!("the device token ran out; signing in to the server again"),
+                    Ok(Over::Token) => log!("the device token ran out; signing in to the server again"),
+                    Ok(Over::Closed) => log!("the server closed the connection; signing in to it again"),
                     Err(error) => log!("the connection to the server ended after {} s: {error:#}", started.elapsed().as_secs()),
                 }
-                *outbox.lock().expect("outbox") = None;
                 if internal.send(Internal::Online(None)).is_err() {
                     return;
                 }
-                // A connection that lasted, or that ended only because its token ran out, is
-                // not a failure: come straight back.
+                // The token ran out: this is no interruption, so nobody should notice one.
+                if matches!(ended, Ok(Over::Token)) {
+                    wait = Duration::from_secs(1);
+                    continue;
+                }
+                // A connection that lasted, or that the server closed, is not a failure: come
+                // straight back.
                 wait = if ended.is_ok() || started.elapsed() > Duration::from_secs(60) {
                     Duration::from_secs(1)
                 } else {
@@ -2374,6 +2380,14 @@ impl Core {
     }
 }
 
+/// Why a connection to the server that worked is over.
+enum Over {
+    /// Its token ran out.
+    Token,
+    /// The server closed it.
+    Closed,
+}
+
 /// Signs the device in, says what it can do, and carries signaling until the connection
 /// or the token ends.
 #[allow(clippy::too_many_arguments)] // one call site; a struct would only rename the list
@@ -2385,8 +2399,8 @@ async fn connect_once(
     config: &Config,
     unattended: &Arc<std::sync::atomic::AtomicBool>,
     internal: &mpsc::UnboundedSender<Internal>,
-    outbox: &Arc<Mutex<Option<mpsc::UnboundedSender<wire::Envelope>>>>,
-) -> Result<()> {
+    outbox: &Outbox,
+) -> Result<Over> {
     let challenge = api.post("/agent/challenge", json!({}), &Auth::default()).await?;
     let nonce = protocol::decode(challenge["nonce"].as_str().unwrap_or_default())?;
     let token = api
@@ -2412,18 +2426,24 @@ async fn connect_once(
     let trust = if secure_socket(&address) { Some(system_trust()?) } else { None };
     let (socket, _) = tokio_tungstenite::connect_async_tls_with_config(request, None, false, trust).await?;
     let (mut write, mut read) = socket.split();
-    let (sender, mut outgoing) = mpsc::unbounded_channel::<wire::Envelope>();
-    *outbox.lock().expect("outbox") = Some(sender);
+    let mut outgoing = outbox.open();
+    let mut unsent = None;
     let _ = internal.send(Internal::Online(Some(token)));
+    let heard = |text: &str| {
+        if let Ok(envelope) = serde_json::from_str::<wire::Envelope>(text) {
+            let _ = internal.send(Internal::Signal(envelope));
+        }
+    };
 
     let deadline = tokio::time::sleep(token_life());
     tokio::pin!(deadline);
     let mut beat = tokio::time::interval(HEARTBEAT);
     beat.tick().await;
     let mut watch = tokio::time::interval(Duration::from_secs(1));
-    loop {
-        tokio::select! {
-            _ = &mut deadline => return Ok(()),
+    let ended: Result<Over> = async {
+        loop {
+            tokio::select! {
+            _ = &mut deadline => return Ok(Over::Token),
             _ = beat.tick() => {
                 said = switch();
                 api.post("/agent/heartbeat", status_report(config, said), &auth).await?;
@@ -2434,19 +2454,40 @@ async fn connect_once(
                     api.post("/agent/heartbeat", status_report(config, said), &auth).await?;
                 }
             }
-            Some(envelope) = outgoing.recv() => write.send(Message::text(serde_json::to_string(&envelope)?)).await?,
-            message = read.next() => match message {
-                Some(Ok(Message::Text(text))) => {
-                    if let Ok(envelope) = serde_json::from_str::<wire::Envelope>(text.as_str()) {
-                        let _ = internal.send(Internal::Signal(envelope));
-                    }
+            Some(dated) = outgoing.recv() => {
+                let text = serde_json::to_string(&dated.1)?;
+                if let Err(error) = write.send(Message::text(text)).await {
+                    unsent = Some(dated);
+                    return Err(error.into());
                 }
-                Some(Ok(Message::Close(_))) | None => return Ok(()),
+            }
+            message = read.next() => match message {
+                Some(Ok(Message::Text(text))) => heard(text.as_str()),
+                Some(Ok(Message::Close(_))) | None => return Ok(Over::Closed),
                 Some(Ok(_)) => {}
                 Some(Err(error)) => return Err(error.into()),
             },
+            }
         }
     }
+    .await;
+    outbox.close(outgoing, unsent);
+    // Say goodbye and hear the server out: what it had already sent is not lost, and what
+    // comes later it keeps for the next connection.
+    if matches!(ended, Ok(Over::Token)) {
+        let _ = tokio::time::timeout(GOODBYE, async {
+            let _ = write.send(Message::Close(None)).await;
+            while let Some(Ok(message)) = read.next().await {
+                match message {
+                    Message::Text(text) => heard(text.as_str()),
+                    Message::Close(_) => break,
+                    _ => {}
+                }
+            }
+        })
+        .await;
+    }
+    ended
 }
 
 /// Waits for the browser to come back to the loopback address with the code.

@@ -1243,3 +1243,95 @@ func TestTheRelayIsNamedByThePublicAddressBehindAProxy(t *testing.T) {
 		t.Fatalf("the relay is named %q", got)
 	}
 }
+
+// away closes a device's signaling connection the way an app does when it signs in again,
+// and waits until the server has noticed.
+func (w *world) away(e *endpoint) {
+	w.hn.t.Helper()
+	e.ws.Close(websocket.StatusNormalClosure, "") //nolint:errcheck
+	<-e.closed
+	id := uuid.MustParse(e.dev.id)
+	for i := 0; w.hn.s.hub.connected(id); i++ {
+		if i > 500 {
+			w.hn.t.Fatal("the server still thinks the device is connected")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestSetupMessagesWaitForADeviceThatSignsInAgain(t *testing.T) {
+	w := newWorld(t)
+	id, _, _ := w.authorized("view")
+	w.away(w.host)
+	w.ctrl.send("rtc.hello", id, map[string]any{"nonce": secure.Encode(secure.RandomBytes(32))})
+	for i := range 3 {
+		w.ctrl.send("rtc.ice", id, map[string]any{"candidate": fmt.Sprintf("candidate:%d", i), "sdp_mid": "0", "sdp_mline_index": 0})
+	}
+	w.ctrl.expectState("NEGOTIATING")
+	w.ctrl.quiet()
+	w.host.dial(w.srv)
+	w.host.expect("hello")
+	// The grant first: without it the setup messages mean nothing.
+	w.host.expect("session.authorized")
+	if m := w.host.expect("rtc.hello"); m.SessionID != id {
+		t.Fatalf("a message of another session: %v", m)
+	}
+	for i := range 3 {
+		if m := w.host.expect("rtc.ice"); m.Payload["candidate"] != fmt.Sprintf("candidate:%d", i) {
+			t.Fatalf("out of order: %v", m.Payload)
+		}
+	}
+	// Once only.
+	w.away(w.host)
+	w.host.dial(w.srv)
+	w.host.expect("hello")
+	w.host.expect("session.authorized")
+	w.host.quiet()
+}
+
+func TestTheEndOfASessionWaitsForADeviceThatSignsInAgain(t *testing.T) {
+	w := newWorld(t)
+	id := w.connected()
+	w.away(w.host)
+	w.ctrl.send("session.end", id, map[string]any{})
+	w.ctrl.expect("session.ended")
+	w.host.dial(w.srv)
+	w.host.expect("hello")
+	if m := w.host.expect("session.ended"); m.SessionID != id {
+		t.Fatalf("got the end of %s", m.SessionID)
+	}
+}
+
+func TestADeviceThatWasRemovedKeepsNoMessages(t *testing.T) {
+	w := newWorld(t)
+	id, _, _ := w.authorized("view")
+	w.away(w.host)
+	w.ctrl.send("rtc.hello", id, map[string]any{"nonce": secure.Encode(secure.RandomBytes(32))})
+	w.ctrl.expectState("NEGOTIATING")
+	w.hn.s.hub.drop(uuid.MustParse(w.host.dev.id))
+	if n := w.hn.s.hub.waiting(uuid.MustParse(w.host.dev.id)); n != 0 {
+		t.Fatalf("%d messages still wait for it", n)
+	}
+}
+
+func TestTheHubKeepsAFewMessagesForAShortTime(t *testing.T) {
+	h, id := newHub(), uuid.New()
+	for range heldMost + 10 {
+		h.send(id, []byte("x"), true)
+	}
+	if n := h.waiting(id); n != heldMost {
+		t.Fatalf("%d messages wait", n)
+	}
+	big := uuid.New()
+	for range 10 {
+		h.send(big, make([]byte, signalMaxBytes), true)
+	}
+	if n := h.waiting(big); n*signalMaxBytes > heldBytes || n == 0 {
+		t.Fatalf("%d large messages wait", n)
+	}
+	h.send(uuid.New(), []byte("x"), false)
+	h.tidy(time.Now().Add(heldFor + time.Second))
+	if len(h.held) != 0 {
+		t.Fatalf("old messages still wait: %d devices", len(h.held))
+	}
+}

@@ -4,6 +4,13 @@ Newest first.
 
 ## Unreleased
 
+- Fixed: messages between an app and the server could get lost while the app signed in to the server again,
+  which it does every eight minutes, or after a short interruption. A connection then did not start, ended
+  after half a minute although it worked, or left the computer "busy" for up to half a minute. The app now
+  keeps such messages and sends them when it is back, it is back at once, and the server keeps what the
+  other computer said meanwhile. Update the server and the apps for the whole fix; the order does not
+  matter.
+
 ## 0.7.0 (2026-12-22)
 
 **Reach another computer by its address and a password, without a server.**
