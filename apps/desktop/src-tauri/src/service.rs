@@ -32,6 +32,8 @@ pub enum Word {
     },
     /// An administrator turns "connect when nobody is here" on or off for the service.
     Unattended(bool),
+    /// Windows: an administrator lets other computers reach the app, or takes that back.
+    Firewall(bool),
     /// What the installer runs, once, as an administrator: install, and add the PC when
     /// it was given the console's line.
     Setup {
@@ -61,6 +63,11 @@ pub fn word(arguments: &[String]) -> Word {
             [choice] if choice == "on" => Word::Unattended(true),
             [choice] if choice == "off" => Word::Unattended(false),
             _ => Word::Wrong("usage: remvanta service-unattended on|off"),
+        },
+        Some("direct-firewall") => match rest {
+            [choice] if choice == "open" => Word::Firewall(true),
+            [choice] if choice == "close" => Word::Firewall(false),
+            _ => Word::Wrong("usage: remvanta direct-firewall open|close"),
         },
         Some("service-setup") => match rest {
             [] => Word::Setup { line: None, name: None },
@@ -556,6 +563,13 @@ mod tests {
         assert_eq!(word(&arguments(&["service-unattended", "off"])), Word::Unattended(false));
         assert!(matches!(word(&arguments(&["service-unattended"])), Word::Wrong(_)));
         assert!(matches!(word(&arguments(&["service-unattended", "maybe"])), Word::Wrong(_)));
+    }
+
+    #[test]
+    fn an_administrator_opens_and_closes_the_firewall() {
+        assert_eq!(word(&arguments(&["direct-firewall", "open"])), Word::Firewall(true));
+        assert_eq!(word(&arguments(&["direct-firewall", "close"])), Word::Firewall(false));
+        assert!(matches!(word(&arguments(&["direct-firewall"])), Word::Wrong(_)));
     }
 
     #[test]

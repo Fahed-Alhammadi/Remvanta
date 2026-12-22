@@ -71,9 +71,9 @@ pub fn supported() -> bool {
 }
 
 /// Registers the app to start with the computer, or takes that back. `wanted` is the
-/// person's own switch; nothing is registered before this computer is added to a server.
-pub fn apply(enrolled: bool, wanted: bool) {
-    if let Err(error) = system::apply(enrolled && wanted) {
+/// person's own switch; nothing is registered before others can reach this computer.
+pub fn apply(reached: bool, wanted: bool) {
+    if let Err(error) = system::apply(reached && wanted) {
         eprintln!("remvanta: starting with the computer could not be set: {error}");
     }
 }

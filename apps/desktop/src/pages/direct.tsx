@@ -1,11 +1,37 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import { send, useCore } from "../bridge";
+import { firewallOpen, firewallState, send, useCore } from "../bridge";
 import type { Direct, Known } from "../core";
 import { Confirm, Row, Switch } from "../ui";
 import { directCommand, failedText, openFor, passwordProblem, reachText, recentText, suggestPassword, usedText } from "./direct-logic";
 
 const random = (n: number) => crypto.getRandomValues(new Uint8Array(n));
+
+/** Turning the switch on is the moment to ask Windows, if it does not let others in yet. A no is shown on the page. */
+function askFirewall() {
+  void firewallState(0).then((state) => (state.blocked ? firewallOpen() : undefined)).catch(() => undefined);
+}
+
+/** What the firewall still keeps out, and the way to change that. */
+function FirewallNote({ port }: { port: number }) {
+  const [state, setState] = useState({ blocked: false, hint: "" });
+  useEffect(() => {
+    const look = () => void firewallState(port).then(setState).catch(() => undefined);
+    look();
+    const timer = window.setInterval(look, 4000);
+    return () => window.clearInterval(timer);
+  }, [port]);
+  if (state.blocked) {
+    return (
+      <div className="banner warning" role="status">
+        <span>Windows does not let other computers reach this PC yet.</span>
+        <button className="button secondary compact" onClick={() => void firewallOpen().catch(() => undefined)}>Allow…</button>
+      </div>
+    );
+  }
+  if (state.hint) return <p className="muted small">A firewall is on. If other computers cannot connect, open the port with: <code>{state.hint}</code></p>;
+  return null;
+}
 
 /** Sets this computer's password. `first`: it also turns the switch on. */
 function PasswordForm({ first, onClose }: { first: boolean; onClose: () => void }) {
@@ -16,7 +42,7 @@ function PasswordForm({ first, onClose }: { first: boolean; onClose: () => void 
     event.preventDefault();
     if (problem) return;
     void send({ cmd: "direct_password", password, forget: !first && forget });
-    if (first) void send({ cmd: "direct_host", enabled: true });
+    if (first) { void send({ cmd: "direct_host", enabled: true }); askFirewall(); }
     onClose();
   };
   return (
@@ -62,7 +88,7 @@ export function DirectHost({ direct, onServer }: { direct: Direct; onServer: boo
   const { error } = useCore();
   const change = (on: boolean) => {
     if (on && !direct.has_password) setForm("first");
-    else void send({ cmd: "direct_host", enabled: on });
+    else { void send({ cmd: "direct_host", enabled: on }); if (on) askFirewall(); }
   };
   const address = direct.addresses[0] ? `${direct.addresses[0]}${direct.port === 47820 ? "" : `:${direct.port}`}` : "This computer is on no network";
   const last = [...direct.recent].reverse().slice(0, 20);
@@ -83,6 +109,7 @@ export function DirectHost({ direct, onServer }: { direct: Direct; onServer: boo
         )}
       </div>
       {reason && <p className={direct.possible ? "muted small" : "banner danger"} role={direct.possible ? undefined : "alert"}>{reason}</p>}
+      {direct.enabled && !direct.possible && <FirewallNote port={direct.port} />}
       {error && !error.session_id && <p className="banner danger" role="alert">{error.message}</p>}
       {!direct.possible && (
         <p className="muted small">

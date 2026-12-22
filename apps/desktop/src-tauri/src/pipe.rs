@@ -168,26 +168,27 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
                 if let Ok(mut known) = handle.state::<Pipe>().server.lock() {
                     known.clone_from(server);
                 }
-                handle.state::<Shell>().enrolled(*enrolled);
-                handle.state::<Shell>().unattended(*enrolled && *unattended);
+                handle.state::<Shell>().on_server(*enrolled, *enrolled && *unattended);
                 if let Ok(mut known) = handle.state::<Pipe>().reach.lock() {
                     *known = (*enrolled, *online, *hosting);
                 }
             }
+            Event::Direct { enabled, possible, .. } => handle.state::<Shell>().directly(*enabled && possible.is_empty()),
             _ => {}
         }
         let actions = handle.state::<Pipe>().track.lock().map(|mut track| track.apply(&json)).unwrap_or_default();
         let _ = handle.emit("core", json);
-        if matches!(event, Event::State { .. } | Event::Session { .. }) {
+        if matches!(event, Event::State { .. } | Event::Session { .. } | Event::Direct { .. }) {
             let pipe = handle.state::<Pipe>();
             let (enrolled, online, hosting) = pipe.reach.lock().map(|known| *known).unwrap_or_default();
             let shared = pipe.track.lock().map(|track| track.shared()).unwrap_or_default();
             // Not from this thread: changing the tray waits for the app's main thread, and
             // when the app stops the main thread waits for this one.
+            let direct = handle.state::<Shell>().is_direct();
             let app = handle.clone();
             let _ = handle.run_on_main_thread(move || {
                 if let Some(tray) = app.try_state::<Tray>() {
-                    tray.say(tray::status(enrolled, online, hosting, shared));
+                    tray.say(tray::status(enrolled, online, hosting, direct, shared));
                 }
             });
         }

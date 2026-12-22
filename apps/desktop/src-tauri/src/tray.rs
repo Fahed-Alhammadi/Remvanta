@@ -8,13 +8,14 @@ use tauri::{AppHandle, Manager};
 use crate::{paths, windows};
 
 /// The first line of the tray's menu: whether this computer can be reached right now.
-pub fn status(enrolled: bool, online: bool, hosting: bool, shared: usize) -> &'static str {
+pub fn status(enrolled: bool, online: bool, hosting: bool, direct: bool, shared: usize) -> &'static str {
     match (enrolled, online, hosting, shared) {
+        (_, _, _, 1..) => "Someone is connected to this computer",
+        (true, true, true, _) => "This computer can be reached",
+        _ if direct => "This computer can be reached by its address",
         (false, ..) => "This computer is not added yet",
-        (true, _, _, 1..) => "Someone is connected to this computer",
         (true, false, ..) => "Not connected to your server",
         (true, true, false, _) => "Requests to connect are turned off",
-        (true, true, true, _) => "This computer can be reached",
     }
 }
 
@@ -47,7 +48,7 @@ pub fn start(app: &AppHandle) {
 
 fn build(app: &AppHandle) -> tauri::Result<Tray> {
     let name = paths::app_name(paths::DEV);
-    let status = MenuItem::with_id(app, STATUS, status(false, false, true, 0), false, None::<&str>)?;
+    let status = MenuItem::with_id(app, STATUS, status(false, false, true, false, 0), false, None::<&str>)?;
     let open = MenuItem::with_id(app, OPEN, format!("Open {name}"), true, None::<&str>)?;
     let quit = MenuItem::with_id(app, QUIT, format!("Quit {name}"), true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&status, &PredefinedMenuItem::separator(app)?, &open, &quit])?;
@@ -73,11 +74,14 @@ mod tests {
 
     #[test]
     fn the_menu_says_whether_this_computer_can_be_reached() {
-        assert_eq!(status(false, true, true, 0), "This computer is not added yet");
-        assert_eq!(status(true, false, true, 0), "Not connected to your server");
-        assert_eq!(status(true, true, false, 0), "Requests to connect are turned off");
-        assert_eq!(status(true, true, true, 0), "This computer can be reached");
-        assert_eq!(status(true, true, true, 1), "Someone is connected to this computer");
-        assert_eq!(status(true, false, true, 1), "Someone is connected to this computer");
+        assert_eq!(status(false, true, true, false, 0), "This computer is not added yet");
+        assert_eq!(status(false, false, true, true, 0), "This computer can be reached by its address");
+        assert_eq!(status(true, false, true, true, 0), "This computer can be reached by its address");
+        assert_eq!(status(false, false, true, true, 1), "Someone is connected to this computer");
+        assert_eq!(status(true, false, true, false, 0), "Not connected to your server");
+        assert_eq!(status(true, true, false, false, 0), "Requests to connect are turned off");
+        assert_eq!(status(true, true, true, false, 0), "This computer can be reached");
+        assert_eq!(status(true, true, true, false, 1), "Someone is connected to this computer");
+        assert_eq!(status(true, false, true, false, 1), "Someone is connected to this computer");
     }
 }

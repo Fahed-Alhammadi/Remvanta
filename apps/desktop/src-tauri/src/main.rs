@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod autostart;
+mod firewall;
 mod frames;
 mod hooks;
 mod links;
@@ -62,6 +63,8 @@ fn main() {
             shell::permissions,
             shell::permission_ask,
             shell::app_quit,
+            firewall::firewall_state,
+            firewall::firewall_open,
             updater::update_check,
             updater::update_install,
             frames::frames_open,

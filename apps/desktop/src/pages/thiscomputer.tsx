@@ -154,7 +154,11 @@ export function ThisComputer({ onAddServer }: { onAddServer: () => void }) {
         {direct?.enabled && <SystemPermissions />}
         <h2>Your server</h2>
         <p className="muted">This computer is on no Remvanta server. With one you also reach your computers from a browser and from outside your network.</p>
-        <p className="row"><button className="button secondary" onClick={onAddServer}>Add to a server…</button></p>
+        <p className="row"><button className="button secondary" onClick={onAddServer}>Add to a server…</button>
+          <button className="button secondary" onClick={() => setAsking("quit")}>Quit Remvanta…</button></p>
+        {direct?.enabled && <p className="muted small">Closing this window does not stop Remvanta: this computer stays reachable. Start Remvanta again to see this window.</p>}
+        {asking === "quit" && <Confirm title="Quit Remvanta?" action="Quit" onClose={() => setAsking("")}
+          text="Until Remvanta is started again, nobody can connect to this computer." onConfirm={quit} />}
       </section>
     );
   }

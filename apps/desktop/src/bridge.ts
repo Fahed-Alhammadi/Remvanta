@@ -118,6 +118,16 @@ export function quit(): void {
   void invoke("app_quit");
 }
 
+/** How this computer's firewall stands to direct connections. `hint`: a command to run on Linux. */
+export function firewallState(port: number): Promise<{ blocked: boolean; hint: string }> {
+  return invoke("firewall_state", { port });
+}
+
+/** Windows: asks an administrator to let other computers reach this program. */
+export function firewallOpen(): Promise<void> {
+  return invoke("firewall_open");
+}
+
 /** Lets the person choose a file to send. Null when they close the dialog. */
 export function pickFile(): Promise<string | null> {
   return invoke<string | null>("pick_file");

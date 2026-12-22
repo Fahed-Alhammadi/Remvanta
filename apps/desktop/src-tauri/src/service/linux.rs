@@ -42,6 +42,7 @@ fn unit_file() -> PathBuf {
 pub fn run(word: Word) -> i32 {
     match word {
         Word::App => 0,
+        Word::Firewall(_) => told(Err("This is for Windows. On Linux open the port in your firewall.".into())),
         Word::Wrong(text) => told(Err(text.into())),
         _ if !is_root() => told(Err("This needs root. Start it with sudo.".into())),
         // Neither role goes on with a folder somebody else may have prepared.

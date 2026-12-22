@@ -367,6 +367,16 @@ Section "Uninstall"
   ${AndIf} ${FileExists} "$INSTDIR\${EXE}"
     ExecShellWait "runas" "$INSTDIR\${EXE}" "service-uninstall" SW_HIDE
   ${EndIf}
+  ; The firewall rule for direct connections, if this PC ever had one. Reading the list needs
+  ; no administrator; removing a rule does.
+  ${If} ${FileExists} "$INSTDIR\${EXE}"
+    nsExec::ExecToStack '"$SYSDIR\netsh.exe" advfirewall firewall show rule name="${APP} direct connection"'
+    Pop $0
+    Pop $1
+    ${If} $0 == 0
+      ExecShellWait "runas" "$INSTDIR\${EXE}" "direct-firewall close" SW_HIDE
+    ${EndIf}
+  ${EndIf}
   Delete "$SMPROGRAMS\${APP}.lnk"
   ${If} ${FileExists} "$INSTDIR\${EXE}"
     RMDir /r "$INSTDIR"

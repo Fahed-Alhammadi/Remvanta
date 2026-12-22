@@ -41,6 +41,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{MB_DEFBUTTON2, MB_ICONQUESTION
 
 use super::banner::{self, Banner};
 use super::{Step, Word, host};
+use crate::firewall;
 use crate::paths::DEV;
 
 fn wide(text: &str) -> Vec<u16> {
@@ -59,7 +60,7 @@ fn installed_exe() -> PathBuf {
     super::service_exe(&folder_from("ProgramW6432", r"C:\Program Files"), DEV)
 }
 
-fn system_tool(name: &str) -> PathBuf {
+pub fn system_tool(name: &str) -> PathBuf {
     folder_from("SystemRoot", r"C:\Windows").join("System32").join(name)
 }
 
@@ -75,6 +76,9 @@ pub fn run(word: Word) -> i32 {
         Word::Uninstall => told(uninstall()),
         Word::Join { line, name } => told(join(&line, name.as_deref(), asks())),
         Word::Unattended(on) => told(set_unattended(on)),
+        Word::Firewall(open) => told(
+            std::env::current_exe().map_err(|e| e.to_string()).and_then(|own| firewall::set(open, &own, &firewall::rule_name(false, DEV))),
+        ),
         Word::Setup { line, name } => told(install().and_then(|installed| match line {
             Some(line) => join(&line, name.as_deref(), asks()).map(|added| format!("{installed}\n{added}")),
             None => Ok(installed),
@@ -235,7 +239,12 @@ pub fn read_status() -> Option<super::Status> {
 /// Starts one of the administrator's commands with the service's own program, which only
 /// administrators can change. Windows asks for an administrator.
 pub fn elevate(arguments: &str) -> Result<(), String> {
-    let (verb, program, arguments) = (wide("runas"), wide(&installed_exe().to_string_lossy()), wide(arguments));
+    as_administrator(&installed_exe(), arguments)
+}
+
+/// Starts a program after Windows asked for an administrator. Does not wait for it.
+pub fn as_administrator(program: &Path, arguments: &str) -> Result<(), String> {
+    let (verb, program, arguments) = (wide("runas"), wide(&program.to_string_lossy()), wide(arguments));
     // SAFETY: every text ends in zero and lives through the call.
     let result = unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), program.as_ptr(), arguments.as_ptr(), null(), 0) };
     if result as usize > 32 { Ok(()) } else { Err("Windows did not start it. An administrator must agree.".into()) }
@@ -246,10 +255,7 @@ pub fn elevate(arguments: &str) -> Result<(), String> {
 pub fn take_over(line: &str, unattended: bool) -> Result<(), String> {
     let arguments = super::take_over_arguments(line, unattended).ok_or("The server's line could not be used.")?;
     let own = std::env::current_exe().map_err(|e| e.to_string())?;
-    let (verb, program, arguments) = (wide("runas"), wide(&own.to_string_lossy()), wide(&arguments));
-    // SAFETY: every text ends in zero and lives through the call.
-    let result = unsafe { ShellExecuteW(null_mut(), verb.as_ptr(), program.as_ptr(), arguments.as_ptr(), null(), 0) };
-    if result as usize > 32 { Ok(()) } else { Err("Windows did not start the setup. An administrator must agree.".into()) }
+    as_administrator(&own, &arguments)
 }
 
 /// The administrator's switch for "connect when nobody is here". The helper holds the
@@ -339,6 +345,8 @@ fn install() -> Result<String, String> {
     )?;
     // Started again if it ever ends by itself: after 5 s, 5 s, then a minute.
     tool("sc.exe", &["failure", name, "reset=", "86400", "actions=", "restart/5000/restart/5000/restart/60000"])?;
+    // So that the service can be reached directly too, if that is ever turned on.
+    firewall::set(true, &target, &firewall::rule_name(true, DEV))?;
     tool("sc.exe", &["start", name])?;
     Ok(format!("{} is installed and running.", super::display_name(DEV)))
 }
@@ -349,6 +357,7 @@ fn uninstall() -> Result<String, String> {
         stop_service();
         tool("sc.exe", &["delete", name])?;
     }
+    let _ = firewall::set(false, &installed_exe(), &firewall::rule_name(true, DEV));
     restore_sas(&state_dir());
     if let Some(folder) = installed_exe().parent() {
         // The helper may need a moment to be gone before its file can be.

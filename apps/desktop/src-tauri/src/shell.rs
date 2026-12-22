@@ -14,10 +14,30 @@ use crate::{autostart, links, paths};
 pub struct Shell {
     state_dir: PathBuf,
     settings: Mutex<Settings>,
-    /// Whether this computer is added to a server, as the core last said.
-    enrolled: Mutex<bool>,
-    /// Whether people may use this computer when nobody is at it, as the core last said.
-    unattended: Mutex<bool>,
+    known: Mutex<Known>,
+}
+
+/// How others reach this computer, as the core last said.
+#[derive(Debug, Clone, Copy, Default)]
+struct Known {
+    /// It is added to a server.
+    enrolled: bool,
+    /// People of its group may use it when nobody is at it.
+    unattended: bool,
+    /// It is reached directly, by its address. None until the core has said so.
+    direct: Option<bool>,
+}
+
+impl Known {
+    /// Whether others reach this computer at all: then the app starts with it.
+    fn reached(self) -> Option<bool> {
+        if self.enrolled { Some(true) } else { self.direct }
+    }
+
+    /// Whether it is used with nobody at it to press a button.
+    fn far(self) -> bool {
+        self.unattended || self.direct == Some(true)
+    }
 }
 
 impl Shell {
@@ -32,7 +52,7 @@ impl Shell {
         {
             settings.start_with_computer = chosen;
         }
-        Shell { state_dir, settings: Mutex::new(settings), enrolled: Mutex::new(false), unattended: Mutex::new(false) }
+        Shell { state_dir, settings: Mutex::new(settings), known: Mutex::default() }
     }
 
     pub fn settings(&self) -> Settings {
@@ -46,27 +66,44 @@ impl Shell {
     /// Whether people connect to this computer with nobody here, as the core last said.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn is_unattended(&self) -> bool {
-        self.unattended.lock().map(|known| *known).unwrap_or(false)
+        self.known().unattended
     }
 
-    pub fn unattended(&self, unattended: bool) {
-        if let Ok(mut known) = self.unattended.lock() {
-            *known = unattended;
-        }
+    fn known(&self) -> Known {
+        self.known.lock().map(|known| *known).unwrap_or_default()
+    }
+
+    pub fn is_direct(&self) -> bool {
+        self.known().direct == Some(true)
     }
 
     /// Whether a downloaded version goes in without asking (see `Settings::installs_alone`).
     pub fn installs_alone(&self) -> bool {
-        let unattended = self.unattended.lock().map(|known| *known).unwrap_or(false);
-        self.settings().installs_alone(unattended)
+        self.settings().installs_alone(self.known().far())
     }
 
-    /// The core said whether this computer is added: the start-up entry follows.
-    pub fn enrolled(&self, enrolled: bool) {
-        if let Ok(mut known) = self.enrolled.lock() {
-            *known = enrolled;
+    /// The core said whether this computer is added, and used with nobody here: the start-up
+    /// entry follows.
+    pub fn on_server(&self, enrolled: bool, unattended: bool) {
+        self.learn(|known| (known.enrolled, known.unattended) = (enrolled, unattended));
+    }
+
+    /// The core said whether this computer is reached directly.
+    pub fn directly(&self, direct: bool) {
+        self.learn(|known| known.direct = Some(direct));
+    }
+
+    fn learn(&self, how: impl FnOnce(&mut Known)) {
+        if let Ok(mut known) = self.known.lock() {
+            how(&mut known);
         }
-        autostart::apply(enrolled, self.settings().start_with_computer);
+        self.start_up();
+    }
+
+    fn start_up(&self) {
+        if let Some(reached) = self.known().reached() {
+            autostart::apply(reached, self.settings().start_with_computer);
+        }
     }
 }
 
@@ -144,8 +181,7 @@ pub fn app_set(app: AppHandle, shell: tauri::State<'_, Shell>, name: String, on:
     };
     settings::save(&shell.state_dir, changed).map_err(|error| format!("the setting could not be saved: {error}"))?;
     if name == "start_with_computer" {
-        let enrolled = shell.enrolled.lock().map(|known| *known).unwrap_or(false);
-        autostart::apply(enrolled, on);
+        shell.start_up();
     }
     if on && name != "start_with_computer" {
         // A version may already be waiting for exactly this yes.
@@ -209,4 +245,30 @@ pub fn show_log(app: AppHandle, shell: tauri::State<'_, Shell>) -> Result<(), St
 #[tauri::command]
 pub fn app_quit(app: AppHandle) {
     app.exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn known(enrolled: bool, unattended: bool, direct: Option<bool>) -> Known {
+        Known { enrolled, unattended, direct }
+    }
+
+    #[test]
+    fn the_app_starts_with_the_computer_once_others_reach_it_either_way() {
+        assert_eq!(known(true, false, Some(false)).reached(), Some(true));
+        assert_eq!(known(false, false, Some(true)).reached(), Some(true));
+        assert_eq!(known(false, false, Some(false)).reached(), Some(false));
+        // Until the core has said both, nothing is changed: an entry is not taken away and
+        // put back at every start.
+        assert_eq!(known(false, false, None).reached(), None);
+    }
+
+    #[test]
+    fn a_computer_used_with_nobody_there_is_one_either_way() {
+        assert!(known(true, true, None).far());
+        assert!(known(false, false, Some(true)).far());
+        assert!(!known(true, false, Some(false)).far());
+    }
 }
