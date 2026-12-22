@@ -45,11 +45,11 @@ when a PC is moved to the service.
   you type the password from far, and is back after a restart with nobody signed in. Set it up once as an
   administrator: `sudo ./Remvanta-<version>-x86_64.AppImage service-setup '<line>'`, or "Set up the
   service" on the app's "This computer" page. It shares X11 screens only, not Wayland, and sends no sound.
-  See the README part "A Linux PC at its sign-in screen".
+  See `docs/guides/sign-in-screen.md`.
 - Linux: the service keeps itself up to date, shows a banner while someone is connected, asks the person
   signed in when nobody-is-here is off, and keeps the clipboard shut at the sign-in screen.
 - The server lets a Linux PC hand over to its service, as it did for Windows.
-- New README part "HTTPS with a reverse proxy", with the lines for Caddy and nginx. A browser can connect to
+- New guide for HTTPS with a reverse proxy (`docs/guides/https.md`), with the lines for Caddy and nginx. A browser can connect to
   a computer that runs the app only when the console is opened by an https address.
 - Fixed: a computer that reaches the server through a proxy whose certificate comes from your own authority
   was added but never came online. The app now trusts the certificates its system trusts for every
@@ -135,7 +135,7 @@ when a PC is moved to the service.
 
 Not tested: a session with an installed release copy on Windows (a development copy was used), the app on a
 real Linux desktop, the system service for a PC at its sign-in screen (not built yet), and updating from the
-real release feed. See "What has been tested" in the README.
+real release feed. See `docs/tested.md`.
 
 ## 0.3.0 (2026-12-20)
 

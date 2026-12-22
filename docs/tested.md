@@ -1,0 +1,92 @@
+# What has been tested
+
+Said plainly, because remote control software has to be trusted.
+
+**Tested, on one Mac, one Linux test machine and one Windows 11 test machine, by scripts and partly by hand:**
+
+- The server: sign-in, two-step sign-in, roles, groups, policies, enrollment, sessions and every timeout, the
+  relay, settings, passkeys (with a software authenticator), app sign-in, backup and restore. The tests run
+  against a real PostgreSQL, and each answer is checked against [`contracts/openapi.yaml`](../contracts/openapi.yaml).
+- The image, with the hardened flags: it starts, runs as `PUID`, relays traffic (also over TLS), and restores a
+  backup ([`scripts/smoke.sh`](../scripts/smoke.sh)).
+- The console, driven by a headless Chromium through the whole journey
+  ([`scripts/e2e-console.sh`](../scripts/e2e-console.sh)).
+- The core: real WebRTC sessions between two cores at about 30 pictures a second, direct and relayed, with the
+  first-time code, input, view only, clipboard, files, sound, a device with a changed key being refused, and
+  a server that lies about a grant ([`scripts/e2e-core.sh`](../scripts/e2e-core.sh)).
+- A Mac controlling a Linux host with two screens ([`scripts/e2e-linux.sh`](../scripts/e2e-linux.sh)).
+- The desktop app on Linux, on a virtual screen, driven like a person (the test reads the window's text and
+  moves the mouse to its buttons), in both roles: adding the computer with one pasted line, the question
+  and the banner, sign-in, the list, a session with mouse, keys, clipboard and a file, Settings, Account,
+  About, the start-up entry, the tray, and updates ([`scripts/e2e-desktop.sh`](../scripts/e2e-desktop.sh)).
+- The Linux service: in containers ([`scripts/e2e-linux-service.sh`](../scripts/e2e-linux-service.sh): hand-over,
+  control with nobody asked, banner, question, clipboard, files, a pretend screen of a normal user), and on
+  a small virtual PC with a real sign-in screen ([`scripts/e2e-linux-pc.sh`](../scripts/e2e-linux-pc.sh), by
+  hand before a release: set up from the AppImage, sign-in screen, password typed from far, restart, update,
+  removal).
+- The desktop app on this one Mac, as a development build: added with a key made in the Secure Enclave,
+  signed in, connected to another computer. The old Mac app added the Mac and the new app carried on with
+  the same key. A test copy updated itself to a newer test copy with nobody asked.
+- The desktop app on one Windows 11 test machine: built, installed without questions, its first page
+  appears. The new installer run over the released 0.3.0 app replaced it and started. A test copy updated
+  itself to a newer test copy with nobody asked, with no window. The device key in the TPM: made, used to
+  sign, removed, and a key made the way the 0.3.0 app made it was read and used by the new app's code.
+  A development copy was added to a test server with the console's line (its key in the TPM), and a test
+  program on another machine of the same network then saw its screen and moved its mouse with nobody
+  answering. The same copy signed a person in and showed another computer's screen in its session window.
+- The Windows service on that test machine ([`scripts/e2e-windows-service.sh`](../scripts/e2e-windows-service.sh), by hand
+  before a release): set up by the installer, a session with nobody asked, Ctrl+Alt+Del, the banner, clipboard text, a
+  file, the question answered with Yes, and removal.
+- A restore that is interrupted at each step of replacing the data, then finished or undone at the next start.
+- The AppImage on a machine without a web view of its own, and an update from one version to the next,
+  against a local feed with a test key, with and without a person pressing the button
+  ([`scripts/e2e-appimage.sh`](../scripts/e2e-appimage.sh)).
+- Control from a headless Chromium, through the image, against three test agents that stand in for computers
+  ([`scripts/e2e-browser-control.sh`](../scripts/e2e-browser-control.sh)): the mouse position, keys in order,
+  the wheel, keys from the menu, clipboard text both ways, giving the keyboard back, closing the tab, a
+  computer with nobody there, one with an old app (watch only), a technician inside and outside the group,
+  and the policy's switch. The agents draw a picture and write down the input; no real screen or keyboard
+  was moved.
+- A host that comes back by itself after the server was away for 40 seconds.
+- RDP and VNC from a headless Chromium, through the image, against two test computers in containers (xrdp and
+  TigerVNC): adding them, connecting, typing there, sending clipboard text, a browser without `ImageDecoder`,
+  a computer that does not answer and a wrong password ([`scripts/e2e-gateway.sh`](../scripts/e2e-gateway.sh)).
+
+- Direct connections with no server ([`scripts/e2e-direct.sh`](../scripts/e2e-direct.sh),
+  [`scripts/e2e-direct-app.sh`](../scripts/e2e-direct-app.sh)): between Linux computers in containers, with the test agent and
+  with the app used by mouse and keyboard as either end; wrong passwords, a removed computer, another computer at
+  the same address, a network that is cut. The Windows service was reached this way from another machine through
+  Windows' own firewall. By hand, the app on that PC was used as either end and the app on one Mac as the near end,
+  each with a Linux test program on the other side.
+
+**Not tested:**
+
+- Direct connections between two real computers of a person, on Windows Home, over a VPN, and from Mac to Mac. The
+  administrator's question that opens the Windows firewall for the app was not answered by a person yet.
+- Two different computers with the internet between them. Every session so far had both ends on one Mac, in
+  containers, or on one LAN.
+- In the app on Windows: the tray, starting with Windows, files, the clipboard and sound, and a session with an
+  installed release copy (the sessions there used a development copy). A PC that the 0.3.0 app added with
+  a TPM key was not moved over as a whole; the key part was tested alone.
+- On a Mac: being controlled through the new app, the permission buttons pressed by a person, and
+  starting at sign-in.
+- The app on a real Linux desktop (GNOME, KDE), on Wayland, or with a real graphics card.
+- A new version that is broken. Nothing rolls back by itself.
+- The app moving a real mouse and keyboard by hand, sound heard from real speakers, and a host with two
+  screens on macOS or Windows.
+- Updates from the real release feed. Every update so far came from a test feed with a test key.
+- Control from a browser of a real computer: a real screen, a person's mouse and keyboard, a keyboard layout
+  other than US, a phone or tablet browser.
+- Starting with the computer after a real restart. On Linux only the entry file was checked.
+- A browser reaching a computer through the relay. In the browser test both sides were on one machine and
+  connected directly.
+- Safari and Firefox, a screen reader, a passkey on a real device, an Intel Mac.
+- Behind a reverse proxy: only the browser control test was run, behind Caddy and behind nginx on the same
+  machine, with a certificate from an authority made for the test. Not tried: a proxy on another machine,
+  Nginx Proxy Manager, Traefik, a public certificate, RDP and VNC through the proxy, the relay behind it,
+  and a real Windows PC or Mac trusting a home-made authority.
+- RDP to a real Windows PC and VNC to a Mac's Screen Sharing. Only xrdp and TigerVNC on Linux were used.
+  Checking the RDP certificate, a Windows domain, and keyboards other than US English were not tried.
+- Load, and upgrades between versions.
+
+No independent security review has been done.

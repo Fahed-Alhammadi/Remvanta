@@ -1,0 +1,61 @@
+name: Bug report
+description: Something does not work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for taking the time. Please leave out passwords, recovery codes, tokens, and personal data.
+        **For a security problem, do not go on here:** [report it privately](https://github.com/Fahed-Alhammadi/Remvanta/security/advisories/new).
+  - type: input
+    id: version
+    attributes:
+      label: Version of Remvanta
+      description: "In the app under Settings, About Remvanta. For the server, on the Overview page of the console under Server health, or with `docker exec remvanta remvanta version`."
+      placeholder: "0.7.1"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what did you get instead? A picture helps.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we see it ourselves?
+      placeholder: |
+        1. Open ...
+        2. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: part
+    attributes:
+      label: Where is it?
+      options:
+        - The server or the web console
+        - Controlling a computer from a browser
+        - The app on a Mac
+        - The app on Windows
+        - The app on Linux
+        - Direct connections, without a server
+        - The service for the sign-in screen
+        - RDP or VNC
+        - Installing or updating
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: around
+    attributes:
+      label: What is around it?
+      description: The systems on both sides, the browser, and a reverse proxy, VPN or firewall in between.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log
+      description: "The lines around the problem. In the app: Settings, Show log file. The log of the computer that was being controlled usually helps most. For the server: `docker logs remvanta`."
+      render: text
