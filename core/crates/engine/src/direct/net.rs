@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use super::{
     address,
-    book::{Book, Replaced, Saved},
+    book::{Book, PASSWORD, Replaced, Saved},
     channel::Channel,
     limits::{Limits, Places},
     password::PasswordFile,
@@ -31,7 +31,6 @@ use super::{
 use crate::{grant::now_unix, store::Store};
 
 const LIMITS: &str = "limits.json";
-const PASSWORD: &str = "password.json";
 /// How long a caller has to prove who it is.
 const PROOF_TIME: Duration = Duration::from_secs(10);
 /// More messages about one session in a second than any computer has reason to send.

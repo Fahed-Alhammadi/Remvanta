@@ -4,11 +4,11 @@
 use super::*;
 use crate::direct::{
     address,
-    book::{Book, Caller, Recent},
+    book::{Book, Caller, HandOver, Recent},
     channel::Channel,
     net::{self, Call, Door, News, Tell},
     password,
-    prove::{End, Proven, Refusal},
+    prove::{Desk, End, Proven, Refusal},
 };
 
 /// How long a direct session lives without a sign of life from the other side.
@@ -314,6 +314,10 @@ impl Core {
 
     pub(super) async fn direct_password(&mut self, password: &str, forget: bool) {
         let set = password::make(password).and_then(|file| self.door(true)?.set_password(file));
+        self.direct_password_set(set, forget).await;
+    }
+
+    async fn direct_password_set(&mut self, set: Result<()>, forget: bool) {
         if let Err(error) = set {
             self.error("PASSWORD_NOT_SET", &format!("The password was not set: {error:#}."), None);
             return self.emit_direct();
@@ -324,6 +328,58 @@ impl Core {
             self.direct_end_hosted(None, "unattended_off");
         }
         self.direct_listen().await;
+        self.emit_direct();
+    }
+
+    /// The same with the password's record, made by the administrator's program: the password
+    /// itself never comes here.
+    pub(super) async fn direct_password_file(&mut self, file: password::PasswordFile, forget: bool) {
+        let set = self.door(true).and_then(|door| door.set_password(file));
+        self.direct_password_set(set, forget).await;
+    }
+
+    /// Which key this program has, for one that hands over to it.
+    pub(super) fn direct_key(&mut self) {
+        match self.door(true) {
+            Ok(door) => self.emit(Event::DirectKey { public_key: protocol::encode(&door.end.key.public_key()) }),
+            Err(error) => self.error("NO_KEY", &format!("This computer could not make a device key: {error:#}"), None),
+        }
+    }
+
+    /// Hands everything over to the program on this computer that has this key.
+    pub(super) fn direct_give(&mut self, public_key: &str) {
+        let given = self.door(false).and_then(|door| {
+            let (_, password) = door.password().ok_or_else(|| anyhow!("no password is set"))?;
+            let new = protocol::decode(public_key)?;
+            protocol::parse_public_key(&new)?;
+            let book = door.book.lock().expect("book").clone();
+            Ok(HandOver {
+                device_id: book.device_id,
+                port: book.port,
+                enabled: book.enabled,
+                password,
+                callers: book.callers,
+                old_public_key: protocol::encode(&door.end.key.public_key()),
+                signature: door.end.key.sign(&protocol::direct::replaced_message(book.device_id, &new))?,
+            })
+        });
+        match given {
+            Ok(given) => self.emit(Event::DirectGiven { given: Box::new(given) }),
+            Err(error) => self.error("NOT_GIVEN", &format!("Direct connections were not handed over: {error:#}"), None),
+        }
+    }
+
+    /// Takes over what another program on this computer had.
+    pub(super) async fn direct_take(&mut self, given: HandOver) {
+        let taken = self.door(true).and_then(|door| given.take(&door.store, &door.end.key.public_key()));
+        if let Err(error) = taken {
+            return self.error("NOT_TAKEN", &format!("Direct connections were not taken over: {error:#}"), None);
+        }
+        // Read again from the folder: this computer now has the id the other program had.
+        self.direct.stop().await;
+        self.direct.door = None;
+        self.direct_start().await;
+        log!("direct: took over from the app");
         self.emit_direct();
     }
 

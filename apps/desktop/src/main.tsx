@@ -3,7 +3,7 @@ import "./app.css";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { connect, devOption, send, useCore, watchWindow } from "./bridge";
+import { connect, devOption, send, serviceStatus, useCore, watchWindow } from "./bridge";
 import { pagesFor, usedDirectly } from "./frame-logic";
 import type { PageName } from "./frame-logic";
 import { Devices } from "./pages/devices";
@@ -50,8 +50,11 @@ function Frame({ enrolled, server }: { enrolled: boolean; server: string }) {
   const core = useCore();
   // Without a server: chosen on the first page, or used that way before. "server" is someone
   // who used it that way and now wants to add this computer to one.
+  // The service on this PC may be what is reached directly: then too nobody is asked for a server.
+  const [serviceDirectly, setServiceDirectly] = useState(false);
+  useEffect(() => { void serviceStatus().then((status) => setServiceDirectly(!!status?.direct?.enabled)).catch(() => undefined); }, [core.direct]);
   const [way, setWay] = useState<"" | "without" | "server">("");
-  const without = way === "without" || (way === "" && usedDirectly(core.direct));
+  const without = way === "without" || (way === "" && (usedDirectly(core.direct) || serviceDirectly));
   const pages = pagesFor(enrolled, without);
   const [chosen, setPage] = useState<PageName>(pages[0]!);
   // Once this computer is added the other computers are what the person came for.

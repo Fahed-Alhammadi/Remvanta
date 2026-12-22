@@ -29,7 +29,7 @@ fn stretch() -> Argon2<'static> {
 }
 
 /// What the far computer keeps. The password cannot be read from it, only guessed.
-/// No `Debug`, so that it cannot end up in a log.
+/// It cannot be printed, so that it does not end up in a log.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct PasswordFile {
     setup: String,
@@ -50,6 +50,12 @@ fn weak(password: &str) -> Option<&'static str> {
         Some("this password is easy to guess")
     } else {
         None
+    }
+}
+
+impl std::fmt::Debug for PasswordFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("***")
     }
 }
 

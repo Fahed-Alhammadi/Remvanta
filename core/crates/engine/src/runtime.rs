@@ -28,7 +28,11 @@ use crate::{
     audio::AudioMode,
     clipboard::{self, ClipboardMode},
     devkey::Key,
-    direct::{Secret, book::Recent},
+    direct::{
+        Secret,
+        book::{HandOver, Recent},
+        password::PasswordFile,
+    },
     files::{self, Transfers},
     grant::{Asked, Here, Judged, UNATTENDED_REFUSED, judge, now_unix, unix},
     input::{self, InputEvent, InputMode, InputSink},
@@ -261,6 +265,24 @@ pub enum Command {
     DirectPort {
         port: u16,
     },
+    /// The same as `direct_password` with the password's record (`make_password`) in its
+    /// place. The system service gets it so, from the administrator's program.
+    DirectPasswordFile {
+        file: PasswordFile,
+        #[serde(default)]
+        forget: bool,
+    },
+    /// Ask for this program's key for direct connections. Answered with `direct_key`.
+    DirectKey,
+    /// Hand direct connections over to the program on this computer that has this key.
+    /// Answered with `direct_given`.
+    DirectGive {
+        public_key: String,
+    },
+    /// Take over what another program on this computer handed over.
+    DirectTake {
+        given: Box<HandOver>,
+    },
     /// Connect to a computer by its address and its password. Answered with `session` events,
     /// or `direct_failed`. The computer is saved, the password is not.
     DirectConnect {
@@ -386,6 +408,14 @@ pub enum Event {
         saved: Vec<Known>,
         /// Oldest first.
         recent: Vec<Recent>,
+    },
+    DirectKey {
+        public_key: String,
+    },
+    /// The answer to `direct_give`, for `direct_take`. It holds the password's record: it goes to
+    /// the program that takes over and nowhere else.
+    DirectGiven {
+        given: Box<HandOver>,
     },
     /// A direct connection did not come about. `code` as in `contracts/direct.md`.
     DirectFailed {
@@ -999,6 +1029,10 @@ impl Core {
             }
             Command::DirectHost { enabled } => self.direct_host(enabled).await,
             Command::DirectPassword { password, forget } => self.direct_password(&password.0, forget).await,
+            Command::DirectPasswordFile { file, forget } => self.direct_password_file(file, forget).await,
+            Command::DirectKey => self.direct_key(),
+            Command::DirectGive { public_key } => self.direct_give(&public_key),
+            Command::DirectTake { given } => self.direct_take(*given).await,
             Command::DirectPort { port } => self.direct_port(port).await,
             Command::DirectConnect { address, password, capabilities } => self.direct_connect(address, password, capabilities),
             Command::DirectOpen { device_id, capabilities } => self.direct_open(device_id, capabilities),

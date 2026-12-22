@@ -24,6 +24,8 @@ pub struct Pipe {
     reach: Mutex<(bool, bool, bool)>,
     /// The server this computer is added to, as the core last said it.
     server: Mutex<String>,
+    /// Who waits for the direct connections this app hands over to the service.
+    given: Mutex<Option<std::sync::mpsc::Sender<serde_json::Value>>>,
 }
 
 impl Pipe {
@@ -33,6 +35,7 @@ impl Pipe {
             track: Mutex::new(Track::default()),
             reach: Mutex::new((false, false, true)),
             server: Mutex::new(String::new()),
+            given: Mutex::new(None),
         }
     }
 
@@ -131,7 +134,9 @@ fn take_over(app: &AppHandle, line: &str) {
             let before = system::read_status();
             let server = app.state::<Pipe>().server.lock().map(|known| known.clone()).unwrap_or_default();
             // A PC whose person is asked for each connection stays that way.
-            if let Err(message) = system::take_over(&line, app.state::<Shell>().is_unattended()) {
+            let words = crate::service::take_over_arguments(&line, app.state::<Shell>().is_unattended());
+            let done = words.ok_or("The server's line could not be used.".to_owned()).and_then(|words| set_up(&app, &words));
+            if let Err(message) = done {
                 let _ = app.emit(
                     "core",
                     serde_json::json!({"event": "error", "code": "SERVICE_SETUP", "message": message, "session_id": null}).to_string(),
@@ -155,11 +160,49 @@ fn take_over(app: &AppHandle, line: &str) {
     let _ = (app, line);
 }
 
+/// Sets the system service up, from this very program, and hands it the direct connections
+/// this app had, in the one question an administrator is asked. The other computers notice
+/// nothing: the app's key signs that the service's key takes its place.
+#[cfg(any(windows, target_os = "linux"))]
+pub fn set_up(app: &AppHandle, words: &str) -> Result<(), String> {
+    use serde_json::json;
+    let direct = app.state::<Shell>().is_direct();
+    crate::service::system::converse(false, words, |talk| {
+        if !direct {
+            return Ok(());
+        }
+        let key = talk.ask(&json!({ "cmd": "direct_key" }))?;
+        let key = key["public_key"].as_str().ok_or("The service gave no key.")?.to_owned();
+        let pipe = app.state::<Pipe>();
+        let (sender, given) = std::sync::mpsc::channel();
+        if let Ok(mut slot) = pipe.given.lock() {
+            *slot = Some(sender);
+        }
+        pipe.send(Command::DirectGive { public_key: key });
+        let given = given.recv_timeout(std::time::Duration::from_secs(15)).map_err(|_| "Direct connections were not handed over.")?;
+        // Closed here first: both programs want the same port.
+        pipe.send(Command::DirectHost { enabled: false });
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let taken = talk.ask(&json!({ "cmd": "direct_take", "given": given }));
+        if taken.is_err() {
+            pipe.send(Command::DirectHost { enabled: true });
+        }
+        taken.map(drop)
+    })
+}
+
 /// Starts the core. Every event goes to the pages as the Tauri event `core`.
 pub fn start(app: &AppHandle) -> Result<(), String> {
     let config = config(app)?;
     let handle = app.clone();
     let events = move |event: Event| {
+        // For the service, and for no page: it holds the password's record.
+        if let Event::DirectGiven { given } = &event {
+            if let Some(waits) = handle.state::<Pipe>().given.lock().ok().and_then(|mut slot| slot.take()) {
+                let _ = waits.send(serde_json::to_value(given).unwrap_or_default());
+            }
+            return;
+        }
         let Ok(json) = serde_json::to_string(&event) else { return };
         match &event {
             Event::SignInUrl { url } => open_sign_in(&handle, url),

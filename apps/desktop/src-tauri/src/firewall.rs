@@ -1,7 +1,8 @@
 //! The computer's firewall and direct connections. Windows lets nobody reach a program until
 //! an administrator allows it; most Linux desktops have no firewall on, and where there is
 //! one the page shows the command that opens the port.
-#![cfg_attr(not(windows), allow(dead_code))]
+// Each system uses its own part of this; the tests run on all of them.
+#![allow(dead_code)]
 
 use std::path::Path;
 

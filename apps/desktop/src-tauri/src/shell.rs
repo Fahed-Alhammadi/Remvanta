@@ -166,6 +166,39 @@ pub fn service_switch(on: bool) -> Result<(), String> {
     }
 }
 
+/// One change of the service's direct connections (one of the core's commands), made by an
+/// administrator. Gives what the service says afterwards.
+#[tauri::command(async)]
+pub fn service_direct(command: serde_json::Value) -> Result<serde_json::Value, String> {
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        crate::service::system::converse(true, "service-direct", |talk| match command["commands"].as_array() {
+            // Several changes with one question: the first that fails ends it.
+            Some(commands) => commands.iter().try_fold(serde_json::Value::Null, |_, command| talk.ask(command)),
+            None => talk.ask(&command),
+        })
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = command;
+        Err("This computer has no Remvanta service.".into())
+    }
+}
+
+/// Sets the service up on a PC that is on no server, and hands it the direct connections.
+#[tauri::command(async)]
+pub fn service_set_up(app: AppHandle) -> Result<(), String> {
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        crate::pipe::set_up(&app, "service-setup")
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = app;
+        Err("This computer has no Remvanta service.".into())
+    }
+}
+
 /// Turns one of the app's switches on or off and remembers it.
 #[tauri::command]
 pub fn app_set(app: AppHandle, shell: tauri::State<'_, Shell>, name: String, on: bool) -> Result<(), String> {

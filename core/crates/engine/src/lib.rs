@@ -36,7 +36,11 @@ pub use audio::AudioMode;
 pub use clipboard::ClipboardMode;
 pub use clipboard::set_gate as set_clipboard_gate;
 pub use devkey::{Hardware, KeyStore};
-pub use direct::{Secret, book::Recent};
+pub use direct::{
+    Secret,
+    book::{HandOver, Recent},
+    password::{PasswordFile, make as make_password},
+};
 pub use input::{InputEvent, InputMode};
 pub use runtime::{Command, Config, Engine, Event, Frame, FrameSink, Known};
 pub use update::UpdateConfig;

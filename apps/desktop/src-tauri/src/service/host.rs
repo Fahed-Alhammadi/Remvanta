@@ -142,6 +142,8 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
     // Set while an administrator's `service-join` waits for its answer: since when, and
     // how "connect when nobody is here" was asked to be.
     let mut joining: Option<(Instant, bool)> = None;
+    // The same for an administrator's change of direct connections.
+    let mut wishes = super::direct::Wishes::default();
     // Who is connected now, in the order they came: the banner names them.
     let mut connected: Vec<(Uuid, String)> = Vec::new();
     // What the app on this PC is told, and the answers of the person who was asked.
@@ -156,6 +158,7 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
         }
         take_join(&folder, &engine, &mut joining);
         take_wish(&folder, &engine);
+        wishes.take(&folder, &engine);
         tell_status(&places.status, &status, &mut told);
         while let Ok((session_id, approve)) = answered.try_recv() {
             if let Some(at) = asked.iter().position(|(id, _)| *id == session_id) {
@@ -176,7 +179,14 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
                 engine.send(Command::End { session_id: *session_id });
             }
         }
-        match received.recv_timeout(Duration::from_millis(200)) {
+        let heard = received.recv_timeout(Duration::from_millis(200));
+        if let Ok(event) = &heard {
+            wishes.hear(&folder, event);
+            if let Some(direct) = super::direct::DirectStatus::from(event) {
+                status.direct = Some(direct);
+            }
+        }
+        match heard {
             Ok(Event::Session { session_id, role, state, peer_name, .. }) if role == "host" => {
                 connected.retain(|(id, _)| *id != session_id);
                 if state != "ended" {

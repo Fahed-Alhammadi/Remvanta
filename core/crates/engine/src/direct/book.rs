@@ -1,10 +1,14 @@
 //! What an installation remembers about direct connections, in a folder of its own.
-use anyhow::Result;
+use anyhow::{Result, anyhow};
+use remvanta_protocol as protocol;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::password::PasswordFile;
 use crate::store::Store;
 
+/// The file with the password's record.
+pub const PASSWORD: &str = "password.json";
 const BOOK: &str = "book.json";
 const RECENT: &str = "recent.json";
 const RECENT_KEPT: usize = 200;
@@ -72,6 +76,39 @@ impl Book {
 
     pub fn save(&self, store: &Store) -> Result<()> {
         store.write(BOOK, &serde_json::to_vec_pretty(self)?)
+    }
+}
+
+/// Everything another program on the same computer needs to take over its direct
+/// connections (the system service, from the app), so that no other computer notices.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HandOver {
+    pub device_id: Uuid,
+    pub port: u16,
+    pub enabled: bool,
+    pub password: PasswordFile,
+    pub callers: Vec<Caller>,
+    pub old_public_key: String,
+    /// The old key's word that `new` takes its place (`contracts/direct.md`).
+    pub signature: String,
+}
+
+impl HandOver {
+    /// Writes it into the folder of the program that takes over, whose key is `new`. Refused,
+    /// and nothing changed, when the old key did not sign for that very key.
+    pub fn take(self, store: &Store, new: &[u8]) -> Result<()> {
+        let old = protocol::decode(&self.old_public_key)?;
+        protocol::verify_signature(&old, &protocol::direct::replaced_message(self.device_id, new), &self.signature)
+            .map_err(|_| anyhow!("the app's key did not agree to this"))?;
+        let mut book = Book::open(store)?;
+        book.device_id = self.device_id;
+        book.port = self.port;
+        book.enabled = self.enabled;
+        book.callers.retain(|c| !self.callers.iter().any(|taken| taken.device_id == c.device_id));
+        book.callers.extend(self.callers);
+        book.replaced = Some(Replaced { old_public_key: self.old_public_key, signature: self.signature });
+        store.write(PASSWORD, &serde_json::to_vec(&self.password)?)?;
+        book.save(store)
     }
 }
 
@@ -171,6 +208,38 @@ mod tests {
         std::fs::write(dir.join("direct").join("book.json"), b"{ \"enabled\": true, ").unwrap();
         let book = Book::open(&store).unwrap();
         assert!(!book.enabled && book.callers.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_take_over_needs_the_old_keys_word_for_this_very_key() {
+        use remvanta_protocol::{DeviceKey, direct::replaced_message, encode};
+        let dir = scratch();
+        let store = Store::open(&dir).unwrap().direct().unwrap();
+        let before = Book::open(&store).unwrap();
+        let (old, new, stranger) = (DeviceKey::generate().unwrap(), DeviceKey::generate().unwrap(), DeviceKey::generate().unwrap());
+        let id = Uuid::new_v4();
+        let given = |signature: String| HandOver {
+            device_id: id,
+            port: 5000,
+            enabled: true,
+            password: crate::direct::password::make("meadow-lamp-river").unwrap(),
+            callers: vec![caller("Laptop")],
+            old_public_key: encode(&old.public_key()),
+            signature,
+        };
+        let message = replaced_message(id, &new.public_key());
+        for wrong in [stranger.sign(&message), old.sign(&replaced_message(id, &stranger.public_key())), String::new()] {
+            assert!(given(wrong).take(&store, &new.public_key()).is_err());
+            let still = Book::open(&store).unwrap();
+            assert_eq!((still.device_id, still.enabled, still.callers.len()), (before.device_id, false, 0));
+            assert!(store.read(PASSWORD).is_none());
+        }
+        given(old.sign(&message)).take(&store, &new.public_key()).unwrap();
+        let taken = Book::open(&store).unwrap();
+        assert_eq!((taken.device_id, taken.enabled, taken.port, taken.callers[0].name.as_str()), (id, true, 5000, "Laptop"));
+        assert_eq!(taken.replaced.unwrap().old_public_key, encode(&old.public_key()));
+        assert!(!format!("{:?}", given(String::new())).contains("setup"), "the record cannot be printed");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

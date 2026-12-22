@@ -118,6 +118,16 @@ export function quit(): void {
   void invoke("app_quit");
 }
 
+/** One change of the service's direct connections, made by an administrator. Gives how they stand after it. */
+export function serviceDirect(command: { cmd: string; [key: string]: unknown }): Promise<import("./core").Direct> {
+  return invoke("service_direct", { command });
+}
+
+/** Sets the system service up on a PC that is on no server, and hands it the direct connections. */
+export function serviceSetUp(): Promise<void> {
+  return invoke("service_set_up");
+}
+
 /** How this computer's firewall stands to direct connections. `hint`: a command to run on Linux. */
 export function firewallState(port: number): Promise<{ blocked: boolean; hint: string }> {
   return invoke("firewall_state", { port });

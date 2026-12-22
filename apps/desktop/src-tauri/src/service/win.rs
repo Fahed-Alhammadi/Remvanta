@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use remvanta_engine::{AudioMode, ClipboardMode, Config, InputMode, UpdateConfig, Uuid};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_CALL_NOT_IMPLEMENTED, GetLastError, HANDLE, LocalFree, NO_ERROR, WAIT_TIMEOUT,
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_CALL_NOT_IMPLEMENTED, GetLastError, HANDLE, INVALID_HANDLE_VALUE, LocalFree, NO_ERROR,
+    WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
@@ -21,10 +22,12 @@ use windows_sys::Win32::Security::{
     SECURITY_ATTRIBUTES, SecurityImpersonation, SetTokenInformation, TokenPrimary, TokenSessionId,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateDirectoryW, GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW,
+    CreateDirectoryW, FILE_FLAG_FIRST_PIPE_INSTANCE, GetFileVersionInfoSizeW, GetFileVersionInfoW, PIPE_ACCESS_DUPLEX, VS_FIXEDFILEINFO,
+    VerQueryValueW,
 };
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows_sys::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT};
 use windows_sys::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSGetActiveConsoleSessionId, WTSSendMessageW};
 use windows_sys::Win32::System::Services::{
     RegisterServiceCtrlHandlerExW, SERVICE_ACCEPT_SESSIONCHANGE, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_CONTROL_INTERROGATE,
@@ -40,6 +43,7 @@ use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{MB_DEFBUTTON2, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO};
 
 use super::banner::{self, Banner};
+use super::direct;
 use super::{Step, Word, host};
 use crate::firewall;
 use crate::paths::DEV;
@@ -72,19 +76,132 @@ pub fn run(word: Word) -> i32 {
         Word::Service | Word::Helper if folder_trusted(&state_dir()).is_err() => 1,
         Word::Service => service(),
         Word::Helper => helper(),
-        Word::Install => told(install()),
-        Word::Uninstall => told(uninstall()),
-        Word::Join { line, name } => told(join(&line, name.as_deref(), asks())),
-        Word::Unattended(on) => told(set_unattended(on)),
         Word::Firewall(open) => told(
             std::env::current_exe().map_err(|e| e.to_string()).and_then(|own| firewall::set(open, &own, &firewall::rule_name(false, DEV))),
         ),
-        Word::Setup { line, name } => told(install().and_then(|installed| match line {
+        Word::Wrong(text) => told(Err(text.into())),
+        word => administrator(word),
+    }
+}
+
+/// An administrator's command: for the app that waits at the other end of a pipe, or for a
+/// person at a terminal.
+fn administrator(word: Word) -> i32 {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(name) = direct::talk_name(&arguments) {
+        return match open_talk(&name) {
+            Ok(mut talk) => {
+                let done = carry(word);
+                let fine = done.is_ok();
+                let _ = talk.say(&match done {
+                    Ok(_) => serde_json::json!({ "ok": true, "event": null }),
+                    Err(error) => serde_json::json!({ "ok": false, "error": error }),
+                });
+                if fine {
+                    direct::serve(&state_dir(), &mut talk);
+                }
+                i32::from(!fine)
+            }
+            Err(error) => told(Err(error)),
+        };
+    }
+    if word == Word::Direct {
+        let mut talk = direct::Talk { hears: Box::new(std::io::stdin().lock()), says: Box::new(std::io::stdout()) };
+        direct::serve(&state_dir(), &mut talk);
+        return 0;
+    }
+    told(carry(word))
+}
+
+fn carry(word: Word) -> Result<String, String> {
+    match word {
+        Word::Install => install(),
+        Word::Uninstall => uninstall(),
+        Word::Join { line, name } => join(&line, name.as_deref(), asks()),
+        Word::Unattended(on) => set_unattended(on),
+        Word::Setup { line, name } => install().and_then(|installed| match line {
             Some(line) => join(&line, name.as_deref(), asks()).map(|added| format!("{installed}\n{added}")),
             None => Ok(installed),
-        })),
-        Word::Wrong(text) => told(Err(text.into())),
+        }),
+        Word::Direct if !service_exists() => Err("Install the service first: remvanta service-install".into()),
+        _ => Ok(String::new()),
     }
+}
+
+fn pipe_path(name: &str) -> String {
+    format!(r"\\.\pipe\remvanta-{name}")
+}
+
+/// The administrator's end of the pipe. The app made it and runs with fewer rights, so it
+/// may learn who this program is and nothing more: it cannot act in its name.
+fn open_talk(name: &str) -> Result<direct::Talk, String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const IDENTIFICATION_ONLY: u32 = 0x0001_0000;
+    let pipe = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .security_qos_flags(IDENTIFICATION_ONLY)
+        .open(pipe_path(name))
+        .map_err(|e| format!("the app does not answer: {e}"))?;
+    let says = pipe.try_clone().map_err(|e| e.to_string())?;
+    Ok(direct::Talk { hears: Box::new(std::io::BufReader::new(pipe)), says: Box::new(says) })
+}
+
+/// The app's end of the pipe, made before the administrator's program is started. Only the
+/// system and the administrators may open the other end, one time, from this computer.
+fn make_talk(name: &str) -> Result<std::fs::File, String> {
+    use std::os::windows::io::FromRawHandle;
+    let path = wide(&pipe_path(name));
+    let rule = wide("D:P(A;;GA;;;SY)(A;;GA;;;BA)");
+    // SAFETY: both texts end in zero; the descriptor Windows makes is freed after use; the
+    // handle is checked and then owned by the file.
+    unsafe {
+        let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(rule.as_ptr(), 1, &mut descriptor, null_mut()) == 0 {
+            return Err("the pipe's rule could not be read".into());
+        }
+        let security =
+            SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: descriptor, bInheritHandle: 0 };
+        let handle = CreateNamedPipeW(
+            path.as_ptr(),
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+            PIPE_TYPE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+            1,
+            1 << 16,
+            1 << 16,
+            0,
+            &security,
+        );
+        let error = GetLastError();
+        LocalFree(descriptor);
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(format!("no private pipe could be made ({error})"));
+        }
+        Ok(std::fs::File::from_raw_handle(handle))
+    }
+}
+
+/// Waits until the administrator's program is at the other end.
+fn joined(pipe: std::fs::File) -> Result<direct::Talk, String> {
+    use std::os::windows::io::AsRawHandle;
+    // SAFETY: the pipe is open. An error here means that the other side is there already, or
+    // that it is gone, and then reading says so.
+    unsafe { ConnectNamedPipe(pipe.as_raw_handle(), null_mut()) };
+    let says = pipe.try_clone().map_err(|e| e.to_string())?;
+    Ok(direct::Talk { hears: Box::new(std::io::BufReader::new(pipe)), says: Box::new(says) })
+}
+
+/// Starts one of the administrator's commands and talks with it. `service`: with the
+/// service's own program, else with this very one. Windows asks for an administrator.
+pub fn converse<T>(service: bool, words: &str, talk: impl FnOnce(&mut direct::Talk) -> Result<T, String>) -> Result<T, String> {
+    let program = if service { installed_exe() } else { std::env::current_exe().map_err(|e| e.to_string())? };
+    let name = remvanta_engine::Uuid::new_v4().simple().to_string();
+    let pipe = make_talk(&name)?;
+    // Comes back once the administrator has answered.
+    as_administrator(&program, &format!("{words} --talk={name}"))?;
+    let mut both = joined(pipe)?;
+    // The first thing it says is whether its own command worked.
+    both.answer().and_then(|_| talk(&mut both))
 }
 
 /// An administrator's command says what happened, in the terminal it was typed in.
@@ -250,14 +367,6 @@ pub fn as_administrator(program: &Path, arguments: &str) -> Result<(), String> {
     if result as usize > 32 { Ok(()) } else { Err("Windows did not start it. An administrator must agree.".into()) }
 }
 
-/// Lets the service take over a PC the app has added: starts the setup step as an
-/// administrator, from this very program, with the line the server gave for it.
-pub fn take_over(line: &str, unattended: bool) -> Result<(), String> {
-    let arguments = super::take_over_arguments(line, unattended).ok_or("The server's line could not be used.")?;
-    let own = std::env::current_exe().map_err(|e| e.to_string())?;
-    as_administrator(&own, &arguments)
-}
-
 /// The administrator's switch for "connect when nobody is here". The helper holds the
 /// PC's identity, so the wish is left for it, as with adding the PC.
 fn set_unattended(on: bool) -> Result<String, String> {
@@ -346,7 +455,8 @@ fn install() -> Result<String, String> {
     // Started again if it ever ends by itself: after 5 s, 5 s, then a minute.
     tool("sc.exe", &["failure", name, "reset=", "86400", "actions=", "restart/5000/restart/5000/restart/60000"])?;
     // So that the service can be reached directly too, if that is ever turned on.
-    firewall::set(true, &target, &firewall::rule_name(true, DEV))?;
+    // A PC with another firewall may refuse it; the service works through a server all the same.
+    let _ = firewall::set(true, &target, &firewall::rule_name(true, DEV));
     tool("sc.exe", &["start", name])?;
     Ok(format!("{} is installed and running.", super::display_name(DEV)))
 }
@@ -882,4 +992,39 @@ fn helper() -> i32 {
     remvanta_engine::set_clipboard_gate(|| super::may_ask(&banner::desktop_on_screen()));
     let places = host::Places { folder: folder.clone(), busy: busy_note(), status: status_file(), version: env!("CARGO_PKG_VERSION") };
     host::run(config(folder), places, &Desk { banner: Banner::start() })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// Needs an administrator's rights, as the program at the other end has them.
+    #[test]
+    fn the_two_ends_of_the_private_pipe_hear_each_other() {
+        if tool("net.exe", &["session"]).is_err() {
+            println!("not an administrator: the pipe is not tried");
+            return;
+        }
+        let name = remvanta_engine::Uuid::new_v4().simple().to_string();
+        let pipe = make_talk(&name).unwrap();
+        assert!(make_talk(&name).is_err(), "nobody else can make the same one");
+        let other = std::thread::spawn({
+            let name = name.clone();
+            move || {
+                let mut talk = open_talk(&name).unwrap();
+                talk.say(&json!({"ok": true, "event": null})).unwrap();
+                let heard = talk.hear().unwrap();
+                talk.say(&json!({"ok": true, "event": heard["cmd"]})).unwrap();
+                assert!(talk.hear().is_none(), "the app is gone");
+            }
+        });
+        let mut talk = joined(pipe).unwrap();
+        talk.answer().unwrap();
+        assert_eq!(talk.ask(&json!({"cmd": "state"})).unwrap(), "state");
+        assert!(open_talk(&name).is_err(), "a second program is not let in");
+        drop(talk);
+        other.join().unwrap();
+    }
 }

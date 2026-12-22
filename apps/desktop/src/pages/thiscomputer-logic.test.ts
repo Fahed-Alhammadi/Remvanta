@@ -86,4 +86,13 @@ describe("handing this PC over to the service", () => {
     expect(takeOver({ possible: true, installed: false, appAdded: false, status: null })).toBeNull();
     expect(takeOver({ possible: true, installed: true, appAdded: true, status: added })).toBeNull();
   });
+
+  it("says that the service shares the PC by its address when there is no server", () => {
+    const direct = { enabled: true, has_password: true, port: 47820, listening: true, problem: "", addresses: ["192.168.1.20"], callers: [] };
+    const status = { version: "0.7.0", enrolled: false, name: "", server: "", organization: "", online: false, unattended: false, verification_code: "", key_protection: "", connected: ["Laptop"], direct };
+    expect(serviceView(status).lead).toContain("by its address");
+    expect(serviceView(status).connected).toBe("Connected now: Laptop.");
+    expect(serviceView({ ...status, direct: { ...direct, enabled: false } }).lead).toContain("not added to a server");
+    expect(serviceView({ ...status, no_screen: true }).lead).toContain("X11");
+  });
 });

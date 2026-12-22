@@ -25,6 +25,13 @@ export interface ServiceStatus {
   unattended: boolean; verification_code: string; key_protection: string; connected: string[];
   /** Linux: what the screen shows now cannot be shared. */
   no_screen?: boolean;
+  /** Its direct connections, once it has said how they stand. */
+  direct?: ServiceDirect;
+}
+
+export interface ServiceDirect {
+  enabled: boolean; has_password: boolean; port: number; listening: boolean; problem: string; addresses: string[];
+  callers: { device_id: string; name: string; platform: string; last_used: number }[];
 }
 
 export interface ServiceView { lead: string; rows: { title: string; value: string; good?: boolean }[]; unattended: boolean | null; connected: string }
@@ -33,6 +40,16 @@ export interface ServiceView { lead: string; rows: { title: string; value: strin
 export function serviceView(status: ServiceStatus | null): ServiceView {
   if (!status) {
     return { lead: "The Remvanta service is set up on this PC but does not answer. It starts with the PC; restarting the PC starts it again.", rows: [], unattended: null, connected: "" };
+  }
+  if (!status.enrolled && status.direct?.enabled) {
+    return {
+      lead: status.no_screen
+        ? "The Remvanta service shares this PC, but what its screen shows now cannot be shared: a Wayland session or a text terminal is in front. Nobody can connect until an X11 screen is."
+        : "The Remvanta service shares this PC by its address. It can be reached before anyone has signed in and while it is locked.",
+      rows: [{ title: "Service", value: `Running, version ${status.version}` }],
+      unattended: null,
+      connected: status.connected.length ? `Connected now: ${status.connected.join(", ")}.` : "Nobody is connected.",
+    };
   }
   if (!status.enrolled) {
     return {

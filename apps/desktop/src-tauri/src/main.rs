@@ -58,6 +58,8 @@ fn main() {
             shell::app_set,
             shell::service_status,
             shell::service_switch,
+            shell::service_direct,
+            shell::service_set_up,
             shell::open_link,
             shell::show_log,
             shell::permissions,

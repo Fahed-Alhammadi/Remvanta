@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import { appInfo, permissionAsk, permissions, quit, send, serviceStatus, serviceSwitch, useCore } from "../bridge";
+import { appInfo, permissionAsk, permissions, quit, send, serviceSetUp, serviceStatus, serviceSwitch, useCore } from "../bridge";
 import { administratorAsks, permissionRows, serviceView, takeOver } from "./thiscomputer-logic";
 import type { Permissions, ServiceStatus } from "./thiscomputer-logic";
 import type { State } from "../core";
 import { Confirm, Row, Switch } from "../ui";
-import { DirectHost } from "./direct";
+import { DirectHost, ServiceDirectHost } from "./direct";
 
 /** A server is chosen but this computer is not added: add it with a one-time code. */
 function AddWithCode({ state }: { state: State }) {
@@ -99,6 +99,7 @@ export function ServicePanel() {
       )}
       {view.unattended !== null && <p className="muted small">Changing it needs an administrator of this PC: {administratorAsks(thisSystem)}. {view.unattended ? "" : "While it is off, a person signed in here is asked for each connection, and nobody can connect at the sign-in screen."}</p>}
       {failed && <p className="banner danger" role="alert">{failed}</p>}
+      {status?.direct && <ServiceDirectHost direct={status.direct} onServer={status.enrolled} />}
       {view.connected && <p className="muted small">{view.connected} A banner at the top of the screen shows while someone is connected; a click on it ends the connection.</p>}
     </>
   );
@@ -138,13 +139,33 @@ function TakeOverOffer({ installed }: { installed: boolean }) {
   );
 }
 
+/** The same for a PC that is on no server: the service takes over its direct connections. */
+function SetUpOffer() {
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState("");
+  const start = () => { setBusy(true); setFailed(""); void serviceSetUp().catch((error) => setFailed(String(error))).finally(() => setBusy(false)); };
+  return (
+    <>
+      <h2>Reach this PC at the sign-in screen</h2>
+      <p className="muted">
+        The Remvanta service lets this PC be reached before anyone has signed in, while it is locked, and after a restart. Setting it up needs
+        an administrator of this PC once: {administratorAsks(thisSystem)}. The password and the computers that may connect stay as they are.
+        {thisSystem === "linux" ? " Only an X11 screen can be shared this way, not Wayland." : ""}
+      </p>
+      <p className="row"><button className="button secondary" disabled={busy} onClick={start}>{busy ? "Waiting for the administrator…" : "Set up the service…"}</button></p>
+      {failed && <p className="banner danger" role="alert">{failed}</p>}
+    </>
+  );
+}
+
 export function ThisComputer({ onAddServer }: { onAddServer: () => void }) {
   const { state, direct } = useCore();
   const [asking, setAsking] = useState<"" | "unattended" | "remove" | "quit">("");
   const [copied, setCopied] = useState(false);
   const { service, possible } = useService();
   if (!state) return null;
-  const directly = direct && <DirectHost direct={direct} onServer={state.enrolled} />;
+  // Where the service shares this PC, its panel shows the service's own.
+  const directly = direct && !service && <DirectHost direct={direct} onServer={state.enrolled} />;
   if (!state.server) {
     return (
       <section className="page">
@@ -152,6 +173,7 @@ export function ThisComputer({ onAddServer }: { onAddServer: () => void }) {
         {service && <ServicePanel />}
         {directly}
         {direct?.enabled && <SystemPermissions />}
+        {possible && !service && direct?.enabled && <SetUpOffer />}
         <h2>Your server</h2>
         <p className="muted">This computer is on no Remvanta server. With one you also reach your computers from a browser and from outside your network.</p>
         <p className="row"><button className="button secondary" onClick={onAddServer}>Add to a server…</button>

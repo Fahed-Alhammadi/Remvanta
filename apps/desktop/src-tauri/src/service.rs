@@ -32,6 +32,8 @@ pub enum Word {
     },
     /// An administrator turns "connect when nobody is here" on or off for the service.
     Unattended(bool),
+    /// An administrator changes direct connections of the service: one command a line.
+    Direct,
     /// Windows: an administrator lets other computers reach the app, or takes that back.
     Firewall(bool),
     /// What the installer runs, once, as an administrator: install, and add the PC when
@@ -46,8 +48,10 @@ pub enum Word {
 
 /// Reads the role from the arguments (without the program's own name).
 pub fn word(arguments: &[String]) -> Word {
-    // `--ask` is an option of adding the PC (see `asks`), not one of the words.
-    let rest: Vec<String> = arguments.iter().skip(1).filter(|argument| *argument != "--ask").cloned().collect();
+    // `--ask` is an option of adding the PC (see `asks`) and `--talk=` how the app is spoken
+    // with (see `direct`): not among the words.
+    let rest: Vec<String> =
+        arguments.iter().skip(1).filter(|argument| *argument != "--ask" && !argument.starts_with("--talk=")).cloned().collect();
     let rest = rest.as_slice();
     match arguments.first().map(String::as_str) {
         Some("service") => Word::Service,
@@ -64,6 +68,7 @@ pub fn word(arguments: &[String]) -> Word {
             [choice] if choice == "off" => Word::Unattended(false),
             _ => Word::Wrong("usage: remvanta service-unattended on|off"),
         },
+        Some("service-direct") => Word::Direct,
         Some("direct-firewall") => match rest {
             [choice] if choice == "open" => Word::Firewall(true),
             [choice] if choice == "close" => Word::Firewall(false),
@@ -263,6 +268,9 @@ pub struct Status {
     /// terminal), so nobody can connect until that changes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_screen: bool,
+    /// Its direct connections, once the helper has said how they stand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct: Option<direct::DirectStatus>,
 }
 
 /// What the app starts as an administrator to let the service take the PC over: the
@@ -376,6 +384,7 @@ pub mod win;
 pub use linux as system;
 #[cfg(windows)]
 pub use win as system;
+pub mod direct;
 #[cfg(any(windows, target_os = "linux"))]
 mod host;
 #[cfg(target_os = "linux")]
@@ -570,6 +579,8 @@ mod tests {
         assert_eq!(word(&arguments(&["direct-firewall", "open"])), Word::Firewall(true));
         assert_eq!(word(&arguments(&["direct-firewall", "close"])), Word::Firewall(false));
         assert!(matches!(word(&arguments(&["direct-firewall"])), Word::Wrong(_)));
+        assert_eq!(word(&arguments(&["service-direct", "--talk=-"])), Word::Direct);
+        assert_eq!(word(&arguments(&["service-setup", "--talk=-"])), Word::Setup { line: None, name: None });
     }
 
     #[test]

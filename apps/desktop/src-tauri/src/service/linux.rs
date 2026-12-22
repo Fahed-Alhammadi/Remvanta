@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use remvanta_engine::{AudioMode, ClipboardMode, Config, InputMode, UpdateConfig, Uuid};
 
+use super::direct;
 use super::seat::{self, Change, Facts, Screen};
 use super::{Status, Word, host, x11};
 use crate::paths::DEV;
@@ -49,15 +50,82 @@ pub fn run(word: Word) -> i32 {
         Word::Service | Word::Helper if make_dir(&state_dir(), 0o700).is_err() => 1,
         Word::Service => service(),
         Word::Helper => helper(),
-        Word::Install => told(install()),
-        Word::Uninstall => told(uninstall()),
-        Word::Join { line, name } => told(join(&line, name.as_deref(), asks())),
-        Word::Unattended(on) => told(set_unattended(on)),
-        Word::Setup { line, name } => told(install().and_then(|installed| match line {
+        word => administrator(word),
+    }
+}
+
+/// An administrator's command: for the app that waits at the other end of its input and
+/// output, or for a person at a terminal.
+fn administrator(word: Word) -> i32 {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(name) = direct::talk_name(&arguments) {
+        return match open_talk(&name) {
+            Ok(mut talk) => {
+                let done = carry(word);
+                let fine = done.is_ok();
+                let _ = talk.say(&match done {
+                    Ok(_) => serde_json::json!({ "ok": true, "event": null }),
+                    Err(error) => serde_json::json!({ "ok": false, "error": error }),
+                });
+                if fine {
+                    direct::serve(&state_dir(), &mut talk);
+                }
+                i32::from(!fine)
+            }
+            Err(error) => told(Err(error)),
+        };
+    }
+    if word == Word::Direct {
+        direct::serve(&state_dir(), &mut stdio());
+        return 0;
+    }
+    told(carry(word))
+}
+
+fn carry(word: Word) -> Result<String, String> {
+    match word {
+        Word::Install => install(),
+        Word::Uninstall => uninstall(),
+        Word::Join { line, name } => join(&line, name.as_deref(), asks()),
+        Word::Unattended(on) => set_unattended(on),
+        Word::Setup { line, name } => install().and_then(|installed| match line {
             Some(line) => join(&line, name.as_deref(), asks()).map(|added| format!("{installed}\n{added}")),
             None => Ok(installed),
-        })),
+        }),
+        Word::Direct if !serving() => Err("Install the service first: sudo remvanta service-install".into()),
+        _ => Ok(String::new()),
     }
+}
+
+fn stdio() -> direct::Talk {
+    direct::Talk { hears: Box::new(std::io::stdin().lock()), says: Box::new(std::io::stdout()) }
+}
+
+/// pkexec leaves the program its input and output, and the app is at the other end.
+fn open_talk(_name: &str) -> Result<direct::Talk, String> {
+    Ok(stdio())
+}
+
+/// Starts one of the administrator's commands and talks with it. `service`: with the
+/// service's own program, else with this very one. The system asks for an administrator.
+pub fn converse<T>(service: bool, words: &str, talk: impl FnOnce(&mut direct::Talk) -> Result<T, String>) -> Result<T, String> {
+    let program = if service {
+        let folder = seat::program_dir(DEV);
+        seat::program(&folder, folder.join("AppRun").exists())
+    } else {
+        own_program()?
+    };
+    let command = seat::as_administrator(&program, &format!("{words} --talk=-"));
+    let mut asked = Program::new(&command[0]).args(&command[1..]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|_| {
+        format!("This needs an administrator, and this PC has no pkexec to ask one. In a terminal: sudo \"{}\" {words}", program.display())
+    })?;
+    let (Some(says), Some(hears)) = (asked.stdin.take(), asked.stdout.take()) else { return Err("no way to talk to the program".into()) };
+    let mut both = direct::Talk { hears: Box::new(std::io::BufReader::new(hears)), says: Box::new(says) };
+    // The first thing it says is whether its own command worked.
+    let result = both.answer().and_then(|_| talk(&mut both));
+    drop(both);
+    let _ = asked.wait();
+    result
 }
 
 /// An administrator's command says what happened, in the terminal it was typed in.
@@ -153,13 +221,6 @@ fn own_program() -> Result<PathBuf, String> {
         Some(package) => Ok(package),
         None => std::env::current_exe().map_err(|e| e.to_string()),
     }
-}
-
-/// Lets the service take over a PC the app has added: starts the setup step as an
-/// administrator, from this very program, with the line the server gave for it.
-pub fn take_over(line: &str, unattended: bool) -> Result<(), String> {
-    let words = super::take_over_arguments(line, unattended).ok_or("The server's line could not be used.")?;
-    as_administrator(&own_program()?, &words)
 }
 
 // ---------------------------------------------------------------- the administrator's commands

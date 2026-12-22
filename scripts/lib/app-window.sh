@@ -15,8 +15,13 @@ app_start() {
 APP_ARGS=
 app_stop() {
     # shellcheck disable=SC2016  # the container's shell expands this, not this one
-    a sh -c 'kill "$(cat /work/app.pid)" 2>/dev/null; rm -f /work/app.pid' || true
-    sleep 1
+    a sh -c 'pid=$(cat /work/app.pid 2>/dev/null) || exit 0
+        rm -f /work/app.pid
+        kill "$pid" 2>/dev/null
+        n=0
+        # Until it is really gone: it holds a port and its folder that long.
+        while kill -0 "$pid" 2>/dev/null && [ "$n" -lt 50 ]; do n=$((n + 1)); sleep 0.2; done' || true
+    sleep 0.5
 }
 # The X window with this exact title, once it is on screen.
 window() {
