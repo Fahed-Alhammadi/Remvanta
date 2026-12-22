@@ -13,6 +13,7 @@ pub mod audio;
 pub mod capture;
 pub mod clipboard;
 mod devkey;
+mod direct;
 mod ending;
 pub mod files;
 mod grant;

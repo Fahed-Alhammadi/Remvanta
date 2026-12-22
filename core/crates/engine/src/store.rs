@@ -64,12 +64,18 @@ impl Store {
         Ok(Store { dir: dir.to_owned() })
     }
 
-    fn read(&self, name: &str) -> Option<Vec<u8>> {
+    /// What belongs to direct connections: a folder of its own, with a key of its own, that
+    /// leaving a server does not touch.
+    pub fn direct(&self) -> Result<Store> {
+        Store::open(&self.dir.join("direct"))
+    }
+
+    pub(crate) fn read(&self, name: &str) -> Option<Vec<u8>> {
         fs::read(self.dir.join(name)).ok()
     }
 
     /// Writes a file so that it is never seen half-written and only the user can read it.
-    fn write(&self, name: &str, bytes: &[u8]) -> Result<()> {
+    pub(crate) fn write(&self, name: &str, bytes: &[u8]) -> Result<()> {
         let tmp = self.dir.join(format!(".{name}.tmp"));
         {
             let mut options = fs::OpenOptions::new();
