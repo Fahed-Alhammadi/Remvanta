@@ -255,11 +255,13 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
-      - run: shellcheck -x core/build.sh scripts/lib/go.sh scripts/e2e-linux.sh scripts/e2e-update.sh scripts/e2e-browser-control.sh scripts/test-core-in-docker.sh
+      - run: shellcheck -x core/build.sh scripts/lib/go.sh scripts/e2e-linux.sh scripts/e2e-update.sh scripts/e2e-browser-control.sh scripts/e2e-direct.sh scripts/test-core-in-docker.sh
       - name: Build the core and the test agent in the build image
         run: REMVANTA_BUILD_JOBS=4 core/build.sh
       - name: Build the server image
         run: docker build -t remvanta:ci .
+      - name: Two computers reach each other by address and password, with no server
+        run: sh scripts/e2e-direct.sh remvanta:ci
       - name: A browser controls computers that run the core, with nobody there
         # The browser runs in Playwright's own image, the version the console's tests are pinned to.
         run: |

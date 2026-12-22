@@ -879,7 +879,7 @@ impl Core {
             }
         });
         self.start_connector();
-        self.direct_start();
+        self.direct_start().await;
         if self.store.refresh_token().is_some()
             && let Ok(access) = self.access().await
             && let Some(api) = &self.api
@@ -997,9 +997,9 @@ impl Core {
                 self.emit_state();
                 self.emit_direct();
             }
-            Command::DirectHost { enabled } => self.direct_host(enabled),
-            Command::DirectPassword { password, forget } => self.direct_password(&password.0, forget),
-            Command::DirectPort { port } => self.direct_port(port),
+            Command::DirectHost { enabled } => self.direct_host(enabled).await,
+            Command::DirectPassword { password, forget } => self.direct_password(&password.0, forget).await,
+            Command::DirectPort { port } => self.direct_port(port).await,
             Command::DirectConnect { address, password, capabilities } => self.direct_connect(address, password, capabilities),
             Command::DirectOpen { device_id, capabilities } => self.direct_open(device_id, capabilities),
             Command::DirectSaved { device_id, name, address } => self.direct_saved(device_id, &name, &address),
@@ -1524,7 +1524,7 @@ impl Core {
             }
             Internal::Tick => {
                 self.tick();
-                self.direct_tick();
+                self.direct_tick().await;
             }
         }
     }

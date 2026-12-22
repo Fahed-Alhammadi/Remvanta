@@ -60,7 +60,15 @@ Until 0.3.0 three separate apps linked the core as a C library (`crates/ffi`). T
 | `audio_mute` | `session_id`, `muted` | Controller: stops or resumes playing the other computer's sound here. Nothing is sent to the host. |
 | `display_select` | `session_id`, `display_id` | Controller: shares another of the host's screens (an `id` from the `displays` event). Answered with a `displays` event. |
 | `set_unattended` | `enabled` | Whether this computer may be reached while nobody answers. Off by default, stored on this computer. Turning it off ends unattended sessions. |
-| `state` | | Asks for a `state` event. |
+| `state` | | Asks for a `state` and a `direct` event. |
+| `direct_host` | `enabled` | Whether other computers may use this one by its address and password, with no server (`contracts/direct.md`). Off by default. Turning it off ends such sessions. Errors: `PASSWORD_NEEDED`, `NOT_POSSIBLE`. |
+| `direct_password` | `password`, `forget` | Sets that password, ten characters or more. It is not kept and cannot be asked for. `forget` also removes the computers that connect without it. Error `PASSWORD_NOT_SET`. |
+| `direct_port` | `port` | The port to listen on, 47820 unless changed. |
+| `direct_connect` | `address`, `password`, `capabilities` | Connects to a computer by its address for the first time. Answered with `session` events or `direct_failed`. The computer is saved, the password is not. |
+| `direct_open` | `device_id`, `capabilities` | Connects to a saved computer, without a password. |
+| `direct_saved` | `device_id`, `name`, `address` | Changes a saved computer. An empty name leaves it as it is. |
+| `direct_remove` | `device_id` | Removes a saved computer. |
+| `direct_forget` | `device_id` | Removes a computer that may connect to this one without the password, and ends its session. |
 
 ## Events (core to app)
 
@@ -73,12 +81,14 @@ Until 0.3.0 three separate apps linked the core as a C library (`crates/ffi`). T
 | `handover` | `join_line`: give it to the program that takes over (`service-setup` on Windows) |
 | `devices` | `items` |
 | `session_requested` | `session_id`, `user_name`, `controller_name`, `controller_platform`, `capabilities`, `expires_at`: show the question. `controller_platform` is `browser` when the request comes from the web console, which can only watch; say so. |
-| `session` | `session_id`, `role`, `state`, `peer_device_id`, `peer_name`, `verification_code`, `trust`, `key_protection`, `capabilities`, `route`, `reason`, `width`, `height`, `unattended` |
+| `session` | `session_id`, `role`, `state`, `peer_device_id`, `peer_name`, `verification_code`, `trust`, `key_protection`, `capabilities`, `route`, `reason`, `width`, `height`, `unattended`, `via` (`server`, or `direct` for a session no server knows of) |
 | `file` | `session_id`, `transfer_id`, `direction`, `name`, `size`, `done`, `state`, `error`, `path` | One file transfer changed. `transfer_id` is `out-N` (this device sends) or `in-N` (it receives), empty when a file could not even be offered. `state` is `offered`, `active`, `done`, `failed` or `cancelled`. `path` is where a received file was saved. Progress comes at most four times a second. |
 | `clipboard` | `session_id`, `direction`, `bytes`, `error` | One clipboard transfer finished or failed. `direction` is `sent` or `received` on the controller, `written` or `read` on the host. `error` is empty or one of `not_allowed`, `empty`, `not_text`, `too_large`, `busy`, `failed`. The text itself is never in an event. |
 | `update` | `state`, `version`, `notes`, `error`, `automatic` | Where the app's own update stands: `idle`, `checking`, `current` (this is the newest), `downloading`, `ready` (downloaded and its signature checked: offer "Restart to update"), `installed` (start the app again), `manual` (a newer version exists and this build cannot replace itself: link to the release page), `failed`, `unsupported` (a build without updates). The core never restarts the app. |
 | `audio` | `session_id`, `playing`, `hertz` | Controller, in a session granted `audio`: sound from the other computer started or stopped. `hertz` is the pitch of a steady tone and is there for tests. |
 | `displays` | `session_id`, `displays`, `current` | Controller: the host's screens (`id`, `name`) in its system's order and the `id` of the one that is shared. Comes once after connecting and after each `display_select`. An empty list means the host offers no choice; show a way to choose only when there are two or more. A `name` may be empty: label screens by their place in the list. After a change the `session` event comes again with the new `width` and `height`. |
+| `direct` | `possible`, `enabled`, `has_password`, `port`, `listening`, `problem`, `addresses`, `callers`, `saved`, `recent`: everything about direct connections, at the start and after each change. `possible` is empty, or why this computer cannot be reached this way: `service` (this program does not share it) or `wayland`. `problem` is empty or `port_taken` (tried again every ten seconds). `callers` may use this computer without the password, `saved` are the ones this computer uses; both hold `device_id`, `name`, `platform`, `address`, `last_used` (Unix seconds, 0 for `saved`). `recent` holds the last 200 connections and wrong passwords, oldest first: `at`, `name`, `address`, `seconds`, `result` (`connected` or `wrong_password`). |
+| `direct_failed` | `address`, `device_id`, `code`, `wait` | A direct connection did not come about. `code`: `bad_address`, `not_own_network`, `no_answer`, `older` or `newer` (the other app is), `wrong_password`, `too_many` (wait `wait` seconds), `not_known` (it wants the password again), `busy`, `changed` (another computer than the one that was saved), `broken`. |
 | `error` | `code`, `message`, `session_id` |
 
 `state` of a session: `requested`, `connecting`, `connected`, `reconnecting`, `ended`.
@@ -147,6 +157,9 @@ copied files leave a device that has to enroll again.
 ## Files in the state folder
 
 `identity.json` (server, device id, name, the unattended switch), `device.key` (or `device.hwkey`, the handle of a key in secure hardware), `pins.json` (other devices' keys), `refresh.token`.
+`direct/` holds what belongs to direct connections and stays when a server is left: `book.json` (the switch, the port,
+this computer's own id, the two lists), `device.key` or `device.hwkey` (a key of its own), `password.json` (the password's
+record, not the password), `limits.json` (wrong passwords), `recent.json`.
 The folder is mode 0700 and the files 0600.
 
 ## Things found while building it

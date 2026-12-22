@@ -69,14 +69,18 @@ pub(super) struct Direct {
 }
 
 impl Direct {
-    fn stop(&mut self) {
-        self.listeners.drain(..).for_each(|l| l.abort());
+    /// Closes the port, and waits until it is closed: it may be opened again right after.
+    async fn stop(&mut self) {
+        for listener in self.listeners.drain(..) {
+            listener.abort();
+            let _ = listener.await;
+        }
     }
 }
 
 impl Drop for Direct {
     fn drop(&mut self) {
-        self.stop();
+        self.listeners.drain(..).for_each(|l| l.abort());
     }
 }
 
@@ -124,12 +128,12 @@ impl Core {
     }
 
     /// At the start: goes on as it was left, on a computer that used this before.
-    pub(super) fn direct_start(&mut self) {
+    pub(super) async fn direct_start(&mut self) {
         if self.store.has_direct() {
             if let Err(error) = self.door() {
                 log!("direct connections could not be started: {error:#}");
             }
-            self.direct_listen();
+            self.direct_listen().await;
         }
     }
 
@@ -139,8 +143,8 @@ impl Core {
     }
 
     /// Opens or closes the port, as the switch says.
-    fn direct_listen(&mut self) {
-        self.direct.stop();
+    async fn direct_listen(&mut self) {
+        self.direct.stop().await;
         self.direct.problem = "";
         let Some(door) = self.direct.door.clone() else { return };
         let (enabled, port) = {
@@ -220,13 +224,13 @@ impl Core {
     }
 
     /// Once a second: a port that was taken is tried again, and new addresses are told.
-    pub(super) fn direct_tick(&mut self) {
+    pub(super) async fn direct_tick(&mut self) {
         self.direct.ticks += 1;
         if self.direct.door.is_none() || !self.direct.ticks.is_multiple_of(LOOK_EVERY) {
             return;
         }
         if !self.direct.problem.is_empty() {
-            self.direct_listen();
+            self.direct_listen().await;
         }
         let addresses: Vec<String> = address::here().iter().map(ToString::to_string).collect();
         let list = serde_json::to_string(&addresses).unwrap_or_default();
@@ -258,7 +262,7 @@ impl Core {
         }
     }
 
-    pub(super) fn direct_host(&mut self, enabled: bool) {
+    pub(super) async fn direct_host(&mut self, enabled: bool) {
         if enabled && !self.door().is_ok_and(|door| door.has_password()) {
             self.error("PASSWORD_NEEDED", "Set a password first.", None);
             return self.emit_direct();
@@ -269,16 +273,16 @@ impl Core {
             return self.emit_direct();
         }
         if self.direct_change(|book| book.enabled = enabled) || !enabled {
-            self.direct_listen();
+            self.direct_listen().await;
         }
         if !enabled {
-            self.direct.stop();
+            self.direct.stop().await;
             self.direct_end_hosted(None, "unattended_off");
         }
         self.emit_direct();
     }
 
-    pub(super) fn direct_password(&mut self, password: &str, forget: bool) {
+    pub(super) async fn direct_password(&mut self, password: &str, forget: bool) {
         let set = password::make(password).and_then(|file| self.door()?.set_password(file));
         if let Err(error) = set {
             self.error("PASSWORD_NOT_SET", &format!("The password was not set: {error:#}."), None);
@@ -288,13 +292,13 @@ impl Core {
         if forget && self.direct_change(|book| book.callers.clear()) {
             self.direct_end_hosted(None, "unattended_off");
         }
-        self.direct_listen();
+        self.direct_listen().await;
         self.emit_direct();
     }
 
-    pub(super) fn direct_port(&mut self, port: u16) {
+    pub(super) async fn direct_port(&mut self, port: u16) {
         if port != 0 && self.direct_change(|book| book.port = port) {
-            self.direct_listen();
+            self.direct_listen().await;
         }
         self.emit_direct();
     }
@@ -556,6 +560,25 @@ mod tests {
         let direct = Way::Direct { out, address: String::new(), since: 0 };
         assert_eq!(clock(&direct, 1_900_000_000), 0);
         assert_eq!(clock(&Way::Server, 1_900_000_000), 1_900_000_000);
+    }
+
+    #[tokio::test]
+    async fn a_port_that_was_closed_can_be_opened_again_at_once() {
+        let dir = std::env::temp_dir().join(format!("remvanta-reopen-{}", Uuid::new_v4()));
+        let store = Store::open(&dir).unwrap();
+        let book = Book::open(&store).unwrap();
+        let key = Arc::new(Key::generate(None).unwrap());
+        let door = Arc::new(Door::open(store, End { device_id: book.device_id, key, name: "PC".into(), platform: "linux".into() }, book));
+        let port = net::bind(0).unwrap()[0].local_addr().unwrap().port();
+        let mut direct = Direct::default();
+        for _ in 0..20 {
+            let tell: Tell = Arc::new(|_| ());
+            let sockets = net::bind(port).expect("closed before it is opened again");
+            direct.listeners = sockets.into_iter().map(|s| tokio::spawn(net::listen(s, door.clone(), tell.clone()))).collect();
+            tokio::task::yield_now().await;
+            direct.stop().await;
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
