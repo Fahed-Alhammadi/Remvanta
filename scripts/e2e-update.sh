@@ -60,6 +60,12 @@ chmod -R a+rwX "$WORK"
 
 docker run -d --name "$NAME" -v "$WORK:/work" -v remvanta-linux-target:/target:ro remvanta-linux-build \
     python3 -m http.server "$PORT" --bind 127.0.0.1 --directory /work/feed >/dev/null
+i=0
+until docker exec "$NAME" python3 -c "import socket; socket.create_connection(('127.0.0.1', $PORT), 1).close()" 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -le 40 ] || fail "the test feed did not start"
+    sleep 0.25
+done
 update() { # version, then extra options
     version=$1
     shift

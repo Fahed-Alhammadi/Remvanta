@@ -410,8 +410,11 @@ done
 owner approve "$(sed -n 's/^OPEN //p' "$WORK/signin2.log")"
 wait "$SIGNIN_PID" || fail "the second sign-in did not finish"
 SIGNIN_PID=""
+# Only this session counts: a host that was started again rightly refuses an older session
+# that the server still offers, when the controller's word that it ended was lost.
+refused_before=$(grep -c 'UNATTENDED_REFUSED' "$WORK/host.log" || true)
 unattended spare || fail "a controller the host has never met could not connect unattended: $(tail -3 "$WORK/unattended.log")"
-if grep -q 'UNATTENDED_REFUSED' "$WORK/host.log"; then fail "the host refused a controller it has not met: $(grep UNATTENDED_REFUSED "$WORK/host.log" | tail -1)"; fi
+if [ "$(grep -c 'UNATTENDED_REFUSED' "$WORK/host.log" || true)" -gt "$refused_before" ]; then fail "the host refused a controller it has not met: $(grep UNATTENDED_REFUSED "$WORK/host.log" | tail -1)"; fi
 pass "a controller the host has never met connects with nobody answering, on the server's signed word about the person"
 
 # The server goes away for a while (a restart, an update, the network). The host comes back

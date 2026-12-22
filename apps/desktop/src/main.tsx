@@ -34,8 +34,9 @@ function Main() {
   useEffect(() => {
     if (loaded) void devOption("COMMANDS").then((text) => { if (text) for (const command of JSON.parse(text) as { cmd: string }[]) void send(command); });
   }, [loaded]);
-  // Test hook: connect to this computer (its id) as soon as the person is signed in, to look only.
-  const signedIn = core.state?.signed_in === true;
+  // Test hook: connect to this computer (its id) as soon as the person is signed in and this
+  // computer is connected to the server, to look only.
+  const signedIn = core.state?.signed_in === true && core.state.online;
   useEffect(() => {
     if (signedIn) void devOption("AUTOCONNECT").then((id) => { if (id) void send({ cmd: "connect", device_id: id, capabilities: ["view"] }); });
   }, [signedIn]);
