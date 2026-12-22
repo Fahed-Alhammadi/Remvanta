@@ -1335,3 +1335,83 @@ func TestTheHubKeepsAFewMessagesForAShortTime(t *testing.T) {
 		t.Fatalf("old messages still wait: %d devices", len(h.held))
 	}
 }
+
+func TestOneMessageTooLargeToHoldDoesNotStopTheServer(t *testing.T) {
+	h, id := newHub(), uuid.New()
+	h.send(id, make([]byte, heldBytes+1), true)
+	h.tidy(time.Now())
+	if n := h.waiting(id); n != 0 {
+		t.Fatalf("%d messages wait", n)
+	}
+	// Nor does it push out what waits already.
+	h.send(id, []byte("x"), true)
+	h.send(id, make([]byte, heldBytes+1), true)
+	h.tidy(time.Now())
+	if n := h.waiting(id); n != 1 {
+		t.Fatalf("%d messages wait", n)
+	}
+}
+
+// heldTexts is what waits for a device, in order.
+func heldTexts(h *hub, device uuid.UUID) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var texts []string
+	for _, m := range h.held[device] {
+		texts = append(texts, string(m.raw))
+	}
+	return strings.Join(texts, " ")
+}
+
+func hubConn(id uuid.UUID, size int) *signalConn {
+	return &signalConn{device: deviceAuth{ID: id}, queue: make(chan queued, size), cancel: func() {}}
+}
+
+func TestAMessageForADeviceThatIsTooSlowWaits(t *testing.T) {
+	h, id := newHub(), uuid.New()
+	slow := hubConn(id, 2)
+	h.add(slow)
+	h.catchUp(slow)
+	for _, text := range []string{"1", "2", "3", "4"} {
+		h.send(id, []byte(text), true)
+	}
+	// Room again, but the connection is given up: what comes now must not overtake.
+	first := <-slow.queue
+	slow.unsent = &first
+	h.send(id, []byte("5"), true)
+	h.remove(slow)
+	if got := heldTexts(h, id); got != "1 2 3 4 5" {
+		t.Fatalf("waiting: %q", got)
+	}
+}
+
+func TestWhatAReplacedConnectionDidNotSendGoesFirst(t *testing.T) {
+	h, id := newHub(), uuid.New()
+	old := hubConn(id, 4)
+	h.add(old)
+	h.catchUp(old)
+	h.send(id, []byte("1"), true)
+	h.send(id, []byte("2"), true)
+	h.add(hubConn(id, 4))
+	h.send(id, []byte("3"), true)
+	h.remove(old)
+	if got := heldTexts(h, id); got != "1 2 3" {
+		t.Fatalf("waiting: %q", got)
+	}
+}
+
+func TestNothingWaitsForARemovedDeviceWhateverItsConnectionsDo(t *testing.T) {
+	h, id := newHub(), uuid.New()
+	old, new := hubConn(id, 4), hubConn(id, 1)
+	h.add(old)
+	h.catchUp(old)
+	h.send(id, []byte("1"), true)
+	h.add(new)
+	h.drop(id)
+	h.send(id, []byte("2"), true)
+	h.remove(old)
+	h.remove(new)
+	if got := heldTexts(h, id); got != "" {
+		t.Fatalf("waiting: %q", got)
+	}
+}

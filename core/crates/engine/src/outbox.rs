@@ -6,13 +6,14 @@
 //! works, or leave one open that has ended.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
 use remvanta_protocol::wire::Envelope;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use uuid::Uuid;
 
 /// How long a message is worth sending. The server gives up on a session's setup after 30 s.
 const WAITS_FOR: Duration = Duration::from_secs(30);
@@ -25,9 +26,23 @@ pub(crate) type Dated = (Instant, Envelope);
 struct Inner {
     link: Option<UnboundedSender<Dated>>,
     waiting: VecDeque<Dated>,
+    /// The requests whose answer went to `link`.
+    answered: HashSet<Uuid>,
 }
 
 impl Inner {
+    /// Hands a message to the connection. When there is none, it waits.
+    fn pass(&mut self, dated: Dated) {
+        let answer = dated.1.session_id.filter(|_| dated.1.kind == "session.decision");
+        match &self.link {
+            Some(link) => match link.send(dated) {
+                Ok(()) => self.answered.extend(answer),
+                Err(unsent) => self.wait(unsent.0),
+            },
+            None => self.wait(dated),
+        }
+    }
+
     fn wait(&mut self, dated: Dated) {
         // A lease is renewed every few seconds anyway.
         if dated.1.kind == "lease.renew" {
@@ -45,29 +60,27 @@ pub(crate) struct Outbox(Arc<Mutex<Inner>>);
 
 impl Outbox {
     pub fn send(&self, envelope: Envelope) {
-        let mut inner = self.0.lock().expect("outbox");
-        let dated = (Instant::now(), envelope);
-        match &inner.link {
-            Some(link) => {
-                if let Err(unsent) = link.send(dated) {
-                    inner.wait(unsent.0);
-                }
-            }
-            None => inner.wait(dated),
-        }
+        self.0.lock().expect("outbox").pass((Instant::now(), envelope));
     }
 
     /// The connection is up: what waited goes out first.
     pub fn open(&self) -> UnboundedReceiver<Dated> {
         let (sender, receiver) = unbounded_channel();
         let mut inner = self.0.lock().expect("outbox");
+        inner.link = Some(sender);
+        inner.answered.clear();
         for dated in std::mem::take(&mut inner.waiting) {
             if dated.0.elapsed() < WAITS_FOR {
-                let _ = sender.send(dated);
+                inner.pass(dated);
             }
         }
-        inner.link = Some(sender);
         receiver
+    }
+
+    /// Whether the answer to this request went to the connection that is up now. The server
+    /// may ask once more before it reads it.
+    pub fn answered(&self, session: Uuid) -> bool {
+        self.0.lock().expect("outbox").answered.contains(&session)
     }
 
     /// The connection is gone. `unsent` is a message that could not be written; it and what
@@ -148,6 +161,25 @@ mod tests {
         }
         let kept = kinds(&mut outbox.open());
         assert_eq!((kept.len(), kept[0].as_str()), (MOST, "5"));
+    }
+
+    #[test]
+    fn an_answer_counts_as_given_while_its_connection_lasts() {
+        let answer = |id| Envelope::new("session.decision", Some(id), json!({}));
+        let (early, late, other) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+        let outbox = Outbox::default();
+        outbox.send(answer(early));
+        let mut first = outbox.open();
+        outbox.send(answer(late));
+        outbox.send(Envelope::new("session.end", Some(other), json!({})));
+        assert!(outbox.answered(early) && outbox.answered(late));
+        assert!(!outbox.answered(other));
+        // The first was written, the second was not: only the second is sure to arrive.
+        first.try_recv().expect("the first answer");
+        outbox.close(first, None);
+        let _second = outbox.open();
+        assert!(!outbox.answered(early), "it may be lost, so the person is asked again");
+        assert!(outbox.answered(late));
     }
 
     #[test]

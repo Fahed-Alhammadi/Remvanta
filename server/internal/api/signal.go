@@ -77,17 +77,13 @@ func (s *Server) envelope(typ string, sessionID uuid.UUID, version int64, payloa
 type hub struct {
 	mu    sync.Mutex
 	conns map[uuid.UUID]*signalConn
-	held  map[uuid.UUID][]heldMessage
-}
-
-type heldMessage struct {
-	at  time.Time
-	raw []byte
+	held  map[uuid.UUID][]queued // never an empty list
 }
 
 type queued struct {
 	raw  []byte
 	keep bool
+	at   time.Time
 }
 
 type signalConn struct {
@@ -95,7 +91,8 @@ type signalConn struct {
 	host   string // the name the device used to reach this server; the relay is at the same name
 	queue  chan queued
 	cancel context.CancelFunc
-	// The device was told what it missed. Until then, new messages wait behind the held ones.
+	// The device was told what it missed. Until then, new messages wait behind the held ones,
+	// and again once the connection is given up because its queue is full.
 	caughtUp bool
 	// The device was disconnected on purpose: nothing it did not get is kept.
 	dropped bool
@@ -104,7 +101,7 @@ type signalConn struct {
 }
 
 func newHub() *hub {
-	return &hub{conns: map[uuid.UUID]*signalConn{}, held: map[uuid.UUID][]heldMessage{}}
+	return &hub{conns: map[uuid.UUID]*signalConn{}, held: map[uuid.UUID][]queued{}}
 }
 
 func (h *hub) add(c *signalConn) {
@@ -128,18 +125,26 @@ func (h *hub) remove(c *signalConn) {
 	if c.dropped {
 		return
 	}
+	var left []queued
 	if c.unsent != nil && c.unsent.keep {
-		h.give(c.device.ID, *c.unsent)
+		left = append(left, *c.unsent)
 	}
-	for {
-		select {
-		case m := <-c.queue:
-			if m.keep {
-				h.give(c.device.ID, m)
-			}
-		default:
-			return
+	for len(c.queue) > 0 {
+		if m := <-c.queue; m.keep {
+			left = append(left, m)
 		}
+	}
+	now := h.conns[c.device.ID]
+	if now != nil && now.dropped {
+		return
+	}
+	// It is older than what waits already.
+	if now == nil || !now.caughtUp {
+		h.hold(c.device.ID, append(left, h.held[c.device.ID]...))
+		return
+	}
+	for _, m := range left {
+		h.give(c.device.ID, m)
 	}
 }
 
@@ -156,7 +161,7 @@ func (h *hub) catchUp(c *signalConn) {
 	delete(h.held, c.device.ID)
 	for _, m := range held {
 		if time.Since(m.at) < heldFor {
-			h.give(c.device.ID, queued{m.raw, true})
+			h.give(c.device.ID, m)
 		}
 	}
 }
@@ -199,33 +204,45 @@ func (h *hub) relayHost(device uuid.UUID) string {
 func (h *hub) send(device uuid.UUID, message []byte, keep bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.give(device, queued{message, keep})
+	h.give(device, queued{message, keep, time.Now()})
 }
 
 // give is send for a caller that holds the lock.
 func (h *hub) give(device uuid.UUID, m queued) {
 	c := h.conns[device]
-	if c == nil || (m.keep && !c.caughtUp) {
-		if m.keep {
-			h.hold(device, m.raw)
-		}
+	if c != nil && c.dropped {
 		return
 	}
-	select {
-	case c.queue <- m:
-	default:
-		c.cancel()
+	if c != nil && (c.caughtUp || !m.keep) {
+		select {
+		case c.queue <- m:
+			return
+		default:
+			c.caughtUp = false
+			c.cancel()
+		}
+	}
+	if m.keep {
+		h.hold(device, append(h.held[device], m))
 	}
 }
 
-func (h *hub) hold(device uuid.UUID, raw []byte) {
-	held, size := append(h.held[device], heldMessage{time.Now(), raw}), 0
-	for _, m := range held {
-		size += len(m.raw)
+// hold sets what waits for a device, oldest first, and drops the oldest beyond the limits.
+// A message too large to wait at all is left out: real ones are a few KB.
+func (h *hub) hold(device uuid.UUID, messages []queued) {
+	held, size := make([]queued, 0, len(messages)), 0
+	for _, m := range messages {
+		if len(m.raw) <= heldBytes {
+			held, size = append(held, m), size+len(m.raw)
+		}
 	}
 	for len(held) > heldMost || size > heldBytes {
 		size -= len(held[0].raw)
 		held = held[1:]
+	}
+	if len(held) == 0 {
+		delete(h.held, device)
+		return
 	}
 	h.held[device] = held
 }

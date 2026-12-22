@@ -1647,6 +1647,12 @@ impl Core {
                 if !self.hosting || self.hosts_directly() {
                     return self.send("session.decision", id, json!({"approve": false}));
                 }
+                // After a reconnect the server asks again before it reads the answer that
+                // waited here. The person is not asked twice.
+                if self.outbox.answered(id) {
+                    log!("session {id}: asked again, the answer is on its way");
+                    return;
+                }
                 self.pending.retain(|_, a| a.since.elapsed() < Duration::from_secs(600));
                 self.pending.insert(
                     id,
