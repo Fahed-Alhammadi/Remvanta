@@ -17,7 +17,7 @@ use x11rb::{
 use crate::input::{Button, InputEvent, InputSink};
 
 /// True in a Wayland session, where XTEST would only reach X11 programs.
-fn wayland() -> bool {
+pub(crate) fn wayland() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
 }
 

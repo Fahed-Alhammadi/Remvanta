@@ -36,8 +36,9 @@ pub use audio::AudioMode;
 pub use clipboard::ClipboardMode;
 pub use clipboard::set_gate as set_clipboard_gate;
 pub use devkey::{Hardware, KeyStore};
+pub use direct::{Secret, book::Recent};
 pub use input::{InputEvent, InputMode};
-pub use runtime::{Command, Config, Engine, Event, Frame, FrameSink};
+pub use runtime::{Command, Config, Engine, Event, Frame, FrameSink, Known};
 pub use update::UpdateConfig;
 
 /// Writes one line to the log file for the app around the core (an update it installs, for

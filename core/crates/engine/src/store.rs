@@ -70,6 +70,11 @@ impl Store {
         Store::open(&self.dir.join("direct"))
     }
 
+    /// Whether direct connections were ever used here.
+    pub fn has_direct(&self) -> bool {
+        self.dir.join("direct").is_dir()
+    }
+
     pub(crate) fn read(&self, name: &str) -> Option<Vec<u8>> {
         fs::read(self.dir.join(name)).ok()
     }

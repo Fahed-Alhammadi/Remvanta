@@ -28,12 +28,17 @@ use crate::{
     audio::AudioMode,
     clipboard::{self, ClipboardMode},
     devkey::Key,
+    direct::{Secret, book::Recent},
     files::{self, Transfers},
     grant::{Asked, Here, Judged, UNATTENDED_REFUSED, judge, now_unix, unix},
     input::{self, InputEvent, InputMode, InputSink},
     rtc::{Emit, Peer, RtcEvent},
     store::{Identity, Pin, Store},
 };
+
+mod direct;
+
+use direct::Way;
 
 const APP_CLIENT_ID: &str = "remvanta-desktop";
 const HEARTBEAT: Duration = Duration::from_secs(15);
@@ -241,9 +246,62 @@ pub enum Command {
     SetUnattended {
         enabled: bool,
     },
+    /// Whether other computers may connect to this one by its address, with its password and
+    /// without a server. Refused until a password is set. Off ends such sessions.
+    DirectHost {
+        enabled: bool,
+    },
+    /// Set the password for direct connections, ten characters or more. `forget` also removes
+    /// the computers that connect without it.
+    DirectPassword {
+        password: Secret,
+        #[serde(default)]
+        forget: bool,
+    },
+    DirectPort {
+        port: u16,
+    },
+    /// Connect to a computer by its address and its password. Answered with `session` events,
+    /// or `direct_failed`. The computer is saved, the password is not.
+    DirectConnect {
+        address: String,
+        password: Secret,
+        capabilities: Vec<String>,
+    },
+    /// Connect to a saved computer. No password is needed.
+    DirectOpen {
+        device_id: Uuid,
+        capabilities: Vec<String>,
+    },
+    /// Change a saved computer's name (empty: as it is) and address.
+    DirectSaved {
+        device_id: Uuid,
+        #[serde(default)]
+        name: String,
+        address: String,
+    },
+    /// Remove a saved computer.
+    DirectRemove {
+        device_id: Uuid,
+    },
+    /// Remove a computer that may connect to this one without the password. Ends its session.
+    DirectForget {
+        device_id: Uuid,
+    },
     /// Send the current `state` again.
     State,
     Shutdown,
+}
+
+/// A computer in one of the lists of direct connections.
+#[derive(Debug, Clone, Serialize)]
+pub struct Known {
+    pub device_id: Uuid,
+    pub name: String,
+    pub platform: String,
+    pub address: String,
+    /// Unix seconds; 0 for a computer this one connects to.
+    pub last_used: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -306,6 +364,36 @@ pub enum Event {
         /// Nobody at the host approved this session: the host's own switch allowed it.
         #[serde(default)]
         unattended: bool,
+        /// "server", or "direct" for a session no server knows of.
+        via: String,
+    },
+    /// Everything about direct connections, after each change.
+    Direct {
+        /// Empty, or why this computer cannot be reached directly: `service` (something else
+        /// shares it) or `wayland`.
+        possible: String,
+        enabled: bool,
+        has_password: bool,
+        port: u16,
+        listening: bool,
+        /// Empty, or `port_taken`.
+        problem: String,
+        /// Where this computer can be reached.
+        addresses: Vec<String>,
+        /// The computers that may connect without the password.
+        callers: Vec<Known>,
+        /// The computers this one connects to.
+        saved: Vec<Known>,
+        /// Oldest first.
+        recent: Vec<Recent>,
+    },
+    /// A direct connection did not come about. `code` as in `contracts/direct.md`.
+    DirectFailed {
+        address: String,
+        device_id: Option<Uuid>,
+        code: String,
+        /// Seconds to wait, for `too_many`.
+        wait: u64,
     },
     /// One file transfer changed. `transfer_id` is `out-N` for a file this device sends and
     /// `in-N` for one it receives; `direction` is `sending` or `receiving`; `state` is
@@ -429,11 +517,22 @@ enum Internal {
     /// News from a thread that sends a file.
     File(Uuid, files::Progress),
     SignedIn(Result<Value, ApiError>),
+    /// News from a direct connection.
+    Direct(crate::direct::net::News),
     Tick,
+}
+
+/// Who this computer is in one session. A server knows it by another id and key than a
+/// computer that connects to it directly.
+struct Own {
+    device_id: Uuid,
+    key: Arc<Key>,
 }
 
 struct Live {
     role: &'static str,
+    own: Own,
+    way: Way,
     grant: Grant,
     peer: wire::Peer,
     peer_key: Vec<u8>,
@@ -478,6 +577,46 @@ struct Live {
     early_files: Vec<Vec<u8>>,
 }
 
+impl Live {
+    /// A session that begins. What differs between the ways it can come is set after.
+    fn new(role: &'static str, grant: Grant, peer: wire::Peer, peer_key: Vec<u8>, own: Own, way: Way, own_nonce: [u8; 32]) -> Live {
+        let now = Instant::now();
+        Live {
+            role,
+            own,
+            way,
+            grant,
+            peer,
+            peer_key,
+            trust: protocol::Trust::Unverified,
+            user_name: String::new(),
+            ice_servers: Vec::new(),
+            own_nonce,
+            peer_nonce: None,
+            rtc: None,
+            early_ice: Vec::new(),
+            verified: false,
+            state: "connecting",
+            route: "",
+            lease_until: now,
+            renew_every: Duration::from_secs(10),
+            renewed: now,
+            size: (0, 0),
+            sink: None,
+            unattended: false,
+            clip_wait: None,
+            clip_served: None,
+            clip_count: 0,
+            display_count: 0,
+            displays_known: false,
+            heard: None,
+            plays: false,
+            files: None,
+            early_files: Vec::new(),
+        }
+    }
+}
+
 struct Tokens {
     access: String,
     access_until: Instant,
@@ -513,6 +652,7 @@ struct Core {
     /// The local switch for unattended access, as the heartbeat reports it.
     unattended: Arc<std::sync::atomic::AtomicBool>,
     factory: PeerConnectionFactory,
+    direct: direct::Direct,
 }
 
 /// What this device says about itself with every heartbeat, because a person can change a
@@ -625,6 +765,7 @@ impl Core {
             sessions: HashMap::new(),
             pending: HashMap::new(),
             factory: PeerConnectionFactory::default(),
+            direct: Default::default(),
         }
     }
 
@@ -701,12 +842,30 @@ impl Core {
             width: s.size.0,
             height: s.size.1,
             unattended: s.unattended,
+            via: s.way.name().to_owned(),
         });
     }
 
+    /// Whether another computer uses this one over a direct connection.
+    fn hosts_directly(&self) -> bool {
+        self.sessions.values().any(|s| s.role == "host" && s.way.is_direct())
+    }
+
+    /// The sessions that came through the server.
+    fn server_sessions(&self) -> Vec<Uuid> {
+        self.sessions.iter().filter(|(_, s)| !s.way.is_direct()).map(|(id, _)| *id).collect()
+    }
+
     fn send(&self, kind: &str, session_id: Uuid, payload: Value) {
+        let envelope = wire::Envelope::new(kind, Some(session_id), payload);
+        if let Some(Way::Direct { out, .. }) = self.sessions.get(&session_id).map(|s| &s.way) {
+            if direct::allowed(kind) {
+                let _ = out.send(envelope);
+            }
+            return;
+        }
         if let Some(outbox) = self.outbox.lock().expect("outbox").as_ref() {
-            let _ = outbox.send(wire::Envelope::new(kind, Some(session_id), payload));
+            let _ = outbox.send(envelope);
         }
     }
 
@@ -720,6 +879,7 @@ impl Core {
             }
         });
         self.start_connector();
+        self.direct_start();
         if self.store.refresh_token().is_some()
             && let Ok(access) = self.access().await
             && let Some(api) = &self.api
@@ -731,6 +891,7 @@ impl Core {
                 .unwrap_or(Value::Null);
         }
         self.emit_state();
+        self.emit_direct();
         loop {
             tokio::select! {
                 command = commands.recv() => match command {
@@ -832,7 +993,18 @@ impl Core {
 
     async fn command(&mut self, command: Command) {
         match command {
-            Command::State => self.emit_state(),
+            Command::State => {
+                self.emit_state();
+                self.emit_direct();
+            }
+            Command::DirectHost { enabled } => self.direct_host(enabled),
+            Command::DirectPassword { password, forget } => self.direct_password(&password.0, forget),
+            Command::DirectPort { port } => self.direct_port(port),
+            Command::DirectConnect { address, password, capabilities } => self.direct_connect(address, password, capabilities),
+            Command::DirectOpen { device_id, capabilities } => self.direct_open(device_id, capabilities),
+            Command::DirectSaved { device_id, name, address } => self.direct_saved(device_id, &name, &address),
+            Command::DirectRemove { device_id } => self.direct_remove(device_id),
+            Command::DirectForget { device_id } => self.direct_forget(device_id),
             Command::SetServer { url } => self.set_server(&url).await,
             Command::Enroll { code, name } => {
                 if let Err(error) = self.enroll(&code, &name).await {
@@ -865,8 +1037,7 @@ impl Core {
                 self.emit_state();
             }
             Command::ForgetServer => {
-                let ids: Vec<Uuid> = self.sessions.keys().copied().collect();
-                for id in ids {
+                for id in self.server_sessions() {
                     self.end(id, "unenrolled");
                 }
                 if let (Some(api), Ok(access)) = (self.api.clone(), self.access().await) {
@@ -904,8 +1075,7 @@ impl Core {
                 self.emit_state();
             }
             Command::Unenroll => {
-                let ids: Vec<Uuid> = self.sessions.keys().copied().collect();
-                for id in ids {
+                for id in self.server_sessions() {
                     self.end(id, "unenrolled");
                 }
                 if let Err(error) = self.store.forget_device() {
@@ -1017,6 +1187,7 @@ impl Core {
                                 width: 0,
                                 height: 0,
                                 unattended: false,
+                                via: "server".to_owned(),
                             });
                         }
                     }
@@ -1159,8 +1330,12 @@ impl Core {
                 self.emit_state();
                 // The connection task sees the change within a second and tells the server.
                 if !self.identity.unattended {
-                    let open: Vec<Uuid> =
-                        self.sessions.iter().filter(|(_, s)| s.role == "host" && s.unattended).map(|(id, _)| *id).collect();
+                    let open: Vec<Uuid> = self
+                        .sessions
+                        .iter()
+                        .filter(|(_, s)| s.role == "host" && s.unattended && !s.way.is_direct())
+                        .map(|(id, _)| *id)
+                        .collect();
                     for id in open {
                         self.end(id, "unattended_off");
                     }
@@ -1333,14 +1508,24 @@ impl Core {
                 self.emit_state();
             }
             Internal::SignedIn(Err(error)) => self.api_error(&error, None),
-            Internal::Signal(envelope) => self.signal(envelope).await,
+            Internal::Signal(envelope) => {
+                // The server has no say in a session it does not know.
+                let session = envelope.session_id.and_then(|id| self.sessions.get(&id)).map(|s| s.way.is_direct());
+                if direct::routed(session, false, &envelope.kind) {
+                    self.signal(envelope).await;
+                }
+            }
+            Internal::Direct(news) => self.direct_news(news).await,
             Internal::Rtc(id, event) => self.rtc(id, event).await,
             Internal::File(id, progress) => {
                 if let Some(update) = self.sessions.get_mut(&id).and_then(|s| s.files.as_mut()).and_then(|t| t.progress(progress)) {
                     self.file_update(id, update);
                 }
             }
-            Internal::Tick => self.tick(),
+            Internal::Tick => {
+                self.tick();
+                self.direct_tick();
+            }
         }
     }
 
@@ -1387,7 +1572,8 @@ impl Core {
         }
         for id in expired {
             // No renewal reached us in time: stop on our own, whatever the peer does.
-            self.end(id, "lease_expired");
+            let direct = self.sessions.get(&id).is_some_and(|s| s.way.is_direct());
+            self.end(id, if direct { "connection_lost" } else { "lease_expired" });
         }
     }
 
@@ -1407,7 +1593,7 @@ impl Core {
                 let Ok(request) = serde_json::from_value::<wire::SessionRequested>(envelope.payload) else {
                     return;
                 };
-                if !self.hosting {
+                if !self.hosting || self.hosts_directly() {
                     return self.send("session.decision", id, json!({"approve": false}));
                 }
                 self.pending.retain(|_, a| a.since.elapsed() < Duration::from_secs(600));
@@ -1447,6 +1633,12 @@ impl Core {
                     self.send("session.end", id, payload);
                     return;
                 }
+                // Somebody uses this computer directly, which the server does not know of.
+                if authorized.role == "host" && self.hosts_directly() {
+                    log!("session {id}: refused, this computer is in use over a direct connection");
+                    self.send("session.end", id, json!({"detail": "connection_failed"}));
+                    return self.closed.note(id, "connection_failed");
+                }
                 self.pending.remove(&id);
                 // A yes counts for a short while only. A grant that arrives long after it, when the
                 // person may have left, is treated as one that nobody here approved.
@@ -1476,6 +1668,7 @@ impl Core {
                         width: 0,
                         height: 0,
                         unattended: false,
+                        via: "server".to_owned(),
                     });
                     return;
                 }
@@ -1567,6 +1760,7 @@ impl Core {
                         width: 0,
                         height: 0,
                         unattended: false,
+                        via: "server".to_owned(),
                     });
                 }
             }
@@ -1604,41 +1798,16 @@ impl Core {
             );
             self.store.save_pins(&self.pins)?;
         }
-        let now = Instant::now();
-        self.sessions.insert(
-            id,
-            Live {
-                role,
-                grant,
-                peer_key,
-                trust,
-                user_name: authorized.user.name.clone(),
-                ice_servers: authorized.ice_servers,
-                own_nonce: protocol::random().map_err(|_| anyhow!("no random numbers"))?,
-                peer_nonce: None,
-                rtc: None,
-                early_ice: Vec::new(),
-                verified: false,
-                state: "connecting",
-                route: "",
-                lease_until: until(&authorized.lease_expires_at),
-                renew_every: Duration::from_secs(authorized.lease_renew_seconds.clamp(2, 60)),
-                renewed: now,
-                size: (0, 0),
-                sink: None,
-                unattended,
-                clip_wait: None,
-                clip_served: None,
-                clip_count: 0,
-                display_count: 0,
-                displays_known: false,
-                heard: None,
-                plays: false,
-                files: None,
-                early_files: Vec::new(),
-                peer: authorized.peer,
-            },
-        );
+        let own = Own { device_id: own, key: self.key.clone().ok_or_else(|| anyhow!("no device key"))? };
+        let own_nonce = protocol::random().map_err(|_| anyhow!("no random numbers"))?;
+        let mut live = Live::new(role, grant, authorized.peer, peer_key, own, Way::Server, own_nonce);
+        live.trust = trust;
+        live.user_name = authorized.user.name;
+        live.ice_servers = authorized.ice_servers;
+        live.lease_until = until(&authorized.lease_expires_at);
+        live.renew_every = Duration::from_secs(authorized.lease_renew_seconds.clamp(2, 60));
+        live.unattended = unattended;
+        self.sessions.insert(id, live);
         Ok(())
     }
 
@@ -1650,8 +1819,7 @@ impl Core {
     }
 
     fn binding(&self, s: &Live, role: Role, sdp: &str) -> Result<wire::Binding> {
-        let own = self.identity.device_id.ok_or_else(|| anyhow!("not enrolled"))?;
-        let key = self.key.as_ref().ok_or_else(|| anyhow!("no device key"))?;
+        let own = s.own.device_id;
         let message = PeerBinding {
             role,
             grant: &s.grant,
@@ -1662,7 +1830,7 @@ impl Core {
             peer_nonce: s.peer_nonce.ok_or_else(|| anyhow!("no nonce from the peer yet"))?,
         }
         .message();
-        Ok(wire::Binding { v: 1, device_id: own, nonce: protocol::encode(&s.own_nonce), signature: key.sign(&message)? })
+        Ok(wire::Binding { v: 1, device_id: own, nonce: protocol::encode(&s.own_nonce), signature: s.own.key.sign(&message)? })
     }
 
     async fn host_offer(&mut self, id: Uuid) -> Result<()> {
@@ -1688,7 +1856,6 @@ impl Core {
     /// The peer's offer or answer. Every check of the peer binding runs here, before the
     /// description is given to WebRTC.
     async fn description(&mut self, id: Uuid, is_offer: bool, description: wire::RtcDescription) -> Result<()> {
-        let own = self.identity.device_id.ok_or_else(|| anyhow!("not enrolled"))?;
         let emit = self.rtc_emit(id);
         let frames = self.frames.clone();
         let Some(s) = self.sessions.get(&id) else {
@@ -1701,12 +1868,12 @@ impl Core {
         BindingCheck {
             grant: &s.grant,
             role: if is_offer { Role::Offer } else { Role::Answer },
-            own_device_id: own,
+            own_device_id: s.own.device_id,
             peer_device_id: s.peer.device_id,
             peer_public_key: &s.peer_key,
             own_nonce: s.own_nonce,
             peer_nonce: s.peer_nonce.ok_or_else(|| anyhow!("a description before hello"))?,
-            now: now_unix(),
+            now: direct::clock(&s.way, now_unix()),
         }
         .verify(&description.sdp, &description.binding)?;
 
@@ -1738,6 +1905,7 @@ impl Core {
         // as a record; since 0.3.0 unattended access no longer asks for it.
         if s.role == "host"
             && !s.unattended
+            && !s.way.is_direct()
             && let Some(pin) = self.pins.get_mut(&s.peer.device_id)
             && !pin.hosted
         {
@@ -2150,6 +2318,9 @@ impl Core {
         self.emit_session(id, reason);
         if let Some(s) = self.sessions.get(&id) {
             log!("session {id} ended as {}: {reason} (route {})", s.role, if s.route.is_empty() { "none" } else { s.route });
+            if let (Way::Direct { address, since, .. }, "host") = (&s.way, s.role) {
+                self.direct_note(s.peer.name.clone(), address.clone(), *since, now_unix().saturating_sub(*since), "connected");
+            }
         }
         if self.sessions.remove(&id).is_some() {
             // "ended_here" is this side's word for a person's Stop, which is sent as no detail.

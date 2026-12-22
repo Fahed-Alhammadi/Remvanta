@@ -230,7 +230,8 @@ pub async fn prove_host<S: AsyncRead + AsyncWrite + Unpin>(
         let first = protocol::decode(data).map_err(|_| Refusal::Broken)?;
         let (login, second) = HostLogin::start(&file, &first, &hash).map_err(|_| Refusal::Broken)?;
         channel.say(&Message::Login2 { data: protocol::encode(&second) }).await?;
-        let Message::Login3 { data } = channel.message().await? else {
+        // A caller with a wrong password finds that out itself and leaves here.
+        let Message::Login3 { data } = channel.message().await.map_err(|_| Refusal::WrongPassword)? else {
             return Err(Refusal::Broken);
         };
         let last = protocol::decode(&data).map_err(|_| Refusal::Broken)?;

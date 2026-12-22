@@ -1,0 +1,567 @@
+//! The engine's side of direct connections: the switch, the password and the lists, and how
+//! a proven caller or host becomes a session. The sockets are in `crate::direct::net`.
+
+use super::*;
+use crate::direct::{
+    address,
+    book::{Book, Caller, Recent, Saved},
+    channel::Channel,
+    net::{self, Call, Door, News, Tell},
+    password,
+    prove::{End, Proven, Refusal},
+};
+
+/// How long a direct session lives without a sign of life from the other side.
+const SILENCE: Duration = Duration::from_secs(30);
+const SIGN_OF_LIFE: Duration = Duration::from_secs(5);
+/// How far ahead the grant of a direct session ends. It only binds the two sides to one
+/// number: the two clocks need not agree, and a session is not ended by it.
+const GRANT_LIFE: u64 = 24 * 60 * 60;
+/// Ticks (seconds) between two looks at this computer's addresses and a taken port.
+const LOOK_EVERY: u64 = 10;
+
+/// How a session's messages leave this computer.
+pub(super) enum Way {
+    Server,
+    Direct {
+        out: mpsc::UnboundedSender<wire::Envelope>,
+        /// The other computer's address, for the list of recent connections.
+        address: String,
+        /// Unix seconds.
+        since: u64,
+    },
+}
+
+impl Way {
+    pub(super) fn is_direct(&self) -> bool {
+        matches!(self, Way::Direct { .. })
+    }
+
+    pub(super) fn name(&self) -> &'static str {
+        if self.is_direct() { "direct" } else { "server" }
+    }
+}
+
+/// What two computers say to each other about a session without a server.
+pub(super) fn allowed(kind: &str) -> bool {
+    matches!(kind, "rtc.hello" | "rtc.offer" | "rtc.answer" | "rtc.ice" | "lease.renew" | "session.end")
+}
+
+/// Whether a message is taken. `session`: whether there is such a session, and whether it is
+/// a direct one. `direct`: whether the message came in directly. The two never mix.
+pub(super) fn routed(session: Option<bool>, direct: bool, kind: &str) -> bool {
+    if direct { session == Some(true) && allowed(kind) } else { session != Some(true) }
+}
+
+/// The time a grant's end is compared with. Only a server's grant has one that counts.
+pub(super) fn clock(way: &Way, now: u64) -> u64 {
+    if way.is_direct() { 0 } else { now }
+}
+
+/// Everything of direct connections that the engine holds.
+#[derive(Default)]
+pub(super) struct Direct {
+    door: Option<Arc<Door>>,
+    listeners: Vec<tokio::task::JoinHandle<()>>,
+    problem: &'static str,
+    ticks: u64,
+    told: String,
+}
+
+impl Direct {
+    fn stop(&mut self) {
+        self.listeners.drain(..).for_each(|l| l.abort());
+    }
+}
+
+impl Drop for Direct {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl Core {
+    /// Why this computer cannot be reached directly, or nothing.
+    fn direct_possible(&self) -> &'static str {
+        if !self.config.can_host {
+            return "service";
+        }
+        #[cfg(target_os = "linux")]
+        if !self.config.test_pattern && crate::linux::wayland() {
+            return "wayland";
+        }
+        ""
+    }
+
+    /// The door, made the first time it is needed: this computer's id and key for direct
+    /// connections. They have nothing to do with the ones a server knows.
+    fn door(&mut self) -> Result<Arc<Door>> {
+        if let Some(door) = &self.direct.door {
+            return Ok(door.clone());
+        }
+        let store = self.store.direct()?;
+        let book = Book::open(&store)?;
+        let key = match Key::load(&store, self.config.hardware.as_ref()) {
+            Some(key) => key,
+            None => {
+                let key = Key::generate(self.config.hardware.as_ref())?;
+                if let Err(error) = key.save(&store) {
+                    key.destroy();
+                    return Err(error);
+                }
+                key
+            }
+        };
+        let end = End {
+            device_id: book.device_id,
+            key: Arc::new(key),
+            name: self.config.computer_name.clone(),
+            platform: self.config.platform.clone(),
+        };
+        let door = Arc::new(Door::open(store, end, book));
+        self.direct.door = Some(door.clone());
+        Ok(door)
+    }
+
+    /// At the start: goes on as it was left, on a computer that used this before.
+    pub(super) fn direct_start(&mut self) {
+        if self.store.has_direct() {
+            if let Err(error) = self.door() {
+                log!("direct connections could not be started: {error:#}");
+            }
+            self.direct_listen();
+        }
+    }
+
+    fn direct_tell(&self) -> Tell {
+        let internal = self.internal.clone();
+        Arc::new(move |news| drop(internal.send(Internal::Direct(news))))
+    }
+
+    /// Opens or closes the port, as the switch says.
+    fn direct_listen(&mut self) {
+        self.direct.stop();
+        self.direct.problem = "";
+        let Some(door) = self.direct.door.clone() else { return };
+        let (enabled, port) = {
+            let book = door.book.lock().expect("book");
+            (book.enabled, book.port)
+        };
+        if !enabled || !door.has_password() || !self.direct_possible().is_empty() {
+            return;
+        }
+        match net::bind(port) {
+            Ok(sockets) => {
+                let tell = self.direct_tell();
+                self.direct.listeners =
+                    sockets.into_iter().map(|socket| tokio::spawn(net::listen(socket, door.clone(), tell.clone()))).collect();
+                log!("direct: other computers can connect on port {port}");
+            }
+            Err(error) => {
+                self.direct.problem = "port_taken";
+                log!("direct: port {port} could not be opened: {error}");
+            }
+        }
+    }
+
+    pub(super) fn emit_direct(&mut self) {
+        let possible = self.direct_possible().to_owned();
+        let event = match &self.direct.door {
+            None => Event::Direct {
+                possible,
+                enabled: false,
+                has_password: false,
+                port: address::PORT,
+                listening: false,
+                problem: String::new(),
+                addresses: Vec::new(),
+                callers: Vec::new(),
+                saved: Vec::new(),
+                recent: Vec::new(),
+            },
+            Some(door) => {
+                let book = door.book.lock().expect("book");
+                Event::Direct {
+                    possible,
+                    enabled: book.enabled,
+                    has_password: door.has_password(),
+                    port: book.port,
+                    listening: !self.direct.listeners.is_empty(),
+                    problem: self.direct.problem.to_owned(),
+                    addresses: address::here().iter().map(ToString::to_string).collect(),
+                    callers: book
+                        .callers
+                        .iter()
+                        .map(|c| Known {
+                            device_id: c.device_id,
+                            name: c.name.clone(),
+                            platform: c.platform.clone(),
+                            address: c.address.clone(),
+                            last_used: c.last_used,
+                        })
+                        .collect(),
+                    saved: book
+                        .saved
+                        .iter()
+                        .map(|s| Known {
+                            device_id: s.device_id,
+                            name: s.name.clone(),
+                            platform: s.platform.clone(),
+                            address: s.address.clone(),
+                            last_used: 0,
+                        })
+                        .collect(),
+                    recent: Recent::all(&door.store),
+                }
+            }
+        };
+        self.direct.told = serde_json::to_string(&event).unwrap_or_default();
+        self.emit(event);
+    }
+
+    /// Once a second: a port that was taken is tried again, and new addresses are told.
+    pub(super) fn direct_tick(&mut self) {
+        self.direct.ticks += 1;
+        if self.direct.door.is_none() || !self.direct.ticks.is_multiple_of(LOOK_EVERY) {
+            return;
+        }
+        if !self.direct.problem.is_empty() {
+            self.direct_listen();
+        }
+        let addresses: Vec<String> = address::here().iter().map(ToString::to_string).collect();
+        let list = serde_json::to_string(&addresses).unwrap_or_default();
+        if !self.direct.told.contains(&format!("\"addresses\":{list}")) {
+            self.emit_direct();
+        }
+    }
+
+    fn direct_change(&mut self, how: impl FnOnce(&mut Book)) -> bool {
+        match self.door().and_then(|door| door.change(how)) {
+            Ok(()) => true,
+            Err(error) => {
+                self.error("STORAGE", &format!("Could not save the setting: {error:#}"), None);
+                false
+            }
+        }
+    }
+
+    /// Ends the direct sessions in which this computer is used by others, all or one's.
+    fn direct_end_hosted(&mut self, by: Option<Uuid>, detail: &str) {
+        let open: Vec<Uuid> = self
+            .sessions
+            .iter()
+            .filter(|(_, s)| s.role == "host" && s.way.is_direct() && by.is_none_or(|id| s.peer.device_id == id))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in open {
+            self.end(id, detail);
+        }
+    }
+
+    pub(super) fn direct_host(&mut self, enabled: bool) {
+        if enabled && !self.door().is_ok_and(|door| door.has_password()) {
+            self.error("PASSWORD_NEEDED", "Set a password first.", None);
+            return self.emit_direct();
+        }
+        let possible = self.direct_possible();
+        if enabled && !possible.is_empty() {
+            self.error("NOT_POSSIBLE", "Other computers cannot connect directly to this one.", None);
+            return self.emit_direct();
+        }
+        if self.direct_change(|book| book.enabled = enabled) || !enabled {
+            self.direct_listen();
+        }
+        if !enabled {
+            self.direct.stop();
+            self.direct_end_hosted(None, "unattended_off");
+        }
+        self.emit_direct();
+    }
+
+    pub(super) fn direct_password(&mut self, password: &str, forget: bool) {
+        let set = password::make(password).and_then(|file| self.door()?.set_password(file));
+        if let Err(error) = set {
+            self.error("PASSWORD_NOT_SET", &format!("The password was not set: {error:#}."), None);
+            return self.emit_direct();
+        }
+        log!("direct: the password was changed{}", if forget { ", and the known computers were removed" } else { "" });
+        if forget && self.direct_change(|book| book.callers.clear()) {
+            self.direct_end_hosted(None, "unattended_off");
+        }
+        self.direct_listen();
+        self.emit_direct();
+    }
+
+    pub(super) fn direct_port(&mut self, port: u16) {
+        if port != 0 && self.direct_change(|book| book.port = port) {
+            self.direct_listen();
+        }
+        self.emit_direct();
+    }
+
+    pub(super) fn direct_forget(&mut self, device_id: Uuid) {
+        self.direct_change(|book| book.callers.retain(|c| c.device_id != device_id));
+        self.direct_end_hosted(Some(device_id), "unattended_off");
+        self.emit_direct();
+    }
+
+    pub(super) fn direct_saved(&mut self, device_id: Uuid, name: &str, address: &str) {
+        if address::parse(address).is_none() {
+            return self.direct_failed(address.to_owned(), Some(device_id), &Refusal::BadAddress);
+        }
+        self.direct_change(|book| {
+            if let Some(saved) = book.saved.iter_mut().find(|s| s.device_id == device_id) {
+                saved.address = address.trim().to_owned();
+                if !name.trim().is_empty() {
+                    saved.name = name.trim().chars().take(64).collect();
+                }
+            }
+        });
+        self.emit_direct();
+    }
+
+    pub(super) fn direct_remove(&mut self, device_id: Uuid) {
+        self.direct_change(|book| book.saved.retain(|s| s.device_id != device_id));
+        self.emit_direct();
+    }
+
+    /// Opens a saved computer again, with this computer's key.
+    pub(super) fn direct_open(&mut self, device_id: Uuid, capabilities: Vec<String>) {
+        let saved = self.direct.door.as_ref().and_then(|door| {
+            let book = door.book.lock().expect("book");
+            book.saved.iter().find(|s| s.device_id == device_id).cloned()
+        });
+        match saved {
+            Some(saved) => self.direct_call(Call::Known(saved), capabilities),
+            None => self.direct_failed(String::new(), Some(device_id), &Refusal::NotKnown),
+        }
+    }
+
+    pub(super) fn direct_connect(&mut self, address: String, password: crate::direct::Secret, capabilities: Vec<String>) {
+        self.direct_call(Call::Password { address, password }, capabilities);
+    }
+
+    fn direct_call(&mut self, call: Call, capabilities: Vec<String>) {
+        let (address, device_id) = match &call {
+            Call::Known(saved) => (saved.address.clone(), Some(saved.device_id)),
+            Call::Password { address, .. } => (address.trim().to_owned(), None),
+        };
+        let me = match self.door() {
+            Ok(door) => door.end.clone(),
+            Err(error) => {
+                log!("direct: no identity: {error:#}");
+                return self.direct_failed(address, device_id, &Refusal::Broken);
+            }
+        };
+        let tell = self.direct_tell();
+        tokio::spawn(async move {
+            tell(match net::call(me, call, capabilities).await {
+                Ok((channel, proven)) => News::Connected { channel: Box::new(channel), proven: Box::new(proven), address },
+                Err(refusal) => News::Failed { address, device_id, refusal },
+            });
+        });
+    }
+
+    fn direct_failed(&self, address: String, device_id: Option<Uuid>, refusal: &Refusal) {
+        log!("direct: no connection to {address}: {}", refusal.code());
+        self.emit(Event::DirectFailed { address, device_id, code: refusal.code().into(), wait: refusal.wait() });
+    }
+
+    pub(super) async fn direct_news(&mut self, news: News) {
+        match news {
+            News::Caller { channel, proven, from } => self.direct_caller(*channel, *proven, from).await,
+            News::Connected { channel, proven, address } => self.direct_connected(*channel, *proven, address).await,
+            News::Wrong { from } => {
+                log!("direct: a wrong password from {from}");
+                self.direct_note(String::new(), from.to_string(), now_unix(), 0, "wrong_password");
+                self.emit_direct();
+            }
+            News::Failed { address, device_id, refusal } => self.direct_failed(address, device_id, &refusal),
+            News::Said(id, envelope) => self.direct_said(id, envelope).await,
+            News::Gone(id) => {
+                if self.sessions.get(&id).is_some_and(|s| s.way.is_direct()) {
+                    self.close(id, "ended", "connection_lost");
+                }
+            }
+        }
+    }
+
+    pub(super) fn direct_note(&self, name: String, address: String, at: u64, seconds: u64, result: &str) {
+        if let Some(door) = &self.direct.door {
+            Recent::add(&door.store, Recent { at, name, address, seconds, result: result.into() });
+        }
+    }
+
+    /// Someone proved who they are. Let in, unless this computer is taken.
+    async fn direct_caller(&mut self, channel: Channel<tokio::net::TcpStream>, mut proven: Proven, from: std::net::IpAddr) {
+        let Some(door) = self.direct.door.clone() else { return };
+        let id = proven.peer.device_id;
+        // Looked at again here: the switch, the list or the password may have changed while the
+        // caller was proving itself.
+        let known = door.book.lock().expect("book").callers.iter().any(|c| c.device_id == id && c.public_key == proven.peer.public_key);
+        if self.direct.listeners.is_empty() || !(proven.by_password || known) {
+            return;
+        }
+        let caller = Caller {
+            device_id: id,
+            public_key: proven.peer.public_key.clone(),
+            name: proven.peer.name.clone(),
+            platform: proven.peer.platform.clone(),
+            last_used: now_unix(),
+            address: from.to_string(),
+        };
+        self.direct_change(|book| {
+            book.callers.retain(|c| c.device_id != id);
+            book.callers.push(caller);
+        });
+        // The same computer connecting again takes the place of its own old session.
+        self.direct_end_hosted(Some(id), "connection_lost");
+        if self.sessions.values().any(|s| s.role == "host") {
+            log!("direct: {} was told that this computer is in use", proven.peer.name);
+            tokio::spawn(net::busy(channel));
+            return self.emit_direct();
+        }
+        proven.expires_at = now_unix() + GRANT_LIFE;
+        let greet = Some((door.end.clone(), proven_again(&proven)));
+        self.direct_session("host", channel, proven, from.to_string(), greet).await;
+        self.emit_direct();
+    }
+
+    async fn direct_connected(&mut self, channel: Channel<tokio::net::TcpStream>, proven: Proven, address: String) {
+        let peer = &proven.peer;
+        self.direct_change(|book| match book.saved.iter_mut().find(|s| s.device_id == peer.device_id) {
+            Some(saved) => {
+                saved.public_key = peer.public_key.clone();
+                saved.address = address.clone();
+            }
+            None => book.saved.push(Saved {
+                device_id: peer.device_id,
+                public_key: peer.public_key.clone(),
+                name: peer.name.clone(),
+                platform: peer.platform.clone(),
+                address: address.clone(),
+            }),
+        });
+        self.emit_direct();
+        self.direct_session("controller", channel, proven, address, None).await;
+    }
+
+    /// Both sides proved themselves: from here on it is a session like any other.
+    async fn direct_session(
+        &mut self,
+        role: &'static str,
+        channel: Channel<tokio::net::TcpStream>,
+        proven: Proven,
+        address: String,
+        greet: Option<(End, Proven)>,
+    ) {
+        let Some(door) = self.direct.door.clone() else { return };
+        let (Ok(peer_key), Ok(own_nonce)) = (protocol::decode(&proven.peer.public_key), protocol::random()) else { return };
+        let (id, own, peer) = (proven.session_id, door.end.device_id, proven.peer.device_id);
+        if self.sessions.contains_key(&id) {
+            return;
+        }
+        let (host, controller) = if role == "host" { (own, peer) } else { (peer, own) };
+        let grant = Grant {
+            session_id: id,
+            host_device_id: host,
+            controller_device_id: controller,
+            capabilities: proven.capabilities,
+            policy_revision: 0,
+            grant_expiry: proven.expires_at,
+        };
+        let (out, outgoing) = mpsc::unbounded_channel();
+        let way = Way::Direct { out, address, since: now_unix() };
+        let own = Own { device_id: own, key: door.end.key.clone() };
+        let mut live = Live::new(role, grant, proven.peer, peer_key, own, way, own_nonce);
+        // Both sides proved themselves to each other, by the password or by keys that did before.
+        live.trust = protocol::Trust::Verified;
+        live.unattended = role == "host";
+        live.lease_until = Instant::now() + SILENCE;
+        live.renew_every = SIGN_OF_LIFE;
+        log!("session {id}: direct, this computer is the {role}, with {}", live.grant.capabilities.join(" "));
+        self.sessions.insert(id, live);
+        tokio::spawn(net::carry(channel, id, greet, outgoing, self.direct_tell()));
+        self.emit_session(id, "");
+        self.send("rtc.hello", id, json!({"nonce": protocol::encode(&own_nonce)}));
+    }
+
+    async fn direct_said(&mut self, id: Uuid, envelope: wire::Envelope) {
+        let session = self.sessions.get(&id).map(|s| s.way.is_direct());
+        if envelope.session_id != Some(id) || !routed(session, true, &envelope.kind) {
+            return;
+        }
+        let Some(s) = self.sessions.get_mut(&id) else { return };
+        match envelope.kind.as_str() {
+            "lease.renew" => s.lease_until = Instant::now() + SILENCE,
+            "session.end" => {
+                let who = if s.role == "host" { "ended_by_controller" } else { "ended_by_host" };
+                let reason = crate::ending::final_reason(who, envelope.payload["detail"].as_str().unwrap_or(""));
+                self.close(id, "ended", &reason);
+            }
+            _ => self.signal(envelope).await,
+        }
+    }
+}
+
+/// What the greeting needs of a proven caller; the rest stays with the session.
+fn proven_again(proven: &Proven) -> Proven {
+    Proven {
+        peer: proven.peer.clone(),
+        capabilities: proven.capabilities.clone(),
+        session_id: proven.session_id,
+        expires_at: proven.expires_at,
+        by_password: proven.by_password,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_session_messages_come_in_directly() {
+        for kind in ["rtc.hello", "rtc.offer", "rtc.answer", "rtc.ice", "lease.renew", "session.end"] {
+            assert!(routed(Some(true), true, kind), "{kind}");
+        }
+        for kind in [
+            "session.authorized",
+            "session.requested",
+            "session.ended",
+            "session.revoked",
+            "relay.credentials",
+            "lease.renewed",
+            "error",
+            "rtc.state",
+            "",
+        ] {
+            assert!(!routed(Some(true), true, kind), "{kind}");
+        }
+    }
+
+    #[test]
+    fn the_two_ways_never_mix() {
+        assert!(!routed(Some(false), true, "rtc.offer"), "a direct message for a session of the server");
+        assert!(!routed(None, true, "rtc.offer"), "a direct message for no session");
+        for kind in ["rtc.offer", "session.ended", "session.authorized", "lease.renewed"] {
+            assert!(!routed(Some(true), false, kind), "the server about a direct session: {kind}");
+            assert!(routed(Some(false), false, kind) && routed(None, false, kind), "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_wrong_clock_does_not_stop_a_direct_session() {
+        // The other computer's clock is years behind, so its grant looks long expired here.
+        let (out, _) = mpsc::unbounded_channel();
+        let direct = Way::Direct { out, address: String::new(), since: 0 };
+        assert_eq!(clock(&direct, 1_900_000_000), 0);
+        assert_eq!(clock(&Way::Server, 1_900_000_000), 1_900_000_000);
+    }
+
+    #[test]
+    fn a_password_is_never_printed() {
+        let command: Command = serde_json::from_str(r#"{"cmd":"direct_password","password":"correct horse","forget":true}"#).unwrap();
+        assert!(matches!(&command, Command::DirectPassword { password, forget: true } if password.0 == "correct horse"));
+        assert!(!format!("{command:?}").contains("horse"));
+    }
+}
