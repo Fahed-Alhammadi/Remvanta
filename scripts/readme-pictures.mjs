@@ -68,12 +68,13 @@ const cut = (shot, file, left, top, width, height) => draw(`<div id="c" style="p
 await cut('screenshots/web/14-control.png', 'reach.png', 248, 138, 1176, 560)
 await cut('screenshots/web/08-audit.png', 'know.png', 248, 90, 1176, 440)
 
-// Two pieces of the app's windows (980 wide) next to each other.
+// Two pieces of the app's windows (980 wide) next to each other. The last number is how much of it to show.
 const pair = (file, height, parts) => draw(`<div id="c" style="width: 1192px; padding: 26px; display: flex; gap: 26px; background: #E4E7EB; border-radius: 14px">
-  ${parts.map(([shot, width, left, top]) => `<div style="position: relative; flex: 1; height: ${height}px; overflow: hidden; border-radius: 10px; background: #F5F6F8;
-    border: 1px solid #DCE0E5"><img src="${url(shot)}" style="position: absolute; width: ${width}px; left: ${-left}px; top: ${-top}px"></div>`).join('')}
+  ${parts.map(([shot, width, left, top, show = height]) => `<div style="position: relative; flex: 1; height: ${height}px; overflow: hidden; border-radius: 10px; background: #F5F6F8;
+    border: 1px solid #DCE0E5"><div style="position: relative; height: ${show}px; overflow: hidden"><img src="${url(shot)}"
+    style="position: absolute; width: ${width}px; left: ${-left}px; top: ${-top}px"></div></div>`).join('')}
 </div>`, file)
-await pair('decide.png', 262, [['screenshots/desktop/linux/04-this-computer.png', 740, 98, 320], ['screenshots/desktop/linux/05-request.png', 460, -42, 4]])
+await pair('decide.png', 262, [['screenshots/desktop/linux/04-this-computer.png', 740, 98, 320, 180], ['screenshots/desktop/linux/05-request.png', 460, -42, 4]])
 await pair('direct.png', 246, [['screenshots/desktop/linux/09-direct-this-computer.png', 740, 98, 92], ['screenshots/desktop/linux/10-direct-computers.png', 740, 98, 92]])
 
 await browser.close()

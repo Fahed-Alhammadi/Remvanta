@@ -56,17 +56,19 @@ func main() {
 	approve := flag.Bool("approve", false, "approve every session request, with everything offered")
 	connected := flag.String("route", "direct", "route to report once a session is granted: direct, relay or none")
 	enrollOnly := flag.Bool("enroll-only", false, "enroll and exit, so the device shows as offline")
+	version := flag.String("version", "0.0.0-sim", "app version to report; from 0.3.0 on a browser may control the device")
+	unattended := flag.Bool("unattended", false, "report that people may connect when nobody is there")
 	flag.Parse()
 	if *state == "" {
 		log.Fatal("-state is required")
 	}
 	s := &sim{server: strings.TrimRight(*server, "/"), state: *state, beat: map[string]any{
-		"agent_version": "0.0.0-sim", "os_version": *osVersion, "capabilities": strings.Split(*caps, ","), "unattended_enabled": false,
+		"agent_version": *version, "os_version": *osVersion, "capabilities": strings.Split(*caps, ","), "unattended_enabled": *unattended,
 		"readiness": map[string]any{"screen": *screen, "control": "granted", "audio": "unknown", "note": "simulated"}}}
 	if err := os.MkdirAll(*state, 0o700); err != nil {
 		log.Fatal(err)
 	}
-	if err := s.load(*code, *name, *platform, *osVersion); err != nil {
+	if err := s.load(*code, *name, *platform, *osVersion, *version); err != nil {
 		log.Fatal(err)
 	}
 	if *enrollOnly {
@@ -135,7 +137,7 @@ func (s *sim) challenge() (string, []byte, error) {
 }
 
 // load reads the device's key and id, or makes a key and enrolls.
-func (s *sim) load(code, name, platform, osVersion string) error {
+func (s *sim) load(code, name, platform, osVersion, version string) error {
 	keyFile, idFile := filepath.Join(s.state, "device.key"), filepath.Join(s.state, "device.id")
 	if raw, err := os.ReadFile(keyFile); err == nil {
 		if s.key, err = ecdsa.ParseRawPrivateKey(elliptic.P256(), raw); err != nil {
@@ -166,7 +168,7 @@ func (s *sim) load(code, name, platform, osVersion string) error {
 		} `json:"device"`
 	}
 	if err := s.call("POST", "/agent/enroll", map[string]any{"challenge_id": challenge, "enrollment_code": code, "name": name,
-		"platform": platform, "os_version": osVersion, "agent_version": "0.0.0-sim", "public_key": secure.Encode(pub),
+		"platform": platform, "os_version": osVersion, "agent_version": version, "public_key": secure.Encode(pub),
 		"key_protection": "software", "proof": s.sign(secure.EnrollMessage(code, nonce, pub))}, &enrolled); err != nil {
 		return err
 	}

@@ -200,7 +200,7 @@ docker exec remvanta remvanta backup - > remvanta-backup.tar
 
 </details>
 
-The pictures were taken with versions 0.2.0 to 0.7.0, with simulated devices and test computers. [More screenshots](docs/screenshots.md)
+The pictures show version 0.7.1, with simulated devices and test computers. [More screenshots](docs/screenshots.md)
 
 ## Development
 

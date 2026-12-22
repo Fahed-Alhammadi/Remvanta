@@ -1,6 +1,6 @@
 # Screenshots
 
-The real console, running in the built image. The devices are simulated by a test tool.
+All pictures show version 0.7.1. First the real console, running in the built image. The devices are simulated by a test tool.
 
 | | |
 |---|---|

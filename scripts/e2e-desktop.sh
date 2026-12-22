@@ -82,13 +82,13 @@ bx() { docker exec -e DISPLAY=:7 "$B" "$@"; } # on the other computer's screen
 
 gobuild "$WORK/testowner" ./cmd/remvanta-testowner linux "$(docker version --format '{{.Server.Arch}}')"
 PASSWORD="e2e-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
-URL="http://$NAME:8080"
+URL="http://remvanta.home:8080" # a name on the test's own network
 
 docker network create "$NAME" >/dev/null
-docker run -d --name "$NAME" --network "$NAME" \
+docker run -d --name "$NAME" --network "$NAME" --network-alias remvanta.home \
     --security-opt no-new-privileges:true --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
     -e REMVANTA_RELAY_HOST="$NAME" -e REMVANTA_ADMIN_USERNAME=admin -e REMVANTA_ADMIN_PASSWORD="$PASSWORD" "$IMAGE" >/dev/null
-docker run -d --name "$A" --network "$NAME" -v remvanta-desktop-target:/target:ro remvanta-desktop-build sh -c '
+docker run -d --name "$A" --hostname study-pc --network "$NAME" -v remvanta-desktop-target:/target:ro remvanta-desktop-build sh -c '
     mkdir -p /work/shots /work/run && chmod 700 /work/run
     Xvfb :7 -screen 0 1280x800x24 >/dev/null 2>&1 &
     sleep infinity' >/dev/null
@@ -153,7 +153,7 @@ pass "started again, the app still knows this computer"
 # ---------------------------------------------------------------- 4. the app is asked
 APP_ID=$(a sed -n 's/.*"device_id": *"\([0-9a-f-]*\)".*/\1/p' /work/joined/identity.json)
 b "$AGENT" --state /work/controller server "$URL" >/dev/null 2>&1
-b "$AGENT" --state /work/controller enroll "$(owner code)" "Test controller" >/dev/null 2>&1 || fail "the controller could not enroll"
+b "$AGENT" --state /work/controller enroll "$(owner code)" "Office PC" >/dev/null 2>&1 || fail "the controller could not enroll"
 docker cp -q "$A:/work/owner.json" "$WORK/owner.json" && docker cp -q "$WORK/owner.json" "$B:/work/owner.json"
 # The agent prints the page to open, the owner approves it.
 docker exec -d "$B" sh -c "$AGENT --state /work/controller sign-in > /work/controller.signin 2>&1"
@@ -304,7 +304,7 @@ until a test -s /work/signin.url 2>/dev/null; do
     sleep 0.5
 done
 owner approve "$(a cat /work/signin.url)"
-page "Test controller" 60 || fail "the list does not show the other computer after signing in"
+page "Office PC" 60 || fail "the list does not show the other computer after signing in"
 page "Someone there is asked" || fail "the list does not say that someone there is asked"
 a grep -q "^Joined\|$(a hostname)" /work/page.txt && fail "the list shows this computer itself"
 sleep 1
@@ -312,8 +312,8 @@ shot "$id" 05-computers
 pass "the app signs in through the server's page and lists the other computer"
 
 # Connect.
-press "$id" /work/page.txt "Connect to Test controller" || fail "there is no Connect button"
-session=$(window "Test controller" 40) || fail "the window of the session did not open"
+press "$id" /work/page.txt "Connect to Office PC" || fail "there is no Connect button"
+session=$(window "Office PC" 40) || fail "the window of the session did not open"
 session_page "You control it" 60 || fail "the session did not connect with control"
 i=0
 until a grep -q '^picture [0-9]' /work/page.txt.session 2>/dev/null; do
@@ -404,13 +404,13 @@ releases=$(b grep -c 'KeyRelease' /work/xev.log || true)
 [ "$presses" = "$releases" ] || fail "a key was left held down ($presses pressed, $releases released)"
 press "$session" /work/page.txt.session "Close" || fail "there is no Close button after the end"
 sleep 1
-a xdotool search --onlyvisible --name '^Test controller$' >/dev/null 2>&1 && fail "the window stayed open after Close"
+a xdotool search --onlyvisible --name '^Office PC$' >/dev/null 2>&1 && fail "the window stayed open after Close"
 pass "End ends the session, nothing is left held down, and Close closes the window"
 
 # View only, and the other computer stops in the middle.
 a rm -f /work/page.txt.session
-press "$id" /work/page.txt "View Test controller only" || fail "there is no View only button"
-session=$(window "Test controller" 40) || fail "the window of the second session did not open"
+press "$id" /work/page.txt "View Office PC only" || fail "there is no View only button"
+session=$(window "Office PC" 40) || fail "the window of the second session did not open"
 session_page "View only" 60 || fail "the second session is not view only"
 a grep -q '^control "Send clipboard"' /work/page.txt.session && fail "a view only session offers the clipboard"
 # shellcheck disable=SC2016

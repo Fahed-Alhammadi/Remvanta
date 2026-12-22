@@ -30,11 +30,14 @@ function totp(secret: string, offset = 0): string {
   return String((mac.readUInt32BE(at) & 0x7fffffff) % 1_000_000).padStart(6, "0");
 }
 
+/** The version in development: what an up-to-date computer reports. */
+const version = readFileSync(join(import.meta.dirname, "..", "..", "..", "core", "Cargo.toml"), "utf8").match(/^version = "(.+)"/m)![1]!;
+
 /** Starts a simulated device with an enrollment code. Returns the folder that holds its state. */
 function simulate(name: string, code: string, args: string[], keepRunning = true): string {
   const state = join(work, name.replace(/\W+/g, "-").toLowerCase());
   mkdirSync(state, { recursive: true });
-  const all = ["-server", baseURL, "-state", state, "-code", code, "-name", name, ...args];
+  const all = ["-server", baseURL, "-state", state, "-code", code, "-name", name, "-version", version, ...args];
   if (!keepRunning) {
     const done = spawnSync(simBinary, [...all, "-enroll-only"], { encoding: "utf8" });
     if (done.status !== 0) throw new Error(`simulated device ${name}: ${done.stderr}`);
@@ -140,10 +143,10 @@ test("the console, from first sign-in to a live session", async ({ page, browser
   await page.getByRole("link", { name: "Devices" }).click();
   const devices: [string, string, string[], boolean][] = [
     ["Office PC", "Workstations", ["-platform", "windows", "-os", "11", "-approve"], true],
-    ["Mac mini", "Workstations", ["-platform", "macos", "-os", "27.2"], true],
+    ["Mac mini", "Workstations", ["-platform", "macos", "-os", "27.2", "-unattended"], true],
     ["Ubuntu Lab", "Workstations", ["-platform", "linux", "-os", "26.04", "-screen", "denied"], true],
     ["Studio Laptop", "Workstations", ["-platform", "windows", "-os", "11"], false],
-    ["Admin MacBook", "Devices", ["-platform", "macos", "-os", "27.2"], true],
+    ["Admin MacBook", "Devices", ["-platform", "macos", "-os", "27.2", "-unattended"], true],
   ];
   const states: Record<string, string> = {};
   for (const [name, group, args, keep] of devices) {
