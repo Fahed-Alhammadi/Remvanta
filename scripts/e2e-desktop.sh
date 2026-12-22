@@ -131,6 +131,12 @@ until a grep -q '"device_id": *"[0-9a-f-]\{36\}"' /work/joined/identity.json 2>/
     [ "$i" -le 60 ] || fail "the typed line did not add this computer"
     sleep 0.5
 done
+# The switch is written a moment after the computer was added.
+i=0
+until a grep -q '"unattended": *true' /work/joined/identity.json || [ "$i" -ge 20 ]; do
+    i=$((i + 1))
+    sleep 0.5
+done
 a grep -q '"unattended": *true' /work/joined/identity.json || fail "the line did not turn on the switch for connecting when nobody is here"
 # Once added, the app turns to its list of computers by itself. Wait for that, or the
 # press below can land just before it.

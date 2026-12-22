@@ -7,6 +7,7 @@ Newest first.
 - Fixed: when the Windows or Linux service lost the server for a moment while its question about a request to
   connect was open, the question showed a second time, and an answer to the second one did nothing. One
   request is one question now.
+- Fixed: a No now also withdraws an earlier Yes to the same request that was lost on its way to the server.
 
 ## 0.7.1 (2026-12-22)
 

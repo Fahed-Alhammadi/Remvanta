@@ -34,7 +34,7 @@ use crate::{
         password::PasswordFile,
     },
     files::{self, Transfers},
-    grant::{Asked, Here, Judged, UNATTENDED_REFUSED, judge, note_request, now_unix, unix},
+    grant::{Asked, Here, Judged, UNATTENDED_REFUSED, judge, note_answer, note_request, now_unix, unix},
     input::{self, InputEvent, InputMode, InputSink},
     outbox::Outbox,
     rtc::{Emit, Peer, RtcEvent},
@@ -1246,17 +1246,10 @@ impl Core {
                 }
             }
             Command::Decide { session_id, approve, capabilities } => {
-                let Some(asked) = self.pending.remove(&session_id) else {
+                self.approved.retain(|_, a| a.since.elapsed() < APPROVAL_LIFE);
+                let Some(granted) = note_answer(&mut self.pending, &mut self.approved, session_id, approve, capabilities) else {
                     return;
                 };
-                // The person may approve less than was asked, never more.
-                let granted: Vec<String> = capabilities.into_iter().filter(|c| asked.capabilities.contains(c)).collect();
-                if approve {
-                    // Remembered here, so the grant can be held to it: this controller, these capabilities.
-                    self.approved.retain(|_, a| a.since.elapsed() < APPROVAL_LIFE);
-                    self.approved
-                        .insert(session_id, Asked { controller: asked.controller, capabilities: granted.clone(), since: Instant::now() });
-                }
                 self.send("session.decision", session_id, json!({"approve": approve, "capabilities": granted}));
             }
             Command::End { session_id } => {

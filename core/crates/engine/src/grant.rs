@@ -46,6 +46,26 @@ pub(crate) fn note_request(pending: &mut HashMap<Uuid, Asked>, id: Uuid, asked: 
     true
 }
 
+/// Takes a person's answer to a request. Gives what is granted, or None when nobody was
+/// asked. A yes is remembered, so that the server's grant can be held to it.
+pub(crate) fn note_answer(
+    pending: &mut HashMap<Uuid, Asked>,
+    approved: &mut HashMap<Uuid, Asked>,
+    id: Uuid,
+    approve: bool,
+    capabilities: Vec<String>,
+) -> Option<Vec<String>> {
+    let asked = pending.remove(&id)?;
+    // The person may approve less than was asked, never more.
+    let granted: Vec<String> = capabilities.into_iter().filter(|c| asked.capabilities.contains(c)).collect();
+    // The last answer counts: a no also withdraws an earlier yes that was lost on its way.
+    approved.remove(&id);
+    if approve {
+        approved.insert(id, Asked { controller: asked.controller, capabilities: granted.clone(), since: Instant::now() });
+    }
+    Some(granted)
+}
+
 /// What this device knows by itself.
 pub(crate) struct Here<'a> {
     pub own: Uuid,
@@ -273,6 +293,22 @@ mod tests {
         // Answered, and the answer never arrived: the person is asked again.
         pending.remove(&id);
         assert!(note_request(&mut pending, id, yes(sam, &["view"])));
+    }
+
+    #[test]
+    fn the_last_answer_to_a_request_is_the_one_that_counts() {
+        let (id, sam) = (Uuid::from_u128(1), Uuid::from_u128(3));
+        let (mut pending, mut approved) = (HashMap::new(), HashMap::new());
+        let say = |words: &[&str]| words.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+        assert_eq!(note_answer(&mut pending, &mut approved, id, true, say(&["view"])), None, "nobody was asked");
+        note_request(&mut pending, id, yes(sam, &["view"]));
+        // No more than was asked.
+        assert_eq!(note_answer(&mut pending, &mut approved, id, true, say(&["view", "control"])), Some(say(&["view"])));
+        assert_eq!((approved[&id].controller, approved[&id].capabilities.clone()), (sam, say(&["view"])));
+        // The yes was lost on its way, the person is asked again and says no.
+        note_request(&mut pending, id, yes(sam, &["view"]));
+        assert!(note_answer(&mut pending, &mut approved, id, false, Vec::new()).is_some());
+        assert!(approved.is_empty(), "the earlier yes is withdrawn");
     }
 
     fn refused(result: Result<Judged>, because: &str) {

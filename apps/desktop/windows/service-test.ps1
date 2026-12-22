@@ -9,8 +9,10 @@
 #   pwsh apps\desktop\windows\service-test.ps1 transfer <text> <file name>   the clipboard and the file that were sent
 #   pwsh apps\desktop\windows\service-test.ps1 status on|off  what the service tells the app
 #   pwsh apps\desktop\windows\service-test.ps1 switch on|off  the administrator's switch
+#   pwsh apps\desktop\windows\service-test.ps1 question       waits for the question on the desktop
+#   pwsh apps\desktop\windows\service-test.ps1 again          waits until the server passed the open request on again
 #   pwsh apps\desktop\windows\service-test.ps1 yes            presses Yes in the question on the desktop
-#   pwsh apps\desktop\windows\service-test.ps1 asked          checks that the person's yes let the session in
+#   pwsh apps\desktop\windows\service-test.ps1 asked          checks that the yes let the session in and no second question came
 #   pwsh apps\desktop\windows\service-test.ps1 direct <password>  lets others in by this PC's address, prints it
 #   pwsh apps\desktop\windows\service-test.ps1 directdone <password>  checks what the direct sessions left
 #   pwsh apps\desktop\windows\service-test.ps1 remove        uninstalls and removes all of it
@@ -18,7 +20,7 @@
 # The steps that look at the desktop use the GUI helper of the test PC (C:\tools\gui-helper)
 # and hold C:\work\_gui.lock from install to remove.
 param(
-    [Parameter(Mandatory, Position = 0)][ValidateSet('install', 'device', 'session', 'name', 'shot', 'known', 'transfer', 'status', 'switch', 'yes', 'asked', 'direct', 'directdone', 'remove')][string]$Step,
+    [Parameter(Mandatory, Position = 0)][ValidateSet('install', 'device', 'session', 'name', 'shot', 'known', 'transfer', 'status', 'switch', 'question', 'again', 'yes', 'asked', 'direct', 'directdone', 'remove')][string]$Step,
     [Parameter(Position = 1)][string]$Line = '',
     [Parameter(Position = 2)][string]$Name = ''
 )
@@ -180,6 +182,24 @@ switch ($Step) {
         $done = Start-Process $program -ArgumentList 'service-unattended', $Line -Wait -PassThru -WindowStyle Hidden
         if ($done.ExitCode -ne 0) { Fail "the switch was not taken (exit code $($done.ExitCode))" }
     }
+    'question' {
+        $shown = Gui @'
+for ($i = 0; $i -lt 40; $i++) {
+    $window = Get-GuiWindow -Title 'Remvanta' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($window -and (Find-GuiElement -Window $window -Name 'Yes' -ErrorAction SilentlyContinue)) { 'shown'; break }
+    Start-Sleep -Milliseconds 500
+}
+'@
+        if ("$shown" -notmatch 'shown') { Fail 'no question appeared on the desktop' }
+    }
+    'again' {
+        for ($i = 0; $i -lt 60; $i++) {
+            $text = Get-Content $log -Raw
+            if ($text -match 'asked again, the question is still open') { break }
+            Start-Sleep -Milliseconds 500
+        }
+        if ($text -notmatch 'asked again, the question is still open') { Fail 'the server did not pass the open request on again' }
+    }
     'yes' {
         # The question is Windows' own message on the desktop of the person signed in.
         $pressed = Gui @'
@@ -198,7 +218,14 @@ for ($i = 0; $i -lt 40; $i++) {
     'asked' {
         $text = Get-Content $log -Raw
         if ($text -notmatch 'the person here said yes') { Fail 'the yes did not reach the service' }
-        Ok "the person's yes let the session in"
+        # Windows shows such messages one after the other: a second one would be there by now.
+        $left = Gui @'
+# The helper throws when it finds no window: that is the good end here.
+$window = try { Get-GuiWindow -Title 'Remvanta' -Timeout 3 } catch { if ("$_" -like 'No window*') { 'none' } else { throw } }
+if ("$window" -eq 'none') { 'none' } else { 'second' }
+'@
+        if ("$left" -notmatch 'none') { Fail "a second question for the same request: $left" }
+        Ok "the person's yes let the session in, and a reconnect meanwhile did not ask a second time"
     }
     'direct' {
         # The lines the app says to the administrator's program, given to it as its input.

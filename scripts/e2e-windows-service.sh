@@ -153,6 +153,10 @@ if [ "${REMVANTA_E2E_SHOTS:-0}" = 1 ]; then windows shot || fail "the picture"; 
 windows switch off || fail "the switch"
 windows status off || fail "the service's state after the switch"
 ssh "$LINUX" "docker exec -d $NAME-b sh -c 'timeout 60 /target/debug/remvanta-agent --state /work/controller connect $DEVICE --frames 5 > /work/asked.log 2>&1'"
+# The server goes away and comes back while the question is open, and passes it on again.
+windows question || fail "the question"
+ssh "$LINUX" "docker restart -t 5 $NAME >/dev/null"
+windows again || fail "the question after a reconnect"
 windows yes || fail "the question"
 sleep 6
 windows asked || fail "the answer"
