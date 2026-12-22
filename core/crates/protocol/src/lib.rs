@@ -12,6 +12,7 @@ use p256::ecdsa::{
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+pub mod direct;
 pub mod wire;
 
 pub const LABEL_ENROLL: &str = "remvanta/enroll/v1";
