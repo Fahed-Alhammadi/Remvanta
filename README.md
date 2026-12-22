@@ -25,11 +25,11 @@ Remvanta is a remote desktop system you host yourself, for reaching your own com
 from its app. A small server signs people in and introduces the two sides to each other. The screen and input then travel between the two computers, encrypted, directly when
 the networks allow it and through your own relay when they do not.
 
-> **Status:** 0.6.0 is a preview for testing. New in it: an optional service for Linux (X11 screens) that
-> makes a PC reachable at its sign-in screen, as the Windows service has done since 0.5.0, and a guide for
-> HTTPS behind a reverse proxy. The Linux service was tested by scripts in containers and on one small
-> virtual PC with LightDM; the Windows service by a script on one Windows 11 test machine, not yet at a real
-> sign-in screen. The desktop app is one app for Mac, Windows and Linux since 0.4.0.
+> **Status:** 0.7.0 is a preview for testing. New in it: direct connections, by address and password and
+> without a server. They were tested between Linux computers in containers and with one Windows 11 test
+> machine, not yet on Windows Home, over a VPN, or from Mac to Mac. The optional service that makes a PC
+> reachable at its sign-in screen was tested by scripts: for Linux (X11 screens) in containers and on one
+> small virtual PC with LightDM, for Windows on that test machine, not yet at a real sign-in screen. The desktop app is one app for Mac, Windows and Linux since 0.4.0.
 > The app was tested on one Mac, one Windows 11 test machine and one Linux test machine, mostly with test
 > programs in place of the other computer, and with both ends of each session on the same network. RDP and
 > VNC were tested against Linux test computers only. It has not been used between two real computers over

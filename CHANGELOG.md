@@ -4,6 +4,10 @@ Newest first.
 
 ## Unreleased
 
+## 0.7.0 (2026-12-22)
+
+**Reach another computer by its address and a password, without a server.**
+
 **Before you update:** a Mac that still runs the app before 0.4.0 no longer updates itself. Download the new
 app once by hand from the release page and put it in place of the old one. The Mac stays added. From 0.4.0
 on the app updates itself as before.
