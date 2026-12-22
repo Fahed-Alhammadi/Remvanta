@@ -54,6 +54,13 @@ unreachable; that and four other faults are fixed. No outside security review ha
   own question leaves one, was found and removed.
 - `scripts/e2e-linux-service.sh` and `scripts/e2e-windows-service.sh`: the service on both systems, on Windows through its real firewall.
 
+## Two known advisories in a library
+
+`opaque-ke` 4.0.1, the newest stable release, is built on older versions of `curve25519-dalek` and `crypto-bigint` that have
+advisories (RUSTSEC-2026-0620, RUSTSEC-2026-0387). The first needs a nightly compiler, the second concerns curves that are
+not used here, so neither touches this code. The audit ignores exactly these two, with the reasons, in
+[`.cargo/audit.toml`](../../.cargo/audit.toml). They go when `opaque-ke` 5 is released.
+
 ## Not tested
 
 - Two real computers of a person, Windows Home, a VPN, Mac to Mac.
