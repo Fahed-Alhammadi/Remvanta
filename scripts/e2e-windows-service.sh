@@ -152,13 +152,15 @@ windows status on || fail "the service's state"
 if [ "${REMVANTA_E2E_SHOTS:-0}" = 1 ]; then windows shot || fail "the picture"; fi
 windows switch off || fail "the switch"
 windows status off || fail "the service's state after the switch"
-ssh "$LINUX" "docker exec -d $NAME-b sh -c 'timeout 60 /target/debug/remvanta-agent --state /work/controller connect $DEVICE --frames 5 > /work/asked.log 2>&1'"
+ssh "$LINUX" "docker exec -d $NAME-b sh -c 'timeout 60 /target/debug/remvanta-agent --state /work/controller connect $DEVICE --frames 5 > /work/asked.log 2>&1; echo \$? > /work/asked.code'"
 # The server goes away and comes back while the question is open, and passes it on again.
 windows question || fail "the question"
 ssh "$LINUX" "docker restart -t 5 $NAME >/dev/null"
 windows again || fail "the question after a reconnect"
 windows yes || fail "the question"
-sleep 6
+# The other computer has to get in after this yes, not only the button be pressed.
+CODE=$(ssh "$LINUX" "docker exec $NAME-b sh -c 'i=0; until [ -s /work/asked.code ] || [ \$i -ge 60 ]; do i=\$((i + 1)); sleep 0.5; done; cat /work/asked.code'") || fail "the session a person said yes to did not end"
+[ "$CODE" = 0 ] || fail "the yes did not let the session in: $(ssh "$LINUX" "docker exec $NAME-b sh -c 'grep -v OpenH264 /work/asked.log | tail -2'" | cut -c1-300)"
 windows asked || fail "the answer"
 windows switch on || fail "the switch back"
 windows status on || fail "the service's state after the switch back"
