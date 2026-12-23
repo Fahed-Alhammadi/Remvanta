@@ -105,6 +105,8 @@ struct Outgoing {
     size: u64,
     sent: u64,
     started: bool,
+    /// The other side said it has the file before this side's own news that all of it went out.
+    saved: bool,
     cancel: Arc<AtomicBool>,
 }
 
@@ -249,8 +251,15 @@ impl Transfers {
         }
         self.next += 1;
         self.sent += size;
-        let outgoing =
-            Outgoing { path: path.to_owned(), name: name.clone(), size, sent: 0, started: false, cancel: Arc::new(AtomicBool::new(false)) };
+        let outgoing = Outgoing {
+            path: path.to_owned(),
+            name: name.clone(),
+            size,
+            sent: 0,
+            started: false,
+            saved: false,
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
         let update = Self::out_update(id, &outgoing, "offered", "");
         self.outgoing.insert(id, outgoing);
         update
@@ -281,6 +290,10 @@ impl Transfers {
             Progress::Finished { id, error: None } => {
                 let o = self.outgoing.get_mut(&id)?;
                 o.sent = o.size;
+                if o.saved {
+                    let o = self.outgoing.remove(&id)?;
+                    return Some(Self::out_update(id, &o, "done", ""));
+                }
                 Some(Self::out_update(id, o, "active", ""))
             }
             Progress::Finished { id, error: Some(error) } => {
@@ -483,6 +496,12 @@ impl Transfers {
                 Some(update)
             }
             Control::Saved { id } => {
+                let o = self.outgoing.get_mut(&id)?;
+                // It counts once all of the file went out, which the sending thread may still have to say.
+                if o.started && o.sent < o.size {
+                    o.saved = true;
+                    return None;
+                }
                 let o = self.outgoing.remove(&id)?;
                 (o.sent == o.size).then(|| Self::out_update(id, &o, "done", ""))
             }
@@ -709,6 +728,30 @@ mod tests {
             assert_eq!(std::fs::metadata(&saved.path).unwrap().permissions().mode() & 0o777, file, "folder {folder:o}");
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    // The other computer can be quicker than this one's own news that all of the file went out.
+    #[test]
+    fn an_answer_that_overtakes_the_end_of_sending_is_not_lost() {
+        let dir = scratch("overtaken");
+        let source = dir.join("from/note.txt");
+        std::fs::write(&source, b"a note").unwrap();
+        let (mut sender, mut host) = (side(&dir.join("unused"), false), side(&dir.join("to"), true));
+        let pass = |from: &mut Side, to: &mut Side| -> Vec<Update> {
+            let messages: Vec<_> = from.out.0.lock().unwrap().drain(..).collect();
+            messages.iter().filter_map(|(data, binary)| if *binary { to.transfers.binary(data) } else { to.transfers.text(data) }).collect()
+        };
+        sender.transfers.send_file(&source);
+        pass(&mut sender, &mut host);
+        assert_eq!(pass(&mut host, &mut sender)[0].state, "active");
+        let finished = sender.news.recv_timeout(Duration::from_secs(10)).expect("the sending thread ends");
+        // The file is saved and that is said, while `finished` still waits to be read.
+        assert!(pass(&mut sender, &mut host).iter().any(|u| u.state == "done"));
+        assert!(pass(&mut host, &mut sender).is_empty(), "not all of it is known to be sent yet");
+        let update = sender.transfers.progress(finished).expect("an update");
+        assert_eq!((update.state, update.done), ("done", 6));
+        assert!(sender.transfers.outgoing.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

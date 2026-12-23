@@ -11,6 +11,8 @@ Newest first.
 - Fixed: in the app, a wide or maximized window cut off the bottom of the other computer's screen, so its
   taskbar or Dock could not be seen. The whole screen always fits in the window now. Update the app on the
   computer you control from.
+- Fixed: sending a small file could stay at "Sending, 0%" for the rest of the session although the file had
+  arrived.
 - Fixed: the published server image said its version was "dev", in the console too. It says its real version now.
 
 ## 0.7.2 (2026-12-23)
