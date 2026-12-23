@@ -66,14 +66,14 @@ Said plainly, because remote control software has to be trusted.
   administrator's question that opens the Windows firewall for the app was not answered by a person yet.
 - Two different computers with the internet between them. Every session so far had both ends on one Mac, in
   containers, or on one LAN.
-- In the app on Windows: the tray, starting with Windows, files, the clipboard and sound, and a session with an
-  installed release copy (the sessions there used a development copy). A PC that the 0.3.0 app added with
+- In the app on Windows: the tray, starting with Windows, files, the clipboard and sound. Only the sessions of a person
+  between a Mac and a Windows PC used released copies; the scripts used development copies. A PC that the 0.3.0 app added with
   a TPM key was not moved over as a whole; the key part was tested alone.
-- On a Mac: being controlled through the new app, the permission buttons pressed by a person, and
-  starting at sign-in.
+- On a Mac: being controlled was only tried by that person, not by a script. Not tried: the
+  permission buttons pressed by a person, and starting at sign-in.
 - The app on a real Linux desktop (GNOME, KDE), on Wayland, or with a real graphics card.
 - A new version that is broken. Nothing rolls back by itself.
-- The app moving a real mouse and keyboard by hand, sound heard from real speakers, and a host with two
+- Sound heard from real speakers, and a host with two
   screens on macOS or Windows.
 - Updates from the real release feed. Every update so far came from a test feed with a test key.
 - Control from a browser of a real computer: a real screen, a person's mouse and keyboard, a keyboard layout

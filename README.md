@@ -84,6 +84,9 @@ gives you the app for the other computer and one line to paste into it. That com
 > [!IMPORTANT]
 > A browser connects to a computer with the app only when the console is opened by `https://` (or on `localhost`). Put a
 > [reverse proxy](docs/guides/https.md) in front of it. The app itself also works over plain `http://` on your own network.
+>
+> Port 8080 is open on your network, so that you can try Remvanta at once. Plain `http://` is not encrypted: do not forward
+> that port from the internet. With HTTPS in place, [close it](docs/guides/https.md).
 
 ### Without a server
 

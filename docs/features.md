@@ -43,7 +43,7 @@ Not planned: remote shell or scripts, hidden monitoring, keystroke logging, cred
 
 - This is a first preview. It has not been used between two real computers over the internet.
 - Direct connections were not tried on Windows Home, over a VPN, or from Mac to Mac.
-- On Windows the app was tried on one test machine only. On Linux it has run in containers and on
+- On Windows the app was tried on one test machine, and by one person on their own PC. On Linux it has run in containers and on
   one small virtual PC.
 - On Windows, the first time someone connects, Windows' firewall asks whether Remvanta may be reached from
   the network. On the test network the session worked with that question unanswered and after Cancel, but

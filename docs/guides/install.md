@@ -26,6 +26,13 @@ later does nothing.
 To connect from a browser to a computer that runs the app, and for any use over the internet, put the server
 behind a reverse proxy with HTTPS: see [HTTPS with a reverse proxy](https.md).
 
+**Port 8080** is open on your network from the start, so that you can try Remvanta without a proxy. Plain `http://`
+is not encrypted, so do not forward this port from the internet. When HTTPS works and the proxy runs on the same
+machine, close the port: in `docker-compose.yaml`, change `"8080:8080"` to `"127.0.0.1:8080:8080"` and run
+`docker compose up -d`. Computers you added by the `http://` address must be added again with the https line first,
+because they can no longer reach the server after that. This line does not work for a proxy
+in its own container or on another machine, because `127.0.0.1` is only the machine Remvanta runs on.
+
 The image is `ghcr.io/fahed-alhammadi/remvanta`, built for x86-64. The API behind the console is described in
 [`contracts/openapi.yaml`](../../contracts/openapi.yaml).
 
@@ -84,7 +91,7 @@ For the single container:
 
 | Port | Protocol | Purpose | Needed |
 |---|---|---|---|
-| 8080 | TCP | Console, API and signaling, behind your HTTPS reverse proxy | Always |
+| 8080 | TCP | Console, API and signaling. Plain http: put your HTTPS reverse proxy in front | Always |
 | 3478 | UDP and TCP | Helps two computers find each other, and relay | Sessions over the internet |
 | 5349 | TCP | Relay over TLS, for networks that let nothing out but TLS | Optional |
 | 49160 to 49179 | UDP | Relayed sessions | Sessions over the internet |
