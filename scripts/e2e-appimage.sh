@@ -166,9 +166,10 @@ app_start
 id=$(window) || fail "the AppImage did not open a window on a machine without WebKitGTK"
 page "Line from the console" || fail "the app's first page did not appear"
 # This machine has libraries of its own: the package's spare copies stay out of the way.
-if c sh -c 'for p in $(pgrep -x "remvanta|AppRun.wrapped"); do tr "\\0" "\\n" <"/proc/$p/environ"; done' | grep -e 'remvanta/spare/libX11' -e 'remvanta/spare/libasound' -e 'remvanta/fonts.conf'; then
-    fail "the package uses its spare copies although the system has its own"
-fi
+# shellcheck disable=SC2016  # for the shell in the container
+GIVEN=$(c sh -c 'for p in $(pgrep -x "remvanta|AppRun.wrapped"); do tr "\\0" "\\n" <"/proc/$p/environ"; done')
+case "$GIVEN" in *GTK_EXE_PREFIX=*) ;; *) fail "what the starter gave the program could not be read" ;; esac
+case "$GIVEN" in *remvanta/spare/libX11* | *remvanta/spare/libasound* | *remvanta/fonts.conf*) fail "the package uses its spare copies although the system has its own" ;; esac
 press "$id" "Settings" || fail "a copy that is not added yet has no Settings"
 page "Version $VERSION" || fail "the old version does not say it is $VERSION"
 pass "the AppImage starts on a machine without WebKitGTK, and Settings is there before a computer is added"

@@ -196,7 +196,7 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
-      - run: shellcheck -x apps/desktop/build.sh apps/desktop/build-inner.sh apps/desktop/package.sh apps/desktop/legal/notices.sh apps/desktop/windows/check-installer-on-linux.sh scripts/e2e-desktop.sh scripts/e2e-direct-app.sh scripts/e2e-appimage.sh scripts/e2e-linux-service.sh scripts/e2e-linux-pc.sh
+      - run: shellcheck -x apps/desktop/build.sh apps/desktop/build-inner.sh apps/desktop/package.sh apps/desktop/linux/spare.sh apps/desktop/linux/spare-libraries.sh apps/desktop/legal/notices.sh apps/desktop/windows/check-installer-on-linux.sh scripts/e2e-desktop.sh scripts/e2e-direct-app.sh scripts/e2e-appimage.sh scripts/e2e-linux-service.sh scripts/e2e-linux-pc.sh
       - name: The Windows installer script is valid NSIS
         run: sh apps/desktop/windows/check-installer-on-linux.sh
       - name: Formatter, clippy, Rust and page tests, and a build, in the build image
