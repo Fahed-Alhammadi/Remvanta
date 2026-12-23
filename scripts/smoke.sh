@@ -2,12 +2,15 @@
 # Smoke test of the image: starts it with only the required settings and the hardened flags
 # from docker-compose.yaml, and checks what a first-time user depends on.
 #
-#   scripts/smoke.sh <image>
+#   scripts/smoke.sh <image> [<version>]
+#
+# With a version it also checks that the image says it is that version (for a release).
 #
 # It creates only containers and volumes named remvanta-smoke*, and removes them at the end.
 set -eu
 
-IMAGE="${1:?usage: scripts/smoke.sh <image>}"
+IMAGE="${1:?usage: scripts/smoke.sh <image> [<version>]}"
+VERSION="${2:-}"
 NAME=remvanta-smoke
 PORT=18080
 PASSWORD=smoke-test-password-1234
@@ -50,6 +53,13 @@ docker run -d --name "$NAME" $HARDENED -p "127.0.0.1:$PORT:8080" -v "$NAME-data:
     -e PUID=1234 -e PGID=1234 -e REMVANTA_ADMIN_USERNAME=admin -e REMVANTA_ADMIN_PASSWORD="$PASSWORD" "$IMAGE" >/dev/null
 wait_ready
 pass "starts with the hardened flags and becomes ready"
+
+if [ -n "$VERSION" ]; then
+    said=$(docker exec --user 1234:1234 "$NAME" remvanta version)
+    [ "$said" = "$VERSION" ] || fail "the image says it is version '$said', expected '$VERSION'"
+    curl -fsS "http://127.0.0.1:$PORT/api/v1/server/info" | grep -q "\"version\":\"$VERSION\"" || fail "the server does not tell apps version $VERSION"
+    pass "the image and the server say they are version $VERSION"
+fi
 
 # Looked at from inside, as PUID, so the looking shell is not itself a root process.
 users=$(docker exec --user 1234:1234 "$NAME" sh -c 'for p in /proc/[0-9]*; do awk "/^Uid:/{print \$2}" "$p/status" 2>/dev/null; done | sort -u | tr "\n" " "')

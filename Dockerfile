@@ -12,12 +12,13 @@ COPY apps/console/ ./
 RUN pnpm exec tsc --noEmit && pnpm exec vite build
 
 FROM golang:1.27.5-trixie AS build
-ARG VERSION=dev
 WORKDIR /src/server
 COPY server/go.mod server/go.sum ./
 RUN go mod download
 COPY server/ ./
 COPY --from=console /src/apps/console/dist/ ./internal/console/web/
+# Given by the release; a build by hand is "dev".
+ARG VERSION=dev
 RUN CGO_ENABLED=0 go build -trimpath \
       -ldflags "-s -w -X github.com/Fahed-Alhammadi/Remvanta/server/internal/api.Version=${VERSION}" \
       -o /out/remvanta ./cmd/remvanta

@@ -4,6 +4,8 @@ Newest first.
 
 ## Unreleased
 
+- Fixed: the published server image said its version was "dev", in the console too. It says its real version now.
+
 ## 0.7.2 (2026-12-23)
 
 **One request to connect is one question.**
