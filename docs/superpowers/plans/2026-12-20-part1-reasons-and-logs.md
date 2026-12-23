@@ -17,7 +17,7 @@
 - A 0.1.1 app with a 0.1.2 server, and a 0.1.2 app with a 0.1.1 server, must still end sessions normally (they just show the generic text).
 - `contracts/vectors/` does not change. The FFI ABI version stays 1.
 - No new dependency. If one turns out to be needed, look up its newest stable version first.
-- Where things run: core, server and console tests on the VM after rsync (`scripts/test-core-in-docker.sh`, `test-server-in-docker.sh`, `test-console-in-docker.sh`); the Mac app and `e2e-core.sh` on the Mac with `DOCKER_HOST=ssh://claude-vm`. Clean up after each test as `CLAUDE.md` says.
+- Where things run: core, server and console tests on the VM after rsync (`scripts/test-core-in-docker.sh`, `test-server-in-docker.sh`, `test-console-in-docker.sh`); the Mac app and `e2e-core.sh` on the Mac with `DOCKER_HOST=ssh://linux-vm`. Clean up after each test as `CLAUDE.md` says.
 - Commit locally after each task. Do not push or tag: the owner releases.
 - Text shown to people is plain and short, with no em dashes.
 
@@ -177,7 +177,7 @@ func TestADetailIsIgnoredBeforeAGrant(t *testing.T)        // declining with a d
 - [ ] **Step 1:** Rebuild the agent so it has `--fail-capture` from Task 1.
 - [ ] **Step 2:** In `e2e-core.sh` add checks: with `--fail-capture` the controller's `session` event ends with reason `capture_failed`, exactly one ended event arrives for that session, `GET` of the session shows `end_detail` `capture_failed`, and both state folders have `logs/remvanta.log` with a line naming the capture failure.
 - [ ] **Step 3:** In the same script, grep both log files for the run's device tokens, access token, admin password and relay credential. Any hit fails the script.
-- [ ] **Step 4: Run** on the Mac: `REMVANTA_GO_HOST=claude-vm DOCKER_HOST=ssh://claude-vm REMVANTA_E2E_PATTERN=1 REMVANTA_E2E_RELAY=192.168.1.7 sh scripts/e2e-core.sh remvanta:test` (image rebuilt on the VM first, tunnel on 18082). Expected: every check passes, the new ones included.
+- [ ] **Step 4: Run** on the Mac: `REMVANTA_GO_HOST=linux-vm DOCKER_HOST=ssh://linux-vm REMVANTA_E2E_PATTERN=1 REMVANTA_E2E_RELAY=LAN_ADDRESS sh scripts/e2e-core.sh remvanta:test` (image rebuilt on the VM first, tunnel on 18082). Expected: every check passes, the new ones included.
 - [ ] **Step 5: Commit:** `Tests: a failed capture is named on both sides, and logs hold no secrets`. Clean up the VM and the Mac as `CLAUDE.md` says.
 
 ### Task 8: Notes for the release

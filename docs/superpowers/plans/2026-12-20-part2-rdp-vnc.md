@@ -23,7 +23,7 @@
 - Existing 0.1.x data loads; existing apps and their sessions behave as before. `contracts/vectors/` do not change.
 - Non-goals: SSH, Telnet, recording, RDP drive, printer or sound, file transfer, a helper as a bridge.
 - Plain sentences, no em dashes, in every text a person reads.
-- Where things run: all builds and tests of this part run on the VM (`ssh claude-vm`) after rsync. Nothing here needs the Mac.
+- Where things run: all builds and tests of this part run on the VM (`ssh linux-vm`) after rsync. Nothing here needs the Mac.
 
 ## Review Focus
 

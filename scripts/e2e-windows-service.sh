@@ -19,17 +19,18 @@
 #   - on the Linux machine: the server image, and the test agent (core/build.sh);
 #   - on the Windows PC: pwsh apps\desktop\build.ps1 -Configuration Debug -Installer
 #
-#   REMVANTA_LINUX_ADDRESS=192.168.1.7 sh scripts/e2e-windows-service.sh remvanta:test
+#   REMVANTA_LINUX_HOST=linux-vm REMVANTA_WINDOWS_HOST=windows-vm REMVANTA_LINUX_ADDRESS=192.168.1.20 \
+#       sh scripts/e2e-windows-service.sh remvanta:test
 #
-# REMVANTA_LINUX_HOST and REMVANTA_WINDOWS_HOST are the SSH names (claude-vm, claude-win-vm),
-# REMVANTA_E2E_PORT the port the test server is published on (18094).
+# The two hosts are the names SSH knows the machines by. REMVANTA_E2E_PORT is the port the
+# test server is published on (18094).
 # The values put into the SSH commands are meant to be filled in here, on this side.
 # shellcheck disable=SC2029
 set -eu
 
 IMAGE=${1:?usage: e2e-windows-service.sh <server image>}
-LINUX=${REMVANTA_LINUX_HOST:-claude-vm}
-WINDOWS=${REMVANTA_WINDOWS_HOST:-claude-win-vm}
+LINUX=${REMVANTA_LINUX_HOST:?give REMVANTA_LINUX_HOST: the SSH name of the Linux machine}
+WINDOWS=${REMVANTA_WINDOWS_HOST:?give REMVANTA_WINDOWS_HOST: the SSH name of the Windows PC}
 ADDRESS=${REMVANTA_LINUX_ADDRESS:?give REMVANTA_LINUX_ADDRESS: the address of the Linux machine as the Windows PC sees it}
 PORT=${REMVANTA_E2E_PORT:-18094}
 NAME=remvanta-e2e-winsvc

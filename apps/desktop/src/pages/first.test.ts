@@ -3,7 +3,7 @@ import { firstCommand, firstTexts } from "./first-logic";
 
 describe("what the first page sends", () => {
   it("adds this computer when the text is the console's line", () => {
-    expect(firstCommand("  http://192.168.1.7:8080#ABCD-EFGH  ", true)).toEqual({ cmd: "join", line: "http://192.168.1.7:8080#ABCD-EFGH", name: "", unattended: true });
+    expect(firstCommand("  http://192.168.1.20:8080#ABCD-EFGH  ", true)).toEqual({ cmd: "join", line: "http://192.168.1.20:8080#ABCD-EFGH", name: "", unattended: true });
   });
 
   it("passes on that the person unticked connecting when nobody is here", () => {

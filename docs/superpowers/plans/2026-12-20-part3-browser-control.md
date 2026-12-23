@@ -27,7 +27,7 @@
 - A fresh server's first policy already allows view, control, clipboard and unattended access (done in 0.2.0). Existing servers keep their policies.
 - Non-goals: file transfer and sound in the browser, the Tauri helper and its system service (Part 4), quick help for other people (a later release), mobile.
 - Plain sentences, no em dashes, in every text a person reads.
-- Where things run: server, core and console builds and tests on the VM (`ssh claude-vm`) after rsync. Only the Mac app build and `e2e-core.sh` need the Mac. Windows changes are compile-checked and stay marked "not run on a real PC".
+- Where things run: server, core and console builds and tests on the VM (`ssh linux-vm`) after rsync. Only the Mac app build and `e2e-core.sh` need the Mac. Windows changes are compile-checked and stay marked "not run on a real PC".
 
 ## Review Focus
 

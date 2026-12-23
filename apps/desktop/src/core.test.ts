@@ -3,7 +3,7 @@ import { empty, reduce } from "./core";
 import type { CoreEvent } from "./core";
 
 const state: CoreEvent = {
-  event: "state", server: "http://192.168.1.7:8080", organization: "Home Lab", enrolled: true, device_id: "0198a1c0-0000-7000-8000-000000000001",
+  event: "state", server: "http://192.168.1.20:8080", organization: "Home Lab", enrolled: true, device_id: "0198a1c0-0000-7000-8000-000000000001",
   device_name: "Den PC", verification_code: "1234 5678", signed_in: true, user: { display_name: "Owner" }, online: true, hosting: true,
   unattended: true, key_protection: "software", log_file: "/tmp/remvanta.log",
 };

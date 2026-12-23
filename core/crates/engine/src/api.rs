@@ -162,7 +162,7 @@ mod tests {
         assert_eq!(parse_join_line("  \"https://remvanta.example.com/#ABCD-EFGH-2345-QRST-UVWX\" \r\n"), Ok(good.clone()));
         assert_eq!(parse_join_line("'https://remvanta.example.com# ABCD-EFGH-2345-QRST-UVWX '"), Ok(good));
         // A server on the own network may be plain http, with a port and a path.
-        assert_eq!(parse_join_line("http://192.168.1.7:8080/rv#CODE"), Ok(("http://192.168.1.7:8080/rv".to_owned(), "CODE".to_owned())));
+        assert_eq!(parse_join_line("http://192.168.1.20:8080/rv#CODE"), Ok(("http://192.168.1.20:8080/rv".to_owned(), "CODE".to_owned())));
         // Not a whole line.
         for bad in [
             "",

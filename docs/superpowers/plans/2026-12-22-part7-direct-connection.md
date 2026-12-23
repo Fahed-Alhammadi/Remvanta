@@ -21,7 +21,7 @@
 - Nothing in the server, its API or the console changes (a Go test for the vectors is the one new file there).
 - Every command and event is described in `docs/core-interface.md` in the task that adds it.
 - Texts a person reads: short plain sentences, no em dashes.
-- Tests and builds that do not need macOS or Windows run on `claude-vm`, after rsync. Container names start with `remvanta-e2e-direct`. Clean up after each run.
+- Tests and builds that do not need macOS or Windows run on `linux-vm`, after rsync. Container names start with `remvanta-e2e-direct`. Clean up after each run.
 - All commits stay on the local branch `part7-direct-connection`. No push, no tag, no version change until the owner asks.
 
 ## Review Focus

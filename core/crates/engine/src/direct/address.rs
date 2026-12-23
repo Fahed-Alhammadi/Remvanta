@@ -168,7 +168,7 @@ mod tests {
 
     #[test]
     fn long_addresses_are_told_only_when_there_is_no_short_one() {
-        assert_eq!(worth_telling(vec![ip("192.168.1.8"), ip("100.80.1.4"), ip("fd00::1")]), [ip("192.168.1.8"), ip("100.80.1.4")]);
+        assert_eq!(worth_telling(vec![ip("192.168.1.21"), ip("100.80.1.4"), ip("fd00::1")]), [ip("192.168.1.21"), ip("100.80.1.4")]);
         assert_eq!(worth_telling(vec![ip("fd00::1")]), [ip("fd00::1")]);
     }
 
