@@ -19,7 +19,9 @@ HARDENED="--security-opt no-new-privileges:true --cap-drop ALL --cap-add CHOWN -
 cleanup() {
     docker rm -fv "$NAME" >/dev/null 2>&1 || true
     docker volume rm "$NAME-data" "$NAME-secrets" >/dev/null 2>&1 || true
+    [ -z "$TMP" ] || rm -rf "${TMP:?}"
 }
+TMP=""
 trap cleanup EXIT
 cleanup
 
