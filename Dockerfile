@@ -85,5 +85,9 @@ ENV REMVANTA_DATA_DIR=/data \
 VOLUME ["/data"]
 EXPOSE 8080/tcp 3478/tcp 3478/udp 5349/tcp 49160-49179/udp
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s CMD ["remvanta", "healthcheck"]
+# Last, so that a new number does not build anything again.
+ARG VERSION=dev
+LABEL org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.source="https://github.com/Fahed-Alhammadi/Remvanta"
 ENTRYPOINT ["remvanta-entrypoint"]
 CMD ["remvanta-run"]

@@ -58,6 +58,9 @@ jobs:
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    outputs:
+      image: ${{ steps.name.outputs.image }}
+      digest: ${{ steps.push.outputs.digest }}
     permissions:
       contents: read
       packages: write # pushes the image to GHCR
@@ -89,9 +92,8 @@ jobs:
           build-args: VERSION=${{ needs.check.outputs.version }}
           sbom: true
           provenance: mode=max
-          tags: |
-            ${{ steps.name.outputs.image }}:${{ needs.check.outputs.version }}
-            ${{ steps.name.outputs.image }}:latest
+          # Not "latest" yet: its console offers this version's apps, which are published later.
+          tags: ${{ steps.name.outputs.image }}:${{ needs.check.outputs.version }}
       - name: The pushed image says which version it is
         env:
           PUSHED: ${{ steps.name.outputs.image }}@${{ steps.push.outputs.digest }}
@@ -308,3 +310,26 @@ jobs:
           test -s release/latest.json
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Remvanta $VERSION" \
             --notes-file in/notes/notes.md --latest release/*
+
+  latest:
+    name: The image is the latest one, now that the apps can be downloaded
+    needs: [check, image, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write # moves the tag "latest" on GHCR
+    env:
+      IMAGE: ${{ needs.image.outputs.image }}
+      DIGEST: ${{ needs.image.outputs.digest }}
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Give the pushed image its second name
+        run: |
+          docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
+          now="$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{.Manifest.Digest}}')"
+          if [ "$now" != "$DIGEST" ]; then echo "latest is $now, expected $DIGEST" >&2; exit 1; fi

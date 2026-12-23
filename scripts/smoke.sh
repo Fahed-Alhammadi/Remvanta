@@ -59,6 +59,8 @@ pass "starts with the hardened flags and becomes ready"
 if [ -n "$VERSION" ]; then
     said=$(docker exec --user 1234:1234 "$NAME" remvanta version)
     [ "$said" = "$VERSION" ] || fail "the image says it is version '$said', expected '$VERSION'"
+    said=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' "$IMAGE")
+    [ "$said" = "$VERSION" ] || fail "the image is labelled as version '$said', expected '$VERSION'"
     curl -fsS "http://127.0.0.1:$PORT/api/v1/server/info" | grep -q "\"version\":\"$VERSION\"" || fail "the server does not tell apps version $VERSION"
     pass "the image and the server say they are version $VERSION"
 fi
