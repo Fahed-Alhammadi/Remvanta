@@ -105,8 +105,13 @@ struct Outgoing {
     size: u64,
     sent: u64,
     started: bool,
+    /// The sending thread is done and its last news was read. A file that was sent then
+    /// waits for the other side's answer.
+    sent_all: bool,
     /// The other side said it has the file before this side's own news that all of it went out.
     saved: bool,
+    /// The app was told how it ended. It is only still here because its thread has not stopped.
+    over: bool,
     cancel: Arc<AtomicBool>,
 }
 
@@ -257,7 +262,9 @@ impl Transfers {
             size,
             sent: 0,
             started: false,
+            sent_all: false,
             saved: false,
+            over: false,
             cancel: Arc::new(AtomicBool::new(false)),
         };
         let update = Self::out_update(id, &outgoing, "offered", "");
@@ -265,17 +272,30 @@ impl Transfers {
         update
     }
 
-    fn start_sending(&mut self, id: u32) {
-        let Some(o) = self.outgoing.get_mut(&id).filter(|o| !o.started) else {
-            return;
-        };
+    fn start_sending(&mut self, id: u32) -> Option<Update> {
+        let o = self.outgoing.get_mut(&id).filter(|o| !o.started)?;
         o.started = true;
+        let update = Self::out_update(id, o, "active", "");
         let (path, size, cancel) = (o.path.clone(), o.size, o.cancel.clone());
         let (wire, notify) = (self.wire.clone(), self.notify.clone());
         std::thread::spawn(move || {
             let error = pump(id, &path, size, &*wire, &cancel, &notify).err();
             notify(Progress::Finished { id, error });
         });
+        Some(update)
+    }
+
+    /// The end of a file this side sends, for the app: told once. Only a file whose thread
+    /// still runs stays on the list, until that has stopped.
+    fn end_sending(&mut self, id: u32, state: &'static str, error: &str) -> Option<Update> {
+        let o = self.outgoing.get_mut(&id).filter(|o| !o.over)?;
+        o.over = true;
+        o.cancel.store(true, Ordering::SeqCst);
+        let update = Self::out_update(id, o, state, error);
+        if !o.started || o.sent_all {
+            self.outgoing.remove(&id);
+        }
+        Some(update)
     }
 
     /// News from a sending thread.
@@ -284,22 +304,26 @@ impl Transfers {
             Progress::Sent { id, bytes } => {
                 let o = self.outgoing.get_mut(&id)?;
                 o.sent = bytes;
-                Some(Self::out_update(id, o, "active", ""))
+                (!o.over).then(|| Self::out_update(id, o, "active", ""))
             }
             // All of it went out: now the receiver checks it and answers `saved` or `failed`.
             Progress::Finished { id, error: None } => {
                 let o = self.outgoing.get_mut(&id)?;
+                o.sent_all = true;
+                if o.over {
+                    self.outgoing.remove(&id);
+                    return None;
+                }
                 o.sent = o.size;
                 if o.saved {
-                    let o = self.outgoing.remove(&id)?;
-                    return Some(Self::out_update(id, &o, "done", ""));
+                    return self.end_sending(id, "done", "");
                 }
                 Some(Self::out_update(id, o, "active", ""))
             }
             Progress::Finished { id, error: Some(error) } => {
                 let o = self.outgoing.remove(&id)?;
-                if error == "cancelled" {
-                    return None; // Already reported when it was cancelled.
+                if o.over {
+                    return None;
                 }
                 self.say(&Control::Cancel { id });
                 Some(Self::out_update(id, &o, "failed", error))
@@ -377,14 +401,8 @@ impl Transfers {
             return Some(Self::in_update(id, &i, "cancelled", "", ""));
         }
         let id: u32 = id.strip_prefix("out-")?.parse().ok()?;
-        let started = self.outgoing.get(&id)?.started;
-        self.outgoing.get(&id)?.cancel.store(true, Ordering::SeqCst);
+        let update = self.end_sending(id, "cancelled", "")?;
         self.say(&Control::Cancel { id });
-        // A started one is taken off the list when its thread has stopped.
-        let update = Self::out_update(id, self.outgoing.get(&id)?, "cancelled", "");
-        if !started {
-            self.outgoing.remove(&id);
-        }
         Some(update)
     }
 
@@ -474,36 +492,20 @@ impl Transfers {
                 self.received = self.received.saturating_sub(i.size);
                 Some(Self::in_update(id, &i, "cancelled", "", ""))
             }
-            Control::Accept { id } => {
-                self.start_sending(id);
-                Some(Self::out_update(id, self.outgoing.get(&id)?, "active", ""))
-            }
+            Control::Accept { id } => self.start_sending(id),
             Control::Reject { id, code } | Control::Failed { id, code } => {
-                let o = self.outgoing.get(&id)?;
-                o.cancel.store(true, Ordering::SeqCst);
                 let known = ["bad_name", "too_large", "session_limit", "busy", "disk", "no_space", "checksum", "bad_data", "cancelled"];
                 let code = known.into_iter().find(|k| *k == code).unwrap_or("refused");
-                let update = Self::out_update(
-                    id,
-                    o,
-                    if code == "cancelled" { "cancelled" } else { "failed" },
-                    if code == "cancelled" { "" } else { code },
-                );
-                if !o.started {
-                    self.outgoing.remove(&id);
-                }
-                // A started one leaves the list when its thread stops; forget it for the app now.
-                Some(update)
+                if code == "cancelled" { self.end_sending(id, "cancelled", "") } else { self.end_sending(id, "failed", code) }
             }
             Control::Saved { id } => {
-                let o = self.outgoing.get_mut(&id)?;
                 // It counts once all of the file went out, which the sending thread may still have to say.
-                if o.started && o.sent < o.size {
-                    o.saved = true;
-                    return None;
+                let o = self.outgoing.get_mut(&id).filter(|o| o.started)?;
+                if o.sent_all {
+                    return self.end_sending(id, "done", "");
                 }
-                let o = self.outgoing.remove(&id)?;
-                (o.sent == o.size).then(|| Self::out_update(id, &o, "done", ""))
+                o.saved = true;
+                None
             }
         }
     }
@@ -751,6 +753,69 @@ mod tests {
         let update = sender.transfers.progress(finished).expect("an update");
         assert_eq!((update.state, update.done), ("done", 6));
         assert!(sender.transfers.outgoing.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A sender whose file went out as a whole, with the news of that already read.
+    fn all_sent(dir: &Path) -> (Side, String) {
+        let source = dir.join("from/note.txt");
+        std::fs::write(&source, b"a note").unwrap();
+        let mut sender = side(&dir.join("unused"), false);
+        let id = sender.transfers.send_file(&source).id;
+        let accept = format!(r#"{{"t":"accept","id":{}}}"#, &id[4..]);
+        assert_eq!(sender.transfers.text(accept.as_bytes()).unwrap().state, "active");
+        let finished = sender.news.recv_timeout(Duration::from_secs(10)).expect("the sending thread ends");
+        assert_eq!(sender.transfers.progress(finished).unwrap().state, "active");
+        (sender, id)
+    }
+
+    // Two that stayed on the list made every later file "busy".
+    #[test]
+    fn a_file_that_ends_badly_after_it_was_sent_leaves_the_list() {
+        let dir = scratch("late");
+        for (answer, state, error) in [
+            (Some(r#"{"t":"failed","id":1,"code":"checksum"}"#), "failed", "checksum"),
+            (Some(r#"{"t":"reject","id":1,"code":"cancelled"}"#), "cancelled", ""),
+            (None, "cancelled", ""), // Cancelled on this side while it waited for the answer.
+        ] {
+            let (mut sender, id) = all_sent(&dir);
+            let update = match answer {
+                Some(answer) => sender.transfers.text(answer.as_bytes()),
+                None => sender.transfers.cancel(&id),
+            };
+            let update = update.expect("an update");
+            assert_eq!((update.state, update.error.as_str()), (state, error));
+            assert!(sender.transfers.outgoing.is_empty(), "{state} {error}");
+            assert!(sender.transfers.text(br#"{"t":"saved","id":1}"#).is_none(), "it is over");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // The thread's news can still be waiting to be read when the end of a file was told.
+    #[test]
+    fn nothing_is_said_about_a_file_after_its_end() {
+        let dir = scratch("after-the-end");
+        let source = dir.join("from/note.txt");
+        std::fs::write(&source, b"a note").unwrap();
+        for by_the_other_side in [true, false] {
+            let mut sender = side(&dir.join("unused"), false);
+            let id = sender.transfers.send_file(&source).id;
+            sender.transfers.text(br#"{"t":"accept","id":1}"#).unwrap();
+            let finished = sender.news.recv_timeout(Duration::from_secs(10)).expect("the sending thread ends");
+            let end = if by_the_other_side {
+                sender.transfers.text(br#"{"t":"failed","id":1,"code":"disk"}"#)
+            } else {
+                sender.transfers.cancel(&id)
+            };
+            assert_eq!(end.unwrap().state, if by_the_other_side { "failed" } else { "cancelled" });
+            assert!(sender.transfers.progress(Progress::Sent { id: 1, bytes: 3 }).is_none());
+            assert!(sender.transfers.text(br#"{"t":"accept","id":1}"#).is_none());
+            assert!(sender.transfers.text(br#"{"t":"saved","id":1}"#).is_none());
+            assert!(sender.transfers.text(br#"{"t":"failed","id":1,"code":"disk"}"#).is_none());
+            assert!(sender.transfers.cancel(&id).is_none());
+            assert!(sender.transfers.progress(finished).is_none());
+            assert!(sender.transfers.outgoing.is_empty());
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

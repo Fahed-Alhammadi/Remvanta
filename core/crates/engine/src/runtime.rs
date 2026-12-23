@@ -1269,7 +1269,7 @@ impl Core {
                 }
             }
             Command::FileSend { session_id, path } => {
-                let update = match self.transfers(session_id) {
+                let update = match self.transfers(session_id, false) {
                     Some(transfers) => transfers.send_file(&path),
                     None => files::Update {
                         id: String::new(),
@@ -1285,12 +1285,12 @@ impl Core {
                 self.file_update(session_id, update);
             }
             Command::FileAccept { session_id, transfer_id } => {
-                if let Some(update) = self.transfers(session_id).and_then(|t| t.accept(&transfer_id)) {
+                if let Some(update) = self.transfers(session_id, false).and_then(|t| t.accept(&transfer_id)) {
                     self.file_update(session_id, update);
                 }
             }
             Command::FileCancel { session_id, transfer_id } => {
-                if let Some(update) = self.transfers(session_id).and_then(|t| t.cancel(&transfer_id)) {
+                if let Some(update) = self.transfers(session_id, false).and_then(|t| t.cancel(&transfer_id)) {
                     self.file_update(session_id, update);
                 }
             }
@@ -2168,11 +2168,12 @@ impl Core {
 
     /// The session's file transfers, if it may pass files right now: connected, granted
     /// `files`, with a channel for them, on a device that has a folder for received files.
-    fn transfers(&mut self, id: Uuid) -> Option<&mut Transfers> {
+    /// `arrived`: for something the other side sent, not for a new wish of this one.
+    fn transfers(&mut self, id: Uuid, arrived: bool) -> Option<&mut Transfers> {
         let dir = self.config.files_dir.clone()?;
         let internal = self.internal.clone();
         let s = self.sessions.get_mut(&id)?;
-        if s.state != "connected" || !s.grant.capabilities.iter().any(|c| c == "files") {
+        if !files_pass(s.state, arrived) || !s.grant.capabilities.iter().any(|c| c == "files") {
             return None;
         }
         if s.files.is_none() {
@@ -2187,7 +2188,7 @@ impl Core {
     }
 
     fn files_message(&mut self, id: Uuid, data: &[u8], binary: bool) {
-        let update = self.transfers(id).and_then(|t| if binary { t.binary(data) } else { t.text(data) });
+        let update = self.transfers(id, true).and_then(|t| if binary { t.binary(data) } else { t.text(data) });
         if let Some(update) = update {
             self.file_update(id, update);
         }
@@ -2523,15 +2524,32 @@ async fn wait_for_code(listener: TcpListener, state: &str) -> Result<String, Api
     }
 }
 
+/// Whether a session in this state passes files. After a short break of the network, what the
+/// other side sent meanwhile can arrive before the news that the connection is back. It comes
+/// through the same proven channel and is never sent again, so it counts.
+fn files_pass(state: &str, arrived: bool) -> bool {
+    state == "connected" || (arrived && state == "reconnecting")
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{may_set_unattended, secure_socket};
+    use super::{files_pass, may_set_unattended, secure_socket};
+
+    #[test]
+    fn what_was_sent_during_a_short_break_of_the_network_counts() {
+        assert!(files_pass("connected", false) && files_pass("connected", true));
+        assert!(files_pass("reconnecting", true));
+        assert!(!files_pass("reconnecting", false), "nothing new is started while the connection is away");
+        for state in ["requested", "connecting", "ended"] {
+            assert!(!files_pass(state, true) && !files_pass(state, false), "{state}");
+        }
+    }
 
     #[test]
     fn only_a_secure_address_needs_the_systems_certificates() {
         assert!(secure_socket("wss://remote.example/ws/v1"));
         assert!(secure_socket("WSS://remote.example/ws/v1"));
-        assert!(!secure_socket("ws://192.168.1.7:8080/ws/v1"));
+        assert!(!secure_socket("ws://192.168.1.20:8080/ws/v1"));
         assert!(!secure_socket("ws"));
     }
 
