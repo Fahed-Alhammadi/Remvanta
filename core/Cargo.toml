@@ -4,7 +4,7 @@ members = ["crates/protocol", "crates/engine", "agent"]
 exclude = ["proof"]
 
 [workspace.package]
-version = "0.7.2"
+version = "0.7.3"
 edition = "2024"
 license = "MIT"
 rust-version = "1.99"

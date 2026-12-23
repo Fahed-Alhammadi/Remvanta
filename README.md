@@ -29,7 +29,7 @@ wherever you are, without walking over to click "Accept", and without a company 
 computer once. After that you open it from a browser or from the app, and a computer with the app always shows
 that you are there.
 
-> **Status:** 0.7.2 is a preview for testing. It has not been used between two real computers over the internet, and no
+> **Status:** 0.7.3 is a preview for testing. It has not been used between two real computers over the internet, and no
 > independent security review has been done. Do not rely on it for important computers yet.
 > [What has been tested](docs/tested.md) says exactly what was tried and what was not.
 
