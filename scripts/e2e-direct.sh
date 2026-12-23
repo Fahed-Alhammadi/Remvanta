@@ -86,7 +86,8 @@ opened() {
         docker exec "$1" sh -c "[ \"\$(grep -c '^remvanta: direct: other computers can connect on port' /work/$2.log)\" -ge $3 ]"
 }
 stop_host() { # box, state
-    docker exec "$1" sh -c "pkill -f 'state /work/$2 ' ; sleep 0.5; rm -f /work/$2.log" || true
+    # The brackets keep pkill from ending this shell too, whose own line holds the pattern.
+    docker exec "$1" sh -c "pkill -f '[s]tate /work/$2 ' ; sleep 0.5; rm -f /work/$2.log" || true
 }
 # connect <box> <state> <address> [options]
 connect() {

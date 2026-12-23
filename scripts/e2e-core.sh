@@ -226,10 +226,18 @@ pass "a session lives through both devices signing in again ($renewed times on t
 start_host() {
     kill "$HOST_PID" 2>/dev/null || true
     wait "$HOST_PID" 2>/dev/null || true
+    before=$(grep -c '^remvanta: connected to the server' "$WORK/host.log" || true)
     # shellcheck disable=SC2086
     "$AGENT" --state "$WORK/host" host "$@" --input-log "$WORK/input.log" $PATTERN >>"$WORK/host.log" 2>&1 &
     HOST_PID=$!
-    sleep 3 # time to sign in to the server again
+    # It has to be back at the server, however long that takes on a busy computer.
+    i=0
+    until [ "$(grep -c '^remvanta: connected to the server' "$WORK/host.log")" -gt "$before" ]; do
+        i=$((i + 1))
+        [ "$i" -le 60 ] || fail "the host did not come back to the server"
+        sleep 0.5
+    done
+    sleep 2 # time to say what it allows
 }
 
 # The clipboard: text only, only when asked, at most 64 KiB. A file stands in for each
