@@ -4,7 +4,7 @@ Newest first.
 
 ## Unreleased
 
-## 0.7.4 (2026-12-23)
+## 0.7.4 (2026-12-24)
 
 **Sending files no longer gets stuck, and the Linux app brings what small systems lack.**
 
