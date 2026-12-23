@@ -36,7 +36,7 @@ STATUS=/run/remvanta-dev/status.json
 UNIT=remvanta-dev
 PORT=18096
 # Changing what the prepared PC holds? Change this name, so it is prepared afresh.
-PREPARED=prepared-3.qcow2
+PREPARED=prepared-5.qcow2
 CLOUD=https://cloud.debian.org/images/cloud/trixie/latest
 WORK=$(mktemp -d)
 [ -c /dev/kvm ] || { echo "this test needs /dev/kvm" >&2; exit 1; }
@@ -139,7 +139,7 @@ users:
     ssh_authorized_keys:
       - $(cat key.pub)
 package_update: true
-packages: [lightdm, lightdm-gtk-greeter, xserver-xorg, xfce4-session, xfwm4, xfdesktop4, xfce4-panel, xfce4-terminal, dbus-x11, fuse3, xclip, python3, libasound2t64, x11-utils, xdotool]
+packages: [lightdm, lightdm-gtk-greeter, xserver-xorg, xfce4-session, xfwm4, xfdesktop4, xfce4-panel, xfce4-terminal, dbus-x11, fuse3, xclip, python3, x11-utils, xdotool]
 runcmd:
   - systemctl set-default graphical.target
 power_state:
@@ -194,6 +194,8 @@ banner_in() {
 }
 
 # 1. One step as an administrator: install the service and add the PC.
+# The PC does not have the sound library: the package brings it.
+if pc "ldconfig -p | grep -q libasound.so.2"; then fail "the test PC has more than a small system"; fi
 SETUP=$(pc "sudo ./Remvanta.AppImage service-setup '$URL#$(owner code)' 'PC in the den' 2>&1") || fail "the service was not set up: $SETUP"
 [ "$(pc "systemctl is-enabled $UNIT; systemctl is-active $UNIT" | tr '\n' ' ')" = "enabled active " ] || fail "the unit is not enabled and running"
 within 30 pc "sudo grep -q '\"online\":true' $STATUS" || fail "the service does not say it is connected"

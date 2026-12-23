@@ -76,8 +76,7 @@ Not planned: remote shell or scripts, hidden monitoring, keystroke logging, cred
   takes that key only from a system service.
 - A Mac that restarted and waits at its login window cannot be reached until someone signs in there.
   Automatic login is the way around it. A Windows or Linux PC can run the service.
-- The Linux service shares X11 screens only, not Wayland, and sends no sound. The packaged app needs the
-  system's sound library (`libasound2`), which desktops have.
+- The Linux service shares X11 screens only, not Wayland, and sends no sound.
 - The Windows service is new: a real sign-in screen, a lock screen and typing a password there were not
   tested. It has no way back to an older version when a new one does not start.
 - Started at sign-in, the app shows no window and sits in the tray or menu bar. A Linux desktop without a

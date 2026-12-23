@@ -67,7 +67,7 @@ Set it up in one of two ways. Each needs an administrator of the PC once.
 - **A new PC**, in a terminal, in the folder with the downloaded file. VERSION is the number in the file's name, and
   YOUR_LINE is the line from the console. First `chmod +x Remvanta-VERSION-x86_64.AppImage`, then
   `sudo ./Remvanta-VERSION-x86_64.AppImage service-setup 'YOUR_LINE'`. Add a name in quotes after the line to choose
-  the PC's name.
+  the PC's name. The PC needs systemd; without it the command says so and changes nothing.
 - **A PC the app has already added:** open Remvanta on it, go to "This computer" and choose
   **Set up the service**. The system asks for an administrator's password. The PC keeps its name and its
   group, and the app stays added under the PC's name with "(app)" after it, as on Windows.

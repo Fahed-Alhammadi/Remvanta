@@ -267,7 +267,15 @@ fn put_in_place(new: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Where the system keeps its programs: the same folders `plain` lets a program look in.
+fn on_this_pc(name: &str) -> bool {
+    ["/usr/sbin", "/usr/bin", "/sbin", "/bin"].iter().any(|folder| Path::new(folder).join(name).is_file())
+}
+
 fn install() -> Result<String, String> {
+    let lacks: Vec<&str> = ["systemctl", "loginctl", "chmod"].into_iter().filter(|name| !on_this_pc(name)).collect();
+    // The folder systemd itself makes when it is what started the system (sd_booted).
+    seat::can_be_set_up(Path::new("/run/systemd/system").is_dir(), &lacks)?;
     let unit = seat::unit_name(DEV);
     let folder = seat::program_dir(DEV);
     let own = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -299,7 +307,11 @@ fn install() -> Result<String, String> {
     tool("systemctl", &["daemon-reload"])?;
     tool("systemctl", &["enable", unit])?;
     tool("systemctl", &["restart", unit])?;
-    Ok(format!("The Remvanta service is installed and running ({unit})."))
+    let done = format!("The Remvanta service is installed and running ({unit}).");
+    Ok(match seat::no_screen_note(on_this_pc("Xorg") || on_this_pc("X"), on_this_pc("apt")) {
+        Some(note) => format!("{done}\n{note}"),
+        None => done,
+    })
 }
 
 fn uninstall() -> Result<String, String> {

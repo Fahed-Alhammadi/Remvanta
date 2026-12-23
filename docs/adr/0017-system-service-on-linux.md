@@ -131,7 +131,8 @@ Two things only the real sign-in screen showed, both fixed:
   made again whenever a compositor starts or stops.
 
 And one about the package: the AppImage needs the system's `libasound.so.2`. Desktops have it; the minimal
-test PC did not.
+test PC did not. Since 0.7.4 the package carries spare copies of such libraries, used only where they are
+missing (`apps/desktop/linux/`).
 
 ## Not tested
 

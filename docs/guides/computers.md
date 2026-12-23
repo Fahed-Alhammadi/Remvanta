@@ -10,13 +10,23 @@ Download from the [latest release](https://github.com/Fahed-Alhammadi/Remvanta/r
 |---|---|---|
 | macOS 14.6 or newer, Apple silicon | `Remvanta-<version>-macos-arm64.zip` | Signed with a Developer ID and notarized by Apple. Unzip and move to Applications |
 | Windows 10 or 11, x64 | `Remvanta-<version>-x64-Setup.exe` | Not code signed, so Windows shows a warning: choose "More info", then "Run anyway". Installs for your user account, no administrator needed |
-| Linux, x86-64 | `Remvanta-<version>-x86_64.AppImage` | Needs glibc 2.41 or newer (Debian 13, Ubuntu 25.04, Fedora 42). Make it executable (`chmod +x` and the file's name), then run it. It uses the system's sound library, which desktops have; a minimal Debian 13 needs the package `libasound2t64` |
+| Linux, x86-64 | `Remvanta-<version>-x86_64.AppImage` | Needs glibc 2.41 or newer (Debian 13, Ubuntu 25.04, Fedora 42). Make it executable (`chmod +x` and the file's name), then run it. See [On a small Linux system](#on-a-small-linux-system) when it does not start |
 
 It is the same app on all three: one program written in Rust with its pages in a web view
 ([Tauri](https://tauri.app)). On Windows it uses the system's WebView2 (the installer fetches it when it is
 missing), on a Mac the system's WebKit; the AppImage carries its own.
 
 See [Set a computer up once](#set-a-computer-up-once) for what to do in the app.
+
+### On a small Linux system
+
+The AppImage brings the libraries it needs and uses the system's own where there are any. One thing it cannot bring:
+to open itself it needs the package `fuse3`, which desktops have. Without it the start ends with "No suitable
+fusermount binary found". On Debian and Ubuntu:
+
+```bash
+sudo apt install fuse3
+```
 
 **Coming from 0.3.0 or older:** on Linux the old app updates itself into the new one. On Windows run the new
 installer over it (the old app's updater does this too). On a Mac download the new app once by hand and put

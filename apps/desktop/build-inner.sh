@@ -69,14 +69,32 @@ debug=
 # passes calls on to the system's own graphics libraries.
 gles=$(ldconfig -p | sed -n 's/.*libGLESv2\.so\.2 .*=> //p' | head -1)
 [ -n "$gles" ] || { echo "error: libGLESv2.so.2 is not on this machine" >&2; exit 1; }
+# Copies of what a small system may not have, used only where it is missing.
+rm -rf /tmp/spare
+sh linux/spare.sh /tmp/spare
+files="\"/usr/lib/libGLESv2.so.2\":\"$gles\""
+files="$files,\"/usr/share/remvanta\":\"/tmp/spare/remvanta\",\"/usr/share/mime\":\"/tmp/spare/mime\""
+rm -rf "/target/$profile/bundle/appimage/"*.AppDir
 # shellcheck disable=SC2086  # one word or none
 pnpm exec tauri bundle $debug --bundles appimage \
-    --config "{\"version\":\"$version\",\"bundle\":{\"linux\":{\"appimage\":{\"files\":{\"/usr/lib/libGLESv2.so.2\":\"$gles\"}}}}}" >/tmp/bundle.log 2>&1 || { tail -40 /tmp/bundle.log >&2; exit 1; }
+    --config "{\"version\":\"$version\",\"bundle\":{\"linux\":{\"appimage\":{\"files\":{$files}}}}}" >/tmp/bundle.log 2>&1 || { tail -40 /tmp/bundle.log >&2; exit 1; }
 made=$(find "/target/$profile/bundle/appimage" -maxdepth 1 -name '*.AppImage' -newer /tmp/bundle.log -print -quit)
 [ -n "$made" ] || made=$(find "/target/$profile/bundle/appimage" -maxdepth 1 -name "*_${version}_*.AppImage" -print -quit)
 [ -n "$made" ] || { tail -40 /tmp/bundle.log >&2; echo "no AppImage was made" >&2; exit 1; }
 name="Remvanta-$version-$(uname -m).AppImage"
 [ "$profile" = debug ] && name="Remvanta-Dev-$version-$(uname -m).AppImage"
+# The packager writes the starter itself and has no place for a line of ours. So the line is
+# added to what it made, and the same tool packs it once more.
+opened=$(find "/target/$profile/bundle/appimage" -maxdepth 1 -name '*.AppDir' -print -quit)
+packer=$(find "/target/$profile/bundle/appimage/tools" -name 'linuxdeploy-plugin-appimage*.AppImage' -print -quit)
+[ -n "$opened" ] && [ -n "$packer" ] || { echo "error: the packager left no folder or no packing tool" >&2; exit 1; }
+cp linux/spare-libraries.sh "$opened/apprun-hooks/spare-libraries.sh"
+# shellcheck disable=SC2016  # the starter's own variable, not this script's
+sed -i 's|^exec "$this_dir"/AppRun.wrapped|source "$this_dir"/apprun-hooks/"spare-libraries.sh"\n\n&|' "$opened/AppRun"
+sh linux/spare.sh check "$opened"
+rm -f "$made"
+ARCH=$(uname -m) LDAI_OUTPUT="$made" OUTPUT="$made" "$packer" --appdir "$opened" >/tmp/pack.log 2>&1 || { tail -40 /tmp/pack.log >&2; exit 1; }
+[ -s "$made" ] || { tail -40 /tmp/pack.log >&2; echo "no AppImage was made" >&2; exit 1; }
 mkdir -p /target/appimage
 mv -f "$made" "/target/appimage/$name"
 chmod 755 "/target/appimage/$name"

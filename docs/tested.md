@@ -38,7 +38,8 @@ Said plainly, because remote control software has to be trusted.
   before a release): set up by the installer, a session with nobody asked, Ctrl+Alt+Del, the banner, clipboard text, a
   file, the question answered with Yes, and removal.
 - A restore that is interrupted at each step of replacing the data, then finished or undone at the next start.
-- The AppImage on a machine without a web view of its own, and an update from one version to the next,
+- The AppImage on a machine without a web view of its own, on a bare Debian 13 without any desktop package (its window
+  opened on a screen of another container, and the file unpacked itself because a container has no FUSE), and an update from one version to the next,
   against a local feed with a test key, with and without a person pressing the button
   ([`scripts/e2e-appimage.sh`](../scripts/e2e-appimage.sh)).
 - Control from a headless Chromium, through the image, against three test agents that stand in for computers

@@ -16,6 +16,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck source=scripts/lib/go.sh
 . "$ROOT/scripts/lib/go.sh"
 NAME=remvanta-e2e-appimage
+BARE=$NAME-bare
 WORK=$(mktemp -d)
 PORT=18087
 
@@ -31,12 +32,13 @@ cleanup() {
     fi
     # What the container wrote belongs to its user: it removes it itself.
     docker exec "$NAME" sh -c 'rm -rf /work/state /work/app /work/feed /work/shots /work/run /work/*.log /work/page.txt' >/dev/null 2>&1 || true
-    docker rm -fv "$NAME" >/dev/null 2>&1 || true
+    docker rm -fv "$NAME" "$BARE" >/dev/null 2>&1 || true
+    docker volume rm "$BARE" >/dev/null 2>&1 || true
     rm -rf "$WORK"
     exit "$status"
 }
 trap cleanup EXIT INT TERM
-docker rm -fv "$NAME" >/dev/null 2>&1 || true
+docker rm -fv "$NAME" "$BARE" >/dev/null 2>&1 || true
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "ok: $*"; }
@@ -63,9 +65,11 @@ docker run --rm -v remvanta-desktop-target:/target:ro -v "$WORK":/out remvanta-d
 NEW_SUM=$(sha256sum "$WORK/feed/$NEW" | cut -d' ' -f1)
 chmod a+r "$WORK/feed/latest.json"
 
-docker run -d --name "$NAME" -v "$WORK:/work" remvanta-appimage-test sh -c '
+docker volume create "$BARE" >/dev/null # the socket of the screen, for a second machine
+docker run -d --name "$NAME" -v "$WORK:/work" -v "$BARE:/tmp/.X11-unix" remvanta-appimage-test sh -c '
     mkdir -p /work/shots /work/run /work/state && chmod 700 /work/run
     Xvfb :7 -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
+    Xvfb :8 -screen 0 1280x800x24 -nolisten tcp -ac >/dev/null 2>&1 &
     exec python3 -m http.server '"$PORT"' --bind 127.0.0.1 --directory /work/feed' >/dev/null
 sleep 2
 c() { docker exec -e DISPLAY=:7 "$NAME" "$@"; }
@@ -128,12 +132,43 @@ press() { # window, name
     c xdotool mousemove --window "$1" $spot click 1
 }
 sum() { c sha256sum /work/app/Remvanta.AppImage | cut -d' ' -f1; }
+
+# A machine with nothing of a desktop: no sound, font, X11 or graphics library, no font, no
+# list of file kinds. Only the screen is lent to it, by the other container.
+docker run -d --name "$BARE" -v "$WORK/app:/app:ro" -v "$BARE:/tmp/.X11-unix" debian:13-slim sleep infinity >/dev/null
+bare() { docker exec -e DISPLAY=:8 -e APPIMAGE_EXTRACT_AND_RUN=1 -e REMVANTA_STATE_DIR=/root/state -e REMVANTA_WINDOW_DUMP=/root/page.txt "$BARE" "$@"; }
+if bare sh -c 'ldconfig -p | grep -q -e libasound -e libfontconfig -e libX11'; then fail "the bare machine is not bare"; fi
+SAID=$(bare /app/Remvanta.AppImage service-setup 'http://127.0.0.1#ABCD-EFGH' 2>&1) && fail "the service was set up on a machine without systemd: $SAID"
+case "$SAID" in "The Remvanta service cannot run on this PC"*) ;; *) fail "service-setup did not say what the machine lacks: $SAID" ;; esac
+[ "$(printf '%s\n' "$SAID" | wc -l)" = 1 ] || fail "service-setup said more than one message: $SAID"
+if bare sh -c 'ls -d /opt/remvanta* /var/lib/remvanta* /etc/systemd/system/remvanta* 2>/dev/null' | grep .; then
+    docker exec "$BARE" ls -la /var/lib/remvanta-dev >&2 || true
+    fail "service-setup left something behind on a machine it cannot run on"
+fi
+bare sh -c 'mkdir -p -m 700 /root/run && exec env XDG_RUNTIME_DIR=/root/run /app/Remvanta.AppImage >/root/app.log 2>&1' &
+i=0
+until bare grep -qF "Line from the console" /root/page.txt 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -le 60 ] || { bare tail -15 /root/app.log >&2; fail "the app's page did not appear on a machine without any desktop package"; }
+    sleep 0.5
+done
+sleep 2
+docker exec -e DISPLAY=:8 "$NAME" import -window root /work/shots/10-bare.png
+# Letters are drawn: many shades between the text and its ground, not one flat colour.
+[ "$(c identify -format '%k' /work/shots/10-bare.png)" -gt 40 ] || fail "the page on the bare machine is blank"
+docker rm -fv "$BARE" >/dev/null
+pass "on a machine without any desktop package the app opens its page, and service-setup says what is missing and changes nothing"
+
 OLD_SUM=$(sum)
 [ "$OLD_SUM" != "$NEW_SUM" ] || fail "the two AppImages are the same file"
 
 app_start
 id=$(window) || fail "the AppImage did not open a window on a machine without WebKitGTK"
 page "Line from the console" || fail "the app's first page did not appear"
+# This machine has libraries of its own: the package's spare copies stay out of the way.
+if c sh -c 'for p in $(pgrep -x "remvanta|AppRun.wrapped"); do tr "\\0" "\\n" <"/proc/$p/environ"; done' | grep -e 'remvanta/spare/libX11' -e 'remvanta/spare/libasound' -e 'remvanta/fonts.conf'; then
+    fail "the package uses its spare copies although the system has its own"
+fi
 press "$id" "Settings" || fail "a copy that is not added yet has no Settings"
 page "Version $VERSION" || fail "the old version does not say it is $VERSION"
 pass "the AppImage starts on a machine without WebKitGTK, and Settings is there before a computer is added"

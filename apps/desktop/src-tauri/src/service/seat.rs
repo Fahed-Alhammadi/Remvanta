@@ -271,6 +271,29 @@ pub fn unit(program: &Path) -> String {
     )
 }
 
+/// Whether the service can be set up here at all: asked before anything is changed, so that
+/// a PC it cannot run on keeps nothing half done. `tools`: the system's programs it needs
+/// and did not find.
+pub fn can_be_set_up(systemd: bool, tools: &[&str]) -> Result<(), String> {
+    if !systemd {
+        return Err("The Remvanta service cannot run on this PC: it is started by systemd, and this PC does not run systemd. \
+                    Nothing was changed. The app itself works without the service."
+            .into());
+    }
+    if !tools.is_empty() {
+        return Err(format!("The Remvanta service needs programs this PC does not have: {}. Nothing was changed.", tools.join(", ")));
+    }
+    Ok(())
+}
+
+/// Said after setting up a PC that has nothing the service could show.
+pub fn no_screen_note(x_server: bool, apt: bool) -> Option<String> {
+    let how = if apt { " For example: sudo apt install lightdm xfce4" } else { "" };
+    (!x_server).then(|| {
+        format!("Nobody can connect yet: the service shares an X11 screen, and this PC has no X server (Xorg). Install a desktop that uses X11.{how}")
+    })
+}
+
 /// Whether a folder may be trusted with the computer's identity or with what root writes:
 /// a real folder, root's own, that nobody else can write.
 pub fn folder_trusted(is_dir: bool, is_link: bool, owner: u32, mode: u32) -> Result<(), &'static str> {
@@ -614,6 +637,18 @@ mod tests {
         assert!(text.contains("\nWantedBy=multi-user.target\n"), "{text}");
         // Every line is a section, a setting or empty: nothing a path could smuggle in.
         assert!(unit(Path::new("/opt/a\nUser=x")).lines().all(|line| line != "User=x"));
+    }
+
+    #[test]
+    fn what_a_pc_lacks_is_said_in_one_message() {
+        assert_eq!(can_be_set_up(true, &[]), Ok(()));
+        let no_systemd = can_be_set_up(false, &["systemctl"]).unwrap_err();
+        assert!(no_systemd.contains("does not run systemd") && no_systemd.contains("Nothing was changed"), "{no_systemd}");
+        let tools = can_be_set_up(true, &["loginctl", "chmod"]).unwrap_err();
+        assert!(tools.contains("loginctl, chmod"), "{tools}");
+        assert_eq!(no_screen_note(true, true), None);
+        assert!(no_screen_note(false, true).unwrap().contains("sudo apt install"));
+        assert!(!no_screen_note(false, false).unwrap().contains("apt"));
     }
 
     #[test]

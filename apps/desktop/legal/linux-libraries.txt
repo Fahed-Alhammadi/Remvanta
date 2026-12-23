@@ -9,5 +9,9 @@ and BSD licenses. They are not built into the program: they are separate files i
 package (run the AppImage with --appimage-extract to see them in usr/lib) and you can
 replace them with your own builds. Their source code is at https://webkitgtk.org,
 https://www.gtk.org and in Debian's source packages (https://sources.debian.org).
-The full text of the license is at https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html
+In usr/share/remvanta/spare are copies of a few libraries of the system itself (sound,
+fonts, X11, graphics and the C++ runtime) and in usr/share/remvanta/fonts the font DejaVu
+Sans. They are used only on a system that does not have them. The license of each is in
+usr/share/remvanta/licenses.
+The full text of the LGPL is at https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html
 and, on most systems, in /usr/share/common-licenses/LGPL-2.1.
