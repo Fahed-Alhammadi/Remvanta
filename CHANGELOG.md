@@ -4,6 +4,21 @@ Newest first.
 
 ## Unreleased
 
+## 0.7.4 (2026-12-23)
+
+**Sending files no longer gets stuck, and the Linux app brings what small systems lack.**
+
+- Fixed: a file that the other computer refused, or that was cancelled, right after all of it was sent stayed on the list
+  for the rest of the session. After two of those every new file was refused as "busy". The same happened when the other
+  computer's answer arrived during a short break of the network.
+- Fixed: the Linux app did not start on a system without the usual desktop libraries, such as a small Debian. It now
+  brings its own copies and uses them only where the system has none, so nothing changes on an ordinary desktop. To start
+  the downloaded file, such a system also needs the package `fuse3`.
+- `service-setup` on Linux first checks whether the service can run on the PC. If not, it says what is missing and
+  changes nothing. It also says so when the PC has no X11 screen to share.
+- The server image is called "latest" only after the apps of the same version can be downloaded, so the download links
+  in the console work from the first minute. The image is labelled with its version.
+
 ## 0.7.3 (2026-12-23)
 
 **The whole screen of the other computer fits in the window.**
