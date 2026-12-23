@@ -12,7 +12,7 @@ body:
     attributes:
       label: Version of Remvanta
       description: "In the app under Settings, About Remvanta. For the server, on the Overview page of the console under Server health, or with `docker exec remvanta remvanta version`."
-      placeholder: "0.7.1"
+      placeholder: "0.7.2"
     validations:
       required: true
   - type: textarea

@@ -4,6 +4,10 @@ Newest first.
 
 ## Unreleased
 
+## 0.7.2 (2026-12-23)
+
+**One request to connect is one question.**
+
 - Fixed: when the Windows or Linux service lost the server for a moment while its question about a request to
   connect was open, the question showed a second time, and an answer to the second one did nothing. One
   request is one question now.
