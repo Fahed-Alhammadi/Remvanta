@@ -57,11 +57,12 @@ Said plainly, because remote control software has to be trusted.
   with the app used by mouse and keyboard as either end; wrong passwords, a removed computer, another computer at
   the same address, a network that is cut. The Windows service was reached this way from another machine through
   Windows' own firewall. By hand, the app on that PC was used as either end and the app on one Mac as the near end,
-  each with a Linux test program on the other side.
+  each with a Linux test program on the other side. A person also used 0.7.2 from a real Mac to a real Windows PC and
+  back.
 
 **Not tested:**
 
-- Direct connections between two real computers of a person, on Windows Home, over a VPN, and from Mac to Mac. The
+- Direct connections on Windows Home, over a VPN, and from Mac to Mac. The
   administrator's question that opens the Windows firewall for the app was not answered by a person yet.
 - Two different computers with the internet between them. Every session so far had both ends on one Mac, in
   containers, or on one LAN.

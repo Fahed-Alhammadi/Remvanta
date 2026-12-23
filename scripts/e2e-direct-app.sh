@@ -142,6 +142,24 @@ until a grep -q '^picture [0-9]' /work/page.txt.session 2>/dev/null; do
 done
 sleep 1
 shot "$session" 11-direct-session
+# In a wide, a tall and a small window the whole other screen is seen, with nothing cut off below or beside it.
+for size in "1280 560" "560 780" "1100 720"; do
+    # shellcheck disable=SC2086  # two numbers
+    a xdotool windowsize "$session" $size
+    i=0
+    while :; do
+        # shellcheck disable=SC2046  # left, top, width and height of the picture, and its own size
+        set -- $(a sed -n 's/^picture \([-0-9 ]*\) of \([0-9]*\) \([0-9]*\)$/\1 \2 \3/p' /work/page.txt.session | tail -1)
+        # It touches two sides of the room below the bar, stays inside it, and keeps its shape.
+        if [ "$#" -eq 6 ] && [ "$1" -ge 0 ] && [ "$2" -ge 40 ] && [ $(($1 + $3)) -le "${size% *}" ] && [ $(($2 + $4)) -le "${size#* }" ] &&
+            { [ "$3" -ge $((${size% *} - 2)) ] || [ $(($2 + $4)) -ge $((${size#* } - 2)) ]; } &&
+            [ $(($3 * $6 - $4 * $5)) -le $(($5 + $6)) ] && [ $(($4 * $5 - $3 * $6)) -le $(($5 + $6)) ]; then break; fi
+        i=$((i + 1))
+        [ "$i" -le 20 ] || fail "in a window of $size the picture is not wholly inside: $*"
+        sleep 0.5
+    done
+done
+pass "the whole other screen fits in a wide, a tall and a small window"
 press "$session" /work/page.txt.session "End" || fail "there is no End button"
 until_b "End did not end the session" '"state":"ended"' /work/far.log
 press "$session" /work/page.txt.session "Close" || fail "the ended session's window has no Close"

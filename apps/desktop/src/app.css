@@ -59,7 +59,8 @@ form.card { padding: 20px; display: grid; gap: 14px; }
 .session-tools { margin-left: auto; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .session-note { margin: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 12px; background: var(--info-bg); color: var(--text); font-size: 0.9rem; }
 .session-note.bad { background: var(--danger-bg); }
-.screen-stage { grid-row: 3; position: relative; min-height: 0; display: grid; place-items: center; overflow: hidden; outline: none; }
+/* The one cell is exactly the room there is: left to itself it grows to the shape of the picture, and the bottom of the other screen is cut off. */
+.screen-stage { grid-row: 3; position: relative; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr); place-items: center; overflow: hidden; outline: none; }
 .screen-stage canvas { display: block; width: 100%; height: 100%; object-fit: contain; }
 .screen-stage canvas.hidden { display: none; }
 .screen-stage.control canvas { touch-action: none; }
