@@ -166,7 +166,7 @@
           <tr><td>Server and web console</td><td>Released as one Docker image. Tested by automated tests on one machine: sign-in, sessions, the relay, passkeys, backup and restore.</td></tr>
           <tr><td>The desktop app</td><td>One app for Mac, Windows and Linux since 0.4.0. Computers with the older apps move to it by updating and stay added.</td></tr>
           <tr><td>On a Mac (Apple silicon)</td><td>Signed and notarized. Tested as a development build on one Mac: added with a key in the Secure Enclave, a session, an update.</td></tr>
-          <tr><td>On Linux (x86-64 AppImage)</td><td>Tested in containers on a virtual screen in both roles, not on a real desktop.</td></tr>
+          <tr><td>On Linux (x86-64 AppImage)</td><td>Tested in containers on a virtual screen in both roles, not on a real desktop. Since 0.7.4 it brings the libraries a small system lacks; its window opened on Debian 13, Fedora and Arch without any desktop package.</td></tr>
           <tr><td>On Windows (x64 installer)</td><td>Not code signed. Tested on one Windows 11 machine: install, first page, updating, the key in the TPM, and sessions in both directions with development builds.</td></tr>
           <tr><td>Updates</td><td>The app updates itself from a signed feed. A computer used with nobody there installs updates by itself when nobody is connected. Tested with a test feed, not the real one.</td></tr>
           <tr><td>Control from the browser, adding a computer with one line, access with nobody there</td><td>Built. Tested by automated tests with a real browser against test programs that stand in for computers, not by a person on real computers.</td></tr>

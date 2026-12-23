@@ -13,6 +13,7 @@ Remvanta is made by one person. A question with the right details gets a good an
 | The session opens and ends at once | Look at the reason in the console under Sessions, then at the log of the computer you wanted to reach. [When a session fails](docs/guides/when-a-session-fails.md) |
 | The Mac's screen is not shown, or the mouse does nothing | Allow Screen Recording and Accessibility on that Mac. The app's page "This computer" has a button for each |
 | Direct connections: too many wrong passwords | That address has to wait 15 minutes. A computer that is already known still gets in |
+| Linux: "No suitable fusermount binary found" | The AppImage needs the package `fuse3` to open itself. [How to install it](docs/guides/computers.md#on-a-small-linux-system) |
 | Linux: the computer cannot be shared | Only X11 screens can be controlled, not Wayland. [What to change](docs/guides/sign-in-screen.md#a-linux-pc-at-its-sign-in-screen) |
 | Windows warns about the installer | It is not code signed. Choose "More info", then "Run anyway" |
 | The server does not start after an update | `docker logs remvanta` says why. [Updating](docs/guides/updating-and-backup.md) |
