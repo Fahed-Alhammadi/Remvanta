@@ -408,6 +408,13 @@ fn main() -> Result<()> {
                 "the session to connect",
                 90,
                 Box::new(move |e| match e {
+                    // The server also passes on the end of an earlier session that this device
+                    // missed. The core knows no role for that one, and it is not ours.
+                    Event::Session { session_id, role, state, .. }
+                        if state == "ended" && role.is_empty() && *found.lock().expect("session") != Some(*session_id) =>
+                    {
+                        None
+                    }
                     Event::Session { session_id, state, reason, capabilities, .. } => {
                         *found.lock().expect("session") = Some(*session_id);
                         match state.as_str() {
@@ -440,7 +447,9 @@ fn main() -> Result<()> {
                             }
                             None => Err(anyhow!("DISPLAY_MISSING: the host has {} screens", displays.len())),
                         }),
-                        Event::Session { state, reason, .. } if state == "ended" => Some(Err(anyhow!("the session ended: {reason}"))),
+                        Event::Session { session_id: id, state, reason, .. } if state == "ended" && *id == session_id => {
+                            Some(Err(anyhow!("the session ended: {reason}")))
+                        }
                         _ => None,
                     }),
                 );
@@ -452,7 +461,9 @@ fn main() -> Result<()> {
                         20,
                         Box::new(move |e| match e {
                             Event::Displays { current, .. } => (*current == wanted).then_some(Ok(())),
-                            Event::Session { state, reason, .. } if state == "ended" => Some(Err(anyhow!("the session ended: {reason}"))),
+                            Event::Session { session_id: id, state, reason, .. } if state == "ended" && *id == session_id => {
+                                Some(Err(anyhow!("the session ended: {reason}")))
+                            }
                             _ => None,
                         }),
                     );
@@ -532,7 +543,9 @@ fn main() -> Result<()> {
                         Event::File { state, error, .. } if state == "failed" || state == "cancelled" => {
                             break Err(anyhow!("FILE_{}", if error.is_empty() { "CANCELLED".to_owned() } else { error.to_uppercase() }));
                         }
-                        Event::Session { state, reason, .. } if state == "ended" => break Err(anyhow!("the session ended: {reason}")),
+                        Event::Session { session_id: id, state, reason, .. } if state == "ended" && id == session_id => {
+                            break Err(anyhow!("the session ended: {reason}"));
+                        }
                         _ => {}
                     }
                 };
@@ -576,7 +589,9 @@ fn main() -> Result<()> {
                             *pitch = *hertz;
                             settled.then_some(Ok(()))
                         }
-                        Event::Session { state, reason, .. } if state == "ended" => Some(Err(anyhow!("the session ended: {reason}"))),
+                        Event::Session { session_id: id, state, reason, .. } if state == "ended" && *id == session_id => {
+                            Some(Err(anyhow!("the session ended: {reason}")))
+                        }
                         _ => None,
                     }),
                 );
@@ -593,8 +608,9 @@ fn main() -> Result<()> {
                 if started.elapsed() > Duration::from_secs(60) {
                     bail!("only {} of {frames_wanted} frames arrived in a minute", frame_count.load(Ordering::Relaxed));
                 }
-                if let Ok(Event::Session { state, reason, .. }) = events.recv_timeout(Duration::from_millis(100))
+                if let Ok(Event::Session { session_id: id, state, reason, .. }) = events.recv_timeout(Duration::from_millis(100))
                     && state == "ended"
+                    && id == session_id
                 {
                     bail!("the session ended early: {reason}");
                 }
@@ -605,8 +621,9 @@ fn main() -> Result<()> {
                 let until = Instant::now() + Duration::from_secs(stay);
                 let (mut seen, mut checked) = (frame_count.load(Ordering::Relaxed), Instant::now());
                 while Instant::now() < until {
-                    if let Ok(Event::Session { state, reason, .. }) = events.recv_timeout(Duration::from_millis(100))
+                    if let Ok(Event::Session { session_id: id, state, reason, .. }) = events.recv_timeout(Duration::from_millis(100))
                         && state == "ended"
+                        && id == session_id
                     {
                         bail!("the session ended while staying: {reason}");
                     }
