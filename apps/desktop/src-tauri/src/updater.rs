@@ -237,6 +237,10 @@ fn try_out(app: &AppHandle, version: &str, bytes: &[u8], alone: bool) -> Option<
     let trial = trial::folder(&state_dir);
     let pipe = app.state::<Pipe>();
     let program = trial::make_folder(&trial).map_err(|error| error.to_string()).and_then(|()| unpack(bytes, &trial));
+    let since = std::time::Instant::now();
+    while !(alone && pipe.busy()) && !trial::settled(pipe.added(), pipe.needs().online, since.elapsed()) {
+        std::thread::sleep(Duration::from_millis(500));
+    }
     if alone && pipe.busy() {
         trial::remove_folder(&trial);
         return None;

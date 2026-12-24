@@ -87,8 +87,11 @@ within() {
 
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/apps/desktop/src-tauri/Cargo.toml" | head -1)
 # The newer one is built first, so the program left in the build volume is this version's.
-REMVANTA_TEST_VERSION=99.0.0 sh "$ROOT/apps/desktop/package.sh" debug >"$WORK/package-new.log" 2>&1 || { tail -20 "$WORK/package-new.log" >&2; fail "the newer AppImage was not built"; }
-sh "$ROOT/apps/desktop/package.sh" debug >"$WORK/package.log" 2>&1 || { tail -20 "$WORK/package.log" >&2; fail "the AppImage was not built"; }
+# REMVANTA_E2E_BUILT=1 uses the two that were built before.
+if [ "${REMVANTA_E2E_BUILT:-0}" != 1 ]; then
+    REMVANTA_TEST_VERSION=99.0.0 sh "$ROOT/apps/desktop/package.sh" debug >"$WORK/package-new.log" 2>&1 || { tail -20 "$WORK/package-new.log" >&2; fail "the newer AppImage was not built"; }
+    sh "$ROOT/apps/desktop/package.sh" debug >"$WORK/package.log" 2>&1 || { tail -20 "$WORK/package.log" >&2; fail "the AppImage was not built"; }
+fi
 OLD="Remvanta-Dev-$VERSION-x86_64.AppImage"
 NEW="Remvanta-Dev-99.0.0-x86_64.AppImage"
 gobuild "$WORK/testowner" ./cmd/remvanta-testowner linux amd64
@@ -157,8 +160,9 @@ DATA
 
 # This run's PC is a layer on top of the prepared one, thrown away afterwards.
 docker exec "$VM" qemu-img create -q -f qcow2 -b "/cache/$PREPARED" -F qcow2 /work/pc.qcow2
-docker exec -d "$VM" sh -c "echo \$\$ > /work/pc.pid; exec qemu-system-x86_64 -enable-kvm -cpu host -smp 4 -m 3072 -display none -vga std -serial file:/work/serial.log \
-    -drive file=/work/pc.qcow2,if=virtio -netdev user,id=n,hostfwd=tcp:127.0.0.1:2222-:22 -device virtio-net-pci,netdev=n -device virtio-rng-pci"
+pc_start() { docker exec -d "$VM" sh -c "echo \$\$ > /work/pc.pid; exec qemu-system-x86_64 -enable-kvm -cpu host -smp 4 -m 3072 -display none -vga std -serial file:/work/serial.log \
+    -drive file=/work/pc.qcow2,if=virtio -netdev user,id=n,hostfwd=tcp:127.0.0.1:2222-:22 -device virtio-net-pci,netdev=n -device virtio-rng-pci"; }
+pc_start
 within 180 pc true || fail "the test PC did not start"
 # The PC finds the server by the name the other computer uses.
 ADDRESS=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$NAME")
@@ -235,15 +239,51 @@ pass "after a restart, with nobody signed in, the PC is back and can be reached"
 docker exec "$VM" pc-ssh "mkdir -p feed" && for file in latest.json "$NEW"; do
     docker exec -i "$VM" pc-ssh "cat > feed/$file" <"$WORK/feed/$file"
 done
-docker exec -d "$VM" pc-ssh "cd feed && exec python3 -m http.server $PORT --bind 127.0.0.1 >/dev/null 2>&1"
-within 20 pc "curl -fsS -o /dev/null http://127.0.0.1:$PORT/latest.json || python3 -c 'import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:$PORT/latest.json\")'" || fail "the feed on the PC does not answer"
-pc "echo '{\"feed\":\"http://127.0.0.1:$PORT/latest.json\",\"public_key\":\"$PUBLIC\"}' | sudo tee $STATE/service/update-test.json >/dev/null && sudo systemctl restart $UNIT"
+feed_start() {
+    docker exec -d "$VM" pc-ssh "cd feed && exec python3 -m http.server $PORT --bind 127.0.0.1 >/dev/null 2>&1"
+    within 20 pc "curl -fsS -o /dev/null http://127.0.0.1:$PORT/latest.json || python3 -c 'import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:$PORT/latest.json\")'" || fail "the feed on the PC does not answer"
+}
+feed_start
+# First versions that are broken on purpose. None of them gets in, and the PC stays the
+# computer it was, reached as before.
+# How the version that is tried behaves (hooks.rs), and how patient the one that tries is.
+trial() { pc "sudo rm -f $STATE/service/trial.json; printf '%s\\n' 'reach 15' 'steady 5' $* | sudo tee $STATE/service/trial-test >/dev/null; sudo systemctl restart $UNIT"; }
+saved() { pc "sudo sha256sum $STATE/identity.json $STATE/device.key"; }
+LOG=$STATE/service/logs/remvanta.log
+BEFORE=$(saved)
+pc "echo '{\"feed\":\"http://127.0.0.1:$PORT/latest.json\",\"public_key\":\"$PUBLIC\"}' | sudo tee $STATE/service/update-test.json >/dev/null "
+for broken in "'break exit'" "'break helper' 'start 20'" "'break offline'"; do
+    pc "sudo truncate -s 0 $LOG"
+    trial "$broken"
+    within 150 pc "sudo grep -q '99.0.0 does not work on this computer and is not installed' $LOG" || fail "a broken version ($broken) was not found to be broken: $(pc "sudo tail -4 $LOG" | cut -c1-300)"
+    within 40 pc "sudo grep -q '\"online\":true' $STATUS && sudo grep -q '\"version\":\"$VERSION\"' $STATUS" || fail "after a broken version ($broken) the PC is not connected as before"
+    [ "$(saved)" = "$BEFORE" ] || fail "the trial of a broken version ($broken) changed the PC's identity"
+    pc "sudo test ! -e $STATE/service/trial && test ! -e /opt/remvanta-dev-service.new" || fail "the trial of a broken version ($broken) left something behind"
+done
+reach survived --frames 10 || fail "the PC cannot be reached after three broken versions: $(said survived)"
+pass "versions that end at once, have no working helper or do not connect are not installed; the PC is reached as before"
+
+# The power goes out in the middle of a trial.
+trial "'break hang' 'start 170'"
+within 60 pc "sudo test -e $STATE/service/trial/run && pgrep -f '[s]ervice-trial'" || fail "no trial began"
+docker exec "$VM" sh -c 'kill -9 "$(cat /work/pc.pid)"'
+sleep 2
+pc_start
+within 180 pc true || fail "the PC did not start again after the power cut"
+within 90 pc "sudo grep -q '\"online\":true' $STATUS && sudo grep -q '\"version\":\"$VERSION\"' $STATUS" || fail "after a power cut during a trial the PC is not back as it was"
+[ "$(saved)" = "$BEFORE" ] || fail "the power cut changed the PC's identity"
+pc "sudo test ! -e $STATE/service/trial && sudo grep -q '\"tries\":1' $STATE/service/trial.json" || fail "the trial that was cut off was not cleaned up and counted"
+pass "a power cut in the middle of a trial leaves the PC with the version it had"
+
+feed_start
+trial ""
 within 180 pc "sudo grep -q '\"version\":\"99.0.0\"' $STATUS && sudo grep -q '\"online\":true' $STATUS" ||
     fail "the service did not become the new version: $(pc "sudo tail -3 $STATE/service/logs/remvanta.log" | cut -c1-300)"
 [ "$(pc "sudo cat $STATE/service/updated-to")" = 99.0.0 ] || fail "the service did not note the version it took"
 [ "$(pc "sudo sed -n 's/.*\"device_id\" *: *\"\\([^\"]*\\)\".*/\\1/p' $STATE/identity.json")" = "$DEVICE" ] || fail "the PC is another computer after the update"
 reach updated --frames 10 || fail "the PC cannot be reached after its update: $(said updated)"
-pass "the service found version 99.0.0, checked it, put it in place and started again as it; the PC is still the same computer"
+pc "sudo test ! -e $STATE/service/trial.json && test ! -e /opt/remvanta-dev-service.old && test ! -e /opt/remvanta-dev-service.new" || fail "the update left something behind"
+pass "the service found version 99.0.0, checked it, tried it, put it in place and started again as it; the PC is still the same computer"
 
 # 6. Removing it.
 REMOVED=$(pc "sudo /opt/remvanta-dev-service/AppRun service-uninstall 2>&1") || fail "the service was not removed: $REMOVED"

@@ -33,7 +33,8 @@ Everything Remvanta does today, and what it does not do or has not proved yet.
   the browser.
 - **Device keys in secure hardware** on a Mac (Secure Enclave) and on Windows (TPM).
 - **Backups:** daily, on demand, and restore, from the console or the command line.
-- **Signed updates:** each desktop app updates itself from GitHub Releases and checks the signature first.
+- **Signed updates, tried first:** each desktop app updates itself from GitHub Releases. It checks the signature and tries
+  the new version on the computer; one that does not work there is not installed.
 
 Later: iPhone and Android controllers, single sign-on, session recording with consent, Wake-on-LAN, Arabic.
 
@@ -53,8 +54,8 @@ Not planned: remote shell or scripts, hidden monitoring, keystroke logging, cred
 - There is no Mac build for Intel, and no Linux or server build for Arm.
 - RDP and VNC: your server sees those sessions. No files, sound or printing. The remote keyboard layout is US
   English. Windows Home has no Remote Desktop service.
-- Updates were tested against a test feed on all three systems, never from the real release feed. A broken
-  version is not rolled back. The AppImage needs glibc 2.41 or newer (Debian 13, Ubuntu 25.04, Fedora 42).
+- Updates were tested against a test feed on all three systems, never from the real release feed. The trial of a new version
+  does not see a fault that comes later, a black picture or a window that does not open. The AppImage needs glibc 2.41 or newer (Debian 13, Ubuntu 25.04, Fedora 42).
 - On Linux, a host in a Wayland session is watch only, and Wayland is untested.
 - The apps show one of the other computer's screens at a time, pass clipboard text only (no pictures), send
   single files but no folders, and the remote picture is at most 1920 wide.

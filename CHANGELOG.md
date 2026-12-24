@@ -4,6 +4,17 @@ Newest first.
 
 ## Unreleased
 
+**A new version is tried on your computer before it is installed.**
+
+- The app and the service first start a new version next to the one that is installed. It is installed only when it runs
+  and reaches what worked before: your server, and direct connections if you use them. A version that does not work
+  there is not installed, and the computer stays reachable with the version it has. Settings then says so and lets you
+  try again. The computer cannot be reached during the trial, normally for less than a minute.
+- The protection starts with the updates after this one: the update to this version is still made by the old one. Update
+  a computer near you first.
+- On Windows an update that cannot be finished no longer leaves the PC without the app. On a Mac where the app cannot be
+  replaced without an administrator, Settings offers the download page and no longer waits for a password.
+
 ## 0.7.4 (2026-12-24)
 
 **Sending files no longer gets stuck, and the Linux app brings what small systems lack.**

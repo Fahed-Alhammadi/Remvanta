@@ -66,6 +66,11 @@ impl Pipe {
         }
     }
 
+    /// This computer is on a server.
+    pub fn added(&self) -> bool {
+        self.reach.lock().is_ok_and(|reach| reach.0)
+    }
+
     /// What works on this computer right now: a new version must be able to do the same.
     pub fn needs(&self) -> trial::Needs {
         trial::Needs {

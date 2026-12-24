@@ -15,12 +15,14 @@
 #   pwsh apps\desktop\windows\service-test.ps1 asked          checks that the yes let the session in and no second question came
 #   pwsh apps\desktop\windows\service-test.ps1 direct <password>  lets others in by this PC's address, prints it
 #   pwsh apps\desktop\windows\service-test.ps1 directdone <password>  checks what the direct sessions left
+#   pwsh apps\desktop\windows\service-test.ps1 updates <key>     broken versions and a good one offered to the service
+#   pwsh apps\desktop\windows\service-test.ps1 appupdates <key>  the same for the app, and an installer that cannot go on
 #   pwsh apps\desktop\windows\service-test.ps1 remove        uninstalls and removes all of it
 #
 # The steps that look at the desktop use the GUI helper of the test PC (C:\tools\gui-helper)
 # and hold C:\work\_gui.lock from install to remove.
 param(
-    [Parameter(Mandatory, Position = 0)][ValidateSet('install', 'device', 'session', 'name', 'shot', 'known', 'transfer', 'status', 'switch', 'question', 'again', 'yes', 'asked', 'direct', 'directdone', 'remove')][string]$Step,
+    [Parameter(Mandatory, Position = 0)][ValidateSet('install', 'device', 'session', 'name', 'shot', 'known', 'transfer', 'status', 'switch', 'question', 'again', 'yes', 'asked', 'direct', 'directdone', 'updates', 'appupdates', 'remove')][string]$Step,
     [Parameter(Position = 1)][string]$Line = '',
     [Parameter(Position = 2)][string]$Name = ''
 )
@@ -65,6 +67,17 @@ function Invoke-AsSystem([string]$program, [string]$arguments) {
         (Get-ScheduledTaskInfo -TaskName $name).LastTaskResult
     } finally { Unregister-ScheduledTask -TaskName $name -Confirm:$false }
 }
+
+# The feed of the update steps: the files in _vm\feed, on this PC only, for as long as the step runs.
+function Start-Feed {
+    $script = 'const h=require("http"),f=require("fs"),p=require("path");h.createServer((q,r)=>{f.readFile(p.join(process.argv[1],p.basename(q.url)),(e,d)=>{r.writeHead(e?404:200);r.end(d)})}).listen(18096,"127.0.0.1")'
+    Start-Process node -ArgumentList '-e', "`"$($script -replace '"', '\"')`"", "`"$(Resolve-Path (Join-Path $notes 'feed'))`"" -PassThru -WindowStyle Hidden
+}
+function Wait-For([int]$seconds, [scriptblock]$what) {
+    for ($i = 0; $i -lt $seconds * 2; $i++) { if (& $what) { return $true }; Start-Sleep -Milliseconds 500 }
+    return $false
+}
+function Hash([string]$file) { (Get-FileHash $file -ErrorAction SilentlyContinue).Hash }
 
 switch ($Step) {
     'install' {
@@ -256,8 +269,96 @@ if ("$window" -eq 'none') { 'none' } else { 'second' }
         if (-not (Test-Path (Join-Path $state 'direct\device.hwkey'))) { Fail 'the key for direct connections is not in the TPM' }
         Ok 'the PC knows the computer that connected, its key is in the TPM, and the password is in no file'
     }
+    'updates' {
+        # The service, offered versions that are broken on purpose (src-tauri/src/hooks.rs) and then a good one.
+        if ($release) { Fail 'only a development build can be offered test versions' }
+        $own = Join-Path $state 'service'
+        $serviceLog = Join-Path $own 'logs\remvanta.log'
+        $status = { try { Get-Content $statusFile -Raw -ErrorAction Stop | ConvertFrom-Json } catch { $null } }
+        $before = & $status
+        $files = 'identity.json', 'device.hwkey', 'direct\device.hwkey', 'direct\password.json' | ForEach-Object { Join-Path $state $_ }
+        $saved = $files | ForEach-Object { Hash $_ }
+        $programBefore = Hash $program
+        $feed = Start-Feed
+        try {
+            Set-Content (Join-Path $own 'update-test.json') "{`"feed`":`"http://127.0.0.1:18096/latest.json`",`"public_key`":`"$Line`"}"
+            foreach ($broken in 'exit', 'helper', 'offline', '') {
+                Set-Content (Join-Path $own 'trial-test') "start 20`nreach 15`nsteady 5`n$(if ($broken) { "break $broken" })"
+                Remove-Item (Join-Path $own 'trial.json') -ErrorAction SilentlyContinue
+                $from = @(Get-Content $serviceLog).Count
+                Restart-Service $service
+                if (-not $broken) { break }
+                if (-not (Wait-For 100 { (Get-Content $serviceLog | Select-Object -Skip $from) -match '99.0.0 does not work on this computer and is not installed' })) {
+                    Fail "a broken version ($broken) was not found to be broken: $(Get-Content $serviceLog -Tail 4)"
+                }
+                if (-not (Wait-For 30 { $now = & $status; $now.online -and $now.version -eq $before.version -and $now.direct.listening })) { Fail "after a broken version ($broken) the PC is not reached as before" }
+                if ((Hash $program) -ne $programBefore) { Fail "a broken version ($broken) was put in place" }
+                if (Compare-Object $saved ($files | ForEach-Object { Hash $_ })) { Fail "the trial of a broken version ($broken) changed what the PC saved" }
+                if ((Test-Path (Join-Path $own 'trial')) -or (Test-Path ($program -replace 'exe$', 'new.exe'))) { Fail "the trial of a broken version ($broken) left something behind" }
+            }
+            Ok 'versions that end at once, have no working helper or do not connect are not installed, and the PC is reached as before'
+            if (-not (Wait-For 120 { $now = & $status; $now.online -and $now.version -eq '99.0.0' -and $now.direct.listening })) { Fail "the good version was not installed: $(Get-Content $serviceLog -Tail 4)" }
+            if (Compare-Object $saved ($files | ForEach-Object { Hash $_ })) { Fail 'the update changed what the PC saved' }
+            if (-not (Wait-For 10 { -not (Test-Path (Join-Path $own 'trial.json')) -and -not (Test-Path ($program -replace 'exe$', 'old.exe')) })) { Fail 'the update left something behind' }
+            Ok 'a version that works was tried, put in place and started; the PC is connected and still the same computer'
+        } finally { Stop-Process -Id $feed.Id -Force -ErrorAction SilentlyContinue }
+    }
+    'appupdates' {
+        if ($release) { Fail 'only a development build can be offered test versions' }
+        $exe = Join-Path $installed 'Remvanta.exe'
+        $data = Join-Path $env:LOCALAPPDATA $app
+        $appLog = Join-Path $data 'logs\remvanta.log'
+        $test = Join-Path (Resolve-Path $notes) 'app-trial-test.txt'
+        $running = { @(Get-Process -Name Remvanta -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }).Count -eq 1 }
+        $setup = Get-ChildItem (Join-Path $notes 'feed\*.exe') | Select-Object -First 1
+        $first = Hash $exe
+        New-Item -ItemType Directory -Force $data | Out-Null
+        Set-Content (Join-Path $data 'app.json') '{"automatic_updates":true,"install_updates_alone":true}'
+        $start = "`$env:REMVANTA_UPDATE_FEED='http://127.0.0.1:18096/latest.json'; `$env:REMVANTA_UPDATE_KEY='$Line'; `$env:REMVANTA_TRIAL_TEST='$test'; Start-Process '$exe' -ArgumentList '--background'"
+        $feed = Start-Feed
+        try {
+            foreach ($broken in 'exit', 'hang', '') {
+                Stop-TestApp
+                Remove-Item (Join-Path $data 'trial.json') -ErrorAction SilentlyContinue
+                Set-Content $test "start 10`nreach 15`nsteady 5`n$(if ($broken) { "break $broken" })"
+                $from = @(Get-Content $appLog -ErrorAction SilentlyContinue).Count
+                Gui $start | Out-Null
+                if (-not $broken) { break }
+                if (-not (Wait-For 90 { (Get-Content $appLog -ErrorAction SilentlyContinue | Select-Object -Skip $from) -match '99.0.0 does not work on this computer and is not installed' })) {
+                    Fail "a broken version of the app ($broken) was not found to be broken: $(Get-Content $appLog -Tail 4)"
+                }
+                Start-Sleep 12
+                if (-not (& $running)) { Fail "the app did not go on after a broken version ($broken)" }
+                if ((Hash $exe) -ne $first) { Fail "a broken version of the app ($broken) was put in place" }
+                if (Test-Path (Join-Path $data 'trial')) { Fail "the trial of a broken app ($broken) left its folder" }
+            }
+            Ok 'the app does not install a version that ends at once or never starts, and goes on by itself'
+            if (-not (Wait-For 120 { (Hash $exe) -and (Hash $exe) -ne $first -and (& $running) })) { Fail "the app did not install the good version: $(Get-Content $appLog -Tail 4)" }
+            $listed = (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$app").DisplayVersion
+            if ($listed -ne '99.0.0') { Fail "Windows lists version $listed" }
+            $files = @(Get-ChildItem $installed -Name)
+            if ($files.Count -ne 2) { Fail "the program's folder holds more than the program and its uninstaller: $files" }
+            Ok 'the app tried a version that works, installed it and started again as it'
+            # An installer that cannot replace the program, because something holds the file: the app comes back.
+            Stop-TestApp
+            Start-Sleep 1
+            $second = Hash $exe
+            $held = [IO.File]::Open($exe, 'Open', 'Read', 'Read')
+            try {
+                Gui "`$env:REMVANTA_UPDATE_FEED=''; Start-Process '$($setup.FullName)' -ArgumentList '/P', '/R'" | Out-Null
+                if (-not (Wait-For 60 $running)) { Fail 'an installer that gave up left the PC without the app' }
+            } finally { $held.Dispose() }
+            if ((Hash $exe) -ne $second) { Fail 'the program changed although the installer gave up' }
+            Ok 'when the installer cannot go on, the app that is there starts again'
+        } finally {
+            Stop-Process -Id $feed.Id -Force -ErrorAction SilentlyContinue
+            Remove-Item $test -ErrorAction SilentlyContinue
+            Stop-TestApp
+        }
+    }
     'remove' {
         Stop-TestApp
+        Remove-Item -Recurse -Force (Join-Path $notes 'feed') -ErrorAction SilentlyContinue
         $keys = @('device.hwkey', 'direct\device.hwkey' | ForEach-Object { Join-Path $state $_ } | Where-Object { Test-Path $_ } | ForEach-Object { (Get-Content $_ -Raw).Trim() })
         $uninstall = Join-Path $installed 'uninstall.exe'
         if (Test-Path $uninstall) {

@@ -492,7 +492,7 @@ type Ready = (String, PathBuf);
 
 /// Left by the thread that looks for updates for the service's own loop, which owns the
 /// helper and must stop it for a trial.
-static READY: Mutex<Option<Ready>> = Mutex::new(None);
+static READY: Mutex<Option<(Ready, Instant)>> = Mutex::new(None);
 
 /// Looks for a newer version and takes the program out of its signed package, next to this
 /// one's.
@@ -558,7 +558,7 @@ fn serve_updates() {
             if super::update_now(busy_note().exists(), looked.map(|at| at.elapsed())) {
                 looked = Some(Instant::now());
                 match fetch_update() {
-                    Ok(Some(ready)) => *READY.lock().expect("ready") = Some(ready),
+                    Ok(Some(ready)) => *READY.lock().expect("ready") = Some((ready, Instant::now())),
                     Ok(None) => {}
                     Err(error) => remvanta_engine::note(&format!("service: the update was not installed: {error}")),
                 }
@@ -650,10 +650,15 @@ fn service() -> i32 {
     let mut not_before = Instant::now();
     let mut told_no_screen = false;
     loop {
-        let ready = READY.lock().expect("ready").take();
+        let alive = helper.as_mut().is_some_and(Helper::alive);
+        let ready = READY
+            .lock()
+            .expect("ready")
+            .take_if(|(_, since)| super::settled(alive, read_status().as_ref(), since.elapsed()))
+            .map(|(ready, _)| ready);
         // Someone may have connected during the download. The next look takes it.
         if let Some(ready) = ready.filter(|_| !busy_note().exists()) {
-            let needs = super::needs(helper.as_mut().is_some_and(Helper::alive), read_status().as_ref());
+            let needs = super::needs(alive, read_status().as_ref());
             if let Some(helper) = helper.take() {
                 helper.stop();
             }

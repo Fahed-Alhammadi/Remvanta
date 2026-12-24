@@ -45,8 +45,11 @@ pass() { echo "ok: $*"; }
 
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/apps/desktop/src-tauri/Cargo.toml" | head -1)
 # The newer one is built first, so the program left in the build volume is this version's.
-REMVANTA_TEST_VERSION=99.0.0 sh "$ROOT/apps/desktop/package.sh" debug >"$WORK/package-new.log" 2>&1 || { tail -20 "$WORK/package-new.log" >&2; fail "the newer AppImage was not built"; }
-sh "$ROOT/apps/desktop/package.sh" debug >"$WORK/package.log" 2>&1 || { tail -20 "$WORK/package.log" >&2; fail "the AppImage was not built"; }
+# REMVANTA_E2E_BUILT=1 uses the two that were built before.
+if [ "${REMVANTA_E2E_BUILT:-0}" != 1 ]; then
+    REMVANTA_TEST_VERSION=99.0.0 sh "$ROOT/apps/desktop/package.sh" debug >"$WORK/package-new.log" 2>&1 || { tail -20 "$WORK/package-new.log" >&2; fail "the newer AppImage was not built"; }
+    sh "$ROOT/apps/desktop/package.sh" debug >"$WORK/package.log" 2>&1 || { tail -20 "$WORK/package.log" >&2; fail "the AppImage was not built"; }
+fi
 docker build -q -t remvanta-appimage-test -f "$ROOT/scripts/lib/appimage-test.Dockerfile" "$ROOT/scripts/lib" >/dev/null
 
 gobuild "$WORK/updatesign" ./cmd/remvanta-updatesign
@@ -78,7 +81,7 @@ app_start() {
     c rm -f /work/page.txt
     docker exec -d -e DISPLAY=:7 -e LANG=C.UTF-8 -e XDG_RUNTIME_DIR=/work/run -e WEBKIT_DISABLE_COMPOSITING_MODE=1 \
         -e APPIMAGE_EXTRACT_AND_RUN=1 -e REMVANTA_STATE_DIR=/work/state -e REMVANTA_WINDOW_DUMP=/work/page.txt \
-        -e REMVANTA_UPDATE_FEED="http://127.0.0.1:$PORT/latest.json" -e REMVANTA_UPDATE_KEY="$PUBLIC" \
+        -e REMVANTA_UPDATE_FEED="http://127.0.0.1:$PORT/latest.json" -e REMVANTA_UPDATE_KEY="$PUBLIC" -e REMVANTA_TRIAL_TEST=/work/run/trial-test \
         "$NAME" sh -c '/work/app/Remvanta.AppImage >> /work/app.log 2>&1'
 }
 # Inside the AppImage the program is called remvanta or AppRun.wrapped, as the packager
@@ -131,6 +134,9 @@ press() { # window, name
     # shellcheck disable=SC2086  # two numbers
     c xdotool mousemove --window "$1" $spot click 1
 }
+# How the version that is tried behaves (hooks.rs), and how patient the one that tries is.
+trial() { printf 'start 60\nreach 10\nsteady 3\n%s\n' "${1:-}" | docker exec -i "$NAME" sh -c 'cat > /work/run/trial-test'; }
+trial
 sum() { c sha256sum /work/app/Remvanta.AppImage | cut -d' ' -f1; }
 
 # A machine with nothing of a desktop: no sound, font, X11 or graphics library, no font, no
@@ -195,7 +201,7 @@ press "$id" "Restart to update" || fail "Settings does not offer the restart"
 i=0
 until [ "$(sum)" = "$NEW_SUM" ]; do
     i=$((i + 1))
-    [ "$i" -le 60 ] || fail "the new version was not put in place"
+    [ "$i" -le 90 ] || fail "the new version was not put in place"
     sleep 1
 done
 c test -x /work/app/Remvanta.AppImage || fail "the new file cannot be started"
@@ -221,7 +227,6 @@ old_again() {
 }
 no_window() { [ -z "$(c xdotool search --onlyvisible --name '^Remvanta Dev$' 2>/dev/null)" ]; }
 old_again
-c test ! -e /work/state/update-alone.tried || fail "something was installed with nobody asked before the switch was on"
 app_start
 id=$(window) || fail "the old version did not start again"
 press "$id" "Settings" || fail "no Settings"
@@ -234,11 +239,11 @@ press "$id" "Install updates without asking" || fail "Settings has no switch for
 i=0
 until [ "$(sum)" = "$NEW_SUM" ]; do
     i=$((i + 1))
-    [ "$i" -le 60 ] || fail "with the switch on the waiting version was not installed"
+    [ "$i" -le 90 ] || fail "with the switch on the waiting version was not installed"
     sleep 1
 done
 i=0
-until c test -e /work/state/update-alone.tried && running; do
+until c test ! -e /work/state/update-alone && running; do
     i=$((i + 1))
     [ "$i" -le 40 ] || fail "the new version did not start by itself after installing alone"
     sleep 0.5
@@ -246,8 +251,9 @@ done
 sleep 6
 running || fail "the new version stopped again"
 no_window || fail "the app opened a window after an update nobody asked for"
-[ "$(c cat /work/state/update-alone.tried)" = "99.0.0" ] || fail "the app did not remember which version it installed alone"
-c grep -q "installing version 99.0.0 with nobody asked" /work/state/logs/remvanta.log || fail "the log does not say that the update was installed alone"
+c test ! -e /work/state/trial.json || fail "the new version did not forget that it was tried"
+c test ! -e /work/state/trial || fail "the trial left its folder"
+c grep -q "version 99.0.0 works on this computer" /work/state/logs/remvanta.log || fail "the version was installed without being tried"
 pass "with its switch on the app installs the waiting version by itself and comes back without a window (took $(($(date +%s) - before)) s)"
 app_stop
 app_start
@@ -257,18 +263,42 @@ page "Version 99.0.0" || fail "the version installed alone is not 99.0.0"
 page "starts again by itself, without a window, when nobody is connected" || fail "Settings does not say what the switch does, or forgot it"
 pass "started by a person afterwards the app shows its window, is the new version and kept the switch"
 
-# The same version is never tried alone twice: if it did not take, the app would restart
-# itself for ever. The person can still press the button.
-old_again
-app_start
-id=$(window) || fail "the old version did not start a third time"
+# Broken versions. One ends at once, one never says anything. Neither gets in; the old one
+# goes on, with nobody asked, and does not try the same version again right away.
+for broken in "break exit" "break hang
+start 8"; do
+    old_again
+    c rm -f /work/state/trial.json
+    trial "$broken"
+    c sh -c ': > /work/state/logs/remvanta.log'
+    app_start
+    i=0
+    until c grep -q "99.0.0 does not work on this computer and is not installed" /work/state/logs/remvanta.log; do
+        i=$((i + 1))
+        [ "$i" -le 90 ] || fail "a broken version ($broken) was not found to be broken"
+        sleep 1
+    done
+    sleep 12
+    [ "$(sum)" = "$OLD_SUM" ] || fail "a broken version ($broken) was put in place"
+    running || fail "the app did not go on after a broken version ($broken)"
+    [ "$(c grep -c "trying version 99.0.0" /work/state/logs/remvanta.log)" = 1 ] || fail "a broken version ($broken) was tried again at once"
+    c test ! -e /work/state/trial || fail "the trial of a broken version ($broken) left its folder"
+done
+pass "a version that ends at once or never starts is not installed, and the app goes on as before"
+trial
+id=$(window) || fail "the app does not show the window that was open before the trial"
 press "$id" "Settings" || fail "no Settings"
-page "Version 99.0.0 is ready." 80 || fail "the newer version was not downloaded a third time"
-sleep 8
-[ "$(sum)" = "$OLD_SUM" ] || fail "a version that was already tried alone was installed alone again"
-running || fail "the app is not running"
-c grep -q '^control "Restart to update" ' /work/page.txt || fail "the person is not offered the restart for a version that did not take"
-pass "a version that was installed alone once and did not take waits for the person"
+page "Version 99.0.0 did not work on this computer" 80 || fail "Settings does not say that the version did not work"
+c import -window "$id" /work/shots/13-did-not-work.png
+press "$id" "Try it again" || fail "Settings does not let the person try again"
+page "Checking that version 99.0.0 works on this computer" 20 || fail "Settings does not say that the version is being tried"
+i=0
+until [ "$(sum)" = "$NEW_SUM" ]; do
+    i=$((i + 1))
+    [ "$i" -le 90 ] || fail "the version was not installed when the person tried it again and it worked"
+    sleep 1
+done
+pass "Settings says that the version did not work, and a person can try it again"
 app_stop
 
 [ -n "${REMVANTA_E2E_SHOTS:-}" ] && docker cp -q "$NAME:/work/shots/." "$REMVANTA_E2E_SHOTS/"

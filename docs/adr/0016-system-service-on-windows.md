@@ -96,8 +96,8 @@ Known and accepted for now, each the owner's to change:
   PC with the service worth an administrator. No policy switch limits it yet.
 - **The helper still runs as the system.** A fault in the picture or network code is more serious there than
   in the app.
-- **A new version that does not start is not put back.** Windows tries three times and stops. The old
-  program is kept as `remvanta.old.exe` only until the new one has started.
+- **A new version is tried before it takes the place of the old one** ([0019](0019-try-before-install.md)). Windows
+  itself would only start a broken one again and again, once a minute.
 - The installer starts the setup step from the person's own folder, and the console's line is on that step's
   command line for the ten minutes it is valid.
 

@@ -65,8 +65,8 @@ Rules:
    `/var/lib/remvanta/` (root only). What the app is told is in `/run/remvanta/status.json`.
 8. **Updates.** The service looks at start and every six hours, never while someone is connected. It takes
    the signed AppImage from the same feed as the app, checks the signature with this project's own key,
-   takes it apart next to the program's folder, reads the version from the program itself, swaps the folders
-   in two renames and ends, so that systemd starts the new one. A version it already took is not taken
+   takes it apart next to the program's folder, reads the version from the program itself, tries it, exchanges
+   the folders and ends, so that systemd starts the new one. A version it already took is not taken
    again.
 9. **No sound and no hardware key** on Linux for now. Root has no part in the person's sound, and Linux has
    no key store this project uses yet; the device key is a file only root can read.
@@ -85,7 +85,8 @@ Rules:
 - The unit runs with `NoNewPrivileges=yes`. It is not sandboxed further: it must read `/proc`, the display
   manager's secret file and the screen. Programs it starts (`systemctl`, `loginctl`, the package taking
   itself apart) get a fixed `PATH` and nothing else of its surroundings.
-- A new version that cannot start is not rolled back; systemd keeps trying it. As on Windows (0016).
+- A new version is tried before it takes the place of the old one ([0019](0019-try-before-install.md)); systemd alone
+  would only start a broken one again and again.
 - Removing the service keeps the PC's identity and received files, and says where they are.
 
 A reviewer with fresh eyes read the code once (2026-12-21). Found and fixed, each with a test: a link named

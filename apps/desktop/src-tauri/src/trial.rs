@@ -28,6 +28,8 @@ const REACH: Duration = Duration::from_secs(90);
 const STEADY: Duration = Duration::from_secs(20);
 /// A trial ends by itself after this, whatever became of the version that started it.
 const LIFE: Duration = Duration::from_secs(300);
+/// How long the installed version may take to connect before it is taken to be offline.
+const SETTLE: Duration = Duration::from_secs(120);
 /// How often a version is tried by itself, and the time between two tries.
 const TRIES: u32 = 3;
 const APART: Duration = Duration::from_secs(20 * 60 * 60);
@@ -42,6 +44,13 @@ pub struct Needs {
     pub listening: bool,
     /// The service has a screen to share.
     pub screen: bool,
+}
+
+/// Whether it can be told what works on this computer. Right after a start it is not
+/// connected yet, and a version tried then would be asked for too little. `added`: it is on
+/// a server, or not known yet.
+pub fn settled(added: bool, online: bool, waited: Duration) -> bool {
+    !added || online || waited >= SETTLE
 }
 
 /// What the new version says about itself, in `works.json`.
@@ -479,6 +488,14 @@ mod tests {
         let alone = Works { online: false, listening: false, ..works() };
         offline.look(at(5), true, Some(&alone));
         assert_eq!(offline.look(at(25), true, Some(&alone)), Verdict::Works, "a repair of the connection must get in");
+    }
+
+    #[test]
+    fn a_computer_that_just_started_gets_time_to_connect_first() {
+        assert!(!settled(true, false, at(119)));
+        assert!(settled(true, true, at(0)));
+        assert!(settled(true, false, at(120)), "the server is away: that is no reason to stay on an old version");
+        assert!(settled(false, false, at(0)), "on no server");
     }
 
     #[test]

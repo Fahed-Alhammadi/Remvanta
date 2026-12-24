@@ -23,12 +23,21 @@ signature. Then:
 - A computer that may be used when nobody is here installs the version by itself, when nobody is connected
   or asking, and starts again without a window. Otherwise such a computer would never update. Settings has
   the switch "Install updates without asking"; it follows "connect when nobody is here" until you change it.
-  A version that failed to install this way is not tried alone again
   ([ADR 0015](../adr/0015-updates-installed-with-nobody-asked.md)).
 
+**Every new version is tried first.** Before anything is replaced, the app starts the new version next to the one you
+have, on a copy of what it saved. It is installed only when it runs and reaches what worked before: your server, and
+direct connections if you use them. Nobody can connect to the computer meanwhile, normally for less than a minute. The
+Windows and Linux service does the same.
+
+A version that does not work is not installed, and the computer stays reachable with the version it has. It is tried
+again by itself twice, on other days, and then waits for a newer version. Settings says so and has the button "Try it
+again"; "Show log file" says why it did not work ([ADR 0019](../adr/0019-try-before-install.md)).
+
 Settings also has a switch for automatic updates, and "Check for updates" always works. A copy that cannot
-replace itself (not an AppImage, not installed with the installer) only links to the release page. If a new
-version is broken, nothing goes back to the old one by itself: install the older release by hand.
+replace itself (not an AppImage, not installed with the installer, a Mac app that only an administrator may replace)
+only links to the release page. A fault that shows only later is not seen by the trial: then install the older release by
+hand.
 
 ## Backup
 

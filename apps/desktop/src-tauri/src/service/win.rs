@@ -598,7 +598,7 @@ type Ready = (String, PathBuf);
 
 /// Left by the thread that looks for updates for the service's own loop, which owns the
 /// helper and must stop it for a trial.
-static READY: Mutex<Option<Ready>> = Mutex::new(None);
+static READY: Mutex<Option<(Ready, Instant)>> = Mutex::new(None);
 
 fn busy_note() -> PathBuf {
     state_dir().join("busy")
@@ -720,7 +720,7 @@ fn serve_updates() {
                 looked = Some(Instant::now());
                 match fetch_update() {
                     Ok(Some(ready)) => {
-                        *READY.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(ready);
+                        *READY.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((ready, Instant::now()));
                         WAKE.1.notify_all();
                     }
                     Ok(None) => {}
@@ -922,11 +922,16 @@ fn keep_helper() {
     let mut failures = 0u32;
     let mut not_before = Instant::now();
     while !STOP.load(Ordering::SeqCst) {
-        let ready = READY.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+        let alive = helper.as_ref().is_some_and(Helper::alive);
+        let ready = READY
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take_if(|(_, since)| super::settled(alive, read_status().as_ref(), since.elapsed()))
+            .map(|(ready, _)| ready);
         if let Some(ready) = ready {
             // Someone may have connected during the download. The next look takes it.
             if !busy_note().exists() {
-                let needs = super::needs(helper.as_ref().is_some_and(Helper::alive), read_status().as_ref());
+                let needs = super::needs(alive, read_status().as_ref());
                 if let Some(helper) = helper.take() {
                     helper.stop();
                 }

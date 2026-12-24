@@ -550,14 +550,14 @@ pass "About shows the version, the license and what is new, all from inside the 
 
 # Updates. The feed is served on the app's own computer (the release tool signs an
 # address that is not https only when it is the computer itself). The "installed app" is a file the
-# test names as the AppImage this app was started from; the new version is another
-# program file. The updater only replaces one with the other.
+# test names as the AppImage this app was started from; the new version is this very app
+# saying it is 99.0.0 while it is tried. The updater replaces one with the other.
 gobuild "$WORK/updatesign" ./cmd/remvanta-updatesign
 openssl genpkey -algorithm ed25519 -out "$WORK/test.pem" 2>/dev/null
 PUBLIC=$("$WORK/updatesign" public -key "$WORK/test.pem")
 FEED="http://127.0.0.1:18085"
 mkdir -p "$WORK/feed"
-docker cp -q -L "$A:/usr/bin/true" "$WORK/feed/Remvanta-99.0.0.AppImage"
+docker cp -q -L "$A:$APP" "$WORK/feed/Remvanta-99.0.0.AppImage"
 publish() {
     "$WORK/updatesign" sign -key "$WORK/test.pem" -public "$PUBLIC" -version 99.0.0 -notes "A test release." -out "$WORK/feed/latest.json" \
         "linux-x86_64,appimage,$FEED/Remvanta-99.0.0.AppImage,$WORK/feed/Remvanta-99.0.0.AppImage" "linux-aarch64,appimage,$FEED/Remvanta-99.0.0.AppImage,$WORK/feed/Remvanta-99.0.0.AppImage"
@@ -567,14 +567,26 @@ publish() {
 publish
 docker exec -d "$A" python3 -m http.server 18085 --bind 127.0.0.1 --directory /work/feed
 old() { a sh -c 'mkdir -p /work/app && rm -f /work/app/Remvanta.AppImage && cp /usr/bin/false /work/app/Remvanta.AppImage'; }
-installed() { a cmp -s /work/app/Remvanta.AppImage /usr/bin/true; }
-update_start() { app_start -e APPIMAGE=/work/app/Remvanta.AppImage -e REMVANTA_UPDATE_FEED="$FEED/latest.json" "$@"; }
+installed() { a cmp -s /work/app/Remvanta.AppImage "$APP"; }
+# How the version that is tried behaves (hooks.rs), and how patient the one that tries is.
+trial() { printf 'says 99.0.0\nstart 40\nreach 10\nsteady 3\n%s\n' "${1:-}" | docker exec -i "$A" sh -c 'cat > /work/trial-test'; }
+trial
+# The copy that started by itself after an update or a failed trial.
+after_stop() {
+    # shellcheck disable=SC2016
+    a sh -c 'for p in /proc/[0-9]*; do
+        case "$(readlink "$p/exe")" in /work/app/*|*/debug/remvanta) kill "${p#/proc/}" ;; esac
+    done; sleep 2' || true
+    a rm -f /work/app.pid
+}
+saved() { a sh -c "cd /work/$STATE && sha256sum identity.json device.key"; }
+update_start() { app_start -e APPIMAGE=/work/app/Remvanta.AppImage -e REMVANTA_UPDATE_FEED="$FEED/latest.json" -e REMVANTA_TRIAL_TEST=/work/trial-test "$@"; }
 gone() { # the app ended by itself
     i=0
     # shellcheck disable=SC2016
     while a sh -c 'kill -0 "$(cat /work/app.pid)" 2>/dev/null'; do
         i=$((i + 1))
-        [ "$i" -le 30 ] || return 1
+        [ "$i" -le 160 ] || return 1
         sleep 0.5
     done
 }
@@ -621,7 +633,8 @@ press "$id" /work/page.txt "Restart to update" || fail "Settings does not offer 
 gone || fail "the app did not restart after the update"
 installed || fail "the new version is not in place after Restart to update"
 a test -x /work/app/Remvanta.AppImage || fail "the new file cannot be started"
-a rm -f /work/app.pid
+a grep -q "version 99.0.0 works on this computer" "/work/$STATE/logs/remvanta.log" || fail "the new version was put in place without being tried"
+after_stop
 pass "with the switch off nothing is looked for until asked; Restart to update puts the new version in place"
 
 # A download changed after it was signed.
@@ -639,7 +652,7 @@ app_stop
 pass "a download that was changed after signing is refused and nothing is replaced"
 
 # A release signed with a key that is not this app's own.
-docker cp -q -L "$A:/usr/bin/true" "$WORK/feed/Remvanta-99.0.0.AppImage"
+docker cp -q -L "$A:$APP" "$WORK/feed/Remvanta-99.0.0.AppImage"
 publish
 update_start
 id=$(window "Remvanta Dev") || fail "the app did not open its window"
@@ -661,14 +674,30 @@ pass "the Account page shows the account and signs out"
 # the version by itself and starts again, with no button pressed.
 choose install_updates_alone none
 choose automatic_updates true
-a test ! -e "/work/$STATE/update-alone.tried" || fail "a version was installed with nobody asked although the person had said no"
+# First a version that starts and cannot reach the server: it never gets in.
+trial "break offline"
+a rm -f "/work/$STATE/trial.json"
+old
+BEFORE=$(saved)
+update_start -e REMVANTA_UPDATE_KEY="$PUBLIC"
+gone || fail "the app did not start again after a version that does not work"
+if installed; then fail "a version that cannot reach the server was put in place"; fi
+a grep -q "99.0.0 does not work on this computer and is not installed: it did not connect to the server" "/work/$STATE/logs/remvanta.log" || fail "the log does not say why the version was not installed"
+[ "$(saved)" = "$BEFORE" ] || fail "the trial changed what this computer saved"
+a test ! -e "/work/$STATE/trial" || fail "the trial left its folder, with a copy of the key"
+[ "$(a sh -c "grep -o '\"tries\":[0-9]*' /work/$STATE/trial.json")" = '"tries":1' ] || fail "the try was not remembered"
+sleep 12
+[ "$(a grep -c "trying version 99.0.0" "/work/$STATE/logs/remvanta.log")" = 2 ] || fail "a version that failed a moment ago was tried again at once"
+after_stop
+pass "a new version that cannot reach the server is not installed, changes nothing, and is left alone for now"
+trial
+a rm -f "/work/$STATE/trial.json"
 old
 update_start -e REMVANTA_UPDATE_KEY="$PUBLIC"
 gone || fail "a computer nobody sits at did not install the waiting version by itself"
 installed || fail "the app restarted, but the new version is not in place"
-[ "$(a cat "/work/$STATE/update-alone")" = "99.0.0" ] || fail "the app left no note for the copy that starts next"
-a grep -q "installing version 99.0.0 with nobody asked" "/work/$STATE/logs/remvanta.log" || fail "the log does not say that the version was installed with nobody asked"
-a rm -f /work/app.pid
+a grep -q "installing version 99.0.0, then starting again" "/work/$STATE/logs/remvanta.log" || fail "the log does not say that the version was installed"
+after_stop
 pass "a computer its group may use when nobody is here installs a new version by itself"
 
 echo "PASS: the desktop app"

@@ -68,6 +68,13 @@ pub fn needs(helper: bool, status: Option<&Status>) -> crate::trial::Needs {
     }
 }
 
+/// Whether the installed service knows by now what its helper can do (`trial::settled`). At
+/// the start of the PC there is no screen and no helper yet.
+pub fn settled(helper: bool, status: Option<&Status>, waited: std::time::Duration) -> bool {
+    let status = status.filter(|status| helper && !status.version.is_empty());
+    crate::trial::settled(status.is_none_or(|status| status.enrolled), status.is_some_and(|status| status.online), waited)
+}
+
 /// What a service that is being tried says about itself. Its helper is the host: without one
 /// it runs only where there is no screen to share.
 pub fn works(version: &str, helper: bool, screen: bool, status: Option<&Status>) -> crate::trial::Works {
@@ -469,6 +476,12 @@ mod tests {
         assert!(!works("0.8.0", true, true, None).running, "its helper has said nothing yet");
         assert!(works("0.8.0", true, true, Some(&status)).online);
         assert!(!works("0.8.0", false, true, Some(&status)).running);
+        let known = Status { version: "0.7.4".into(), enrolled: true, ..Default::default() };
+        let at_once = std::time::Duration::ZERO;
+        assert!(!settled(false, None, at_once), "the PC has just started");
+        assert!(!settled(true, Some(&known), at_once), "it is still connecting");
+        assert!(settled(true, Some(&Status { online: true, ..known.clone() }), at_once));
+        assert!(settled(true, Some(&Status { enrolled: false, ..known }), at_once), "on no server");
         let nothing = works("0.8.0", false, false, None);
         assert!(nothing.running && nothing.no_screen);
     }

@@ -22,24 +22,22 @@ The rules, which hold on every system:
    another one. The version waits and goes in when the last session has ended.
 2. The download is checked against the project's update key first, exactly as for a pressed restart.
 3. The app comes back without a window. On Windows the installer shows nothing either.
-4. A version is installed this way once. If the app starts again and is offered the same version, it waits
-   for a person. Otherwise a version that does not take would restart the app for ever.
+4. A version is tried on the computer first, and one that does not work there is not installed
+   ([0019](0019-try-before-install.md)). It is tried three times at most, so it cannot restart the app for ever.
 5. The log says when a version was installed this way.
 6. "Update automatically" off turns this off too: nothing is looked for, so nothing is installed.
 
 ## How it works
 
-Before installing, the app writes the version into `update-alone` in its state folder. The copy that starts
-next finds the note, shows no window and renames it to `update-alone.tried`, which is what rule 4 reads. A
-note older than ten minutes is from an install that never came back and does not hide the window. The Windows
-installer looks for the same note and runs silently when it is there.
+Before it starts again, the app writes the version into `update-alone` in its state folder. The copy that
+starts next finds the note, removes it and shows no window. A note older than ten minutes is from an install that
+never came back and does not hide the window. The Windows installer looks for the same note and runs silently when
+it is there.
 
 ## What this costs
 
-A broken release reaches every computer with the switch on by itself, and such a computer may then be out of
-reach. Nothing here rolls a version back. What limits the damage: the signature check, rule 4, and the habit
-of updating one near computer first. A roll-back when the new version cannot reach its server is left for
-later.
+A broken release reaches every computer with the switch on by itself. What limits the damage: the signature check,
+the trial of [0019](0019-try-before-install.md), and the habit of updating one near computer first.
 
 ## Not decided here
 

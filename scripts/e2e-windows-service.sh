@@ -7,8 +7,9 @@
 # computer then controls the PC with nobody asked, sends Ctrl+Alt+Del, leaves Windows'
 # protected screen again with Escape, and a click on the banner ends the session; clipboard
 # text and a file arrive; the app can read the service's state; an administrator's switch
-# turns nobody-is-here off, and the person signed in is then asked; and uninstalling
-# removes all of it. It uses the DEVELOPMENT build, an app of its own, unless
+# turns nobody-is-here off, and the person signed in is then asked; versions that are broken
+# are tried and not installed, a good one is, for the service and for the app; and
+# uninstalling removes all of it. It uses the DEVELOPMENT build, an app of its own, unless
 # REMVANTA_E2E_RELEASE=1 asks for the release build (only on a PC with no Remvanta of its own).
 #
 # It does not lock the PC or restart it: the lock screen, the sign-in screen after a
@@ -17,7 +18,8 @@
 # Before it:
 #   - the project is copied to both machines (see CLAUDE.md or the README's build notes);
 #   - on the Linux machine: the server image, and the test agent (core/build.sh);
-#   - on the Windows PC: pwsh apps\desktop\build.ps1 -Configuration Debug -Installer
+#   - on the Windows PC: pwsh apps\desktop\build.ps1 -Configuration Debug -Installer, first with
+#     -TestVersion 99.0.0 and then without
 #
 #   REMVANTA_LINUX_HOST=linux-vm REMVANTA_WINDOWS_HOST=windows-vm REMVANTA_LINUX_ADDRESS=192.168.1.20 \
 #       sh scripts/e2e-windows-service.sh remvanta:test
@@ -179,6 +181,36 @@ near "--direct-password-file /work/word" || fail "the PC cannot be reached by it
 near "" || fail "the second time a password is needed"
 windows directdone "$WORD" || fail "what the direct sessions left"
 pass "the PC is reached by its address and password through Windows' firewall, and then without the password"
+
+# New versions, for the service and for the app: broken ones are not installed, a good one is.
+# The installer of the test version goes to the Linux machine to be signed with a key made
+# for this run, and back.
+if [ "$RELEASE" != 1 ]; then
+    SETUP=Remvanta-Dev-99.0.0-x64-Setup.exe
+    FEED=$(mktemp -d)
+    scp -q "$WINDOWS:C:/work/Remvanta/apps/desktop/build/$SETUP" "$FEED/$SETUP" || fail "build the newer version first: build.ps1 -Configuration Debug -Installer -TestVersion 99.0.0"
+    scp -q "$FEED/$SETUP" "$LINUX:Remvanta/_vm/winsvc/$SETUP"
+    PUBLIC=$(ssh "$LINUX" "SETUP='$SETUP' sh -s" <<'REMOTE'
+set -eu
+cd ~/Remvanta && export PATH=$HOME/tools/go/bin:$PATH
+ROOT=$PWD
+. scripts/lib/go.sh
+WORK=$ROOT/_vm/winsvc
+gobuild "$WORK/updatesign" ./cmd/remvanta-updatesign >&2
+openssl genpkey -algorithm ed25519 -out "$WORK/test.pem" 2>/dev/null
+PUBLIC=$("$WORK/updatesign" public -key "$WORK/test.pem")
+"$WORK/updatesign" sign -key "$WORK/test.pem" -public "$PUBLIC" -version 99.0.0 -notes "A test release." -out "$WORK/latest.json" \
+    "windows-x86_64,nsis,http://127.0.0.1:18096/$SETUP,$WORK/$SETUP" >&2
+echo "$PUBLIC"
+REMOTE
+    ) || fail "the test version could not be signed"
+    scp -q "$LINUX:Remvanta/_vm/winsvc/latest.json" "$FEED/latest.json"
+    ssh "$WINDOWS" 'New-Item -ItemType Directory -Force C:\work\Remvanta\_vm\feed | Out-Null'
+    scp -q "$FEED/latest.json" "$FEED/$SETUP" "$WINDOWS:C:/work/Remvanta/_vm/feed/"
+    rm -rf "$FEED"
+    windows updates "'$PUBLIC'" || fail "updates of the service"
+    windows appupdates "'$PUBLIC'" || fail "updates of the app"
+fi
 windows remove || fail "removing it left something"
 [ -z "$SHOT_NAME" ] || windows known || fail "the name for the picture is still in the hosts file"
 trap - EXIT INT TERM
