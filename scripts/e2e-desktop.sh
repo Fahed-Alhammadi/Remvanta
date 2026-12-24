@@ -572,7 +572,17 @@ installed() { a cmp -s /work/app/Remvanta.AppImage "$APP"; }
 trial() { printf 'says 99.0.0\nstart 40\nreach 10\nsteady 3\n%s\n' "${1:-}" | docker exec -i "$A" sh -c 'cat > /work/trial-test'; }
 trial
 # The copy that started by itself after an update or a failed trial.
+# It is stopped only once it has started for good: ended while it renews the person's sign-in,
+# whose token works once, it would be signed out.
 after_stop() {
+    i=0
+    # shellcheck disable=SC2016
+    until a awk '/ starting on / { up = 0 } /connected to the server/ { up = 1 } END { exit !up }' "/work/$STATE/logs/remvanta.log"; do
+        i=$((i + 1))
+        [ "$i" -le 60 ] || fail "the app that started again did not connect"
+        sleep 0.5
+    done
+    sleep 3
     # shellcheck disable=SC2016
     a sh -c 'for p in /proc/[0-9]*; do
         case "$(readlink "$p/exe")" in /work/app/*|*/debug/remvanta) kill "${p#/proc/}" ;; esac
