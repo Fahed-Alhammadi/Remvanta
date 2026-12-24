@@ -38,6 +38,31 @@ impl fmt::Debug for Hardware {
     }
 }
 
+impl Hardware {
+    /// The same keys, to sign with and nothing else: none is made and none is removed.
+    pub fn read_only(&self) -> Hardware {
+        Hardware(Arc::new(ReadOnly(self.0.clone())))
+    }
+}
+
+struct ReadOnly(Arc<dyn KeyStore>);
+
+impl KeyStore for ReadOnly {
+    fn create(&self) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn public_key(&self, handle: &[u8]) -> Option<Vec<u8>> {
+        self.0.public_key(handle)
+    }
+
+    fn sign(&self, handle: &[u8], message: &[u8]) -> Option<Vec<u8>> {
+        self.0.sign(handle, message)
+    }
+
+    fn delete(&self, _handle: &[u8]) {}
+}
+
 pub(crate) enum Key {
     Software(DeviceKey),
     Hardware { handle: Vec<u8>, public: Vec<u8>, store: Hardware },
@@ -204,6 +229,20 @@ pub(crate) mod tests {
         let key = Key::generate(Some(&Hardware(broken.clone()))).unwrap();
         assert_eq!(key.protection(), "software");
         assert!(broken.public_key(&[0]).is_none());
+    }
+
+    #[test]
+    fn a_trial_cannot_remove_or_make_a_hardware_key() {
+        let hardware = Hardware(Arc::new(Fake::default()));
+        let files = scratch("trial");
+        Key::generate(Some(&hardware)).unwrap().save(&files).unwrap();
+        let trial = hardware.read_only();
+        let key = Key::load(&files, Some(&trial)).expect("the trial signs with the computer's own key");
+        assert!(key.sign(b"hello").is_ok());
+        // What the core does when the server says that this device was removed.
+        key.destroy();
+        assert!(Key::load(&files, Some(&hardware)).is_some(), "the installed version still has its key");
+        assert_eq!(Key::generate(Some(&trial)).unwrap().protection(), "software");
     }
 
     #[test]

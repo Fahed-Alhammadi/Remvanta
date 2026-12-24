@@ -44,6 +44,7 @@ pub use direct::{
 };
 pub use input::{InputEvent, InputMode};
 pub use runtime::{Command, Config, Engine, Event, Frame, FrameSink, Known};
+pub use store::copy_identity;
 pub use update::UpdateConfig;
 
 /// Writes one line to the log file for the app around the core (an update it installs, for

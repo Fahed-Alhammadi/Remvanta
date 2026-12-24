@@ -165,7 +165,7 @@ impl Core {
         if !enabled || !door.has_password() || !self.direct_possible().is_empty() {
             return;
         }
-        match net::bind(port) {
+        match net::bind(port, self.config.trial) {
             Ok(sockets) => {
                 let tell = self.direct_tell();
                 self.direct.listeners =
@@ -665,11 +665,11 @@ mod tests {
             End { device_id: book.device_id, key, name: "PC".into(), platform: "linux".into(), system: String::new() },
             book,
         ));
-        let port = net::bind(0).unwrap()[0].local_addr().unwrap().port();
+        let port = net::bind(0, false).unwrap()[0].local_addr().unwrap().port();
         let mut direct = Direct::default();
         for _ in 0..20 {
             let tell: Tell = Arc::new(|_| ());
-            let sockets = net::bind(port).expect("closed before it is opened again");
+            let sockets = net::bind(port, false).expect("closed before it is opened again");
             direct.listeners = sockets.into_iter().map(|s| tokio::spawn(net::listen(s, door.clone(), tell.clone()))).collect();
             tokio::task::yield_now().await;
             direct.stop().await;

@@ -284,8 +284,9 @@ pub enum News {
 
 pub type Tell = Arc<dyn Fn(News) + Send + Sync>;
 
-/// Opens the port for IPv4, and for IPv6 where the computer has it.
-pub fn bind(port: u16) -> io::Result<Vec<std::net::TcpListener>> {
+/// Opens the port for IPv4, and for IPv6 where the computer has it. `only_here`: no other
+/// computer can reach it (a version that is being tried).
+pub fn bind(port: u16, only_here: bool) -> io::Result<Vec<std::net::TcpListener>> {
     let open = |address: SocketAddr| -> io::Result<std::net::TcpListener> {
         let socket = Socket::new(Domain::for_address(address), Type::STREAM, Some(Protocol::TCP))?;
         if address.is_ipv6() {
@@ -302,6 +303,9 @@ pub fn bind(port: u16) -> io::Result<Vec<std::net::TcpListener>> {
         socket.listen(16)?;
         Ok(socket.into())
     };
+    if only_here {
+        return Ok(vec![open(([127, 0, 0, 1], port).into())?]);
+    }
     let four = open(([0, 0, 0, 0], port).into())?;
     let port = four.local_addr()?.port();
     match open(([0u16; 8], port).into()) {
@@ -472,13 +476,20 @@ pub async fn carry(
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_trial_listens_on_this_computer_only() {
+        let sockets = bind(0, true).unwrap();
+        assert_eq!(sockets.len(), 1);
+        assert!(sockets.iter().all(|socket| socket.local_addr().unwrap().ip().is_loopback()));
+    }
+
     #[tokio::test]
     async fn a_taken_port_is_said() {
-        let first = bind(0).unwrap();
+        let first = bind(0, false).unwrap();
         let port = first[0].local_addr().unwrap().port();
-        assert!(bind(port).is_err());
+        assert!(bind(port, false).is_err());
         drop(first);
-        assert!(bind(port).is_ok(), "free again at once");
+        assert!(bind(port, false).is_ok(), "free again at once");
     }
 
     use remvanta_protocol::{DeviceKey, direct, encode};
@@ -503,7 +514,7 @@ mod tests {
         let door = Arc::new(Door::open(store, End { device_id: book.device_id, ..end() }, book));
         door.set_password(make(OLD).unwrap()).unwrap();
         let (news, heard) = mpsc::unbounded_channel();
-        let socket = bind(0).unwrap().remove(0);
+        let socket = bind(0, false).unwrap().remove(0);
         let port = socket.local_addr().unwrap().port();
         let listening = tokio::spawn(listen(socket, door.clone(), Arc::new(move |n| drop(news.send(n)))));
         (door, port, heard, listening)

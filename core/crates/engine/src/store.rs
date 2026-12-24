@@ -176,6 +176,26 @@ impl Store {
     }
 }
 
+/// Copies who this computer is and its direct connections from one state folder to another,
+/// for a new version that is tried before it is installed. The person's sign-in stays
+/// behind: its token works once, and the installed version would lose it.
+pub fn copy_identity(from: &Path, to: &Path) -> Result<()> {
+    fn copy(from: &Store, to: &Store, names: &[&str]) -> Result<()> {
+        for name in names {
+            if let Some(bytes) = from.read(name) {
+                to.write(name, &bytes)?;
+            }
+        }
+        Ok(())
+    }
+    let (from, to) = (Store::open(from)?, Store::open(to)?);
+    copy(&from, &to, &["identity.json", "device.key", "device.hwkey", "pins.json"])?;
+    if from.has_direct() {
+        copy(&from.direct()?, &to.direct()?, &["book.json", "password.json", "device.key", "device.hwkey"])?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,6 +222,25 @@ mod tests {
         assert!(after.device_id.is_none());
         assert!(!after.unattended, "the switch must not outlive the enrollment");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_copy_for_a_trial_leaves_the_sign_in_behind() {
+        let (from, to) = (scratch("copy-from"), scratch("copy-to"));
+        let store = Store::open(&from).unwrap();
+        store.save_identity(&Identity { device_name: "Office PC".into(), ..Default::default() }).unwrap();
+        store.save_hardware_key(b"handle").unwrap();
+        store.save_refresh_token(Some("secret")).unwrap();
+        store.direct().unwrap().write("book.json", b"{}").unwrap();
+        copy_identity(&from, &to).unwrap();
+        let copy = Store::open(&to).unwrap();
+        assert_eq!(copy.identity().device_name, "Office PC");
+        assert_eq!(copy.hardware_key().as_deref(), Some(&b"handle"[..]));
+        assert_eq!(copy.direct().unwrap().read("book.json").as_deref(), Some(&b"{}"[..]));
+        assert!(copy.refresh_token().is_none());
+        assert_eq!(store.refresh_token().as_deref(), Some("secret"));
+        fs::remove_dir_all(&from).unwrap();
+        fs::remove_dir_all(&to).unwrap();
     }
 
     #[test]

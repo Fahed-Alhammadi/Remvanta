@@ -148,6 +148,7 @@ fn main() -> Result<()> {
         audio_stats: true,
         fail_capture,
         hardware: None,
+        trial: false,
         update: update_feed.clone().map(|feed| remvanta_engine::UpdateConfig {
             feed,
             public_key: update_key.clone().unwrap_or_else(|| remvanta_engine::update::PUBLIC_KEY.into()),

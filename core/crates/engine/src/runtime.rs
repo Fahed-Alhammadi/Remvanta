@@ -126,6 +126,11 @@ pub struct Config {
     pub update: Option<crate::update::UpdateConfig>,
     /// The computer's secure hardware for the device key, when the app can reach it.
     pub hardware: Option<crate::devkey::Hardware>,
+    /// A new version being tried next to the one that is installed, on a copy of its state
+    /// (docs/adr/0019). It signs in and opens its port like any other, but it takes no
+    /// sessions, its port is open to this computer only, and it never makes or removes a key
+    /// in the secure hardware: that key is the installed version's.
+    pub trial: bool,
 }
 
 fn yes() -> bool {
@@ -508,10 +513,13 @@ pub struct Engine {
 impl Engine {
     /// Starts the engine on its own thread. `events` and `frames` are called from that
     /// thread and its helpers, never from the caller's.
-    pub fn start(config: Config, events: impl Fn(Event) + Send + Sync + 'static, frames: Option<FrameSink>) -> Result<Engine> {
+    pub fn start(mut config: Config, events: impl Fn(Event) + Send + Sync + 'static, frames: Option<FrameSink>) -> Result<Engine> {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         crate::log::init(&config.state_dir);
         log!("Remvanta {} starting on {} {}", config.app_version, config.platform, config.os_version);
+        if config.trial {
+            config.hardware = config.hardware.map(|hardware| hardware.read_only());
+        }
         let store = Store::open(&config.state_dir)?;
         let (commands, receiver) = mpsc::unbounded_channel();
         let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().thread_name("remvanta-engine").build()?;
@@ -787,7 +795,7 @@ impl Core {
             api: (!identity.server.is_empty()).then(|| Api::new(&identity.server)),
             key: Key::load(&store, config.hardware.as_ref()).map(Arc::new),
             pins: store.pins(),
-            hosting: config.can_host,
+            hosting: config.can_host && !config.trial,
             unattended: Arc::new(std::sync::atomic::AtomicBool::new(
                 config.can_host && identity.unattended && identity.device_id.is_some(),
             )),
@@ -1355,7 +1363,7 @@ impl Core {
                 }
             }
             Command::SetHosting { enabled } => {
-                self.hosting = enabled && self.config.can_host;
+                self.hosting = enabled && self.config.can_host && !self.config.trial;
                 if !self.hosting {
                     // Not hosting any more: a yes given earlier is withdrawn with it.
                     self.approved.clear();
