@@ -261,16 +261,18 @@ fn install(app: &AppHandle, alone: bool) {
 }
 
 fn start_again(app: &AppHandle, replaced: bool) {
-    // A package that unpacked itself to run (a system without FUSE) removes that folder when
-    // it ends, and the same package would unpack itself into the same one: it waits for that.
+    // On a system without FUSE the package unpacks itself to run and waits for the app. Some
+    // remove that folder afterwards, and the same package would unpack itself into the same
+    // one: it is started once the one around this app has ended.
     #[cfg(target_os = "linux")]
     if !replaced
-        && let Ok(folder) = std::env::var("APPDIR")
-        && folder.contains("appimage_extracted_")
         && let Ok(package) = std::env::var("APPIMAGE")
+        && let around = format!("/proc/{}/exe", std::os::unix::process::parent_id())
+        && std::fs::read_link(&around).is_ok_and(|program| program == Path::new(&package))
     {
-        let wait = r#"folder=$1; shift; n=0; while [ -e "$folder" ] && [ "$n" -lt 120 ]; do sleep 0.5; n=$((n + 1)); done; exec "$@""#;
-        let started = Command::new("/bin/sh").args(["-c", wait, "sh", &folder, &package]).args(std::env::args_os().skip(1)).spawn();
+        let wait =
+            r#"around=$1; shift; n=0; while readlink "$around" >/dev/null && [ "$n" -lt 60 ]; do sleep 0.5; n=$((n + 1)); done; exec "$@""#;
+        let started = Command::new("/bin/sh").args(["-c", wait, "sh", &around, &package]).args(std::env::args_os().skip(1)).spawn();
         if started.is_ok() {
             return app.exit(0);
         }
