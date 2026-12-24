@@ -68,7 +68,7 @@ describe("About", () => {
 describe("the line under the update switches", () => {
   it("says the app restarts only when told, unless it may install alone", () => {
     expect(updateHint("Remvanta", true, false)).toContain("restarts only when you say so");
-    expect(updateHint("Remvanta", true, true)).toContain("by itself, without a window, when nobody is connected");
+    expect(updateHint("Remvanta", true, true)).toContain("by itself when nobody is connected");
     expect(updateHint("Remvanta", true, true)).not.toContain("only when you say so");
   });
   it("promises nothing automatic when updates are off", () => {

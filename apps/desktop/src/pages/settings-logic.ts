@@ -82,6 +82,6 @@ export function updateHint(name: string, automatic: boolean, alone: boolean): st
   if (!automatic) return `${name} looks for a new version only when you ask.`;
   const finds = `${name} looks for a new version once a day and downloads it in the background.`;
   return alone
-    ? `${finds} It then installs it and starts again by itself, without a window, when nobody is connected.`
+    ? `${finds} It then installs it and starts again by itself when nobody is connected.`
     : `${finds} It restarts only when you say so.`;
 }

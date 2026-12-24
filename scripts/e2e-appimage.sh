@@ -82,7 +82,7 @@ app_start() {
     docker exec -d -e DISPLAY=:7 -e LANG=C.UTF-8 -e XDG_RUNTIME_DIR=/work/run -e WEBKIT_DISABLE_COMPOSITING_MODE=1 \
         -e APPIMAGE_EXTRACT_AND_RUN=1 -e REMVANTA_STATE_DIR=/work/state -e REMVANTA_WINDOW_DUMP=/work/page.txt \
         -e REMVANTA_UPDATE_FEED="http://127.0.0.1:$PORT/latest.json" -e REMVANTA_UPDATE_KEY="$PUBLIC" -e REMVANTA_TRIAL_TEST=/work/run/trial-test \
-        "$NAME" sh -c '/work/app/Remvanta.AppImage >> /work/app.log 2>&1'
+        "$NAME" sh -c "/work/app/Remvanta.AppImage ${1:-} >> /work/app.log 2>&1"
 }
 # Inside the AppImage the program is called remvanta or AppRun.wrapped, as the packager
 # made it. The container holds nothing else.
@@ -219,7 +219,7 @@ pass "the new version started by itself after the restart (took $(($(date +%s) -
 app_stop
 
 # A computer nobody sits at: the person turns on "Install updates without asking" and the
-# waiting version goes in by itself. The app comes back without a window.
+# waiting version goes in by itself. The app comes back as it was: with a window or without.
 old_again() {
     app_stop
     c cp /work/app/old.AppImage /work/app/Remvanta.AppImage
@@ -243,25 +243,37 @@ until [ "$(sum)" = "$NEW_SUM" ]; do
     sleep 1
 done
 i=0
-until c test ! -e /work/state/update-alone && running; do
+until c grep -q "Remvanta 99.0.0 starting" /work/state/logs/remvanta.log && running; do
     i=$((i + 1))
     [ "$i" -le 40 ] || fail "the new version did not start by itself after installing alone"
     sleep 0.5
 done
-sleep 6
+id=$(window) || fail "the window that was open is not there after an update nobody asked for"
 running || fail "the new version stopped again"
-no_window || fail "the app opened a window after an update nobody asked for"
 c test ! -e /work/state/trial.json || fail "the new version did not forget that it was tried"
 c test ! -e /work/state/trial || fail "the trial left its folder"
 c grep -q "version 99.0.0 works on this computer" /work/state/logs/remvanta.log || fail "the version was installed without being tried"
-pass "with its switch on the app installs the waiting version by itself and comes back without a window (took $(($(date +%s) - before)) s)"
+press "$id" "Settings" || fail "no Settings"
+page "Version 99.0.0" || fail "the version installed alone is not 99.0.0"
+page "starts again by itself when nobody is connected" || fail "Settings does not say what the switch does, or forgot it"
+pass "with its switch on the app installs the waiting version by itself and comes back with the window that was open (took $(($(date +%s) - before)) s)"
+
+# The same with no window open, as on a computer nobody sits at.
+old_again
+app_start --background
+i=0
+until [ "$(sum)" = "$NEW_SUM" ]; do
+    i=$((i + 1))
+    [ "$i" -le 90 ] || fail "started without a window, the app did not install the waiting version"
+    sleep 1
+done
+sleep 8
+running || fail "the new version did not start by itself without a window"
+no_window || fail "the app opened a window after an update nobody asked for"
 app_stop
 app_start
 id=$(window) || fail "the app does not show its window when a person starts it afterwards"
-press "$id" "Settings" || fail "no Settings"
-page "Version 99.0.0" || fail "the version installed alone is not 99.0.0"
-page "starts again by itself, without a window, when nobody is connected" || fail "Settings does not say what the switch does, or forgot it"
-pass "started by a person afterwards the app shows its window, is the new version and kept the switch"
+pass "with no window open it comes back without one, and shows it when a person starts it"
 
 # Broken versions. One ends at once, one never says anything. Neither gets in; the old one
 # goes on, with nobody asked, and does not try the same version again right away.

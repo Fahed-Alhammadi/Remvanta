@@ -21,7 +21,7 @@ The rules, which hold on every system:
 1. Never while someone is connected to this computer, is asking for it, or while this computer controls
    another one. The version waits and goes in when the last session has ended.
 2. The download is checked against the project's update key first, exactly as for a pressed restart.
-3. The app comes back without a window. On Windows the installer shows nothing either.
+3. The app comes back with a window only when one was open. On Windows the installer shows nothing.
 4. A version is tried on the computer first, and one that does not work there is not installed
    ([0019](0019-try-before-install.md)). It is tried three times at most, so it cannot restart the app for ever.
 5. The log says when a version was installed this way.

@@ -21,7 +21,7 @@ signature. Then:
 
 - At a computer someone sits at, it offers "Restart to update" and waits. It does not restart by itself.
 - A computer that may be used when nobody is here installs the version by itself, when nobody is connected
-  or asking, and starts again without a window. Otherwise such a computer would never update. Settings has
+  or asking, and starts again. A window that was not open stays closed. Otherwise such a computer would never update. Settings has
   the switch "Install updates without asking"; it follows "connect when nobody is here" until you change it.
   ([ADR 0015](../adr/0015-updates-installed-with-nobody-asked.md)).
 
