@@ -147,7 +147,9 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
     // Who is connected now, in the order they came: the banner names them.
     let mut connected: Vec<(Uuid, String)> = Vec::new();
     // What the app on this PC is told, and the answers of the person who was asked.
-    let mut status = Status { version: places.version.into(), ..Default::default() };
+    // Without a version until the core has said how it stands: whoever reads it knows then
+    // that nothing is known yet.
+    let mut status = Status::default();
     let mut told = None;
     let (answers, answered) = mpsc::channel::<(Uuid, bool)>();
     let mut asked: Vec<(Uuid, Vec<String>)> = Vec::new();
@@ -184,6 +186,8 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
             wishes.hear(&folder, event);
             if let Some(direct) = super::direct::DirectStatus::from(event) {
                 status.direct = Some(direct);
+                // It always follows the first state, so now both are known.
+                status.version = places.version.into();
             }
         }
         match heard {

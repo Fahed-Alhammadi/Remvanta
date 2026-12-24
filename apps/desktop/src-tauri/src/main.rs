@@ -85,11 +85,10 @@ fn main() {
         .setup(move |app| {
             let handle = app.handle().clone();
             let state_dir = pipe::state_dir(&handle)?;
-            // After an update it installed by itself the app comes back as quietly as it went.
-            let background = background || updater::started_after_alone(&state_dir, std::time::SystemTime::now());
             // A Mac starts its login items without arguments: the system says so instead.
             #[cfg(target_os = "macos")]
             let background = background || mac::started_at_login();
+            let background = updater::started_again(&state_dir, std::time::SystemTime::now()).map_or(background, |show| !show);
             app.manage(shell::Shell::new(state_dir));
             tray::start(&handle);
             pipe::start(&handle)?;
@@ -126,22 +125,27 @@ fn main() {
 /// this computer (`trial.rs`). Everything starts as it always does, but nobody sees it and it
 /// leaves nothing behind outside its folder: no window, no tray, no start-up entry.
 fn tried(context: tauri::Context, folder: std::path::PathBuf) {
-    trial::stay();
-    tauri::Builder::default()
+    trial::stay(|| std::process::exit(0));
+    let builder = tauri::Builder::default();
+    // Set before it runs: else a Mac shows it in the Dock for a moment.
+    #[cfg(target_os = "macos")]
+    let builder = builder.activate_ignoring_other_apps(false);
+    #[allow(unused_mut)]
+    let mut app = builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
-            #[cfg(target_os = "macos")]
-            app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
             app.manage(pipe::try_out(app.handle(), folder)?);
             Ok(())
         })
         .build(context)
-        .expect("the app could not start")
-        .run(|_, event| {
-            if let tauri::RunEvent::ExitRequested { api, code: None, .. } = event {
-                api.prevent_exit();
-            }
-        });
+        .expect("the app could not start");
+    #[cfg(target_os = "macos")]
+    app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
+    app.run(|_, event| {
+        if let tauri::RunEvent::ExitRequested { api, code: None, .. } = event {
+            api.prevent_exit();
+        }
+    });
 }

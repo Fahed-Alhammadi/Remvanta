@@ -166,6 +166,17 @@ impl Core {
             return;
         }
         match net::bind(port, self.config.trial) {
+            // A trial shows that the port can be had. Nobody is let in, so nobody is answered.
+            Ok(sockets) if self.config.trial => {
+                let held = |socket| {
+                    tokio::spawn(async move {
+                        let _held: std::net::TcpListener = socket;
+                        std::future::pending::<()>().await;
+                    })
+                };
+                self.direct.listeners = sockets.into_iter().map(held).collect();
+                log!("direct: port {port} can be opened");
+            }
             Ok(sockets) => {
                 let tell = self.direct_tell();
                 self.direct.listeners =

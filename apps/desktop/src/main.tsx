@@ -9,6 +9,7 @@ import type { PageName } from "./frame-logic";
 import { Devices } from "./pages/devices";
 import { First } from "./pages/first";
 import { Settings } from "./pages/settings";
+import { updateView } from "./pages/settings-logic";
 import { ThisComputer } from "./pages/thiscomputer";
 import { Allow } from "./windows/allow";
 import { Banner } from "./windows/banner";
@@ -81,7 +82,7 @@ function Frame({ enrolled, server }: { enrolled: boolean; server: string }) {
           </button>
         ))}
       </nav>
-      <div className="frame-page">{page === "devices" ? <Devices /> : page === "settings" ? <Settings /> : server || without ? <ThisComputer onAddServer={() => setWay("server")} /> : <First onWithout={() => setWay("without")} />}</div>
+      <div className="frame-page">{core.update?.state === "trying" ? <p className="panel panel-body" role="status">{updateView(core.update).text}</p> : page === "devices" ? <Devices /> : page === "settings" ? <Settings /> : server || without ? <ThisComputer onAddServer={() => setWay("server")} /> : <First onWithout={() => setWay("without")} />}</div>
     </div>
   );
 }

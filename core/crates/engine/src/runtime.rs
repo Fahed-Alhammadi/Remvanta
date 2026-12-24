@@ -979,6 +979,7 @@ impl Core {
         self.unattended_on();
         self.connector = Some(tokio::spawn(async move {
             let mut wait = Duration::from_secs(1);
+            let mut refusals = 0u32;
             loop {
                 let started = Instant::now();
                 let ended = connect_once(&api, &server, &key, device_id, &config, &unattended, &internal, &outbox).await;
@@ -988,6 +989,15 @@ impl Core {
                     Err(error) => log!("the connection to the server ended after {} s: {error:#}", started.elapsed().as_secs()),
                 }
                 if internal.send(Internal::Online(None)).is_err() {
+                    return;
+                }
+                // The server counts refused sign-ins by address: a version that is being tried
+                // and is refused must not shut the door for the other computers here.
+                let refused =
+                    ended.as_ref().err().and_then(|error| error.downcast_ref::<ApiError>()).is_some_and(|error| error.status == 401);
+                refusals += u32::from(refused);
+                if config.trial && refusals >= 3 {
+                    log!("the server refuses this version; it does not ask again");
                     return;
                 }
                 // The token ran out: this is no interruption, so nobody should notice one.
@@ -1692,8 +1702,9 @@ impl Core {
                     return;
                 }
                 // Somebody uses this computer directly, which the server does not know of.
-                if authorized.role == "host" && self.hosts_directly() {
-                    log!("session {id}: refused, this computer is in use over a direct connection");
+                // Or this version is only being tried, and the one that is installed is back soon.
+                if authorized.role == "host" && (self.config.trial || self.hosts_directly()) {
+                    log!("session {id}: refused, this computer cannot take it now");
                     self.send("session.end", id, json!({"detail": "connection_failed"}));
                     return self.closed.note(id, "connection_failed");
                 }

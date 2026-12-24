@@ -75,6 +75,20 @@ pub fn settled(helper: bool, status: Option<&Status>, waited: std::time::Duratio
     crate::trial::settled(status.is_none_or(|status| status.enrolled), status.is_some_and(|status| status.online), waited)
 }
 
+/// How long a PC that had a screen to share waits for one before it takes a new version
+/// without having seen its helper run.
+#[cfg_attr(windows, allow(dead_code))] // Windows always has a screen in front
+const SCREEN_LIFE: std::time::Duration = std::time::Duration::from_secs(14 * 24 * 60 * 60);
+
+/// Whether a new version has to wait for a screen: the helper is what makes the PC
+/// reachable, and with none in front (a Wayland session, a text terminal) it would go in
+/// without ever having run. A PC that has shown none for two weeks does not wait.
+/// `last`: how long ago a helper ran here, if one ever did.
+#[cfg_attr(windows, allow(dead_code))] // Windows always has a screen in front
+pub fn waits_for_screen(screen: bool, last: Option<std::time::Duration>) -> bool {
+    !screen && last.is_some_and(|last| last < SCREEN_LIFE)
+}
+
 /// What a service that is being tried says about itself. Its helper is the host: without one
 /// it runs only where there is no screen to share.
 pub fn works(version: &str, helper: bool, screen: bool, status: Option<&Status>) -> crate::trial::Works {
@@ -476,6 +490,9 @@ mod tests {
         assert!(!works("0.8.0", true, true, None).running, "its helper has said nothing yet");
         assert!(works("0.8.0", true, true, Some(&status)).online);
         assert!(!works("0.8.0", false, true, Some(&status)).running);
+        assert!(!waits_for_screen(true, None) && !waits_for_screen(false, None), "a PC that never had one");
+        assert!(waits_for_screen(false, Some(std::time::Duration::from_secs(60))));
+        assert!(!waits_for_screen(false, Some(SCREEN_LIFE)));
         let known = Status { version: "0.7.4".into(), enrolled: true, ..Default::default() };
         let at_once = std::time::Duration::ZERO;
         assert!(!settled(false, None, at_once), "the PC has just started");

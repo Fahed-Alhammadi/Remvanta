@@ -29,10 +29,10 @@ The rules, which hold on every system:
 
 ## How it works
 
-Before it starts again, the app writes the version into `update-alone` in its state folder. The copy that
-starts next finds the note, removes it and shows no window. A note older than ten minutes is from an install that
-never came back and does not hide the window. The Windows installer looks for the same note and runs silently when
-it is there.
+Before it starts again, the app writes into `update-alone` in its state folder whether a window was open. The copy
+that starts next finds the note, removes it and shows its window or none. A note older than ten minutes is from an
+install that never came back and does not count. During an update the Windows installer shows nothing at all: a box
+nobody can answer would keep the computer out of reach.
 
 ## What this costs
 

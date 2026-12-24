@@ -11,7 +11,7 @@
 ;
 ; The app updates itself by running the next version of this installer. Its updater (and
 ; the one of the apps before 0.4.0) starts it with:
-;   /P  only show progress, ask nothing
+;   /P  ask nothing and show nothing: nobody may be at this PC to answer
 ;   /R  start Remvanta again when done
 ; and the app looks for uninstall.exe next to itself to know it was installed this way.
 ;
@@ -155,7 +155,8 @@ Function .onInit
   ${GetOptions} $R0 "/P" $R1
   ${IfNot} ${Errors}
     StrCpy $Passive 1
-    SetAutoClose true
+    ; Silent: else NSIS itself asks when a file cannot be written, and waits for ever.
+    SetSilent silent
   ${EndIf}
   ClearErrors
   ${GetOptions} $R0 "/R" $R1
@@ -176,11 +177,6 @@ Function .onInit
     StrCpy $Service 1
   ${EndIf}
   ClearErrors
-  ; The app leaves this note when it installs an update by itself, with nobody at the PC:
-  ; then nothing is shown at all. The app that starts afterwards puts the note away.
-  ${If} ${FileExists} "$LOCALAPPDATA\${APP}\update-alone"
-    SetSilent silent
-  ${EndIf}
 FunctionEnd
 
 ; The page that offers the system service. Not shown during an update: the service, where
@@ -338,8 +334,18 @@ Section "Remvanta" SecMain
   ${If} ${Errors}
     StrCpy $R0 0
   ${Else}
-    ; 9: replace the file that is there, and come back when it is on the disk.
-    System::Call 'kernel32::MoveFileExW(w "$INSTDIR\${EXE}.new", w "$INSTDIR\${EXE}", i 9) i .R0'
+    ; 9: replace the file that is there, and come back when it is on the disk. Tried for 15
+    ; seconds: a virus scanner may look at the new file just now.
+    StrCpy $R3 0
+    ${Do}
+      System::Call 'kernel32::MoveFileExW(w "$INSTDIR\${EXE}.new", w "$INSTDIR\${EXE}", i 9) i .R0'
+      ${If} $R0 != 0
+      ${OrIf} $R3 >= 30
+        ${ExitDo}
+      ${EndIf}
+      IntOp $R3 $R3 + 1
+      Sleep 500
+    ${Loop}
   ${EndIf}
   ${If} $R0 == 0
     ${If} $Passive == 1

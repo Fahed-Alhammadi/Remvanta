@@ -670,7 +670,7 @@ fn fetch_update() -> Result<Option<Ready>, String> {
     let new = out.join("Remvanta.exe");
     if !status.success() || !new.is_file() {
         let error = format!("the installer of {version} gave no program ({status})");
-        trial::unusable(&folder, &version, &error);
+        trial::postpone(&folder, &version, false);
         return Err(error);
     }
     // The signature covers the file, not the number the feed gave it: the program says itself
@@ -678,9 +678,26 @@ fn fetch_update() -> Result<Option<Ready>, String> {
     super::swap_allowed(&version, file_version(&new).as_deref(), VERSION)?;
     // Next to the installed one, in the folder only administrators can write.
     let next = std::env::current_exe().map_err(|e| e.to_string())?.with_extension("new.exe");
-    std::fs::copy(&new, &next).map_err(|e| format!("copy the new program: {e}"))?;
+    // On the disk before anything runs from it: afterwards Windows lets nobody write to it, and
+    // a power cut right after the exchange must not find half of it.
+    std::fs::copy(&new, &next)
+        .and_then(|_| std::fs::OpenOptions::new().write(true).open(&next)?.sync_all())
+        .map_err(|e| format!("copy the new program: {e}"))?;
     let _ = std::fs::remove_dir_all(&work);
     Ok(Some((version, next)))
+}
+
+/// What can fail on this PC itself, with the helper still running.
+fn prepare_trial(version: &str) -> Result<(), String> {
+    let (state, folder) = (state_dir(), state_dir().join("service"));
+    let trial = super::trial_folder(&state);
+    trial::make_folder(&trial)
+        .map_err(|e| format!("{}: {e}", trial.display()))
+        .and_then(|()| trial::prepare(&trial, &state, &folder, version))
+        .inspect_err(|_| {
+            trial::remove_folder(&trial);
+            trial::postpone(&folder, version, false);
+        })
 }
 
 /// Tries the new version with the helper of this one stopped, and puts it in place when it
@@ -688,9 +705,7 @@ fn fetch_update() -> Result<Option<Ready>, String> {
 fn try_and_install((version, next): &Ready, needs: trial::Needs) -> Result<bool, String> {
     let (state, folder) = (state_dir(), state_dir().join("service"));
     let trial = super::trial_folder(&state);
-    trial::make_folder(&trial).map_err(|e| format!("{}: {e}", trial.display()))?;
-    let verdict =
-        trial::run(Program::new(next).arg(super::TRIAL), &trial, &state, &folder, version, needs, &|| STOP.load(Ordering::SeqCst));
+    let verdict = trial::run(Program::new(next).arg(super::TRIAL), &trial, &folder, version, needs, &|| STOP.load(Ordering::SeqCst));
     trial::remove_folder(&trial);
     if verdict != Verdict::Works {
         return Ok(false);
@@ -700,8 +715,6 @@ fn try_and_install((version, next): &Ready, needs: trial::Needs) -> Result<bool,
     let own = std::env::current_exe().map_err(|e| e.to_string())?;
     let old = own.with_extension("old.exe");
     let _ = std::fs::remove_file(&old);
-    // On the disk before it takes the place: a power cut right after must not find half of it.
-    std::fs::OpenOptions::new().write(true).open(next).and_then(|file| file.sync_all()).map_err(|e| format!("the new program: {e}"))?;
     std::fs::rename(&own, &old).map_err(|e| format!("move the old program away: {e}"))?;
     if let Err(error) = std::fs::rename(next, &own) {
         let _ = std::fs::rename(&old, &own);
@@ -902,7 +915,10 @@ fn tried() -> i32 {
     if let Err(error) = enter_trial() {
         return told(Err(error));
     }
-    trial::stay();
+    trial::stay(|| {
+        STOP.store(true, Ordering::SeqCst);
+        WAKE.1.notify_all();
+    });
     // Where its helper says how it stands, as the installed one does.
     if let Some(folder) = status_file().parent()
         && let Err(error) = std::fs::create_dir_all(folder)
@@ -932,17 +948,26 @@ fn keep_helper() {
             // Someone may have connected during the download. The next look takes it.
             if !busy_note().exists() {
                 let needs = super::needs(alive, read_status().as_ref());
-                if let Some(helper) = helper.take() {
-                    helper.stop();
-                }
-                match try_and_install(&ready, needs) {
+                let tried = prepare_trial(&ready.0).and_then(|()| {
+                    if let Some(helper) = helper.take() {
+                        helper.stop();
+                    }
+                    try_and_install(&ready, needs)
+                });
+                match tried {
                     // No "stopped" is reported: to Windows the service failed, and it starts it again.
                     Ok(true) => std::process::exit(1),
                     Ok(false) => {}
                     Err(error) => remvanta_engine::note(&format!("service: the update was not installed: {error}")),
                 }
             }
-            let _ = std::fs::remove_file(&ready.1);
+            // Windows lets go of it a moment after its last process has ended.
+            for _ in 0..20 {
+                if std::fs::remove_file(&ready.1).is_ok() || !ready.1.exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
         }
         if let Some(ended) = helper.take_if(|helper| !helper.alive()) {
             // A helper that ended within seconds could not run: the next one waits longer.
@@ -976,11 +1001,11 @@ fn keep_helper() {
             },
             _ => {}
         }
-        if let Some(trial) = TRIAL.get() {
+        // No session has the screen for a moment while Windows changes between two.
+        if let Some(trial) = TRIAL.get().filter(|_| console != u32::MAX) {
             let alive = helper.as_ref().is_some_and(Helper::alive);
             let status = read_status().filter(|status| !status.version.is_empty());
-            // No session has the screen for a moment while Windows changes between two.
-            trial::tell(trial, &super::works(VERSION, alive, console != u32::MAX, status.as_ref()));
+            trial::tell(trial, &super::works(VERSION, alive, true, status.as_ref()));
         }
         let guard = WAKE.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let _ = WAKE.1.wait_timeout(guard, Duration::from_secs(1));

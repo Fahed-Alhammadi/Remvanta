@@ -19,6 +19,8 @@ describe("what Settings says about updates", () => {
   it("offers the restart once a version is downloaded and checked", () => {
     expect(updateView({ state: "trying", version: "0.4.1" })).toMatchObject({ action: "", busy: true });
     expect(updateView({ state: "ready", version: "0.4.1", refused: true })).toMatchObject({ action: "retry", bad: true });
+    expect(updateView({ state: "idle", version: "0.4.1", refused: true })).toMatchObject({ action: "check", bad: true });
+    expect(updateView({ state: "failed", version: "0.4.1", error: "disk full" }).text).toContain("could not be installed: disk full");
     expect(updateView({ state: "ready", version: "0.4.1" })).toEqual({ text: "Version 0.4.1 is ready.", action: "restart", bad: false, busy: false });
   });
 

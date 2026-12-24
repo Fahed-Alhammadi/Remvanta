@@ -21,13 +21,16 @@ pub struct Pipe {
     engine: Mutex<Option<Engine>>,
     track: Mutex<Track>,
     /// What the core last said about this computer: added, connected to the server, taking requests.
-    reach: Mutex<(bool, bool, bool)>,
+    /// None until it has.
+    reach: Mutex<Option<(bool, bool, bool)>>,
     /// The server this computer is added to, as the core last said it.
     server: Mutex<String>,
     /// Who waits for the direct connections this app hands over to the service.
     given: Mutex<Option<std::sync::mpsc::Sender<serde_json::Value>>>,
     /// Others can reach this app by the computer's address right now.
     listening: std::sync::atomic::AtomicBool,
+    /// The core has said how its direct connections stand.
+    direct_known: std::sync::atomic::AtomicBool,
 }
 
 impl Pipe {
@@ -35,10 +38,11 @@ impl Pipe {
         Self {
             engine: Mutex::new(None),
             track: Mutex::new(Track::default()),
-            reach: Mutex::new((false, false, true)),
+            reach: Mutex::new(None),
             server: Mutex::new(String::new()),
             given: Mutex::new(None),
             listening: false.into(),
+            direct_known: false.into(),
         }
     }
 
@@ -47,12 +51,15 @@ impl Pipe {
         self.track.lock().map(|track| track.busy()).unwrap_or(true)
     }
 
-    pub fn send(&self, command: Command) {
+    /// Whether there was a core to take it: none runs while a new version is tried.
+    pub fn send(&self, command: Command) -> bool {
         if let Ok(engine) = self.engine.lock()
             && let Some(engine) = engine.as_ref()
         {
             engine.send(command);
+            return true;
         }
+        false
     }
 
     /// The window of a session this computer controls was closed.
@@ -66,15 +73,16 @@ impl Pipe {
         }
     }
 
-    /// This computer is on a server.
+    /// This computer is on a server, or the core has not said yet how it stands.
     pub fn added(&self) -> bool {
-        self.reach.lock().is_ok_and(|reach| reach.0)
+        let known = self.direct_known.load(std::sync::atomic::Ordering::Relaxed);
+        !known || self.reach.lock().is_ok_and(|reach| reach.is_none_or(|(enrolled, ..)| enrolled))
     }
 
     /// What works on this computer right now: a new version must be able to do the same.
     pub fn needs(&self) -> trial::Needs {
         trial::Needs {
-            online: self.reach.lock().is_ok_and(|reach| reach.1),
+            online: self.reach.lock().is_ok_and(|reach| reach.is_some_and(|(_, online, _)| online)),
             listening: self.listening.load(std::sync::atomic::Ordering::Relaxed),
             screen: false,
         }
@@ -143,17 +151,23 @@ fn config(app: &AppHandle, state_dir: PathBuf) -> Config {
 pub fn try_out(app: &AppHandle, folder: PathBuf) -> Result<TriedCore, String> {
     let config = Config { trial: true, files_dir: None, ..config(app, trial::copied_state(&folder)) };
     let version = config.app_version.clone();
-    let works = Mutex::new(trial::Works { version, ..Default::default() });
-    let events = move |event: Event| {
-        let Ok(mut works) = works.lock() else { return };
-        match event {
-            Event::State { online, .. } => (works.running, works.online) = (true, online),
-            Event::Direct { listening, .. } => works.listening = listening,
-            _ => return,
+    let (events, heard) = std::sync::mpsc::channel::<Event>();
+    let engine = Engine::start(config, move |event| drop(events.send(event)), None).map_err(|e| e.to_string())?;
+    std::thread::spawn(move || {
+        let mut works = trial::Works { version, ..Default::default() };
+        while let Ok(event) = heard.recv() {
+            match event {
+                Event::State { online, .. } => works.online = online,
+                // It always follows the state, so now both are known.
+                Event::Direct { listening, .. } => (works.running, works.listening) = (true, listening),
+                _ => continue,
+            }
+            trial::tell(&folder, &works);
         }
-        trial::tell(&folder, &works);
-    };
-    Engine::start(config, events, None).map(|engine| TriedCore { _engine: Mutex::new(engine) }).map_err(|e| e.to_string())
+        // The core has ended although nobody stopped it.
+        std::process::exit(1);
+    });
+    Ok(TriedCore { _engine: Mutex::new(engine) })
 }
 
 /// Keeps the core of a trial running for as long as the app does.
@@ -273,12 +287,13 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
                 }
                 handle.state::<Shell>().on_server(*enrolled, *enrolled && *unattended);
                 if let Ok(mut known) = handle.state::<Pipe>().reach.lock() {
-                    *known = (*enrolled, *online, *hosting);
+                    *known = Some((*enrolled, *online, *hosting));
                 }
             }
             Event::Direct { enabled, listening, .. } => {
                 handle.state::<Shell>().directly(*enabled);
                 handle.state::<Pipe>().listening.store(*listening, std::sync::atomic::Ordering::Relaxed);
+                handle.state::<Pipe>().direct_known.store(true, std::sync::atomic::Ordering::Relaxed);
             }
             _ => {}
         }
@@ -286,7 +301,7 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
         let _ = handle.emit("core", json);
         if matches!(event, Event::State { .. } | Event::Session { .. } | Event::Direct { .. }) {
             let pipe = handle.state::<Pipe>();
-            let (enrolled, online, hosting) = pipe.reach.lock().map(|known| *known).unwrap_or_default();
+            let (enrolled, online, hosting) = pipe.reach.lock().ok().and_then(|known| *known).unwrap_or((false, false, true));
             let shared = pipe.track.lock().map(|track| track.shared()).unwrap_or_default();
             // Not from this thread: changing the tray waits for the app's main thread, and
             // when the app stops the main thread waits for this one.
@@ -328,8 +343,7 @@ pub fn core_send(app: AppHandle, pipe: tauri::State<'_, Pipe>, command: String) 
         let actions = pipe.track.lock().map(|mut track| track.decided(&session_id.to_string(), *approve)).unwrap_or_default();
         windows::perform(&app, actions);
     }
-    pipe.send(command);
-    Ok(())
+    if pipe.send(command) { Ok(()) } else { Err("A new version is being checked. Try again in a minute.".into()) }
 }
 
 /// A page is ready to listen. It gets the events that bring it up to date.

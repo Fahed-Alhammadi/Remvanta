@@ -176,29 +176,45 @@ pub fn now() -> u64 {
 /// Remembers a try before it begins: one that is cut off, by a power cut or by the new
 /// version itself, must count too.
 fn begin(folder: &Path, version: &str, now: u64) -> std::io::Result<()> {
-    let before = remembered(folder).filter(|tries| tries.version == version).map_or(0, |tries| tries.tries);
-    let tries = Tries { version: version.into(), tries: before.saturating_add(1), last: now };
+    write(folder, &Tries { version: version.into(), tries: count(folder, version).saturating_add(1), last: now })
+}
+
+/// It could not be told whether this version works, for a reason that is not its own. That
+/// does not count as a try, but it is not tried again at once either.
+pub fn postpone(folder: &Path, version: &str, began: bool) {
+    let tries = count(folder, version).saturating_sub(u32::from(began));
+    if let Err(error) = write(folder, &Tries { version: version.into(), tries, last: now() }) {
+        remvanta_engine::note(&format!("update: that version {version} is tried later could not be written down: {error}"));
+    }
+}
+
+fn count(folder: &Path, version: &str) -> u32 {
+    remembered(folder).filter(|tries| tries.version == version).map_or(0, |tries| tries.tries)
+}
+
+/// On the disk when it returns, and never half a file.
+fn write(folder: &Path, tries: &Tries) -> std::io::Result<()> {
     let draft = folder.join("trial.new");
     let mut file = std::fs::File::create(&draft)?;
-    std::io::Write::write_all(&mut file, &serde_json::to_vec(&tries)?)?;
+    std::io::Write::write_all(&mut file, &serde_json::to_vec(tries)?)?;
     file.sync_all()?;
     drop(file);
     std::fs::rename(draft, memory(folder))
 }
 
-fn remember(folder: &Path, tries: Option<Tries>) {
-    let _ = match tries {
-        Some(tries) => std::fs::write(memory(folder), serde_json::to_vec(&tries).unwrap_or_default()),
-        None => std::fs::remove_file(memory(folder)),
-    };
+/// The first three numbers of a version.
+fn numbers(version: &str) -> Option<[u64; 3]> {
+    let mut parts = version.trim().split('.').map(|part| part.parse().ok());
+    Some([parts.next()??, parts.next()??, parts.next()??])
 }
 
-/// At the start of a version that is installed: it got in, so its tries are forgotten. Until
-/// then they count, also when it worked and could not be put in place afterwards. What a
+/// At the start of a version that is installed: it got in, so its tries and those of older
+/// ones are forgotten. Until then they count, also when it worked and could not be put in
+/// place afterwards. What a
 /// trial that was cut off left behind goes too: it holds a copy of this computer's key.
 pub fn settle(state: &Path, memory: &Path, version: &str) {
-    if remembered(memory).is_some_and(|tries| tries.version == version) {
-        remember(memory, None);
+    if remembered(memory).is_some_and(|tries| numbers(&tries.version) <= numbers(version)) {
+        let _ = std::fs::remove_file(self::memory(memory));
     }
     if folder(state).exists() {
         remove_folder(&folder(state));
@@ -248,46 +264,35 @@ pub fn remove_folder(trial: &Path) {
     remvanta_engine::note(&format!("update: the folder of the trial could not be removed: {}", trial.display()));
 }
 
-/// Tries `program`, which says it is `version`, and gives what came of it: never `Wait`.
-/// `state` is the installed version's own state folder, whose core has been stopped, and
-/// `memory` the folder that remembers the tries. The folder `trial` is there already.
-/// `stop` ends the trial early.
-pub fn run(
-    program: &mut Command,
-    trial: &Path,
-    state: &Path,
-    memory: &Path,
-    version: &str,
-    needs: Needs,
-    stop: &dyn Fn() -> bool,
-) -> Verdict {
-    let before = remembered(memory);
-    if let Err(error) = begin(memory, version, now()) {
-        remvanta_engine::note(&format!("update: version {version} is not tried, that could not be written down: {error}"));
-        return Verdict::CannotTell;
-    }
-    remvanta_engine::note(&format!("update: trying version {version} before it is installed"));
-    let prepared = remvanta_engine::copy_identity(state, &copied_state(trial))
+/// Everything that can fail on this computer itself is done here, while the installed version
+/// still runs as always: the try is written down and the state copied. When it fails,
+/// nothing was stopped and nothing has to be started again. `state` is the installed
+/// version's own state folder and `memory` the one that remembers the tries. The folder
+/// `trial` is there already.
+pub fn prepare(trial: &Path, state: &Path, memory: &Path, version: &str) -> Result<(), String> {
+    begin(memory, version, now()).map_err(|error| format!("the try could not be written down: {error}"))?;
+    remvanta_engine::copy_identity(state, &copied_state(trial))
         .map_err(|error| format!("{error:#}"))
-        .and_then(|()| std::fs::write(mark(trial), "").map_err(|error| error.to_string()));
-    let verdict = match prepared {
+        .and_then(|()| std::fs::write(mark(trial), "").map_err(|error| error.to_string()))
+        .inspect_err(|_| postpone(memory, version, true))
+}
+
+/// Tries `program`, which says it is `version`, after `prepare`, with the core of the
+/// installed version stopped. Gives what came of it: never `Wait`. `stop` ends the trial early.
+pub fn run(program: &mut Command, trial: &Path, memory: &Path, version: &str, needs: Needs, stop: &dyn Fn() -> bool) -> Verdict {
+    remvanta_engine::note(&format!("update: trying version {version} before it is installed"));
+    let verdict = match start(program) {
         Err(error) => {
-            remvanta_engine::note(&format!("update: the trial could not be prepared: {error}"));
-            Verdict::CannotTell
+            remvanta_engine::note(&format!("update: version {version} could not be started: {error}"));
+            Verdict::Failed("it could not be started")
         }
-        Ok(()) => match start(program) {
-            Err(error) => {
-                remvanta_engine::note(&format!("update: version {version} could not be started: {error}"));
-                Verdict::Failed("it could not be started")
-            }
-            Ok(child) => watch(child, trial, Watch { version, needs, limits: Limits::get(), ran: None, good: None }, stop),
-        },
+        Ok(child) => watch(child, trial, Watch { version, needs, limits: Limits::get(), ran: None, good: None }, stop),
     };
     match &verdict {
         Verdict::Works => remvanta_engine::note(&format!("update: version {version} works on this computer")),
         Verdict::CannotTell | Verdict::Wait => {
             remvanta_engine::note(&format!("update: whether version {version} works could not be told, it is tried again later"));
-            remember(memory, before);
+            postpone(memory, version, true);
         }
         Verdict::Failed(why) => {
             remvanta_engine::note(&format!("update: version {version} does not work on this computer and is not installed: {why}"));
@@ -297,14 +302,6 @@ pub fn run(
         }
     }
     verdict
-}
-
-/// The downloaded version could not even be taken out of its package. A failed try like any
-/// other, so that it is not downloaded and unpacked again and again.
-pub fn unusable(memory: &Path, version: &str, why: &str) -> Verdict {
-    let _ = begin(memory, version, now());
-    remvanta_engine::note(&format!("update: version {version} cannot be used on this computer and is not installed: {why}"));
-    Verdict::Failed("it could not be unpacked")
 }
 
 fn start(program: &mut Command) -> std::io::Result<Child> {
@@ -325,10 +322,13 @@ fn start(program: &mut Command) -> std::io::Result<Child> {
 
 fn watch(mut child: Child, trial: &Path, mut watch: Watch, stop: &dyn Fn() -> bool) -> Verdict {
     let started = Instant::now();
+    let mut looked = started;
     let verdict = loop {
-        if stop() {
+        // The computer slept in between: the connections of any version are gone then.
+        if stop() || looked.elapsed() > Duration::from_secs(30) {
             break Verdict::CannotTell;
         }
+        looked = Instant::now();
         let alive = matches!(child.try_wait(), Ok(None));
         let works = std::fs::read(trial.join("works.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
         match watch.look(started.elapsed(), alive, works.as_ref()) {
@@ -381,10 +381,13 @@ pub fn environment(own: impl Iterator<Item = (String, String)>, package: Option<
 
 /// Called first of all by a version that is being tried: it ends when the version that
 /// started it is gone or has seen enough, and after five minutes whatever happens.
-pub fn stay() {
+/// `end` is how it ends itself; it has a few seconds for that.
+pub fn stay(end: impl FnOnce() + Send + 'static) {
     crate::hooks::trial_break();
     std::thread::spawn(|| {
         let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+        end();
+        std::thread::sleep(Duration::from_secs(8));
         std::process::exit(0);
     });
     end_in_time();
@@ -551,8 +554,12 @@ mod tests {
         assert_eq!(remembered(&folder).map(|t| t.tries), Some(1));
         settle(&folder, &folder, "0.8.0");
         assert!(remembered(&folder).is_some(), "the version before still runs");
-        settle(&folder, &folder, "0.8.1");
-        assert!(remembered(&folder).is_none(), "it got in");
+        postpone(&folder, "0.8.1", true);
+        assert_eq!(remembered(&folder).map(|t| t.tries), Some(0), "that one says nothing about the version");
+        assert!(!may_try(remembered(&folder).as_ref(), "0.8.1", now()), "but it is not tried again at once");
+        assert!(!failed_before(remembered(&folder).as_ref(), "0.8.1"));
+        settle(&folder, &folder, "0.10.0");
+        assert!(remembered(&folder).is_none(), "a newer one got in");
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
@@ -565,15 +572,17 @@ mod tests {
         std::fs::write(&file, "not a program").unwrap();
         #[cfg(unix)]
         std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
-        let verdict = run(&mut Command::new(&file), &trial, &state, &state, "0.8.0", BOTH, &|| false);
+        prepare(&trial, &state, &state, "0.8.0").unwrap();
+        let verdict = run(&mut Command::new(&file), &trial, &state, "0.8.0", BOTH, &|| false);
         assert!(matches!(verdict, Verdict::Failed(_)), "{verdict:?}");
         assert!(failed_before(remembered(&state).as_ref(), "0.8.0"));
         // A program that would run on, stopped at once.
         #[cfg(unix)]
         {
-            let verdict = run(Command::new("cat").arg("-"), &trial, &state, &state, "0.8.1", BOTH, &|| true);
+            prepare(&trial, &state, &state, "0.8.1").unwrap();
+            let verdict = run(Command::new("cat").arg("-"), &trial, &state, "0.8.1", BOTH, &|| true);
             assert_eq!(verdict, Verdict::CannotTell);
-            assert_eq!(remembered(&state).map(|t| t.version).as_deref(), Some("0.8.0"), "as it was before");
+            assert!(!failed_before(remembered(&state).as_ref(), "0.8.1"));
         }
         remove_folder(&trial);
         assert!(!trial.exists());

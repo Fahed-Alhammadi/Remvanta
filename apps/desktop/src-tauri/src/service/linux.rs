@@ -8,6 +8,7 @@
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Program, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -520,7 +521,8 @@ fn fetch_update() -> Result<Option<Ready>, String> {
     let unpacked = unpack(&file, &work);
     let _ = std::fs::remove_file(&file);
     let unpacked = unpacked.inspect_err(|error| {
-        trial::unusable(&folder, &version, error);
+        remvanta_engine::note(&format!("service: version {version} could not be unpacked: {error}"));
+        trial::postpone(&folder, &version, false);
     })?;
     // The signature covers the file, not the number the feed gave it: the program says itself
     // which version it is.
@@ -532,15 +534,29 @@ fn fetch_update() -> Result<Option<Ready>, String> {
     Ok(Some((version, unpacked)))
 }
 
+/// What can fail on this PC itself, with the helper still running.
+fn prepare_trial(version: &str) -> Result<(), String> {
+    let (state, folder) = (state_dir(), state_dir().join("service"));
+    let trial = super::trial_folder(&state);
+    trial::make_folder(&trial)
+        .map_err(|e| format!("{}: {e}", trial.display()))
+        .and_then(|()| trial::prepare(&trial, &state, &folder, version))
+        .inspect_err(|_| {
+            trial::remove_folder(&trial);
+            trial::postpone(&folder, version, false);
+        })
+}
+
 /// Tries the new version with the helper of this one stopped, and puts it in place when it
 /// works. Says whether that happened.
 fn try_and_install((version, unpacked): Ready, needs: trial::Needs) -> Result<bool, String> {
     let (state, folder) = (state_dir(), state_dir().join("service"));
     let trial = super::trial_folder(&state);
-    trial::make_folder(&trial).map_err(|e| format!("{}: {e}", trial.display()))?;
     let mut program = Program::new(seat::program(&unpacked, true));
-    program.arg(super::TRIAL);
-    let verdict = trial::run(&mut program, &trial, &state, &folder, &version, needs, &|| false);
+    // As systemd starts it: nothing of the installed package may stand in for what it lacks.
+    let own = std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
+    program.env_clear().envs(trial::environment(own, seat::program_dir(DEV).to_str())).arg(super::TRIAL);
+    let verdict = trial::run(&mut program, &trial, &folder, &version, needs, &|| false);
     trial::remove_folder(&trial);
     if verdict != Verdict::Works {
         return Ok(false);
@@ -551,11 +567,23 @@ fn try_and_install((version, unpacked): Ready, needs: trial::Needs) -> Result<bo
     Ok(true)
 }
 
+/// A screen that can be shared is in front, as the service's loop last saw it.
+static SCREEN: AtomicBool = AtomicBool::new(false);
+/// A service that is being tried is told to end: it ends its helper first.
+static STOP: AtomicBool = AtomicBool::new(false);
+
+/// How long ago a helper last did its work on this PC.
+fn helper_ran() -> Option<Duration> {
+    let written = std::fs::metadata(state_dir().join("service").join("helper-ran")).and_then(|about| about.modified()).ok()?;
+    Some(written.elapsed().unwrap_or_default())
+}
+
 fn serve_updates() {
     std::thread::spawn(|| {
         let mut looked: Option<Instant> = None;
         loop {
-            if super::update_now(busy_note().exists(), looked.map(|at| at.elapsed())) {
+            let waits = super::waits_for_screen(SCREEN.load(Ordering::SeqCst), helper_ran());
+            if !waits && super::update_now(busy_note().exists(), looked.map(|at| at.elapsed())) {
                 looked = Some(Instant::now());
                 match fetch_update() {
                     Ok(Some(ready)) => *READY.lock().expect("ready") = Some((ready, Instant::now())),
@@ -619,7 +647,7 @@ fn tried() -> i32 {
     if let Err(error) = enter_trial() {
         return told(Err(error));
     }
-    trial::stay();
+    trial::stay(|| STOP.store(true, Ordering::SeqCst));
     service()
 }
 
@@ -650,6 +678,12 @@ fn service() -> i32 {
     let mut not_before = Instant::now();
     let mut told_no_screen = false;
     loop {
+        if STOP.load(Ordering::SeqCst) {
+            if let Some(helper) = helper.take() {
+                helper.stop();
+            }
+            return 0;
+        }
         let alive = helper.as_mut().is_some_and(Helper::alive);
         let ready = READY
             .lock()
@@ -659,10 +693,13 @@ fn service() -> i32 {
         // Someone may have connected during the download. The next look takes it.
         if let Some(ready) = ready.filter(|_| !busy_note().exists()) {
             let needs = super::needs(alive, read_status().as_ref());
-            if let Some(helper) = helper.take() {
-                helper.stop();
-            }
-            match try_and_install(ready, needs) {
+            let tried = prepare_trial(&ready.0).and_then(|()| {
+                if let Some(helper) = helper.take() {
+                    helper.stop();
+                }
+                try_and_install(ready, needs)
+            });
+            match tried {
                 // systemd starts the service again, as the new program.
                 Ok(true) => return 1,
                 Ok(false) => {}
@@ -677,6 +714,10 @@ fn service() -> i32 {
             remvanta_engine::note(&format!("service: the helper on screen {} ended", ended.screen.display));
         }
         let front = screen_in_front();
+        SCREEN.store(front.is_some(), Ordering::SeqCst);
+        if alive && TRIAL.get().is_none() && helper_ran().is_none_or(|last| last > Duration::from_secs(60 * 60)) {
+            let _ = std::fs::write(state_dir().join("service").join("helper-ran"), "");
+        }
         match seat::change(front.as_ref(), helper.as_ref().map(|helper| &helper.screen)) {
             Change::Nothing => {}
             Change::Stop => {

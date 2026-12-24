@@ -14,8 +14,10 @@ export function updateView(update: Update | null): UpdateView {
     case "ready": if (update.refused) return { text: `Version ${version} did not work on this computer, so the version you have stays.`, action: "retry", bad: true, busy: false };
       return { text: `Version ${version} is ready.`, action: "restart", bad: false, busy: false };
     case "manual": return { text: `Version ${version} is out. This copy cannot update itself.`, action: "download", bad: false, busy: false };
-    case "failed": return { text: `Could not look for a new version: ${update.error ?? ""}`, action: "check", bad: true, busy: false };
-    default: return { text: "", action: "check", bad: false, busy: false };
+    case "failed": if (version) return { text: `Version ${version} could not be installed: ${update.error ?? ""}`, action: "check", bad: true, busy: false };
+      return { text: `Could not look for a new version: ${update.error ?? ""}`, action: "check", bad: true, busy: false };
+    default: if (update?.refused) return { text: `Version ${version} did not work on this computer, so the version you have stays.`, action: "check", bad: true, busy: false };
+      return { text: "", action: "check", bad: false, busy: false };
   }
 }
 

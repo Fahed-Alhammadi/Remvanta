@@ -20,6 +20,7 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 
 use crate::pipe::Pipe;
 use crate::shell::Shell;
+use crate::tray::Tray;
 use crate::{hooks, paths, trial};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -75,25 +76,27 @@ pub fn installs_alone(alone: &Alone) -> bool {
     alone.automatic && alone.wanted && !alone.busy && alone.may_try
 }
 
-/// The note the app leaves before it starts again with nobody asked: the version, in its
-/// state folder. The copy that starts next reads it and shows no window; the Windows
-/// installer sees it and shows none either.
+/// The note the app leaves before it starts again after an update or a trial, in its state
+/// folder: whether the copy that starts next shows its window. A copy started with the
+/// computer still has `--background` among its words, and nobody asked for this start.
 const NOTE: &str = "update-alone";
+const SHOW: &str = "show";
 /// A note older than this is from an install that never started the app again.
 const NOTE_LIFE: Duration = Duration::from_secs(10 * 60);
 
-pub fn leave_note(state_dir: &Path, version: &str) -> std::io::Result<()> {
-    std::fs::create_dir_all(state_dir)?;
-    std::fs::write(state_dir.join(NOTE), version)
+pub fn leave_note(state_dir: &Path, show: bool) -> std::io::Result<()> {
+    std::fs::write(state_dir.join(NOTE), if show { SHOW } else { "quiet" })
 }
 
-/// Whether this start follows one the app did by itself a moment ago. The note is taken
-/// away, whatever its age, so it counts once.
-pub fn started_after_alone(state_dir: &Path, now: SystemTime) -> bool {
+/// Whether to show a window, when this start is one the app did by itself a moment ago. The
+/// note is taken away, whatever its age, so it counts once.
+pub fn started_again(state_dir: &Path, now: SystemTime) -> Option<bool> {
     let note = state_dir.join(NOTE);
-    let Ok(written) = std::fs::metadata(&note).and_then(|data| data.modified()) else { return false };
+    let written = std::fs::metadata(&note).and_then(|data| data.modified()).ok()?;
+    // The versions before 0.8 wrote their number here, and meant: no window.
+    let show = std::fs::read_to_string(&note).is_ok_and(|text| text.trim() == SHOW);
     let _ = std::fs::remove_file(&note);
-    now.duration_since(written).is_ok_and(|age| age < NOTE_LIFE)
+    now.duration_since(written).is_ok_and(|age| age < NOTE_LIFE).then_some(show)
 }
 
 /// Whether this running copy can replace itself. (A test run says so itself.)
@@ -158,6 +161,8 @@ pub async fn check(app: AppHandle) {
             let again = event(&slot.last);
             drop(slot);
             let _ = app.emit("core", again);
+            // It may have waited for somebody to leave.
+            std::thread::spawn(move || install_if_alone(&app));
             return;
         }
         slot.busy = true;
@@ -192,6 +197,17 @@ pub fn install_if_alone(app: &AppHandle) {
     }
 }
 
+/// What came of trying a version.
+enum Tried {
+    Works,
+    /// It does not work here, or that could not be told. The core was stopped for it.
+    Not,
+    /// Someone connected meanwhile. Nothing was stopped.
+    Busy,
+    /// This computer could not try it, a full disk for one. Nothing was stopped.
+    Unable(String),
+}
+
 /// Tries the downloaded version on this computer, puts it in place when it works, and starts
 /// the app again: as the new version, or as this one. (On Windows the installer ends this
 /// program itself.) Takes up to a few minutes: never on the app's main thread.
@@ -204,58 +220,105 @@ fn install(app: &AppHandle, alone: bool) {
     let version = update.version.clone();
     let before = app.state::<Updater>().0.lock().map(|slot| slot.last.clone()).unwrap_or_default();
     say(app, Report { state: "trying", version: version.clone(), ..Report::default() });
-    let Some(works) = try_out(app, &version, &bytes, alone) else {
-        // Someone connected meanwhile: it goes in when they have left.
-        if let Ok(mut slot) = app.state::<Updater>().0.lock() {
-            slot.busy = false;
-            slot.ready = Some((update, bytes));
+    let works = match try_out(app, &version, &bytes, alone) {
+        Tried::Works => true,
+        Tried::Not => false,
+        Tried::Busy => {
+            if let Ok(mut slot) = app.state::<Updater>().0.lock() {
+                slot.busy = false;
+                slot.ready = Some((update, bytes));
+            }
+            say(app, before);
+            // They may have left again already.
+            return install_if_alone(app);
         }
-        return say(app, before);
+        Tried::Unable(error) => {
+            remvanta_engine::note(&format!("update: version {version} could not be tried: {error}"));
+            if let Ok(mut slot) = app.state::<Updater>().0.lock() {
+                slot.busy = false;
+            }
+            return say(app, Report { state: "failed", version, error, ..Report::default() });
+        }
     };
     let state_dir = app.state::<Shell>().state_dir().to_owned();
-    // With no window open now, none opens afterwards either.
-    let quiet = !app.webview_windows().values().any(|window| window.is_visible().unwrap_or(false));
-    if quiet && let Err(error) = leave_note(&state_dir, &version) {
+    let show = app.webview_windows().values().any(|window| window.is_visible().unwrap_or(false));
+    if let Err(error) = leave_note(&state_dir, show) {
         remvanta_engine::note(&format!("update: no note could be left for the next start: {error}"));
     }
+    let mut replaced = false;
     if works {
         remvanta_engine::note(&format!("update: installing version {version}, then starting again"));
         match update.install(bytes) {
-            Ok(()) => on_the_disk(),
+            Ok(()) => {
+                on_the_disk();
+                replaced = true;
+            }
             Err(error) => remvanta_engine::note(&format!("update: version {version} could not be installed: {error}")),
         }
     }
     // The core was stopped for the trial, so this version starts again too when it stays.
+    start_again(app, replaced)
+}
+
+fn start_again(app: &AppHandle, replaced: bool) {
+    // A package that unpacked itself to run (a system without FUSE) removes that folder when
+    // it ends, and the same package would unpack itself into the same one: it waits for that.
+    #[cfg(target_os = "linux")]
+    if !replaced
+        && let Ok(folder) = std::env::var("APPDIR")
+        && folder.contains("appimage_extracted_")
+        && let Ok(package) = std::env::var("APPIMAGE")
+    {
+        let wait = r#"folder=$1; shift; n=0; while [ -e "$folder" ] && [ "$n" -lt 120 ]; do sleep 0.5; n=$((n + 1)); done; exec "$@""#;
+        let started = Command::new("/bin/sh").args(["-c", wait, "sh", &folder, &package]).args(std::env::args_os().skip(1)).spawn();
+        if started.is_ok() {
+            return app.exit(0);
+        }
+    }
+    let _ = replaced;
     app.restart()
 }
 
 /// Whether the downloaded version works on this computer. This app's core is stopped for it:
-/// there is one computer with this identity, and one port. None: `alone`, and someone
-/// connected while the version was unpacked.
-fn try_out(app: &AppHandle, version: &str, bytes: &[u8], alone: bool) -> Option<bool> {
+/// there is one computer with this identity, and one port. Everything that can fail for a
+/// reason of this computer's own comes before that.
+fn try_out(app: &AppHandle, version: &str, bytes: &[u8], alone: bool) -> Tried {
     let state_dir = app.state::<Shell>().state_dir().to_owned();
     let trial = trial::folder(&state_dir);
     let pipe = app.state::<Pipe>();
-    let program = trial::make_folder(&trial).map_err(|error| error.to_string()).and_then(|()| unpack(bytes, &trial));
+    let unable = |error: String| {
+        // First the folder: it may be what fills the disk.
+        trial::remove_folder(&trial);
+        trial::postpone(&state_dir, version, false);
+        Tried::Unable(error)
+    };
+    let mut program = match trial::make_folder(&trial).map_err(|error| error.to_string()).and_then(|()| unpack(bytes, &trial)) {
+        Ok(program) => program,
+        Err(error) => return unable(error),
+    };
     let since = std::time::Instant::now();
     while !(alone && pipe.busy()) && !trial::settled(pipe.added(), pipe.needs().online, since.elapsed()) {
         std::thread::sleep(Duration::from_millis(500));
     }
     if alone && pipe.busy() {
         trial::remove_folder(&trial);
-        return None;
+        return Tried::Busy;
+    }
+    if let Err(error) = trial::prepare(&trial, &state_dir, &state_dir, version) {
+        return unable(error);
     }
     let needs = pipe.needs();
     pipe.shutdown();
-    let verdict = match program {
-        Ok(mut program) => {
-            program.arg(trial::WORD).arg(&trial);
-            trial::run(&mut program, &trial, &state_dir, &state_dir, version, needs, &|| false)
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(tray) = handle.try_state::<Tray>() {
+            tray.say("Checking a new version");
         }
-        Err(error) => trial::unusable(&state_dir, version, &error),
-    };
+    });
+    program.arg(trial::WORD).arg(&trial);
+    let verdict = trial::run(&mut program, &trial, &state_dir, version, needs, &|| false);
     trial::remove_folder(&trial);
-    Some(verdict == trial::Verdict::Works)
+    if verdict == trial::Verdict::Works { Tried::Works } else { Tried::Not }
 }
 
 /// Takes the program out of the downloaded file, whose signature was checked, into the
@@ -368,6 +431,11 @@ pub fn start(app: &AppHandle) {
     let app = app.clone();
     let state_dir = app.state::<Shell>().state_dir().to_owned();
     trial::settle(&state_dir, &state_dir, &app.package_info().version.to_string());
+    // What is left is about a newer version. The person hears of it also when the app does
+    // not look for versions by itself.
+    if let Some(tries) = trial::remembered(&state_dir).filter(|tries| tries.tries > 0) {
+        say(&app, Report { state: "idle", version: tries.version, refused: true, ..Report::default() });
+    }
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(5));
         loop {
@@ -436,12 +504,18 @@ mod tests {
     fn the_note_of_a_start_with_nobody_asked_counts_once_and_only_while_fresh() {
         let folder = std::env::temp_dir().join(format!("remvanta-note-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
-        assert!(!started_after_alone(&folder, SystemTime::now()), "no note");
-        leave_note(&folder, "0.4.1").expect("note");
-        assert!(started_after_alone(&folder, SystemTime::now()), "the start right after");
-        assert!(!started_after_alone(&folder, SystemTime::now()), "the start after that shows its window again");
-        leave_note(&folder, "0.4.2").expect("note");
-        assert!(!started_after_alone(&folder, SystemTime::now() + Duration::from_secs(3600)), "an install that never came back");
+        std::fs::create_dir_all(&folder).expect("folder");
+        let now = SystemTime::now;
+        assert_eq!(started_again(&folder, now()), None, "no note");
+        leave_note(&folder, false).expect("note");
+        assert_eq!(started_again(&folder, now()), Some(false), "the start right after");
+        assert_eq!(started_again(&folder, now()), None, "the start after that is an ordinary one");
+        leave_note(&folder, true).expect("note");
+        assert_eq!(started_again(&folder, now()), Some(true), "a window was open, also in a copy that started with the computer");
+        std::fs::write(folder.join(NOTE), "0.7.5").expect("note");
+        assert_eq!(started_again(&folder, now()), Some(false), "what 0.7.4 leaves behind");
+        leave_note(&folder, true).expect("note");
+        assert_eq!(started_again(&folder, now() + Duration::from_secs(3600)), None, "an install that never came back");
         let _ = std::fs::remove_dir_all(&folder);
     }
 }
