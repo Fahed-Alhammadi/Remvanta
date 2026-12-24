@@ -90,6 +90,60 @@ pub fn waits_for_screen(screen: bool, last: Option<std::time::Duration>) -> bool
     !screen && last.is_some_and(|last| last < SCREEN_LIFE)
 }
 
+/// The new version that waits for its trial, handed from the thread that looks for updates to
+/// the service's loop. It counts as there until the loop is done with it: a look meanwhile
+/// would unpack another version over the one that runs.
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+pub struct Slot<T>(std::sync::Mutex<Held<T>>);
+
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+struct Held<T> {
+    ready: Option<(T, std::time::Instant)>,
+    tried: bool,
+}
+
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+impl<T> Slot<T> {
+    pub const fn new() -> Self {
+        Slot(std::sync::Mutex::new(Held { ready: None, tried: false }))
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, Held<T>> {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn put(&self, ready: T) {
+        self.held().ready = Some((ready, std::time::Instant::now()));
+    }
+
+    /// Whether a version waits or is being tried: then nobody looks for another.
+    pub fn taken(&self) -> bool {
+        let held = self.held();
+        held.tried || held.ready.is_some()
+    }
+
+    /// Its wait begins anew.
+    #[cfg_attr(windows, allow(dead_code))]
+    pub fn wait_again(&self) {
+        if let Some((_, since)) = self.held().ready.as_mut() {
+            *since = std::time::Instant::now();
+        }
+    }
+
+    /// The version, when `due` says so of the time it has waited. `done` must follow.
+    pub fn take(&self, due: impl FnOnce(std::time::Duration) -> bool) -> Option<T> {
+        let mut held = self.held();
+        let (ready, _) = held.ready.take_if(|(_, since)| due(since.elapsed()))?;
+        held.tried = true;
+        Some(ready)
+    }
+
+    /// The version that was taken is in place or its files are gone.
+    pub fn done(&self) {
+        self.held().tried = false;
+    }
+}
+
 /// What a service that is being tried says about itself. Its helper is the host: without one
 /// it runs only where there is no screen to share.
 pub fn works(version: &str, helper: bool, screen: bool, status: Option<&Status>) -> crate::trial::Works {
@@ -506,6 +560,19 @@ mod tests {
         assert!(settled(true, Some(&Status { enrolled: false, ..known }), at_once), "on no server");
         let nothing = works("0.8.0", false, false, None);
         assert!(nothing.running && nothing.no_screen);
+    }
+
+    #[test]
+    fn nobody_looks_for_another_version_while_one_waits_or_is_tried() {
+        let slot = Slot::new();
+        assert!(!slot.taken());
+        slot.put("0.8.1");
+        assert!(slot.taken());
+        assert_eq!(slot.take(|_| false), None);
+        assert_eq!(slot.take(|_| true), Some("0.8.1"));
+        assert!(slot.taken(), "it is being tried");
+        slot.done();
+        assert!(!slot.taken());
     }
 
     #[test]

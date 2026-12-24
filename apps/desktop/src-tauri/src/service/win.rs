@@ -599,7 +599,7 @@ type Ready = (String, PathBuf);
 
 /// Left by the thread that looks for updates for the service's own loop, which owns the
 /// helper and must stop it for a trial.
-static READY: Mutex<Option<(Ready, Instant)>> = Mutex::new(None);
+static READY: super::Slot<Ready> = super::Slot::new();
 
 fn busy_note() -> PathBuf {
     state_dir().join("busy")
@@ -754,11 +754,11 @@ fn serve_updates() {
     std::thread::spawn(|| {
         let mut looked: Option<Instant> = None;
         loop {
-            if super::update_now(busy_note().exists(), looked.map(|at| at.elapsed())) {
+            if !READY.taken() && super::update_now(busy_note().exists(), looked.map(|at| at.elapsed())) {
                 looked = Some(Instant::now());
                 match fetch_update() {
                     Ok(Some(ready)) => {
-                        *READY.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((ready, Instant::now()));
+                        READY.put(ready);
                         WAKE.1.notify_all();
                     }
                     Ok(None) => {}
@@ -967,11 +967,7 @@ fn keep_helper() {
     let mut not_before = Instant::now();
     while !STOP.load(Ordering::SeqCst) {
         let alive = helper.as_ref().is_some_and(Helper::alive);
-        let ready = READY
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take_if(|(_, since)| super::settled(alive, read_status().as_ref(), since.elapsed()))
-            .map(|(ready, _)| ready);
+        let ready = READY.take(|waited| super::settled(alive, read_status().as_ref(), waited));
         if let Some(ready) = ready {
             // Someone may have connected during the download. The next look takes it.
             if !busy_note().exists() {
@@ -997,6 +993,7 @@ fn keep_helper() {
                 std::thread::sleep(Duration::from_millis(250));
             }
         }
+        READY.done();
         if let Some(ended) = helper.take_if(|helper| !helper.alive()) {
             // A helper that ended within seconds could not run: the next one waits longer.
             failures = if ended.started.elapsed() < Duration::from_secs(20) { failures + 1 } else { 0 };

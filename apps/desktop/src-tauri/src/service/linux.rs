@@ -493,7 +493,7 @@ type Ready = (String, PathBuf);
 
 /// Left by the thread that looks for updates for the service's own loop, which owns the
 /// helper and must stop it for a trial.
-static READY: Mutex<Option<(Ready, Instant)>> = Mutex::new(None);
+static READY: super::Slot<Ready> = super::Slot::new();
 
 /// Looks for a newer version and takes the program out of its signed package, next to this
 /// one's.
@@ -597,11 +597,11 @@ fn serve_updates() {
         let mut looked: Option<Instant> = None;
         loop {
             let waits = super::waits_for_screen(SCREEN.load(Ordering::SeqCst), helper_ran());
-            let waits = waits || READY.lock().expect("ready").is_some();
+            let waits = waits || READY.taken();
             if !waits && super::update_now(busy_note().exists(), looked.map(|at| at.elapsed())) {
                 looked = Some(Instant::now());
                 match fetch_update() {
-                    Ok(Some(ready)) => *READY.lock().expect("ready") = Some((ready, Instant::now())),
+                    Ok(Some(ready)) => READY.put(ready),
                     Ok(None) => {}
                     Err(error) => remvanta_engine::note(&format!("service: the update was not installed: {error}")),
                 }
@@ -706,14 +706,10 @@ fn service() -> i32 {
         let front = screen_in_front();
         // The screen may have gone away since the download began.
         let waits = super::waits_for_screen(front.is_some(), helper_ran());
-        if waits && let Some((_, since)) = READY.lock().expect("ready").as_mut() {
-            *since = Instant::now();
+        if waits {
+            READY.wait_again();
         }
-        let ready = READY
-            .lock()
-            .expect("ready")
-            .take_if(|(_, since)| !waits && super::settled(alive, read_status().as_ref(), since.elapsed()))
-            .map(|(ready, _)| ready);
+        let ready = READY.take(|waited| !waits && super::settled(alive, read_status().as_ref(), waited));
         // Someone may have connected during the download. The next look takes it.
         if let Some(ready) = ready.filter(|_| !busy_note().exists()) {
             let patient = !trial::long_known(trial::remembered(&state.join("service")).as_ref(), &ready.0, trial::now());
@@ -732,6 +728,7 @@ fn service() -> i32 {
             }
             let _ = std::fs::remove_dir_all(seat::program_dir(DEV).with_extension("new"));
         }
+        READY.done();
         if helper.as_mut().is_some_and(|helper| !helper.alive()) {
             let ended = helper.take().expect("just seen");
             failures = if ended.started.elapsed() < Duration::from_secs(20) { failures + 1 } else { 0 };

@@ -131,14 +131,17 @@ impl Watch<'_> {
             return if at > dark + DARK { Verdict::CannotTell } else { Verdict::Wait };
         }
         self.dark = None;
-        let listening = works.listening || works.port_taken;
+        // Without a screen no version has a helper, and without one none is reached. Then it is
+        // only asked to run.
+        let online = works.online || works.no_screen;
+        let listening = works.listening || works.port_taken || works.no_screen;
         let ran = *self.ran.get_or_insert(at);
-        if self.needs.online && !works.online || self.needs.listening && !listening {
+        if self.needs.online && !online || self.needs.listening && !listening {
             self.good = None;
             if at <= ran + self.limits.reach {
                 return Verdict::Wait;
             }
-            return Verdict::Failed(if self.needs.online && !works.online {
+            return Verdict::Failed(if self.needs.online && !online {
                 "it did not connect to the server"
             } else {
                 "it did not open the port for direct connections"
@@ -354,13 +357,15 @@ fn start(program: &mut Command) -> std::io::Result<Child> {
 
 fn watch(mut child: Child, trial: &Path, mut watch: Watch, stop: &dyn Fn() -> bool) -> Verdict {
     let started = Instant::now();
-    let mut looked = started;
+    let (mut looked, mut clock) = (started, SystemTime::now());
     let verdict = loop {
         // The computer slept in between: the connections of any version are gone then.
-        if stop() || looked.elapsed() > Duration::from_secs(30) {
+        // (Linux and macOS leave that time out of the one, and only the clock on the wall shows it.)
+        let pause = clock.elapsed().unwrap_or_default().max(looked.elapsed());
+        if stop() || pause > Duration::from_secs(30) {
             break Verdict::CannotTell;
         }
-        looked = Instant::now();
+        (looked, clock) = (Instant::now(), SystemTime::now());
         let alive = matches!(child.try_wait(), Ok(None));
         let works = std::fs::read(trial.join("works.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
         match watch.look(started.elapsed(), alive, works.as_ref()) {
@@ -558,6 +563,9 @@ mod tests {
         change.look(at(5), true, Some(&gone));
         change.look(at(9), true, Some(&works()));
         assert_eq!(change.look(at(29), true, Some(&works())), Verdict::Works, "someone signed in meanwhile");
+        let mut patient = watching(Needs { screen: false, ..BOTH });
+        patient.look(at(5), true, Some(&gone));
+        assert_eq!(patient.look(at(25), true, Some(&gone)), Verdict::Works, "after two weeks it is not held back, nor blamed");
         let mut never = watching(Needs::default());
         never.look(at(5), true, Some(&gone));
         assert_eq!(never.look(at(25), true, Some(&gone)), Verdict::Works, "there was none before either");
