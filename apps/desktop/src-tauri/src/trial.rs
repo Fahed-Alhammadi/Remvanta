@@ -1,0 +1,583 @@
+//! A new version is tried before it is installed (docs/adr/0019). The installed version
+//! starts the new one as its child, next to itself, on a copy of what this computer saved,
+//! and installs it only when it has shown that it works here. One that cannot start, or
+//! that can no longer be reached, is never put in place, so nothing has to be undone.
+//!
+//! The app and the system service both do it this way. This file holds the decisions, the
+//! memory of earlier tries, and the two ends of a trial; starting the right program is
+//! `updater.rs`'s and the service's part.
+//!
+//! The words, the files and their fields are a promise between versions: the older one
+//! starts, the newer one answers.
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+/// The first word of an app that is being tried. The folder of the trial follows.
+pub const WORD: &str = "trial";
+
+/// How long the new version has until it runs: a slow disk unpacks a package slowly.
+const START: Duration = Duration::from_secs(180);
+/// And then until everything works that worked before. Short, so that a version whose
+/// sign-in fails does not make the server close its door to this address.
+const REACH: Duration = Duration::from_secs(90);
+/// It must stay so for this long.
+const STEADY: Duration = Duration::from_secs(20);
+/// A trial ends by itself after this, whatever became of the version that started it.
+const LIFE: Duration = Duration::from_secs(300);
+/// How often a version is tried by itself, and the time between two tries.
+const TRIES: u32 = 3;
+const APART: Duration = Duration::from_secs(20 * 60 * 60);
+
+/// What worked just before, and is asked of the new version. A computer that is not
+/// connected asks for less: a release that repairs its connection must get in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Needs {
+    /// Connected to its server.
+    pub online: bool,
+    /// Its port for direct connections is open.
+    pub listening: bool,
+    /// The service has a screen to share.
+    pub screen: bool,
+}
+
+/// What the new version says about itself, in `works.json`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Works {
+    pub version: String,
+    /// Its core runs.
+    pub running: bool,
+    pub online: bool,
+    pub listening: bool,
+    /// Linux service: what is on the screen now cannot be shared, by any version.
+    pub no_screen: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// Not known yet.
+    Wait,
+    Works,
+    Failed(&'static str),
+    /// Something else came in between. Says nothing about the version.
+    CannotTell,
+}
+
+#[derive(Clone, Copy)]
+struct Limits {
+    start: Duration,
+    reach: Duration,
+    steady: Duration,
+}
+
+impl Limits {
+    fn get() -> Limits {
+        let test = |name: &str, or: Duration| crate::hooks::trial(name).and_then(|n| n.parse().ok()).map_or(or, Duration::from_secs);
+        Limits { start: test("start", START), reach: test("reach", REACH), steady: test("steady", STEADY) }
+    }
+}
+
+/// Watches one trial. The times given are those since it began.
+struct Watch<'a> {
+    version: &'a str,
+    needs: Needs,
+    limits: Limits,
+    ran: Option<Duration>,
+    good: Option<Duration>,
+}
+
+impl Watch<'_> {
+    fn look(&mut self, at: Duration, alive: bool, works: Option<&Works>) -> Verdict {
+        if !alive {
+            return Verdict::Failed("it ended by itself");
+        }
+        let Some(works) = works.filter(|works| works.running) else {
+            self.good = None;
+            return match self.ran {
+                None if at > self.limits.start => Verdict::Failed("it did not start in time"),
+                Some(ran) if at > ran + self.limits.reach => Verdict::Failed("it did not keep running"),
+                _ => Verdict::Wait,
+            };
+        };
+        if works.version != self.version {
+            return Verdict::Failed("it is not the version that was offered");
+        }
+        if works.no_screen && self.needs.screen {
+            return Verdict::CannotTell;
+        }
+        let ran = *self.ran.get_or_insert(at);
+        if self.needs.online && !works.online || self.needs.listening && !works.listening {
+            self.good = None;
+            if at <= ran + self.limits.reach {
+                return Verdict::Wait;
+            }
+            return Verdict::Failed(if self.needs.online && !works.online {
+                "it did not connect to the server"
+            } else {
+                "it did not open the port for direct connections"
+            });
+        }
+        let good = *self.good.get_or_insert(at);
+        if at >= good + self.limits.steady { Verdict::Works } else { Verdict::Wait }
+    }
+}
+
+// ---------------------------------------------------------------- the memory
+
+/// What is remembered about the version that was tried last, in `trial.json`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tries {
+    pub version: String,
+    pub tries: u32,
+    /// When the last one began, in seconds since 1970.
+    pub last: u64,
+}
+
+fn memory(folder: &Path) -> PathBuf {
+    folder.join("trial.json")
+}
+
+pub fn remembered(folder: &Path) -> Option<Tries> {
+    serde_json::from_slice(&std::fs::read(memory(folder)).ok()?).ok()
+}
+
+/// Whether this version was tried here and did not get in.
+pub fn failed_before(tries: Option<&Tries>, offered: &str) -> bool {
+    tries.is_some_and(|tries| tries.version == offered && tries.tries > 0)
+}
+
+/// Whether the offered version is tried now with nobody asking for it.
+pub fn may_try(tries: Option<&Tries>, offered: &str, now: u64) -> bool {
+    match tries.filter(|tries| tries.version == offered) {
+        None => true,
+        // A clock that was put back must not lock a version out until it has caught up.
+        Some(tries) => tries.tries < TRIES && (now < tries.last || now - tries.last >= APART.as_secs()),
+    }
+}
+
+pub fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+/// Remembers a try before it begins: one that is cut off, by a power cut or by the new
+/// version itself, must count too.
+fn begin(folder: &Path, version: &str, now: u64) -> std::io::Result<()> {
+    let before = remembered(folder).filter(|tries| tries.version == version).map_or(0, |tries| tries.tries);
+    let tries = Tries { version: version.into(), tries: before.saturating_add(1), last: now };
+    let draft = folder.join("trial.new");
+    let mut file = std::fs::File::create(&draft)?;
+    std::io::Write::write_all(&mut file, &serde_json::to_vec(&tries)?)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(draft, memory(folder))
+}
+
+fn remember(folder: &Path, tries: Option<Tries>) {
+    let _ = match tries {
+        Some(tries) => std::fs::write(memory(folder), serde_json::to_vec(&tries).unwrap_or_default()),
+        None => std::fs::remove_file(memory(folder)),
+    };
+}
+
+/// At the start of a version that is installed: it got in, so its tries are forgotten. Until
+/// then they count, also when it worked and could not be put in place afterwards. What a
+/// trial that was cut off left behind goes too: it holds a copy of this computer's key.
+pub fn settle(state: &Path, memory: &Path, version: &str) {
+    if remembered(memory).is_some_and(|tries| tries.version == version) {
+        remember(memory, None);
+    }
+    if folder(state).exists() {
+        remove_folder(&folder(state));
+    }
+}
+
+// ---------------------------------------------------------------- the version that tries
+
+/// The folder of a trial, inside the state folder `state`.
+pub fn folder(state: &Path) -> PathBuf {
+    state.join("trial")
+}
+
+/// The copy of this computer's state the new version works on.
+pub fn copied_state(trial: &Path) -> PathBuf {
+    trial.join("state")
+}
+
+/// The new version runs while this file is there. The service's helper is not a child of
+/// the version that tries, so it looks here.
+fn mark(trial: &Path) -> PathBuf {
+    trial.join("run")
+}
+
+/// An empty folder for a trial, readable by nobody else.
+pub fn make_folder(trial: &Path) -> std::io::Result<()> {
+    remove_folder(trial);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().mode(0o700).create(trial)
+    }
+    // The state folder around it already keeps others out, and hands that down.
+    #[cfg(not(unix))]
+    std::fs::create_dir(trial)
+}
+
+/// It holds a copy of this computer's key. Windows lets go of a program's file a moment
+/// after the program has ended.
+pub fn remove_folder(trial: &Path) {
+    for _ in 0..20 {
+        match std::fs::remove_dir_all(trial) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => std::thread::sleep(Duration::from_millis(250)),
+            _ => return,
+        }
+    }
+    remvanta_engine::note(&format!("update: the folder of the trial could not be removed: {}", trial.display()));
+}
+
+/// Tries `program`, which says it is `version`, and gives what came of it: never `Wait`.
+/// `state` is the installed version's own state folder, whose core has been stopped, and
+/// `memory` the folder that remembers the tries. The folder `trial` is there already.
+/// `stop` ends the trial early.
+pub fn run(
+    program: &mut Command,
+    trial: &Path,
+    state: &Path,
+    memory: &Path,
+    version: &str,
+    needs: Needs,
+    stop: &dyn Fn() -> bool,
+) -> Verdict {
+    let before = remembered(memory);
+    if let Err(error) = begin(memory, version, now()) {
+        remvanta_engine::note(&format!("update: version {version} is not tried, that could not be written down: {error}"));
+        return Verdict::CannotTell;
+    }
+    remvanta_engine::note(&format!("update: trying version {version} before it is installed"));
+    let prepared = remvanta_engine::copy_identity(state, &copied_state(trial))
+        .map_err(|error| format!("{error:#}"))
+        .and_then(|()| std::fs::write(mark(trial), "").map_err(|error| error.to_string()));
+    let verdict = match prepared {
+        Err(error) => {
+            remvanta_engine::note(&format!("update: the trial could not be prepared: {error}"));
+            Verdict::CannotTell
+        }
+        Ok(()) => match start(program) {
+            Err(error) => {
+                remvanta_engine::note(&format!("update: version {version} could not be started: {error}"));
+                Verdict::Failed("it could not be started")
+            }
+            Ok(child) => watch(child, trial, Watch { version, needs, limits: Limits::get(), ran: None, good: None }, stop),
+        },
+    };
+    match &verdict {
+        Verdict::Works => remvanta_engine::note(&format!("update: version {version} works on this computer")),
+        Verdict::CannotTell | Verdict::Wait => {
+            remvanta_engine::note(&format!("update: whether version {version} works could not be told, it is tried again later"));
+            remember(memory, before);
+        }
+        Verdict::Failed(why) => {
+            remvanta_engine::note(&format!("update: version {version} does not work on this computer and is not installed: {why}"));
+            for line in last_lines(&copied_state(trial)) {
+                remvanta_engine::note(&format!("update: it said: {line}"));
+            }
+        }
+    }
+    verdict
+}
+
+/// The downloaded version could not even be taken out of its package. A failed try like any
+/// other, so that it is not downloaded and unpacked again and again.
+pub fn unusable(memory: &Path, version: &str, why: &str) -> Verdict {
+    let _ = begin(memory, version, now());
+    remvanta_engine::note(&format!("update: version {version} cannot be used on this computer and is not installed: {why}"));
+    Verdict::Failed("it could not be unpacked")
+}
+
+fn start(program: &mut Command) -> std::io::Result<Child> {
+    program.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+    let mut tries = 0;
+    loop {
+        match program.spawn() {
+            // The file was written a moment ago, and a program started from another thread
+            // just then may still hold it.
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 20 => {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            done => return done,
+        }
+    }
+}
+
+fn watch(mut child: Child, trial: &Path, mut watch: Watch, stop: &dyn Fn() -> bool) -> Verdict {
+    let started = Instant::now();
+    let verdict = loop {
+        if stop() {
+            break Verdict::CannotTell;
+        }
+        let alive = matches!(child.try_wait(), Ok(None));
+        let works = std::fs::read(trial.join("works.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        match watch.look(started.elapsed(), alive, works.as_ref()) {
+            Verdict::Wait => std::thread::sleep(Duration::from_millis(250)),
+            verdict => break verdict,
+        }
+    };
+    // It ends by itself once its input closes: a packaged app has another process around it,
+    // and ending only that one would leave the app behind.
+    let _ = std::fs::remove_file(mark(trial));
+    drop(child.stdin.take());
+    let asked = Instant::now();
+    while matches!(child.try_wait(), Ok(None)) && asked.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    verdict
+}
+
+/// The end of the log the new version wrote, for the log of the one that stays: its own is
+/// removed with the trial.
+fn last_lines(state: &Path) -> Vec<String> {
+    let read = |file: PathBuf| {
+        let text = String::from_utf8_lossy(&std::fs::read(file).unwrap_or_default()).into_owned();
+        let lines: Vec<String> = text.lines().map(|line| line.chars().filter(|c| !c.is_control()).take(300).collect()).collect();
+        lines[lines.len().saturating_sub(6)..].to_vec()
+    };
+    let name = Path::new("logs").join("remvanta.log");
+    [read(state.join("service").join(&name)), read(state.join(name))].concat()
+}
+
+/// The environment for the new version: this one's, without what the package this one runs
+/// from added for itself. With it, a library the new package lacks would be found in the old.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))] // tested on every system, used on one
+pub fn environment(own: impl Iterator<Item = (String, String)>, package: Option<&str>) -> Vec<(String, String)> {
+    let Some(package) = package.filter(|package| package.len() > 1) else { return own.collect() };
+    own.filter(|(name, _)| !matches!(name.as_str(), "APPDIR" | "APPIMAGE" | "ARGV0" | "OWD"))
+        .filter_map(|(name, value)| {
+            if !value.contains(package) {
+                return Some((name, value));
+            }
+            let kept: Vec<&str> = value.split(':').filter(|part| !part.is_empty() && !part.contains(package)).collect();
+            (!kept.is_empty()).then(|| (name, kept.join(":")))
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------- the version that is tried
+
+/// Called first of all by a version that is being tried: it ends when the version that
+/// started it is gone or has seen enough, and after five minutes whatever happens.
+pub fn stay() {
+    crate::hooks::trial_break();
+    std::thread::spawn(|| {
+        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+        std::process::exit(0);
+    });
+    end_in_time();
+}
+
+fn end_in_time() {
+    std::thread::spawn(|| {
+        std::thread::sleep(LIFE);
+        std::process::exit(0);
+    });
+}
+
+/// The same for the helper of a service that is being tried, which has no such input.
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+pub fn stay_marked(trial: &Path) {
+    let mark = mark(trial);
+    std::thread::spawn(move || {
+        while mark.exists() {
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        std::process::exit(0);
+    });
+    end_in_time();
+}
+
+/// Says how it stands, in one step, so the reader never finds half a file.
+pub fn tell(trial: &Path, works: &Works) {
+    let mut works = works.clone();
+    crate::hooks::trial_says(&mut works);
+    let draft = trial.join("works.new");
+    // Windows refuses to replace a file that is being read just then.
+    for _ in 0..20 {
+        let written = std::fs::write(&draft, serde_json::to_vec(&works).unwrap_or_default());
+        if written.and_then(|()| std::fs::rename(&draft, trial.join("works.json"))).is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIMITS: Limits = Limits { start: START, reach: REACH, steady: STEADY };
+
+    fn watching(needs: Needs) -> Watch<'static> {
+        Watch { version: "0.8.0", needs, limits: LIMITS, ran: None, good: None }
+    }
+
+    fn works() -> Works {
+        Works { version: "0.8.0".into(), running: true, online: true, listening: true, no_screen: false }
+    }
+
+    fn at(seconds: u64) -> Duration {
+        Duration::from_secs(seconds)
+    }
+
+    const BOTH: Needs = Needs { online: true, listening: true, screen: true };
+
+    #[test]
+    fn a_version_works_when_what_worked_before_works_for_a_while() {
+        let mut watch = watching(BOTH);
+        assert_eq!(watch.look(at(1), true, None), Verdict::Wait);
+        assert_eq!(watch.look(at(5), true, Some(&works())), Verdict::Wait);
+        assert_eq!(watch.look(at(24), true, Some(&works())), Verdict::Wait);
+        assert_eq!(watch.look(at(25), true, Some(&works())), Verdict::Works);
+    }
+
+    #[test]
+    fn a_connection_that_comes_and_goes_starts_the_count_again() {
+        let mut watch = watching(BOTH);
+        watch.look(at(5), true, Some(&works()));
+        assert_eq!(watch.look(at(20), true, Some(&Works { online: false, ..works() })), Verdict::Wait);
+        assert_eq!(watch.look(at(30), true, Some(&works())), Verdict::Wait);
+        assert_eq!(watch.look(at(49), true, Some(&works())), Verdict::Wait);
+        assert_eq!(watch.look(at(50), true, Some(&works())), Verdict::Works);
+    }
+
+    #[test]
+    fn a_version_that_ends_or_never_starts_has_failed() {
+        assert!(matches!(watching(BOTH).look(at(1), false, None), Verdict::Failed(_)));
+        assert!(matches!(watching(BOTH).look(at(1), false, Some(&works())), Verdict::Failed(_)), "it worked and then fell over");
+        assert_eq!(watching(BOTH).look(START, true, None), Verdict::Wait);
+        assert!(matches!(watching(BOTH).look(START + at(1), true, None), Verdict::Failed(_)));
+        assert!(matches!(watching(BOTH).look(START + at(1), true, Some(&Works::default())), Verdict::Failed(_)));
+        let mut stopped = watching(BOTH);
+        stopped.look(at(5), true, Some(&works()));
+        assert!(matches!(stopped.look(at(96), true, Some(&Works { running: false, ..works() })), Verdict::Failed(_)));
+    }
+
+    #[test]
+    fn a_version_that_cannot_be_reached_has_failed_but_only_if_this_computer_was() {
+        for lost in [Works { online: false, ..works() }, Works { listening: false, ..works() }] {
+            let mut watch = watching(BOTH);
+            assert_eq!(watch.look(at(10), true, Some(&lost)), Verdict::Wait);
+            assert_eq!(watch.look(at(100), true, Some(&lost)), Verdict::Wait);
+            assert!(matches!(watch.look(at(101), true, Some(&lost)), Verdict::Failed(_)));
+        }
+        let mut offline = watching(Needs::default());
+        let alone = Works { online: false, listening: false, ..works() };
+        offline.look(at(5), true, Some(&alone));
+        assert_eq!(offline.look(at(25), true, Some(&alone)), Verdict::Works, "a repair of the connection must get in");
+    }
+
+    #[test]
+    fn a_trial_is_over_before_it_ends_by_itself() {
+        assert!(START + REACH + STEADY < LIFE);
+    }
+
+    #[test]
+    fn only_the_version_that_was_offered_gets_in() {
+        assert!(matches!(watching(BOTH).look(at(5), true, Some(&Works { version: "0.7.4".into(), ..works() })), Verdict::Failed(_)));
+    }
+
+    #[test]
+    fn a_screen_that_went_away_says_nothing_about_the_version() {
+        let gone = Works { online: false, listening: false, no_screen: true, ..works() };
+        assert_eq!(watching(BOTH).look(at(5), true, Some(&gone)), Verdict::CannotTell);
+        let mut never = watching(Needs::default());
+        never.look(at(5), true, Some(&gone));
+        assert_eq!(never.look(at(25), true, Some(&gone)), Verdict::Works, "there was none before either");
+    }
+
+    fn tries(tries: u32, last: u64) -> Tries {
+        Tries { version: "0.8.0".into(), tries, last }
+    }
+
+    #[test]
+    fn a_version_is_tried_three_times_most_of_a_day_apart() {
+        let day = APART.as_secs();
+        assert!(may_try(None, "0.8.0", 1_000));
+        assert!(!may_try(Some(&tries(1, 1_000)), "0.8.0", 1_000 + day - 1));
+        assert!(may_try(Some(&tries(2, 1_000)), "0.8.0", 1_000 + day));
+        assert!(!may_try(Some(&tries(3, 1_000)), "0.8.0", 1_000 + day * 100));
+        assert!(may_try(Some(&tries(3, 1_000)), "0.8.1", 1_001), "a newer version starts anew");
+        assert!(may_try(Some(&tries(1, 9_000_000)), "0.8.0", 1_000), "the clock was put back");
+        assert!(failed_before(Some(&tries(1, 0)), "0.8.0"));
+        assert!(!failed_before(Some(&tries(1, 0)), "0.8.1"));
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("remvanta-trial-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    #[test]
+    fn a_try_counts_from_its_beginning() {
+        let folder = scratch("memory");
+        begin(&folder, "0.8.0", 5).unwrap();
+        begin(&folder, "0.8.0", 6).unwrap();
+        assert_eq!(remembered(&folder), Some(tries(2, 6)));
+        begin(&folder, "0.8.1", 7).unwrap();
+        assert_eq!(remembered(&folder).map(|t| t.tries), Some(1));
+        settle(&folder, &folder, "0.8.0");
+        assert!(remembered(&folder).is_some(), "the version before still runs");
+        settle(&folder, &folder, "0.8.1");
+        assert!(remembered(&folder).is_none(), "it got in");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_is_no_program_is_a_failed_try_and_a_stopped_trial_is_none() {
+        let state = scratch("run");
+        let trial = folder(&state);
+        make_folder(&trial).unwrap();
+        let file = trial.join("new.exe");
+        std::fs::write(&file, "not a program").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+        let verdict = run(&mut Command::new(&file), &trial, &state, &state, "0.8.0", BOTH, &|| false);
+        assert!(matches!(verdict, Verdict::Failed(_)), "{verdict:?}");
+        assert!(failed_before(remembered(&state).as_ref(), "0.8.0"));
+        // A program that would run on, stopped at once.
+        #[cfg(unix)]
+        {
+            let verdict = run(Command::new("cat").arg("-"), &trial, &state, &state, "0.8.1", BOTH, &|| true);
+            assert_eq!(verdict, Verdict::CannotTell);
+            assert_eq!(remembered(&state).map(|t| t.version).as_deref(), Some("0.8.0"), "as it was before");
+        }
+        remove_folder(&trial);
+        assert!(!trial.exists());
+        std::fs::remove_dir_all(&state).unwrap();
+    }
+
+    #[test]
+    fn the_new_package_does_not_lean_on_the_old_one() {
+        let own = [
+            ("HOME", "/home/a"),
+            ("APPDIR", "/tmp/.mount_a"),
+            ("APPIMAGE", "/home/a/R.AppImage"),
+            ("LD_LIBRARY_PATH", "/tmp/.mount_a/usr/lib:/opt/lib"),
+            ("GTK_PATH", "/tmp/.mount_a/usr/lib/gtk-3.0"),
+            ("PATH", "/usr/bin:/bin"),
+        ];
+        let own = || own.iter().map(|(name, value)| (name.to_string(), value.to_string()));
+        let given: std::collections::HashMap<_, _> = environment(own(), Some("/tmp/.mount_a")).into_iter().collect();
+        assert_eq!(given.len(), 3);
+        assert_eq!(given["LD_LIBRARY_PATH"], "/opt/lib");
+        assert_eq!(given["PATH"], "/usr/bin:/bin");
+        assert_eq!(environment(own(), None).len(), 6);
+    }
+}

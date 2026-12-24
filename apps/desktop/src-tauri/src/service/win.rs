@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command as Program;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
-use std::sync::{Condvar, Mutex, mpsc};
+use std::sync::{Condvar, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use remvanta_engine::{AudioMode, ClipboardMode, Config, InputMode, UpdateConfig, Uuid};
@@ -49,6 +49,10 @@ use super::direct;
 use super::{Step, Word, host};
 use crate::firewall;
 use crate::paths::DEV;
+use crate::trial::{self, Verdict};
+
+/// The version this program says it is (a test build may say another one).
+const VERSION: &str = env!("REMVANTA_VERSION_SAID");
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
@@ -58,7 +62,26 @@ fn folder_from(variable: &str, fallback: &str) -> PathBuf {
     std::env::var_os(variable).map(PathBuf::from).unwrap_or_else(|| PathBuf::from(fallback))
 }
 
+/// Set in a service that is being tried, and in its helper: they work in the folder of the
+/// trial and touch nothing of the installed service's.
+static TRIAL: OnceLock<PathBuf> = OnceLock::new();
+
 fn state_dir() -> PathBuf {
+    TRIAL.get().map_or_else(real_state_dir, |trial| trial::copied_state(trial))
+}
+
+/// Goes on inside the trial's folder, which the installed service made. Every folder on the
+/// way to it must be the system's or the administrators' own.
+fn enter_trial() -> Result<(), String> {
+    let real = real_state_dir();
+    let trial = super::trial_folder(&real);
+    for folder in [&real, &real.join("service"), &trial, &trial::copied_state(&trial)] {
+        folder_trusted(folder)?;
+    }
+    TRIAL.set(trial).map_err(|_| "twice".to_owned())
+}
+
+pub fn real_state_dir() -> PathBuf {
     super::machine_state_dir(&folder_from("ProgramData", r"C:\ProgramData"), DEV)
 }
 
@@ -75,6 +98,11 @@ pub fn run(word: Word) -> i32 {
     match word {
         Word::App => 0,
         // Neither role goes on with a folder somebody else may have prepared.
+        Word::Trial => tried(),
+        Word::Helper if std::env::args().any(|word| word == super::TRIAL_HELPER) => match enter_trial() {
+            Ok(()) => helper(),
+            Err(error) => told(Err(error)),
+        },
         Word::Service | Word::Helper if folder_trusted(&state_dir()).is_err() => 1,
         Word::Service => service(),
         Word::Helper => helper(),
@@ -565,9 +593,12 @@ fn serve_sas() {
 
 // ---------------------------------------------------------------- the service's own updates
 
-/// Set when a new version is in place: the service stops its helper and ends without
-/// saying "stopped", so Windows starts it again, as the new version.
-static RESTART: AtomicBool = AtomicBool::new(false);
+/// A new version that is ready to be tried: its number and its program.
+type Ready = (String, PathBuf);
+
+/// Left by the thread that looks for updates for the service's own loop, which owns the
+/// helper and must stop it for a trial.
+static READY: Mutex<Option<Ready>> = Mutex::new(None);
 
 fn busy_note() -> PathBuf {
     state_dir().join("busy")
@@ -612,17 +643,16 @@ fn file_version(file: &Path) -> Option<String> {
     }
 }
 
-/// Looks for a newer version, takes the program out of its signed installer and puts it in
-/// place of this one. Gives the version when that happened.
-fn update_once() -> Result<Option<String>, String> {
+/// Looks for a newer version and takes the program out of its signed installer, next to this
+/// one's.
+fn fetch_update() -> Result<Option<Ready>, String> {
     let folder = state_dir().join("service");
     let Some(config) = update_config(&folder) else { return Ok(None) };
     let taken = folder.join("updated-to");
     let before = std::fs::read_to_string(&taken).ok();
-    let wanted = |offered: &str| super::worth_taking(offered, before.as_deref());
-    let Some((version, installer)) =
-        remvanta_engine::update::fetch(&config, env!("CARGO_PKG_VERSION"), wanted).map_err(|e| format!("{e:#}"))?
-    else {
+    let tries = trial::remembered(&folder);
+    let wanted = |offered: &str| super::worth_taking(offered, before.as_deref()) && trial::may_try(tries.as_ref(), offered, trial::now());
+    let Some((version, installer)) = remvanta_engine::update::fetch(&config, VERSION, wanted).map_err(|e| format!("{e:#}"))? else {
         return Ok(None);
     };
     let work = folder.join("update");
@@ -639,30 +669,47 @@ fn update_once() -> Result<Option<String>, String> {
     let status = run.status().map_err(|e| format!("the installer: {e}"))?;
     let new = out.join("Remvanta.exe");
     if !status.success() || !new.is_file() {
-        return Err(format!("the installer of {version} gave no program ({status})"));
+        let error = format!("the installer of {version} gave no program ({status})");
+        trial::unusable(&folder, &version, &error);
+        return Err(error);
     }
     // The signature covers the file, not the number the feed gave it: the program says itself
     // which version it is.
-    super::swap_allowed(&version, file_version(&new).as_deref(), env!("CARGO_PKG_VERSION"))?;
-    // Someone may have connected during the download. The next look takes it.
-    if busy_note().exists() {
-        return Ok(None);
+    super::swap_allowed(&version, file_version(&new).as_deref(), VERSION)?;
+    // Next to the installed one, in the folder only administrators can write.
+    let next = std::env::current_exe().map_err(|e| e.to_string())?.with_extension("new.exe");
+    std::fs::copy(&new, &next).map_err(|e| format!("copy the new program: {e}"))?;
+    let _ = std::fs::remove_dir_all(&work);
+    Ok(Some((version, next)))
+}
+
+/// Tries the new version with the helper of this one stopped, and puts it in place when it
+/// works. Says whether that happened.
+fn try_and_install((version, next): &Ready, needs: trial::Needs) -> Result<bool, String> {
+    let (state, folder) = (state_dir(), state_dir().join("service"));
+    let trial = super::trial_folder(&state);
+    trial::make_folder(&trial).map_err(|e| format!("{}: {e}", trial.display()))?;
+    let verdict =
+        trial::run(Program::new(next).arg(super::TRIAL), &trial, &state, &folder, version, needs, &|| STOP.load(Ordering::SeqCst));
+    trial::remove_folder(&trial);
+    if verdict != Verdict::Works {
+        return Ok(false);
     }
     // A running program cannot be overwritten, but it can be renamed. The new one is copied
-    // next to it first, so that no moment has no program at all for longer than two renames.
+    // next to it already, so that no moment has no program at all for longer than two renames.
     let own = std::env::current_exe().map_err(|e| e.to_string())?;
     let old = own.with_extension("old.exe");
-    let next = own.with_extension("new.exe");
     let _ = std::fs::remove_file(&old);
-    std::fs::copy(&new, &next).map_err(|e| format!("copy the new program: {e}"))?;
+    // On the disk before it takes the place: a power cut right after must not find half of it.
+    std::fs::OpenOptions::new().write(true).open(next).and_then(|file| file.sync_all()).map_err(|e| format!("the new program: {e}"))?;
     std::fs::rename(&own, &old).map_err(|e| format!("move the old program away: {e}"))?;
-    if let Err(error) = std::fs::rename(&next, &own) {
+    if let Err(error) = std::fs::rename(next, &own) {
         let _ = std::fs::rename(&old, &own);
         return Err(format!("put the new program in place: {error}"));
     }
-    let _ = std::fs::write(&taken, &version);
-    let _ = std::fs::remove_dir_all(&work);
-    Ok(Some(version))
+    let _ = std::fs::write(folder.join("updated-to"), version);
+    remvanta_engine::note(&format!("service: version {version} is in place, starting again as it"));
+    Ok(true)
 }
 
 fn serve_updates() {
@@ -671,12 +718,10 @@ fn serve_updates() {
         loop {
             if super::update_now(busy_note().exists(), looked.map(|at| at.elapsed())) {
                 looked = Some(Instant::now());
-                match update_once() {
-                    Ok(Some(version)) => {
-                        remvanta_engine::note(&format!("service: version {version} is in place, starting again as it"));
-                        RESTART.store(true, Ordering::SeqCst);
+                match fetch_update() {
+                    Ok(Some(ready)) => {
+                        *READY.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(ready);
                         WAKE.1.notify_all();
-                        return;
                     }
                     Ok(None) => {}
                     Err(error) => remvanta_engine::note(&format!("service: the update was not installed: {error}")),
@@ -761,7 +806,11 @@ impl Drop for Helper {
 /// Starts this program again as the helper: as the system, inside `session`.
 fn start_helper(session: u32) -> Result<Helper, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut command = wide(&super::command_line(&exe, "helper"));
+    let mut command = super::command_line(&exe, "helper");
+    if TRIAL.get().is_some() {
+        command = format!("{command} {}", super::TRIAL_HELPER);
+    }
+    let mut command = wide(&command);
     // The helper starts on the session's normal desktop and follows the one on screen itself.
     let mut desktop = wide(r"winsta0\default");
     // SAFETY: every pointer is valid for its call, and every handle opened here is closed here
@@ -830,25 +879,65 @@ unsafe extern "system" fn service_main(_count: u32, _arguments: *mut *mut u16) {
     report(SERVICE_START_PENDING);
     // Its own log, next to the helper's: two programs never write one file.
     remvanta_engine::log_to(&state_dir().join("service"));
-    remvanta_engine::note(&format!("service: {} started", env!("CARGO_PKG_VERSION")));
+    remvanta_engine::note(&format!("service: {} started", VERSION));
     report(SERVICE_RUNNING);
     serve_sas();
-    // What an update left behind: the program this one replaced.
+    // What an update or a trial left behind.
     if let Ok(own) = std::env::current_exe() {
-        let _ = std::fs::remove_file(own.with_extension("old.exe"));
+        for left in ["old.exe", "new.exe"] {
+            let _ = std::fs::remove_file(own.with_extension(left));
+        }
     }
+    let folder = state_dir().join("service");
+    trial::settle(&folder, &folder, VERSION);
     serve_updates();
+    keep_helper();
+    remvanta_engine::note("service: stopped");
+    report(SERVICE_STOPPED);
+}
 
+/// This program is not installed yet: the service that is started it as its child, to see
+/// whether it works on this PC. Windows knows nothing of it.
+fn tried() -> i32 {
+    if let Err(error) = enter_trial() {
+        return told(Err(error));
+    }
+    trial::stay();
+    // Where its helper says how it stands, as the installed one does.
+    if let Some(folder) = status_file().parent()
+        && let Err(error) = std::fs::create_dir_all(folder)
+    {
+        return told(Err(error.to_string()));
+    }
+    remvanta_engine::log_to(&state_dir().join("service"));
+    remvanta_engine::note(&format!("service: {VERSION} started, to be tried"));
+    keep_helper();
+    0
+}
+
+/// The service's own work, until it is stopped: one helper in the session that owns the
+/// screen, and a new version when one is ready.
+fn keep_helper() {
     let mut helper: Option<Helper> = None;
     let mut failures = 0u32;
     let mut not_before = Instant::now();
     while !STOP.load(Ordering::SeqCst) {
-        if RESTART.load(Ordering::SeqCst) {
-            if let Some(helper) = helper.take() {
-                helper.stop();
+        let ready = READY.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+        if let Some(ready) = ready {
+            // Someone may have connected during the download. The next look takes it.
+            if !busy_note().exists() {
+                let needs = super::needs(helper.as_ref().is_some_and(Helper::alive), read_status().as_ref());
+                if let Some(helper) = helper.take() {
+                    helper.stop();
+                }
+                match try_and_install(&ready, needs) {
+                    // No "stopped" is reported: to Windows the service failed, and it starts it again.
+                    Ok(true) => std::process::exit(1),
+                    Ok(false) => {}
+                    Err(error) => remvanta_engine::note(&format!("service: the update was not installed: {error}")),
+                }
             }
-            // No "stopped" is reported: to Windows the service failed, and it starts it again.
-            std::process::exit(1);
+            let _ = std::fs::remove_file(&ready.1);
         }
         if let Some(ended) = helper.take_if(|helper| !helper.alive()) {
             // A helper that ended within seconds could not run: the next one waits longer.
@@ -882,14 +971,18 @@ unsafe extern "system" fn service_main(_count: u32, _arguments: *mut *mut u16) {
             },
             _ => {}
         }
+        if let Some(trial) = TRIAL.get() {
+            let alive = helper.as_ref().is_some_and(Helper::alive);
+            let status = read_status().filter(|status| !status.version.is_empty());
+            // No session has the screen for a moment while Windows changes between two.
+            trial::tell(trial, &super::works(VERSION, alive, console != u32::MAX, status.as_ref()));
+        }
         let guard = WAKE.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let _ = WAKE.1.wait_timeout(guard, Duration::from_secs(1));
     }
     if let Some(helper) = helper.take() {
         helper.stop();
     }
-    remvanta_engine::note("service: stopped");
-    report(SERVICE_STOPPED);
 }
 
 fn service() -> i32 {
@@ -916,7 +1009,7 @@ fn config(state_dir: PathBuf) -> Config {
         platform: "windows".into(),
         // The mark at its end tells the console that this PC takes Ctrl+Alt+Del.
         os_version: super::system_name(&format!("{} {}", os.os_type(), os.version())),
-        app_version: env!("CARGO_PKG_VERSION").into(),
+        app_version: VERSION.into(),
         computer_name: gethostname::gethostname().to_string_lossy().into_owned(),
         can_host: true,
         input: InputMode::System,
@@ -932,6 +1025,7 @@ fn config(state_dir: PathBuf) -> Config {
         audio_stats: false,
         update: None::<UpdateConfig>,
         hardware: crate::tpm::key_store(),
+        trial: TRIAL.get().is_some(),
     }
 }
 
@@ -967,6 +1061,9 @@ fn ask_person(session_id: Uuid, text: String, answers: mpsc::Sender<(Uuid, bool)
 /// Where received files go, when the folder is Windows' own: a folder an ordinary user
 /// made or turned into a link is not written to by the system. No folder, no files.
 fn received_files() -> Option<PathBuf> {
+    if TRIAL.get().is_some() {
+        return None;
+    }
     let folder = super::received_files_dir(&folder_from("PUBLIC", r"C:\Users\Public"));
     match folder_trusted(&folder) {
         Ok(()) => Some(folder),
@@ -1001,12 +1098,18 @@ impl host::Seat for Desk {
 }
 
 fn helper() -> i32 {
+    if let Some(trial) = TRIAL.get() {
+        if crate::hooks::trial("break").as_deref() == Some("helper") {
+            return 1;
+        }
+        trial::stay_marked(trial);
+    }
     let folder = state_dir();
     remvanta_engine::on_secure_attention(ask_for_sas);
     // The clipboard is the signed-in person's. At the lock and sign-in screens it stays shut:
     // whoever connects then has not shown that they are that person.
     remvanta_engine::set_clipboard_gate(|| super::may_ask(&banner::desktop_on_screen()));
-    let places = host::Places { folder: folder.clone(), busy: busy_note(), status: status_file(), version: env!("CARGO_PKG_VERSION") };
+    let places = host::Places { folder: folder.clone(), busy: busy_note(), status: status_file(), version: VERSION };
     host::run(config(folder), places, &Desk { banner: Banner::start() })
 }
 

@@ -24,6 +24,9 @@ pub enum Word {
     App,
     Service,
     Helper,
+    /// A new version of the service that is being tried by the one that runs (`trial.rs`).
+    /// It takes no argument: what root or the system runs is told nothing by a caller.
+    Trial,
     Install,
     Uninstall,
     Join {
@@ -46,6 +49,38 @@ pub enum Word {
     Wrong(&'static str),
 }
 
+/// The first word of a service that is being tried, and what it adds to its helper's.
+pub const TRIAL: &str = "service-trial";
+pub const TRIAL_HELPER: &str = "--trial";
+
+/// The folder of the service's trials, in the folder only administrators may open.
+pub fn trial_folder(state: &Path) -> PathBuf {
+    crate::trial::folder(&state.join("service"))
+}
+
+/// What the installed service asks of a new version: what its own helper does right now.
+pub fn needs(helper: bool, status: Option<&Status>) -> crate::trial::Needs {
+    let status = status.filter(|_| helper);
+    crate::trial::Needs {
+        online: status.is_some_and(|status| status.online),
+        listening: status.is_some_and(|status| status.direct.as_ref().is_some_and(|direct| direct.listening)),
+        screen: helper,
+    }
+}
+
+/// What a service that is being tried says about itself. Its helper is the host: without one
+/// it runs only where there is no screen to share.
+pub fn works(version: &str, helper: bool, screen: bool, status: Option<&Status>) -> crate::trial::Works {
+    let needs = needs(helper, status);
+    crate::trial::Works {
+        version: version.into(),
+        running: !screen || (helper && status.is_some()),
+        online: needs.online,
+        listening: needs.listening,
+        no_screen: !screen,
+    }
+}
+
 /// Reads the role from the arguments (without the program's own name).
 pub fn word(arguments: &[String]) -> Word {
     // `--ask` is an option of adding the PC (see `asks`) and `--talk=` how the app is spoken
@@ -56,6 +91,7 @@ pub fn word(arguments: &[String]) -> Word {
     match arguments.first().map(String::as_str) {
         Some("service") => Word::Service,
         Some("helper") => Word::Helper,
+        Some(TRIAL) => Word::Trial,
         Some("service-install") => Word::Install,
         Some("service-uninstall") => Word::Uninstall,
         Some("service-join") => match rest {
@@ -420,6 +456,21 @@ mod tests {
         assert_eq!(word(&arguments(&["service-uninstall"])), Word::Uninstall);
         // A role is only its first word: the app is never turned into a service by an option.
         assert_eq!(word(&arguments(&["--background", "service"])), Word::App);
+    }
+
+    #[test]
+    fn a_service_that_is_tried_is_told_nothing_and_says_what_its_helper_does() {
+        assert_eq!(word(&arguments(&["service-trial"])), Word::Trial);
+        assert_eq!(word(&arguments(&["service-trial", "/tmp/other"])), Word::Trial, "and what follows is not read");
+        assert_eq!(word(&arguments(&["helper", TRIAL_HELPER])), Word::Helper);
+        let status = Status { online: true, ..Default::default() };
+        assert!(needs(true, Some(&status)).online);
+        assert!(!needs(false, Some(&status)).online, "a helper that is gone left its last word behind");
+        assert!(!works("0.8.0", true, true, None).running, "its helper has said nothing yet");
+        assert!(works("0.8.0", true, true, Some(&status)).online);
+        assert!(!works("0.8.0", false, true, Some(&status)).running);
+        let nothing = works("0.8.0", false, false, None);
+        assert!(nothing.running && nothing.no_screen);
     }
 
     #[test]

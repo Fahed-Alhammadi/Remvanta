@@ -241,6 +241,27 @@ Function SkipWhenPassive
   ${EndIf}
 FunctionEnd
 
+; An update that cannot go on. Nobody may be at this PC: the app that is there starts again,
+; so that the PC can still be reached.
+Function GiveUp
+  Delete "$INSTDIR\${EXE}.new"
+  ${If} $Restart == 1
+  ${AndIf} ${FileExists} "$INSTDIR\${EXE}"
+    Exec '"$INSTDIR\${EXE}"'
+  ${EndIf}
+  SetErrorLevel 2
+  Quit
+FunctionEnd
+
+; The same when the installer itself gave up (a full disk, for one).
+Function .onInstFailed
+  Delete "$INSTDIR\${EXE}.new"
+  ${If} $Restart == 1
+  ${AndIf} ${FileExists} "$INSTDIR\${EXE}"
+    Exec '"$INSTDIR\${EXE}"'
+  ${EndIf}
+FunctionEnd
+
 ; The running app locks its own program file. After "Restart to update" it ends by
 ; itself; this waits for that, up to 30 seconds.
 Function WaitUntilClosed
@@ -258,7 +279,7 @@ Function WaitUntilClosed
     IntOp $R2 $R2 + 1
     ${If} $R2 > 60
       ${If} $Passive == 1
-        Abort "${APP} is still running. Close it and start the update again."
+        Call GiveUp
       ${EndIf}
       MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "${APP} is still running. Close it, then choose Retry." IDRETRY +2
       Abort
@@ -309,14 +330,44 @@ Section "Remvanta" SecMain
     ${EndIf}
   ${EndIf}
 !endif
-  ; The old version's files go first, so that a file a new version no longer has does not
-  ; stay. Only a folder this installer made is emptied: it has both of these files in it.
-  ${If} ${FileExists} "$INSTDIR\uninstall.exe"
-  ${AndIf} ${FileExists} "$INSTDIR\${EXE}"
-    RMDir /r "$INSTDIR"
-  ${EndIf}
+  ; The new program is written next to the old one and takes its place in one step, so there
+  ; is a whole program here at every moment. The app is this one file.
   SetOutPath "$INSTDIR"
-  File /r "${SOURCE}\*.*"
+  ClearErrors
+  File "/oname=${EXE}.new" "${SOURCE}\${EXE}"
+  ${If} ${Errors}
+    StrCpy $R0 0
+  ${Else}
+    ; 9: replace the file that is there, and come back when it is on the disk.
+    System::Call 'kernel32::MoveFileExW(w "$INSTDIR\${EXE}.new", w "$INSTDIR\${EXE}", i 9) i .R0'
+  ${EndIf}
+  ${If} $R0 == 0
+    ${If} $Passive == 1
+      Call GiveUp
+    ${EndIf}
+    Delete "$INSTDIR\${EXE}.new"
+    MessageBox MB_OK|MB_ICONSTOP "${APP} could not be written to $INSTDIR. Nothing was changed." /SD IDOK
+    Abort
+  ${EndIf}
+  ; Files of an older version (the apps before 0.4.0 had many). Only a folder this
+  ; installer made is cleaned: it has its uninstaller in it.
+  ${If} ${FileExists} "$INSTDIR\uninstall.exe"
+    FindFirst $R1 $R2 "$INSTDIR\*.*"
+    ${DoWhile} $R2 != ""
+      ${If} $R2 != "."
+      ${AndIf} $R2 != ".."
+      ${AndIf} $R2 != "${EXE}"
+      ${AndIf} $R2 != "uninstall.exe"
+        ${If} ${FileExists} "$INSTDIR\$R2\*.*"
+          RMDir /r "$INSTDIR\$R2"
+        ${Else}
+          Delete "$INSTDIR\$R2"
+        ${EndIf}
+      ${EndIf}
+      FindNext $R1 $R2
+    ${Loop}
+    FindClose $R1
+  ${EndIf}
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
   CreateShortcut "$SMPROGRAMS\${APP}.lnk" "$INSTDIR\${EXE}"

@@ -1,7 +1,7 @@
 // What the Settings and About pages say. No drawing here.
 import type { Update } from "../core";
 
-export interface UpdateView { text: string; action: "" | "check" | "restart" | "download"; bad: boolean; busy: boolean }
+export interface UpdateView { text: string; action: "" | "check" | "restart" | "retry" | "download"; bad: boolean; busy: boolean }
 
 /** The line about updates and the one thing the person can do about it. */
 export function updateView(update: Update | null): UpdateView {
@@ -10,7 +10,9 @@ export function updateView(update: Update | null): UpdateView {
     case "checking": return { text: "Looking for a new version", action: "", bad: false, busy: true };
     case "downloading": return { text: `Downloading version ${version}`, action: "", bad: false, busy: true };
     case "current": return { text: "This is the newest version.", action: "check", bad: false, busy: false };
-    case "ready": return { text: `Version ${version} is ready.`, action: "restart", bad: false, busy: false };
+    case "trying": return { text: `Checking that version ${version} works on this computer. Nobody can connect for about a minute.`, action: "", bad: false, busy: true };
+    case "ready": if (update.refused) return { text: `Version ${version} did not work on this computer, so the version you have stays.`, action: "retry", bad: true, busy: false };
+      return { text: `Version ${version} is ready.`, action: "restart", bad: false, busy: false };
     case "manual": return { text: `Version ${version} is out. This copy cannot update itself.`, action: "download", bad: false, busy: false };
     case "failed": return { text: `Could not look for a new version: ${update.error ?? ""}`, action: "check", bad: true, busy: false };
     default: return { text: "", action: "check", bad: false, busy: false };

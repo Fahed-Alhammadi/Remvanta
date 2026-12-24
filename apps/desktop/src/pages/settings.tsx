@@ -152,6 +152,7 @@ export function Settings() {
           <span className="row-title">Version {info.version}{update.text && <span className={`row-note ${update.bad ? "bad" : ""}`} role="status">{update.text}</span>}</span>
           {update.action === "check" && <button className="button secondary compact" onClick={updateCheck}>Check for updates</button>}
           {update.action === "restart" && <button className="button primary compact" onClick={updateInstall}>Restart to update</button>}
+          {update.action === "retry" && <button className="button secondary compact" onClick={updateInstall}>Try it again</button>}
           {update.action === "download" && <button className="button secondary compact" onClick={() => openLink("releases")}>Open the download page</button>}
         </div>
       </div>

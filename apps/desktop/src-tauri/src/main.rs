@@ -16,6 +16,7 @@ mod shell;
 mod tpm;
 mod track;
 mod tray;
+mod trial;
 mod updater;
 mod windows;
 
@@ -32,8 +33,14 @@ fn main() {
             role => std::process::exit(service::system::run(role)),
         }
     }
-    // A development build is an app of its own: it never stands in for an installed Remvanta.
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
     let mut context = tauri::generate_context!();
+    if let [word, folder] = arguments.as_slice()
+        && word == trial::WORD
+    {
+        return tried(context, folder.into());
+    }
+    // A development build is an app of its own: it never stands in for an installed Remvanta.
     if paths::DEV {
         context.config_mut().identifier = "io.remvanta.desktop.dev".into();
     }
@@ -112,5 +119,29 @@ fn main() {
             tauri::RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
             tauri::RunEvent::Exit => app.state::<pipe::Pipe>().shutdown(),
             _ => {}
+        });
+}
+
+/// This version is not installed yet: the one that is started it to see whether it works on
+/// this computer (`trial.rs`). Everything starts as it always does, but nobody sees it and it
+/// leaves nothing behind outside its folder: no window, no tray, no start-up entry.
+fn tried(context: tauri::Context, folder: std::path::PathBuf) {
+    trial::stay();
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
+            app.manage(pipe::try_out(app.handle(), folder)?);
+            Ok(())
+        })
+        .build(context)
+        .expect("the app could not start")
+        .run(|_, event| {
+            if let tauri::RunEvent::ExitRequested { api, code: None, .. } = event {
+                api.prevent_exit();
+            }
         });
 }

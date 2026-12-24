@@ -14,7 +14,7 @@ use crate::shell::Shell;
 use crate::track::Track;
 use crate::tray::{self, Tray};
 use crate::updater::Updater;
-use crate::{hooks, paths, updater, windows};
+use crate::{hooks, paths, trial, updater, windows};
 
 /// The running core, and what a window that opens later must be told.
 pub struct Pipe {
@@ -66,6 +66,15 @@ impl Pipe {
         }
     }
 
+    /// What works on this computer right now: a new version must be able to do the same.
+    pub fn needs(&self) -> trial::Needs {
+        trial::Needs {
+            online: self.reach.lock().is_ok_and(|reach| reach.1),
+            listening: self.listening.load(std::sync::atomic::Ordering::Relaxed),
+            screen: false,
+        }
+    }
+
     pub fn shutdown(&self) {
         if let Ok(mut engine) = self.engine.lock()
             && let Some(engine) = engine.take()
@@ -83,15 +92,14 @@ pub fn state_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(paths::state_dir(paths::system(), &data, paths::DEV))
 }
 
-fn config(app: &AppHandle) -> Result<Config, String> {
-    let state_dir = state_dir(app)?;
+fn config(app: &AppHandle, state_dir: PathBuf) -> Config {
     // A test run keeps its files with its state, away from the real Downloads folder.
     let files_dir = match hooks::dev_option("STATE_DIR") {
         Some(folder) => Some(PathBuf::from(folder).join("Received")),
         None => app.path().download_dir().ok().map(|d| paths::received_dir(&d, paths::DEV)),
     };
     let os = os_info::get();
-    Ok(Config {
+    Config {
         state_dir,
         platform: paths::system().into(),
         os_version: format!("{} {}", os.os_type(), os.version()),
@@ -121,7 +129,31 @@ fn config(app: &AppHandle) -> Result<Config, String> {
         hardware: crate::tpm::key_store(),
         #[cfg(not(any(target_os = "macos", windows)))]
         hardware: None,
-    })
+        trial: false,
+    }
+}
+
+/// The core of a version that is being tried (`trial.rs`). It says in the trial's folder how
+/// it stands, and does nothing else.
+pub fn try_out(app: &AppHandle, folder: PathBuf) -> Result<TriedCore, String> {
+    let config = Config { trial: true, files_dir: None, ..config(app, trial::copied_state(&folder)) };
+    let version = config.app_version.clone();
+    let works = Mutex::new(trial::Works { version, ..Default::default() });
+    let events = move |event: Event| {
+        let Ok(mut works) = works.lock() else { return };
+        match event {
+            Event::State { online, .. } => (works.running, works.online) = (true, online),
+            Event::Direct { listening, .. } => works.listening = listening,
+            _ => return,
+        }
+        trial::tell(&folder, &works);
+    };
+    Engine::start(config, events, None).map(|engine| TriedCore { _engine: Mutex::new(engine) }).map_err(|e| e.to_string())
+}
+
+/// Keeps the core of a trial running for as long as the app does.
+pub struct TriedCore {
+    _engine: Mutex<Engine>,
 }
 
 /// The server gave the line with which the system service takes this PC over. An
@@ -216,7 +248,7 @@ fn hand_over(app: &AppHandle, talk: &mut crate::service::direct::Talk) -> Result
 
 /// Starts the core. Every event goes to the pages as the Tauri event `core`.
 pub fn start(app: &AppHandle) -> Result<(), String> {
-    let config = config(app)?;
+    let config = config(app, state_dir(app)?);
     let handle = app.clone();
     let events = move |event: Event| {
         // For the service, and for no page: it holds the password's record.

@@ -4051,6 +4051,7 @@ name = "remvanta-desktop"
 version = "0.7.4"
 dependencies = [
  "gethostname",
+ "libc",
  "os_info",
  "remvanta-engine",
  "remvanta-protocol",

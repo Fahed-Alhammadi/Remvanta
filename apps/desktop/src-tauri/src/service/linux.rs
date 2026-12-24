@@ -8,9 +8,8 @@
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Program, Stdio};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use remvanta_engine::{AudioMode, ClipboardMode, Config, InputMode, UpdateConfig, Uuid};
@@ -19,16 +18,40 @@ use super::direct;
 use super::seat::{self, Change, Facts, Screen};
 use super::{Status, Word, host, x11};
 use crate::paths::DEV;
+use crate::trial::{self, Verdict};
 
 /// The version this program says it is (a test build may say another one).
 const VERSION: &str = env!("REMVANTA_VERSION_SAID");
 
-fn state_dir() -> PathBuf {
+/// Set in a service that is being tried, and in its helper: they work in the folder of the
+/// trial and touch nothing of the installed service's.
+static TRIAL: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn real_state_dir() -> PathBuf {
     seat::state_dir(DEV)
 }
 
+fn state_dir() -> PathBuf {
+    TRIAL.get().map_or_else(real_state_dir, |trial| trial::copied_state(trial))
+}
+
+fn status_dir() -> PathBuf {
+    TRIAL.get().map_or_else(|| seat::status_dir(DEV), |trial| trial.join("status"))
+}
+
+/// Goes on inside the trial's folder, which the installed service made. Every folder on the
+/// way to it must be root's own.
+fn enter_trial() -> Result<(), String> {
+    let real = real_state_dir();
+    let trial = super::trial_folder(&real);
+    for folder in [&real, &real.join("service"), &trial, &trial::copied_state(&trial)] {
+        trusted(folder)?;
+    }
+    TRIAL.set(trial).map_err(|_| "twice".to_owned())
+}
+
 fn status_file() -> PathBuf {
-    seat::status_dir(DEV).join("status.json")
+    status_dir().join("status.json")
 }
 
 fn busy_note() -> PathBuf {
@@ -47,6 +70,11 @@ pub fn run(word: Word) -> i32 {
         Word::Wrong(text) => told(Err(text.into())),
         _ if !is_root() => told(Err("This needs root. Start it with sudo.".into())),
         // Neither role goes on with a folder somebody else may have prepared.
+        Word::Trial => tried(),
+        Word::Helper if std::env::args().any(|word| word == super::TRIAL_HELPER) => match enter_trial() {
+            Ok(()) => helper(),
+            Err(error) => told(Err(error)),
+        },
         Word::Service | Word::Helper if make_dir(&state_dir(), 0o700).is_err() => 1,
         Word::Service => service(),
         Word::Helper => helper(),
@@ -248,12 +276,37 @@ fn unpack(package: &Path, into: &Path) -> Result<PathBuf, String> {
     Ok(folder)
 }
 
-/// Puts `new` where the service's program lives, in two renames, keeping the one that was
-/// there as `.old` until the next start.
+/// Exchanges two folders in one step: no moment has none of them. Not every file system can.
+fn exchange(one: &Path, other: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let text = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes());
+    let (Ok(one), Ok(other)) = (text(one), text(other)) else { return false };
+    // SAFETY: both paths end in zero and live through the call.
+    unsafe { libc::renameat2(libc::AT_FDCWD, one.as_ptr(), libc::AT_FDCWD, other.as_ptr(), libc::RENAME_EXCHANGE) == 0 }
+}
+
+/// Everything written so far is on the disk of `folder` after this.
+fn on_the_disk(folder: &Path) {
+    use std::os::fd::AsRawFd;
+    if let Ok(folder) = std::fs::File::open(folder) {
+        // SAFETY: the file is open for the whole call.
+        unsafe { libc::syncfs(folder.as_raw_fd()) };
+    }
+}
+
+/// Puts `new` where the service's program lives, keeping the one that was there as `.old`
+/// until the next start.
 fn put_in_place(new: &Path) -> Result<(), String> {
     let folder = seat::program_dir(DEV);
     let old = folder.with_extension("old");
     let _ = std::fs::remove_dir_all(&old);
+    // A power cut after the exchange must not find half a program.
+    on_the_disk(new);
+    if exchange(new, &folder) {
+        let _ = std::fs::rename(new, &old);
+        on_the_disk(folder.parent().unwrap_or(&folder));
+        return Ok(());
+    }
     let had = folder.exists();
     if had {
         std::fs::rename(&folder, &old).map_err(|e| format!("move the old program away: {e}"))?;
@@ -423,8 +476,6 @@ fn screen_in_front() -> Option<Screen> {
 
 // ---------------------------------------------------------------- updates
 
-static RESTART: AtomicBool = AtomicBool::new(false);
-
 /// Where updates come from. A development build never asks the real feed by itself: it
 /// looks only where a test told it to, in a file only root can write.
 fn update_config(folder: &Path) -> Option<UpdateConfig> {
@@ -436,9 +487,16 @@ fn update_config(folder: &Path) -> Option<UpdateConfig> {
     Some(UpdateConfig { feed: value["feed"].as_str()?.into(), public_key: value["public_key"].as_str()?.into(), executable: None })
 }
 
-/// Looks for a newer version, takes the program out of its signed package and puts it in
-/// place of this one. Gives the version when that happened.
-fn update_once() -> Result<Option<String>, String> {
+/// A new version that is ready to be tried: its number and the folder with its program.
+type Ready = (String, PathBuf);
+
+/// Left by the thread that looks for updates for the service's own loop, which owns the
+/// helper and must stop it for a trial.
+static READY: Mutex<Option<Ready>> = Mutex::new(None);
+
+/// Looks for a newer version and takes the program out of its signed package, next to this
+/// one's.
+fn fetch_update() -> Result<Option<Ready>, String> {
     let program = seat::program_dir(DEV);
     // Only a program that came out of a package can be replaced by one.
     if !seat::program(&program, true).is_file() {
@@ -448,7 +506,8 @@ fn update_once() -> Result<Option<String>, String> {
     let Some(config) = update_config(&folder) else { return Ok(None) };
     let taken = folder.join("updated-to");
     let before = std::fs::read_to_string(&taken).ok();
-    let wanted = |offered: &str| super::worth_taking(offered, before.as_deref());
+    let tries = trial::remembered(&folder);
+    let wanted = |offered: &str| super::worth_taking(offered, before.as_deref()) && trial::may_try(tries.as_ref(), offered, trial::now());
     let Some((version, package)) = remvanta_engine::update::fetch(&config, VERSION, wanted).map_err(|e| format!("{e:#}"))? else {
         return Ok(None);
     };
@@ -460,7 +519,9 @@ fn update_once() -> Result<Option<String>, String> {
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
     let unpacked = unpack(&file, &work);
     let _ = std::fs::remove_file(&file);
-    let unpacked = unpacked?;
+    let unpacked = unpacked.inspect_err(|error| {
+        trial::unusable(&folder, &version, error);
+    })?;
     // The signature covers the file, not the number the feed gave it: the program says itself
     // which version it is.
     let inside = std::fs::read(seat::program(&unpacked, false)).ok().and_then(|bytes| seat::version_in(&bytes));
@@ -468,15 +529,26 @@ fn update_once() -> Result<Option<String>, String> {
         let _ = std::fs::remove_dir_all(&work);
         return Err(refused);
     }
-    // Someone may have connected during the download. The next look takes it.
-    if busy_note().exists() {
-        let _ = std::fs::remove_dir_all(&work);
-        return Ok(None);
+    Ok(Some((version, unpacked)))
+}
+
+/// Tries the new version with the helper of this one stopped, and puts it in place when it
+/// works. Says whether that happened.
+fn try_and_install((version, unpacked): Ready, needs: trial::Needs) -> Result<bool, String> {
+    let (state, folder) = (state_dir(), state_dir().join("service"));
+    let trial = super::trial_folder(&state);
+    trial::make_folder(&trial).map_err(|e| format!("{}: {e}", trial.display()))?;
+    let mut program = Program::new(seat::program(&unpacked, true));
+    program.arg(super::TRIAL);
+    let verdict = trial::run(&mut program, &trial, &state, &folder, &version, needs, &|| false);
+    trial::remove_folder(&trial);
+    if verdict != Verdict::Works {
+        return Ok(false);
     }
     put_in_place(&unpacked)?;
-    let _ = std::fs::write(&taken, &version);
-    let _ = std::fs::remove_dir_all(&work);
-    Ok(Some(version))
+    let _ = std::fs::write(folder.join("updated-to"), &version);
+    remvanta_engine::note(&format!("service: version {version} is in place, starting again as it"));
+    Ok(true)
 }
 
 fn serve_updates() {
@@ -485,12 +557,8 @@ fn serve_updates() {
         loop {
             if super::update_now(busy_note().exists(), looked.map(|at| at.elapsed())) {
                 looked = Some(Instant::now());
-                match update_once() {
-                    Ok(Some(version)) => {
-                        remvanta_engine::note(&format!("service: version {version} is in place, starting again as it"));
-                        RESTART.store(true, Ordering::SeqCst);
-                        return;
-                    }
+                match fetch_update() {
+                    Ok(Some(ready)) => *READY.lock().expect("ready") = Some(ready),
                     Ok(None) => {}
                     Err(error) => remvanta_engine::note(&format!("service: the update was not installed: {error}")),
                 }
@@ -522,7 +590,12 @@ impl Helper {
 fn start_helper(screen: &Screen) -> Result<Helper, String> {
     let own = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut helper = Program::new(own);
-    helper.arg("helper").env("DISPLAY", &screen.display).env_remove("WAYLAND_DISPLAY").stdin(Stdio::null());
+    helper
+        .arg("helper")
+        .args(TRIAL.get().map(|_| super::TRIAL_HELPER))
+        .env("DISPLAY", &screen.display)
+        .env_remove("WAYLAND_DISPLAY")
+        .stdin(Stdio::null());
     match &screen.auth {
         Some(file) => helper.env("XAUTHORITY", file),
         None => helper.env_remove("XAUTHORITY"),
@@ -540,33 +613,57 @@ fn tell_no_screen(told: &mut bool) {
     *told = host::write_status(&status_file(), &status);
 }
 
+/// This program is not installed yet: the service that is started it as its child, to see
+/// whether it works on this PC.
+fn tried() -> i32 {
+    if let Err(error) = enter_trial() {
+        return told(Err(error));
+    }
+    trial::stay();
+    service()
+}
+
 fn service() -> i32 {
     let state = state_dir();
-    if let Err(why) = make_dir(&seat::status_dir(DEV), 0o755) {
+    if let Err(why) = make_dir(&status_dir(), 0o755) {
         eprintln!("{why}");
         return 1;
     }
-    // Made again if an administrator took it away; without it no file is taken.
-    let _ = make_dir(&seat::files_dir(DEV), 0o755);
     remvanta_engine::log_to(&state.join("service"));
     remvanta_engine::note(&format!("service: {VERSION} started"));
-    let _ = std::fs::write(seat::status_dir(DEV).join("service.pid"), std::process::id().to_string());
-    // What an update, or an install that was cut short, left behind.
-    let _ = std::fs::remove_dir_all(seat::program_dir(DEV).with_extension("old"));
+    let _ = std::fs::write(status_dir().join("service.pid"), std::process::id().to_string());
     let _ = std::fs::remove_file(busy_note());
-    serve_updates();
+    if TRIAL.get().is_none() {
+        // Made again if an administrator took it away; without it no file is taken.
+        let _ = make_dir(&seat::files_dir(DEV), 0o755);
+        // What an update, a trial or an install that was cut short left behind.
+        for left in ["old", "new"] {
+            let _ = std::fs::remove_dir_all(seat::program_dir(DEV).with_extension(left));
+        }
+        let folder = state.join("service");
+        trial::settle(&folder, &folder, VERSION);
+        serve_updates();
+    }
 
     let mut helper: Option<Helper> = None;
     let mut failures = 0u32;
     let mut not_before = Instant::now();
     let mut told_no_screen = false;
     loop {
-        if RESTART.load(Ordering::SeqCst) {
+        let ready = READY.lock().expect("ready").take();
+        // Someone may have connected during the download. The next look takes it.
+        if let Some(ready) = ready.filter(|_| !busy_note().exists()) {
+            let needs = super::needs(helper.as_mut().is_some_and(Helper::alive), read_status().as_ref());
             if let Some(helper) = helper.take() {
                 helper.stop();
             }
-            // systemd starts the service again, as the new program.
-            return 1;
+            match try_and_install(ready, needs) {
+                // systemd starts the service again, as the new program.
+                Ok(true) => return 1,
+                Ok(false) => {}
+                Err(error) => remvanta_engine::note(&format!("service: the update was not installed: {error}")),
+            }
+            let _ = std::fs::remove_dir_all(seat::program_dir(DEV).with_extension("new"));
         }
         if helper.as_mut().is_some_and(|helper| !helper.alive()) {
             let ended = helper.take().expect("just seen");
@@ -603,6 +700,12 @@ fn service() -> i32 {
         }
         if helper.is_none() && front.is_none() {
             tell_no_screen(&mut told_no_screen);
+        }
+        if let Some(trial) = TRIAL.get() {
+            let alive = helper.as_mut().is_some_and(Helper::alive);
+            // Its helper's word, not the one this loop leaves when no helper runs.
+            let status = read_status().filter(|status| !status.version.is_empty());
+            trial::tell(trial, &super::works(VERSION, alive, front.is_some(), status.as_ref()));
         }
         std::thread::sleep(Duration::from_secs(1));
     }
@@ -668,6 +771,9 @@ impl host::Seat for Desk {
 
 /// Where received files go, when the folder is root's own. No folder, no files.
 fn received_files() -> Option<PathBuf> {
+    if TRIAL.get().is_some() {
+        return None;
+    }
     let folder = seat::files_dir(DEV);
     match trusted(&folder) {
         Ok(()) => Some(folder),
@@ -700,10 +806,17 @@ fn config(state_dir: PathBuf) -> Config {
         audio_stats: false,
         update: None::<UpdateConfig>,
         hardware: None,
+        trial: TRIAL.get().is_some(),
     }
 }
 
 fn helper() -> i32 {
+    if let Some(trial) = TRIAL.get() {
+        if crate::hooks::trial("break").as_deref() == Some("helper") {
+            return 1;
+        }
+        trial::stay_marked(trial);
+    }
     let folder = state_dir();
     // The clipboard is the signed-in person's. At the lock and sign-in screens it stays shut:
     // whoever connects then has not shown that they are that person.

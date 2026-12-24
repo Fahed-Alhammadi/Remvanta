@@ -30,8 +30,11 @@ function Invoke-Checked([scriptblock] $command) {
     if ($LASTEXITCODE -ne 0) { throw "a build step failed (exit code $LASTEXITCODE)" }
 }
 $version = (Select-String -Path (Join-Path $tauri 'Cargo.toml') -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+# What an earlier build in this window left behind is not this build's.
+Remove-Item Env:TAURI_CONFIG, Env:REMVANTA_TEST_VERSION -ErrorAction SilentlyContinue
 if ($TestVersion) {
     $version = $TestVersion
+    $env:REMVANTA_TEST_VERSION = $TestVersion
     $env:TAURI_CONFIG = (@{ version = $TestVersion } | ConvertTo-Json -Compress)
 }
 $pnpm = (Get-Content (Join-Path $here 'package.json') -Raw | ConvertFrom-Json).packageManager -replace '^pnpm@', ''

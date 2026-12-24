@@ -94,3 +94,69 @@ pub fn old_start_choice() -> Option<bool> {
         _ => None,
     }
 }
+
+/// Whether this app's bundle can be replaced without asking anybody: the person may write to
+/// it and to its folder, and macOS runs it from its own place, not from a read-only copy (as
+/// it does with an app that was never moved out of Downloads). Else the updater would ask for
+/// an administrator, and wait for ever on a Mac nobody sits at.
+pub fn own_bundle_replaceable(program: &std::path::Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let writable = |path: &std::path::Path| {
+        std::ffi::CString::new(path.as_os_str().as_bytes()).is_ok_and(|path| {
+            // SAFETY: the path ends in zero and lives through the call.
+            unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
+        })
+    };
+    bundle_of(program).is_some_and(|bundle| writable(bundle) && bundle.parent().is_some_and(writable))
+}
+
+fn bundle_of(program: &std::path::Path) -> Option<&std::path::Path> {
+    if program.components().any(|part| part.as_os_str() == "AppTranslocation") {
+        return None;
+    }
+    program
+        .parent()
+        .filter(|folder| folder.ends_with("Contents/MacOS"))?
+        .parent()?
+        .parent()
+        .filter(|b| b.extension().is_some_and(|e| e == "app"))
+}
+
+/// Whether an app that describes itself so (its Info.plist) runs on this version of macOS.
+pub fn new_enough(about: &str, system: &str) -> bool {
+    let numbers = |text: &str| -> Vec<u64> { text.trim().split('.').map_while(|part| part.parse().ok()).collect() };
+    let needs = about
+        .split_once("<key>LSMinimumSystemVersion</key>")
+        .and_then(|(_, rest)| rest.split_once("<string>"))
+        .and_then(|(_, rest)| rest.split_once("</string>"))
+        .map(|(version, _)| numbers(version));
+    let system = numbers(system);
+    needs.is_none_or(|needs| system.is_empty() || system >= needs)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    #[test]
+    fn only_a_bundle_in_its_own_place_is_replaced() {
+        assert_eq!(
+            bundle_of(Path::new("/Applications/Remvanta.app/Contents/MacOS/remvanta")),
+            Some(Path::new("/Applications/Remvanta.app"))
+        );
+        assert_eq!(bundle_of(Path::new("/private/var/folders/x/AppTranslocation/1/d/Remvanta.app/Contents/MacOS/remvanta")), None);
+        assert_eq!(bundle_of(Path::new("/tmp/remvanta")), None);
+        assert!(!own_bundle_replaceable(Path::new("/System/Applications/Calculator.app/Contents/MacOS/Calculator")));
+    }
+
+    #[test]
+    fn a_version_for_a_newer_macos_is_told_apart() {
+        let about = "<key>LSMinimumSystemVersion</key>\n\t<string>14.6</string>";
+        assert!(new_enough(about, "14.6"));
+        assert!(new_enough(about, "27.3.0"));
+        assert!(!new_enough(about, "14.5.1"));
+        assert!(new_enough("", "14.5"));
+    }
+}

@@ -1,14 +1,17 @@
 //! Updates, with Tauri's updater: it reads the feed, downloads the new build, checks its
 //! signature against this project's key and puts it in place. This file decides when that
 //! happens and tells the pages. The app restarts for it when the person asks, or by itself
-//! when they allowed that (`installs_alone`) and nobody is connected (ADR 0015).
+//! when they allowed that (`installs_alone`) and nobody is connected (ADR 0015). Either way
+//! the new version is tried on this computer first (`trial.rs`, ADR 0019).
 //!
 //! What the pages are told is the `update` event of docs/core-interface.md, with the same
 //! states the earlier apps used: `idle`, `checking`, `current`, `downloading`, `ready`
-//! (downloaded and checked: offer "Restart to update"), `manual` (a newer version exists
-//! and this copy cannot replace itself), `failed`.
+//! (downloaded and checked: offer "Restart to update"), `trying` (it is being tried, and
+//! this computer cannot be reached meanwhile), `manual` (a newer version exists and this copy
+//! cannot replace itself), `failed`.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
@@ -17,7 +20,7 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 
 use crate::pipe::Pipe;
 use crate::shell::Shell;
-use crate::{hooks, paths};
+use crate::{hooks, paths, trial};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
@@ -25,12 +28,15 @@ pub struct Report {
     pub version: String,
     pub notes: String,
     pub error: String,
+    /// This version was tried on this computer and did not get in.
+    pub refused: bool,
 }
 
 /// The report as the event the pages take.
 pub fn event(report: &Report) -> String {
-    serde_json::json!({"event": "update", "state": report.state, "version": report.version, "notes": report.notes, "error": report.error})
-        .to_string()
+    serde_json::json!({"event": "update", "state": report.state, "version": report.version, "notes": report.notes, "error": report.error,
+        "refused": report.refused})
+    .to_string()
 }
 
 /// Whether this copy of the app can put a new version in its own place: an AppImage on
@@ -52,31 +58,27 @@ pub fn looks_alone(switch: bool, dev: bool, test_feed: bool) -> bool {
 }
 
 /// What decides whether a waiting version goes in without asking.
-pub struct Alone<'a> {
+pub struct Alone {
     /// The switch "Update automatically".
     pub automatic: bool,
     /// The switch "Install updates without asking", or what stands in for it.
     pub wanted: bool,
     /// Someone is asking for this computer or connected, either way round.
     pub busy: bool,
-    /// The version that waits.
-    pub offered: &'a str,
-    /// The version this computer last installed by itself.
-    pub tried: Option<&'a str>,
+    /// It has not failed here before, or it is time to try it again (`trial::may_try`).
+    pub may_try: bool,
 }
 
 /// Whether the waiting version is installed now, with nobody asked. Never while someone is
-/// connected. A version is tried this way once: if it did not take, the next start would
-/// find it waiting again, and the app would restart itself for ever.
+/// connected.
 pub fn installs_alone(alone: &Alone) -> bool {
-    alone.automatic && alone.wanted && !alone.busy && alone.tried != Some(alone.offered)
+    alone.automatic && alone.wanted && !alone.busy && alone.may_try
 }
 
-/// The note the app leaves before it installs by itself: the version, in its state folder.
-/// The copy that starts next reads it and shows no window; the Windows installer sees it
-/// and shows none either.
+/// The note the app leaves before it starts again with nobody asked: the version, in its
+/// state folder. The copy that starts next reads it and shows no window; the Windows
+/// installer sees it and shows none either.
 const NOTE: &str = "update-alone";
-const TRIED: &str = "update-alone.tried";
 /// A note older than this is from an install that never started the app again.
 const NOTE_LIFE: Duration = Duration::from_secs(10 * 60);
 
@@ -85,19 +87,13 @@ pub fn leave_note(state_dir: &Path, version: &str) -> std::io::Result<()> {
     std::fs::write(state_dir.join(NOTE), version)
 }
 
-/// Whether this start follows an install the app did by itself a moment ago. The note is
-/// put away as "tried", whatever its age, so it counts once.
+/// Whether this start follows one the app did by itself a moment ago. The note is taken
+/// away, whatever its age, so it counts once.
 pub fn started_after_alone(state_dir: &Path, now: SystemTime) -> bool {
     let note = state_dir.join(NOTE);
     let Ok(written) = std::fs::metadata(&note).and_then(|data| data.modified()) else { return false };
-    let _ = std::fs::rename(&note, state_dir.join(TRIED));
+    let _ = std::fs::remove_file(&note);
     now.duration_since(written).is_ok_and(|age| age < NOTE_LIFE)
-}
-
-/// The version this computer last installed by itself, if any.
-pub fn tried(state_dir: &Path) -> Option<String> {
-    let read = |name: &str| std::fs::read_to_string(state_dir.join(name)).ok().map(|text| text.trim().to_owned());
-    read(NOTE).or_else(|| read(TRIED)).filter(|version| !version.is_empty())
 }
 
 /// Whether this running copy can replace itself. (A test run says so itself.)
@@ -105,7 +101,10 @@ fn can_replace() -> bool {
     let program = std::env::current_exe().unwrap_or_default();
     let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from).is_some_and(|file| file.is_file());
     let uninstaller = program.parent().is_some_and(|folder| folder.join("uninstall.exe").is_file());
-    let bundle = program.to_string_lossy().contains(".app/Contents/MacOS/");
+    #[cfg(target_os = "macos")]
+    let bundle = crate::mac::own_bundle_replaceable(&program);
+    #[cfg(not(target_os = "macos"))]
+    let bundle = false;
     if hooks::dev_option("UPDATE_FEED").is_some() {
         return appimage || (cfg!(windows) && uninstaller) || (cfg!(target_os = "macos") && bundle);
     }
@@ -152,6 +151,9 @@ pub async fn check(app: AppHandle) {
         if slot.busy {
             return;
         }
+        // One that did not work here makes room: a newer one may be out, with the repair.
+        let tries = trial::remembered(app.state::<Shell>().state_dir());
+        slot.ready.take_if(|(update, _)| trial::failed_before(tries.as_ref(), &update.version));
         if slot.ready.is_some() {
             let again = event(&slot.last);
             drop(slot);
@@ -179,56 +181,136 @@ pub fn install_if_alone(app: &AppHandle) {
     else {
         return;
     };
-    let tried = tried(shell.state_dir());
     let alone = Alone {
         automatic: shell.settings().automatic_updates,
         wanted: shell.installs_alone(),
         busy: app.state::<Pipe>().busy(),
-        offered: &offered,
-        tried: tried.as_deref(),
+        may_try: trial::may_try(trial::remembered(shell.state_dir()).as_ref(), &offered, trial::now()),
     };
-    if !installs_alone(&alone) {
-        return;
+    if installs_alone(&alone) {
+        install(app, true);
     }
-    if let Err(error) = leave_note(shell.state_dir(), &offered) {
-        remvanta_engine::note(&format!("update: version {offered} is not installed by itself, no note could be left: {error}"));
-        return;
-    }
-    remvanta_engine::note(&format!("update: installing version {offered} with nobody asked, then starting again without a window"));
-    install(app, true);
-    // Still here: it could not be installed. The note is put away, so the next start shows
-    // its window as usual, and this version is not tried alone again.
-    let _ = std::fs::rename(shell.state_dir().join(NOTE), shell.state_dir().join(TRIED));
 }
 
-/// Whether the app starts again right after a version was put in place. One that went in
-/// with nobody asked waits while someone is connected: putting it in place takes seconds,
-/// and a session may have begun in them.
-pub fn restarts_now(alone: bool, busy: bool) -> bool {
-    !alone || !busy
-}
-
-/// Puts the downloaded version in place and starts it. (On Windows the installer ends this
-/// program itself, so nothing after `install` runs there.)
+/// Tries the downloaded version on this computer, puts it in place when it works, and starts
+/// the app again: as the new version, or as this one. (On Windows the installer ends this
+/// program itself.) Takes up to a few minutes: never on the app's main thread.
 fn install(app: &AppHandle, alone: bool) {
-    let ready = app.state::<Updater>().0.lock().ok().and_then(|mut slot| slot.ready.take());
+    let ready = app.state::<Updater>().0.lock().ok().and_then(|mut slot| {
+        slot.busy |= slot.ready.is_some();
+        slot.ready.take()
+    });
     let Some((update, bytes)) = ready else { return };
-    match update.install(bytes) {
-        Ok(()) => {
-            if !restarts_now(alone, app.state::<Pipe>().busy()) {
-                remvanta_engine::note("update: the new version is in place; starting again when nobody is connected");
-                while !restarts_now(alone, app.state::<Pipe>().busy()) {
-                    std::thread::sleep(Duration::from_secs(2));
-                }
-                // The note is written again: the next start reads it only while it is fresh.
-                let _ = leave_note(app.state::<Shell>().state_dir(), &update.version);
-            }
-            app.restart()
+    let version = update.version.clone();
+    let before = app.state::<Updater>().0.lock().map(|slot| slot.last.clone()).unwrap_or_default();
+    say(app, Report { state: "trying", version: version.clone(), ..Report::default() });
+    let Some(works) = try_out(app, &version, &bytes, alone) else {
+        // Someone connected meanwhile: it goes in when they have left.
+        if let Ok(mut slot) = app.state::<Updater>().0.lock() {
+            slot.busy = false;
+            slot.ready = Some((update, bytes));
         }
-        Err(error) => {
-            remvanta_engine::note(&format!("update: version {} could not be installed: {error}", update.version));
-            say(app, Report { state: "failed", version: update.version.clone(), error: error.to_string(), ..Report::default() });
+        return say(app, before);
+    };
+    let state_dir = app.state::<Shell>().state_dir().to_owned();
+    // With no window open now, none opens afterwards either.
+    let quiet = !app.webview_windows().values().any(|window| window.is_visible().unwrap_or(false));
+    if quiet && let Err(error) = leave_note(&state_dir, &version) {
+        remvanta_engine::note(&format!("update: no note could be left for the next start: {error}"));
+    }
+    if works {
+        remvanta_engine::note(&format!("update: installing version {version}, then starting again"));
+        match update.install(bytes) {
+            Ok(()) => on_the_disk(),
+            Err(error) => remvanta_engine::note(&format!("update: version {version} could not be installed: {error}")),
         }
+    }
+    // The core was stopped for the trial, so this version starts again too when it stays.
+    app.restart()
+}
+
+/// Whether the downloaded version works on this computer. This app's core is stopped for it:
+/// there is one computer with this identity, and one port. None: `alone`, and someone
+/// connected while the version was unpacked.
+fn try_out(app: &AppHandle, version: &str, bytes: &[u8], alone: bool) -> Option<bool> {
+    let state_dir = app.state::<Shell>().state_dir().to_owned();
+    let trial = trial::folder(&state_dir);
+    let pipe = app.state::<Pipe>();
+    let program = trial::make_folder(&trial).map_err(|error| error.to_string()).and_then(|()| unpack(bytes, &trial));
+    if alone && pipe.busy() {
+        trial::remove_folder(&trial);
+        return None;
+    }
+    let needs = pipe.needs();
+    pipe.shutdown();
+    let verdict = match program {
+        Ok(mut program) => {
+            program.arg(trial::WORD).arg(&trial);
+            trial::run(&mut program, &trial, &state_dir, &state_dir, version, needs, &|| false)
+        }
+        Err(error) => trial::unusable(&state_dir, version, &error),
+    };
+    trial::remove_folder(&trial);
+    Some(verdict == trial::Verdict::Works)
+}
+
+/// Takes the program out of the downloaded file, whose signature was checked, into the
+/// trial's folder. Nothing of the installed app is touched.
+#[cfg(target_os = "linux")]
+fn unpack(bytes: &[u8], trial: &Path) -> Result<Command, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let file = trial.join("Remvanta.AppImage");
+    std::fs::write(&file, bytes)
+        .and_then(|()| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)))
+        .map_err(|error| error.to_string())?;
+    let mut program = Command::new(file);
+    let own = std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
+    program.env_clear().envs(trial::environment(own, std::env::var("APPDIR").ok().as_deref()));
+    Ok(program)
+}
+
+#[cfg(windows)]
+fn unpack(bytes: &[u8], trial: &Path) -> Result<Command, String> {
+    use std::os::windows::process::CommandExt;
+    let (setup, out) = (trial.join("Setup.exe"), trial.join("program"));
+    std::fs::write(&setup, bytes).map_err(|error| error.to_string())?;
+    let mut run = Command::new(&setup);
+    for argument in crate::service::extract_arguments(&out) {
+        // As it is: the installer reads the folder to the end of the line, without quotes.
+        run.raw_arg(argument);
+    }
+    let status = run.status().map_err(|error| error.to_string())?;
+    let program = out.join("Remvanta.exe");
+    if !status.success() || !program.is_file() {
+        return Err(format!("the installer gave no program ({status})"));
+    }
+    Ok(Command::new(program))
+}
+
+#[cfg(target_os = "macos")]
+fn unpack(bytes: &[u8], trial: &Path) -> Result<Command, String> {
+    let (packed, out) = (trial.join("app.tar.gz"), trial.join("program"));
+    std::fs::write(&packed, bytes).and_then(|()| std::fs::create_dir(&out)).map_err(|error| error.to_string())?;
+    let status = Command::new("/usr/bin/tar").arg("-xzf").arg(&packed).arg("-C").arg(&out).status().map_err(|error| error.to_string())?;
+    let app = std::fs::read_dir(&out)
+        .ok()
+        .and_then(|inside| inside.flatten().map(|entry| entry.path()).find(|path| path.extension().is_some_and(|e| e == "app")));
+    let (true, Some(app)) = (status.success(), app) else { return Err(format!("the package gave no app ({status})")) };
+    let about = std::fs::read_to_string(app.join("Contents/Info.plist")).unwrap_or_default();
+    if !crate::mac::new_enough(&about, &os_info::get().version().to_string()) {
+        return Err("it needs a newer version of macOS".into());
+    }
+    let program =
+        std::fs::read_dir(app.join("Contents/MacOS")).ok().and_then(|mut inside| inside.next()?.ok()).ok_or("the app has no program")?;
+    Ok(Command::new(program.path()))
+}
+
+/// The new version is on the disk before the app starts again as it: a power cut right
+/// after must not find half a file.
+fn on_the_disk() {
+    if let Some(file) = std::env::var_os("APPIMAGE").map(PathBuf::from) {
+        let _ = std::fs::File::open(&file).and_then(|file| file.sync_all());
+        let _ = file.parent().map(std::fs::File::open).map(|folder| folder.and_then(|folder| folder.sync_all()));
     }
 }
 
@@ -245,8 +327,13 @@ async fn look(app: &AppHandle) -> Result<Report, String> {
     let Some(update) = builder.build().map_err(wrong)?.check().await.map_err(wrong)? else {
         return Ok(Report { state: "current", ..Report::default() });
     };
-    let found =
-        Report { state: "manual", version: update.version.clone(), notes: update.body.clone().unwrap_or_default(), error: String::new() };
+    let found = Report {
+        state: "manual",
+        version: update.version.clone(),
+        notes: update.body.clone().unwrap_or_default(),
+        refused: trial::failed_before(trial::remembered(app.state::<Shell>().state_dir()).as_ref(), &update.version),
+        ..Report::default()
+    };
     if !can_replace() {
         return Ok(found);
     }
@@ -265,16 +352,18 @@ pub async fn update_check(app: AppHandle) {
     check(app).await;
 }
 
-/// "Restart to update": puts the downloaded version in place and starts it.
+/// "Restart to update": tries the downloaded version, puts it in place and starts it.
 #[tauri::command]
 pub fn update_install(app: AppHandle) {
-    install(&app, false);
+    std::thread::spawn(move || install(&app, false));
 }
 
 /// Looks a few seconds after the start and then once a day, while the person's switch for
 /// automatic updates is on.
 pub fn start(app: &AppHandle) {
     let app = app.clone();
+    let state_dir = app.state::<Shell>().state_dir().to_owned();
+    trial::settle(&state_dir, &state_dir, &app.package_info().version.to_string());
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(5));
         loop {
@@ -291,19 +380,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_version_put_in_place_alone_waits_with_its_restart_while_someone_is_connected() {
-        assert!(restarts_now(true, false));
-        assert!(!restarts_now(true, true), "someone connected while it was being put in place");
-        assert!(restarts_now(false, true), "a person pressed the button: that is their call");
-    }
-
-    #[test]
     fn a_report_becomes_the_update_event() {
-        let report = Report { state: "ready", version: "0.4.1".into(), notes: "Fixes \"x\".".into(), error: String::new() };
+        let report = Report { state: "ready", version: "0.4.1".into(), notes: "Fixes \"x\".".into(), ..Report::default() };
         let value: serde_json::Value = serde_json::from_str(&event(&report)).expect("json");
         assert_eq!(
             value,
-            serde_json::json!({"event": "update", "state": "ready", "version": "0.4.1", "notes": "Fixes \"x\".", "error": ""})
+            serde_json::json!({"event": "update", "state": "ready", "version": "0.4.1", "notes": "Fixes \"x\".", "error": "", "refused": false})
         );
     }
 
@@ -338,34 +420,24 @@ mod tests {
 
     #[test]
     fn a_version_is_installed_alone_only_when_allowed_and_nobody_is_connected() {
-        let quiet = Alone { automatic: true, wanted: true, busy: false, offered: "0.4.1", tried: None };
-        assert!(installs_alone(&quiet));
-        assert!(!installs_alone(&Alone { wanted: false, ..quiet }), "the switch is off");
-        assert!(!installs_alone(&Alone { automatic: false, ..quiet }), "updates are only looked for when asked");
-        assert!(!installs_alone(&Alone { busy: true, ..quiet }), "someone is connected");
+        let quiet = || Alone { automatic: true, wanted: true, busy: false, may_try: true };
+        assert!(installs_alone(&quiet()));
+        assert!(!installs_alone(&Alone { wanted: false, ..quiet() }), "the switch is off");
+        assert!(!installs_alone(&Alone { automatic: false, ..quiet() }), "updates are only looked for when asked");
+        assert!(!installs_alone(&Alone { busy: true, ..quiet() }), "someone is connected");
+        assert!(!installs_alone(&Alone { may_try: false, ..quiet() }), "it did not work here a moment ago");
     }
 
     #[test]
-    fn a_version_that_was_tried_alone_once_is_not_tried_alone_again() {
-        let again = Alone { automatic: true, wanted: true, busy: false, offered: "0.4.1", tried: Some("0.4.1") };
-        assert!(!installs_alone(&again), "else a version that does not take would restart the app for ever");
-        assert!(installs_alone(&Alone { tried: Some("0.4.0"), ..again }), "a newer one is tried");
-    }
-
-    #[test]
-    fn the_note_of_an_install_done_alone_counts_once_and_only_while_fresh() {
+    fn the_note_of_a_start_with_nobody_asked_counts_once_and_only_while_fresh() {
         let folder = std::env::temp_dir().join(format!("remvanta-note-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         assert!(!started_after_alone(&folder, SystemTime::now()), "no note");
-        assert_eq!(tried(&folder), None);
         leave_note(&folder, "0.4.1").expect("note");
-        assert_eq!(tried(&folder).as_deref(), Some("0.4.1"));
         assert!(started_after_alone(&folder, SystemTime::now()), "the start right after");
         assert!(!started_after_alone(&folder, SystemTime::now()), "the start after that shows its window again");
-        assert_eq!(tried(&folder).as_deref(), Some("0.4.1"), "what was tried is remembered");
         leave_note(&folder, "0.4.2").expect("note");
         assert!(!started_after_alone(&folder, SystemTime::now() + Duration::from_secs(3600)), "an install that never came back");
-        assert_eq!(tried(&folder).as_deref(), Some("0.4.2"));
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

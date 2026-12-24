@@ -34,7 +34,7 @@ export interface Direct {
 }
 export interface DirectFailed { address: string; device_id: string | null; code: string; wait: number }
 export interface CoreError { code: string; message: string; session_id: string }
-export interface Update { state: string; version?: string; notes?: string; error?: string; automatic?: boolean }
+export interface Update { state: string; version?: string; notes?: string; error?: string; automatic?: boolean; refused?: boolean }
 
 export type CoreEvent =
   | ({ event: "state" } & State)
