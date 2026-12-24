@@ -235,6 +235,8 @@ page "It restarts only when you say so." || fail "Settings does not say that the
 sleep 3
 [ "$(sum)" = "$OLD_SUM" ] || fail "the app installed the version alone although its switch is off"
 before=$(date +%s)
+# Only what happens from here on counts: 99.0.0 has been started once already.
+c sh -c ': > /work/state/logs/remvanta.log'
 press "$id" "Install updates without asking" || fail "Settings has no switch for installing updates without asking"
 i=0
 until [ "$(sum)" = "$NEW_SUM" ]; do
@@ -250,6 +252,7 @@ until c grep -q "Remvanta 99.0.0 starting" /work/state/logs/remvanta.log && runn
 done
 id=$(window) || fail "the window that was open is not there after an update nobody asked for"
 running || fail "the new version stopped again"
+sleep 3
 c test ! -e /work/state/trial.json || fail "the new version did not forget that it was tried"
 c test ! -e /work/state/trial || fail "the trial left its folder"
 c grep -q "version 99.0.0 works on this computer" /work/state/logs/remvanta.log || fail "the version was installed without being tried"
