@@ -162,7 +162,7 @@ docker compose pull && docker compose up -d
 ```
 
 Look at [What's new](CHANGELOG.md) first: an entry says "Before you update" when you have to do something. The app looks for
-updates once a day and checks their signature. [More about updates](docs/guides/updating-and-backup.md#updating)
+updates once a day, checks their signature and tries a new version before it installs it. [More about updates](docs/guides/updating-and-backup.md#updating)
 
 ## Backup and restore
 
