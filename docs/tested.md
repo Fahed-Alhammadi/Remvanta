@@ -42,7 +42,8 @@ Said plainly, because remote control software has to be trusted.
   a good one goes in. The AppImage, the app and the Linux service by script (the service on the virtual PC, where the power
   is also cut in the middle of a trial); the app and the service on the Windows test machine by hand before a release, with
   an installer that cannot replace the file; the app on one Mac by hand
-  ([`scripts/e2e-mac-update.sh`](../scripts/e2e-mac-update.sh)), with its server reached through a tunnel.
+  ([`scripts/e2e-mac-update.sh`](../scripts/e2e-mac-update.sh)), with its server on the
+  local network, which macOS had been allowed to reach before.
 - A restore that is interrupted at each step of replacing the data, then finished or undone at the next start.
 - The AppImage on a machine without a web view of its own, on a bare Debian 13 without any desktop package (its window
   opened on a screen of another container, and the file unpacked itself because a container has no FUSE; once by hand on
@@ -80,8 +81,6 @@ Said plainly, because remote control software has to be trusted.
 - On a Mac: being controlled was only tried by that person, not by a script. Not tried: the
   permission buttons pressed by a person, and starting at sign-in.
 - The app on a real Linux desktop (GNOME, KDE), on Wayland, or with a real graphics card.
-- Updates on a Mac whose server is on its own network: whether macOS lets the new version reach it during the trial
-  without a new question.
 - A new version whose fault shows only later. The trial does not see it.
 - Sound heard from real speakers, and a host with two
   screens on macOS or Windows.

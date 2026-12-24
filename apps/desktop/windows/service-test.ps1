@@ -294,7 +294,7 @@ if ("$window" -eq 'none') { 'none' } else { 'second' }
                 if (-not (Wait-For 30 { $now = & $status; $now.online -and $now.version -eq $before.version -and $now.direct.listening })) { Fail "after a broken version ($broken) the PC is not reached as before" }
                 if ((Hash $program) -ne $programBefore) { Fail "a broken version ($broken) was put in place" }
                 if (Compare-Object $saved ($files | ForEach-Object { Hash $_ })) { Fail "the trial of a broken version ($broken) changed what the PC saved" }
-                if ((Test-Path (Join-Path $own 'trial')) -or (Test-Path ($program -replace 'exe$', 'new.exe'))) { Fail "the trial of a broken version ($broken) left something behind" }
+                if (-not (Wait-For 20 { -not (Test-Path (Join-Path $own 'trial')) -and -not (Test-Path ($program -replace 'exe$', 'new.exe')) })) { Fail "the trial of a broken version ($broken) left something behind" }
             }
             Ok 'versions that end at once, have no working helper or do not connect are not installed, and the PC is reached as before'
             if (-not (Wait-For 120 { $now = & $status; $now.online -and $now.version -eq '99.0.0' -and $now.direct.listening })) { Fail "the good version was not installed: $(Get-Content $serviceLog -Tail 4)" }

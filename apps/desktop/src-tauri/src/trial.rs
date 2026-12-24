@@ -33,6 +33,7 @@ const SETTLE: Duration = Duration::from_secs(120);
 /// How long a screen may be missing during a trial.
 const DARK: Duration = Duration::from_secs(15);
 /// After this long a version no longer waits for a better moment (`long_known`).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 const PATIENCE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 /// How often a version is tried by itself, and the time between two tries.
 const TRIES: u32 = 3;
@@ -172,6 +173,7 @@ pub fn remembered(folder: &Path) -> Option<Tries> {
 
 /// Whether this version has been here for so long that a screen which goes away in each of its
 /// trials may not hold it back any more: somebody at the computer could do that for ever.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn long_known(tries: Option<&Tries>, offered: &str, now: u64) -> bool {
     tries.is_some_and(|tries| tries.version == offered && tries.first > 0 && now.saturating_sub(tries.first) >= PATIENCE.as_secs())
 }

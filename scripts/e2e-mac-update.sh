@@ -120,6 +120,7 @@ saved() { cat "$WORK/state/device."*key | shasum; grep device_id "$WORK/state/id
 joined() { grep -q '"device_id": "' "$WORK/state/identity.json"; }
 
 OLD=$(version)
+[ "$OLD" != 99.0.0 ] || fail "the app in apps/desktop/build/Debug is the newer one: build this version again"
 echo '{"automatic_updates":false}' >"$WORK/state/app.json"
 start "" --env REMVANTA_COMMANDS="[{\"cmd\":\"join\",\"line\":\"$LINE\",\"name\":\"Test Mac\"}]"
 within 60 joined || fail "the Mac was not added to the server on the local network"

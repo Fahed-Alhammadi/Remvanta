@@ -258,7 +258,7 @@ for broken in "'break exit'" "'break helper' 'start 20'" "'break offline'"; do
     within 150 pc "sudo grep -q '99.0.0 does not work on this computer and is not installed' $LOG" || fail "a broken version ($broken) was not found to be broken: $(pc "sudo tail -4 $LOG" | cut -c1-300)"
     within 40 pc "sudo grep -q '\"online\":true' $STATUS && sudo grep -q '\"version\":\"$VERSION\"' $STATUS" || fail "after a broken version ($broken) the PC is not connected as before"
     [ "$(saved)" = "$BEFORE" ] || fail "the trial of a broken version ($broken) changed the PC's identity"
-    pc "sudo test ! -e $STATE/service/trial && test ! -e /opt/remvanta-dev-service.new" || fail "the trial of a broken version ($broken) left something behind"
+    within 20 pc "sudo test ! -e $STATE/service/trial && test ! -e /opt/remvanta-dev-service.new && ! pgrep -f '[s]ervice-trial|[h]elper --trial'" || fail "the trial of a broken version ($broken) left something behind"
 done
 reach survived --frames 10 || fail "the PC cannot be reached after three broken versions: $(said survived)"
 pass "versions that end at once, have no working helper or do not connect are not installed; the PC is reached as before"
@@ -277,14 +277,16 @@ pass "a power cut in the middle of a trial leaves the PC with the version it had
 
 feed_start
 # With a text terminal in front no helper runs, so a new version could not show that its own does.
-SCREEN_VT=$(pc "sudo fgconsole")
-pc "sudo chvt 5"
+SCREEN_VT=$(pc "sed s/tty// /sys/class/tty/tty0/active")
+# 0x5606 is VT_ACTIVATE: this small system has no chvt.
+terminal() { pc "sudo python3 -c 'import fcntl; fcntl.ioctl(open(\"/dev/tty0\", \"w\"), 0x5606, $1)'" || fail "terminal $1 could not be brought to the front"; }
+terminal 5
 sleep 3
 pc "sudo truncate -s 0 $LOG"
 trial ""
 sleep 30
 if pc "sudo grep -q 'trying version' $LOG"; then fail "a version was tried with no screen on which its helper could run"; fi
-pc "sudo chvt $SCREEN_VT"
+terminal "$SCREEN_VT"
 within 180 pc "sudo grep -q '\"version\":\"99.0.0\"' $STATUS && sudo grep -q '\"online\":true' $STATUS" ||
     fail "the service did not become the new version: $(pc "sudo tail -3 $STATE/service/logs/remvanta.log" | cut -c1-300)"
 [ "$(pc "sudo cat $STATE/service/updated-to")" = 99.0.0 ] || fail "the service did not note the version it took"
