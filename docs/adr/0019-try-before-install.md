@@ -29,8 +29,10 @@ and installs it only when it has shown that it works there. Nothing is put back,
    seconds. The computer cannot be reached meanwhile, normally for less than a minute.
 6. A version that failed is tried again by itself twice, at least 20 hours apart. Then it waits for a newer one. The
    try is written down before it begins, so one that a power cut ended counts. "Try it again" in Settings always
-   works.
-7. The trial ends when the version that started it ends, and after five minutes in any case.
+   works for the app; the service has no such button.
+7. On Linux the service needs an X11 screen for its helper. A PC that had one in the last two weeks waits for it, so that
+   no version goes in whose helper has never run. A port that another program holds is not the new version's fault.
+8. The trial ends when the version that started it ends, and after five minutes in any case.
 
 The install step itself got safer with it. On Windows the new program replaces the old file in one step, and an
 installer that cannot go on starts the app that is there. The Linux service exchanges two folders in one step. A

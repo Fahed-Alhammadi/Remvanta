@@ -159,7 +159,9 @@ pub fn try_out(app: &AppHandle, folder: PathBuf) -> Result<TriedCore, String> {
             match event {
                 Event::State { online, .. } => works.online = online,
                 // It always follows the state, so now both are known.
-                Event::Direct { listening, .. } => (works.running, works.listening) = (true, listening),
+                Event::Direct { listening, problem, .. } => {
+                    (works.running, works.listening, works.port_taken) = (true, listening, problem == "port_taken");
+                }
                 _ => continue,
             }
             trial::tell(&folder, &works);

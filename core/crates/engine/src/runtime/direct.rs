@@ -184,7 +184,10 @@ impl Core {
                 log!("direct: other computers can connect on port {port}");
             }
             Err(error) => {
-                self.direct.problem = "port_taken";
+                // A trial tells apart whether another program has the port: that is not the new
+                // version's fault. Windows says "not allowed" when the other one wants it alone.
+                let taken = matches!(error.kind(), std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied);
+                self.direct.problem = if self.config.trial && !taken { "" } else { "port_taken" };
                 log!("direct: port {port} could not be opened: {error}");
             }
         }

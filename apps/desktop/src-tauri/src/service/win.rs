@@ -38,8 +38,9 @@ use windows_sys::Win32::System::Services::{
     StartServiceCtrlDispatcherW,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CreateEventW, CreateProcessAsUserW, GetCurrentProcess, GetCurrentProcessId, OpenEventW, OpenProcessToken,
-    PROCESS_INFORMATION, STARTUPINFOW, SetEvent, TerminateProcess, WaitForSingleObject,
+    CREATE_NO_WINDOW, CreateEventW, CreateProcessAsUserW, GetCurrentProcess, GetCurrentProcessId, OpenEventW, OpenProcess,
+    OpenProcessToken, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    QueryFullProcessImageNameW, STARTUPINFOW, SetEvent, TerminateProcess, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{MB_DEFBUTTON2, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO};
@@ -687,6 +688,29 @@ fn fetch_update() -> Result<Option<Ready>, String> {
     Ok(Some((version, next)))
 }
 
+/// Ends a helper that a broken version left behind, and waits until it is gone: Windows does
+/// not remove the file of a program that runs. Only a process that runs from that file: the
+/// number may belong to another one by now.
+fn end_left_helper(trial: &Path, tried: &Path) {
+    let Some(pid) = std::fs::read_to_string(trial::helper_pid(trial)).ok().and_then(|text| text.parse::<u32>().ok()) else { return };
+    // SAFETY: the handle is closed once; the buffer's length is given and written back.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid);
+        if process.is_null() {
+            return;
+        }
+        let mut path = vec![0u16; 1024];
+        let mut length = path.len() as u32;
+        let known = QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut length) != 0;
+        let path = String::from_utf16_lossy(&path[..length as usize]);
+        if known && path.eq_ignore_ascii_case(&tried.to_string_lossy()) && WaitForSingleObject(process, 2_000) == WAIT_TIMEOUT {
+            TerminateProcess(process, 1);
+            WaitForSingleObject(process, 5_000);
+        }
+        CloseHandle(process);
+    }
+}
+
 /// What can fail on this PC itself, with the helper still running.
 fn prepare_trial(version: &str) -> Result<(), String> {
     let (state, folder) = (state_dir(), state_dir().join("service"));
@@ -706,6 +730,7 @@ fn try_and_install((version, next): &Ready, needs: trial::Needs) -> Result<bool,
     let (state, folder) = (state_dir(), state_dir().join("service"));
     let trial = super::trial_folder(&state);
     let verdict = trial::run(Program::new(next).arg(super::TRIAL), &trial, &folder, version, needs, &|| STOP.load(Ordering::SeqCst));
+    end_left_helper(&trial, next);
     trial::remove_folder(&trial);
     if verdict != Verdict::Works {
         return Ok(false);
@@ -877,6 +902,9 @@ fn start_helper(session: u32) -> Result<Helper, String> {
             return Err(format!("CreateProcessAsUserW {error}"));
         }
         CloseHandle(made.hThread);
+        if let Some(trial) = TRIAL.get() {
+            let _ = std::fs::write(trial::helper_pid(trial), made.dwProcessId.to_string());
+        }
         Ok(Helper { process: made.hProcess, session, started: Instant::now() })
     }
 }
@@ -947,7 +975,7 @@ fn keep_helper() {
         if let Some(ready) = ready {
             // Someone may have connected during the download. The next look takes it.
             if !busy_note().exists() {
-                let needs = super::needs(alive, read_status().as_ref());
+                let needs = super::needs(alive, true, read_status().as_ref());
                 let tried = prepare_trial(&ready.0).and_then(|()| {
                     if let Some(helper) = helper.take() {
                         helper.stop();

@@ -149,7 +149,9 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
     // What the app on this PC is told, and the answers of the person who was asked.
     // Without a version until the core has said how it stands: whoever reads it knows then
     // that nothing is known yet.
-    let mut status = Status::default();
+    let refused =
+        crate::trial::remembered(&folder.join("service")).filter(|tries| tries.tries > 0).map_or_else(String::new, |tries| tries.version);
+    let mut status = Status { refused, ..Default::default() };
     let mut told = None;
     let (answers, answered) = mpsc::channel::<(Uuid, bool)>();
     let mut asked: Vec<(Uuid, Vec<String>)> = Vec::new();

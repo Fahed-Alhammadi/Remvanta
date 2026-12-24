@@ -534,6 +534,19 @@ fn fetch_update() -> Result<Option<Ready>, String> {
     Ok(Some((version, unpacked)))
 }
 
+/// Ends a helper that a broken version left behind. Only a process that runs from the folder
+/// of the version that was tried: the number may belong to another one by now.
+fn end_left_helper(trial: &Path, tried: &Path) {
+    let Some(pid) = std::fs::read_to_string(trial::helper_pid(trial)).ok().and_then(|text| text.parse::<i32>().ok()) else { return };
+    let runs = || std::fs::read_link(format!("/proc/{pid}/exe")).is_ok_and(|program| program.starts_with(tried));
+    // It looks four times a second whether it should end.
+    std::thread::sleep(Duration::from_secs(1));
+    if pid > 1 && runs() {
+        // SAFETY: a plain call with two numbers.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+}
+
 /// What can fail on this PC itself, with the helper still running.
 fn prepare_trial(version: &str) -> Result<(), String> {
     let (state, folder) = (state_dir(), state_dir().join("service"));
@@ -557,6 +570,7 @@ fn try_and_install((version, unpacked): Ready, needs: trial::Needs) -> Result<bo
     let own = std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
     program.env_clear().envs(trial::environment(own, seat::program_dir(DEV).to_str())).arg(super::TRIAL);
     let verdict = trial::run(&mut program, &trial, &folder, &version, needs, &|| false);
+    end_left_helper(&trial, &unpacked);
     trial::remove_folder(&trial);
     if verdict != Verdict::Works {
         return Ok(false);
@@ -583,6 +597,7 @@ fn serve_updates() {
         let mut looked: Option<Instant> = None;
         loop {
             let waits = super::waits_for_screen(SCREEN.load(Ordering::SeqCst), helper_ran());
+            let waits = waits || READY.lock().expect("ready").is_some();
             if !waits && super::update_now(busy_note().exists(), looked.map(|at| at.elapsed())) {
                 looked = Some(Instant::now());
                 match fetch_update() {
@@ -629,6 +644,9 @@ fn start_helper(screen: &Screen) -> Result<Helper, String> {
         None => helper.env_remove("XAUTHORITY"),
     };
     let child = helper.spawn().map_err(|e| e.to_string())?;
+    if let Some(trial) = TRIAL.get() {
+        let _ = std::fs::write(trial::helper_pid(trial), child.id().to_string());
+    }
     Ok(Helper { child, screen: screen.clone(), started: Instant::now() })
 }
 
@@ -685,14 +703,21 @@ fn service() -> i32 {
             return 0;
         }
         let alive = helper.as_mut().is_some_and(Helper::alive);
+        let front = screen_in_front();
+        // The screen may have gone away since the download began.
+        let waits = super::waits_for_screen(front.is_some(), helper_ran());
+        if waits && let Some((_, since)) = READY.lock().expect("ready").as_mut() {
+            *since = Instant::now();
+        }
         let ready = READY
             .lock()
             .expect("ready")
-            .take_if(|(_, since)| super::settled(alive, read_status().as_ref(), since.elapsed()))
+            .take_if(|(_, since)| !waits && super::settled(alive, read_status().as_ref(), since.elapsed()))
             .map(|(ready, _)| ready);
         // Someone may have connected during the download. The next look takes it.
         if let Some(ready) = ready.filter(|_| !busy_note().exists()) {
-            let needs = super::needs(alive, read_status().as_ref());
+            let patient = !trial::long_known(trial::remembered(&state.join("service")).as_ref(), &ready.0, trial::now());
+            let needs = super::needs(alive, front.is_some() && patient, read_status().as_ref());
             let tried = prepare_trial(&ready.0).and_then(|()| {
                 if let Some(helper) = helper.take() {
                     helper.stop();
@@ -713,7 +738,6 @@ fn service() -> i32 {
             not_before = Instant::now() + super::wait_before_start(failures);
             remvanta_engine::note(&format!("service: the helper on screen {} ended", ended.screen.display));
         }
-        let front = screen_in_front();
         SCREEN.store(front.is_some(), Ordering::SeqCst);
         if alive && TRIAL.get().is_none() && helper_ran().is_none_or(|last| last > Duration::from_secs(60 * 60)) {
             let _ = std::fs::write(state_dir().join("service").join("helper-ran"), "");

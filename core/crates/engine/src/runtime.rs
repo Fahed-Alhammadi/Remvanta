@@ -996,7 +996,7 @@ impl Core {
                 let refused =
                     ended.as_ref().err().and_then(|error| error.downcast_ref::<ApiError>()).is_some_and(|error| error.status == 401);
                 refusals += u32::from(refused);
-                if config.trial && refusals >= 3 {
+                if config.trial && refusals >= 2 {
                     log!("the server refuses this version; it does not ask again");
                     return;
                 }

@@ -31,8 +31,8 @@ direct connections if you use them. Nobody can connect to the computer meanwhile
 Windows and Linux service does the same.
 
 A version that does not work is not installed, and the computer stays reachable with the version it has. It is tried
-again by itself twice, on other days, and then waits for a newer version. Settings says so and has the button "Try it
-again"; "Show log file" says why it did not work ([ADR 0019](../adr/0019-try-before-install.md)).
+again by itself twice, on other days, and then waits for a newer version. For the app, Settings says so and has the button
+"Try it again", and "Show log file" says why it did not work. For the service, the page "This computer" says so ([ADR 0019](../adr/0019-try-before-install.md)).
 
 Settings also has a switch for automatic updates, and "Check for updates" always works. A copy that cannot
 replace itself (not an AppImage, not installed with the installer, a Mac app that only an administrator may replace)

@@ -58,13 +58,14 @@ pub fn trial_folder(state: &Path) -> PathBuf {
     crate::trial::folder(&state.join("service"))
 }
 
-/// What the installed service asks of a new version: what its own helper does right now.
-pub fn needs(helper: bool, status: Option<&Status>) -> crate::trial::Needs {
+/// What the installed service asks of a new version: what its own helper does right now. The
+/// trial must see a helper run (`screen`), also when this one's does not.
+pub fn needs(helper: bool, screen: bool, status: Option<&Status>) -> crate::trial::Needs {
     let status = status.filter(|_| helper);
     crate::trial::Needs {
         online: status.is_some_and(|status| status.online),
         listening: status.is_some_and(|status| status.direct.as_ref().is_some_and(|direct| direct.listening)),
-        screen: helper,
+        screen,
     }
 }
 
@@ -92,12 +93,13 @@ pub fn waits_for_screen(screen: bool, last: Option<std::time::Duration>) -> bool
 /// What a service that is being tried says about itself. Its helper is the host: without one
 /// it runs only where there is no screen to share.
 pub fn works(version: &str, helper: bool, screen: bool, status: Option<&Status>) -> crate::trial::Works {
-    let needs = needs(helper, status);
+    let needs = needs(helper, screen, status);
     crate::trial::Works {
         version: version.into(),
         running: !screen || (helper && status.is_some()),
         online: needs.online,
         listening: needs.listening,
+        port_taken: helper && status.is_some_and(|status| status.direct.as_ref().is_some_and(|direct| direct.problem == "port_taken")),
         no_screen: !screen,
     }
 }
@@ -325,6 +327,9 @@ pub struct Status {
     /// terminal), so nobody can connect until that changes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_screen: bool,
+    /// A newer version that was tried on this PC and did not work.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub refused: String,
     /// Its direct connections, once the helper has said how they stand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direct: Option<direct::DirectStatus>,
@@ -485,8 +490,8 @@ mod tests {
         assert_eq!(word(&arguments(&["service-trial", "/tmp/other"])), Word::Trial, "and what follows is not read");
         assert_eq!(word(&arguments(&["helper", TRIAL_HELPER])), Word::Helper);
         let status = Status { online: true, ..Default::default() };
-        assert!(needs(true, Some(&status)).online);
-        assert!(!needs(false, Some(&status)).online, "a helper that is gone left its last word behind");
+        assert!(needs(true, true, Some(&status)).online);
+        assert!(!needs(false, true, Some(&status)).online, "a helper that is gone left its last word behind");
         assert!(!works("0.8.0", true, true, None).running, "its helper has said nothing yet");
         assert!(works("0.8.0", true, true, Some(&status)).online);
         assert!(!works("0.8.0", false, true, Some(&status)).running);

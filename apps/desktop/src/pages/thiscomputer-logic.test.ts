@@ -94,5 +94,6 @@ describe("handing this PC over to the service", () => {
     expect(serviceView(status).connected).toBe("Connected now: Laptop.");
     expect(serviceView({ ...status, direct: { ...direct, enabled: false } }).lead).toContain("not added to a server");
     expect(serviceView({ ...status, no_screen: true }).lead).toContain("X11");
+    expect(serviceView({ ...status, refused: "0.8.0" }).rows.at(-1)?.value).toContain("Version 0.8.0 did not work");
   });
 });

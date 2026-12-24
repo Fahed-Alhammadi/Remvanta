@@ -30,6 +30,10 @@ const STEADY: Duration = Duration::from_secs(20);
 const LIFE: Duration = Duration::from_secs(300);
 /// How long the installed version may take to connect before it is taken to be offline.
 const SETTLE: Duration = Duration::from_secs(120);
+/// How long a screen may be missing during a trial.
+const DARK: Duration = Duration::from_secs(15);
+/// After this long a version no longer waits for a better moment (`long_known`).
+const PATIENCE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 /// How often a version is tried by itself, and the time between two tries.
 const TRIES: u32 = 3;
 const APART: Duration = Duration::from_secs(20 * 60 * 60);
@@ -62,6 +66,8 @@ pub struct Works {
     pub running: bool,
     pub online: bool,
     pub listening: bool,
+    /// The port for direct connections is held by another program: no version could open it.
+    pub port_taken: bool,
     /// Linux service: what is on the screen now cannot be shared, by any version.
     pub no_screen: bool,
 }
@@ -97,6 +103,8 @@ struct Watch<'a> {
     limits: Limits,
     ran: Option<Duration>,
     good: Option<Duration>,
+    /// Since when there has been no screen to share.
+    dark: Option<Duration>,
 }
 
 impl Watch<'_> {
@@ -116,10 +124,15 @@ impl Watch<'_> {
             return Verdict::Failed("it is not the version that was offered");
         }
         if works.no_screen && self.needs.screen {
-            return Verdict::CannotTell;
+            // Between the sign-in screen and a desktop there is none for a moment.
+            self.good = None;
+            let dark = *self.dark.get_or_insert(at);
+            return if at > dark + DARK { Verdict::CannotTell } else { Verdict::Wait };
         }
+        self.dark = None;
+        let listening = works.listening || works.port_taken;
         let ran = *self.ran.get_or_insert(at);
-        if self.needs.online && !works.online || self.needs.listening && !works.listening {
+        if self.needs.online && !works.online || self.needs.listening && !listening {
             self.good = None;
             if at <= ran + self.limits.reach {
                 return Verdict::Wait;
@@ -145,6 +158,8 @@ pub struct Tries {
     pub tries: u32,
     /// When the last one began, in seconds since 1970.
     pub last: u64,
+    /// When this version was first tried here.
+    pub first: u64,
 }
 
 fn memory(folder: &Path) -> PathBuf {
@@ -153,6 +168,12 @@ fn memory(folder: &Path) -> PathBuf {
 
 pub fn remembered(folder: &Path) -> Option<Tries> {
     serde_json::from_slice(&std::fs::read(memory(folder)).ok()?).ok()
+}
+
+/// Whether this version has been here for so long that a screen which goes away in each of its
+/// trials may not hold it back any more: somebody at the computer could do that for ever.
+pub fn long_known(tries: Option<&Tries>, offered: &str, now: u64) -> bool {
+    tries.is_some_and(|tries| tries.version == offered && tries.first > 0 && now.saturating_sub(tries.first) >= PATIENCE.as_secs())
 }
 
 /// Whether this version was tried here and did not get in.
@@ -176,14 +197,14 @@ pub fn now() -> u64 {
 /// Remembers a try before it begins: one that is cut off, by a power cut or by the new
 /// version itself, must count too.
 fn begin(folder: &Path, version: &str, now: u64) -> std::io::Result<()> {
-    write(folder, &Tries { version: version.into(), tries: count(folder, version).saturating_add(1), last: now })
+    write(folder, version, count(folder, version).saturating_add(1), now)
 }
 
 /// It could not be told whether this version works, for a reason that is not its own. That
 /// does not count as a try, but it is not tried again at once either.
 pub fn postpone(folder: &Path, version: &str, began: bool) {
     let tries = count(folder, version).saturating_sub(u32::from(began));
-    if let Err(error) = write(folder, &Tries { version: version.into(), tries, last: now() }) {
+    if let Err(error) = write(folder, version, tries, now()) {
         remvanta_engine::note(&format!("update: that version {version} is tried later could not be written down: {error}"));
     }
 }
@@ -193,10 +214,12 @@ fn count(folder: &Path, version: &str) -> u32 {
 }
 
 /// On the disk when it returns, and never half a file.
-fn write(folder: &Path, tries: &Tries) -> std::io::Result<()> {
+fn write(folder: &Path, version: &str, tries: u32, last: u64) -> std::io::Result<()> {
+    let first = remembered(folder).filter(|tries| tries.version == version && tries.first > 0).map_or(last, |tries| tries.first);
+    let tries = Tries { version: version.into(), tries, last, first };
     let draft = folder.join("trial.new");
     let mut file = std::fs::File::create(&draft)?;
-    std::io::Write::write_all(&mut file, &serde_json::to_vec(tries)?)?;
+    std::io::Write::write_all(&mut file, &serde_json::to_vec(&tries)?)?;
     file.sync_all()?;
     drop(file);
     std::fs::rename(draft, memory(folder))
@@ -237,6 +260,13 @@ pub fn copied_state(trial: &Path) -> PathBuf {
 /// the version that tries, so it looks here.
 fn mark(trial: &Path) -> PathBuf {
     trial.join("run")
+}
+
+/// Where a service that is being tried writes the process id of its helper: a version that is
+/// broken may leave it behind.
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+pub fn helper_pid(trial: &Path) -> PathBuf {
+    trial.join("helper.pid")
 }
 
 /// An empty folder for a trial, readable by nobody else.
@@ -286,7 +316,7 @@ pub fn run(program: &mut Command, trial: &Path, memory: &Path, version: &str, ne
             remvanta_engine::note(&format!("update: version {version} could not be started: {error}"));
             Verdict::Failed("it could not be started")
         }
-        Ok(child) => watch(child, trial, Watch { version, needs, limits: Limits::get(), ran: None, good: None }, stop),
+        Ok(child) => watch(child, trial, Watch { version, needs, limits: Limits::get(), ran: None, good: None, dark: None }, stop),
     };
     match &verdict {
         Verdict::Works => remvanta_engine::note(&format!("update: version {version} works on this computer")),
@@ -435,11 +465,11 @@ mod tests {
     const LIMITS: Limits = Limits { start: START, reach: REACH, steady: STEADY };
 
     fn watching(needs: Needs) -> Watch<'static> {
-        Watch { version: "0.8.0", needs, limits: LIMITS, ran: None, good: None }
+        Watch { version: "0.8.0", needs, limits: LIMITS, ran: None, good: None, dark: None }
     }
 
     fn works() -> Works {
-        Works { version: "0.8.0".into(), running: true, online: true, listening: true, no_screen: false }
+        Works { version: "0.8.0".into(), running: true, online: true, listening: true, port_taken: false, no_screen: false }
     }
 
     fn at(seconds: u64) -> Duration {
@@ -487,6 +517,10 @@ mod tests {
             assert_eq!(watch.look(at(100), true, Some(&lost)), Verdict::Wait);
             assert!(matches!(watch.look(at(101), true, Some(&lost)), Verdict::Failed(_)));
         }
+        let mut taken = watching(BOTH);
+        let held = Works { listening: false, port_taken: true, ..works() };
+        taken.look(at(5), true, Some(&held));
+        assert_eq!(taken.look(at(25), true, Some(&held)), Verdict::Works, "another program must not keep a version out");
         let mut offline = watching(Needs::default());
         let alone = Works { online: false, listening: false, ..works() };
         offline.look(at(5), true, Some(&alone));
@@ -514,14 +548,21 @@ mod tests {
     #[test]
     fn a_screen_that_went_away_says_nothing_about_the_version() {
         let gone = Works { online: false, listening: false, no_screen: true, ..works() };
-        assert_eq!(watching(BOTH).look(at(5), true, Some(&gone)), Verdict::CannotTell);
+        let mut watch = watching(BOTH);
+        assert_eq!(watch.look(at(5), true, Some(&gone)), Verdict::Wait);
+        assert_eq!(watch.look(at(20), true, Some(&gone)), Verdict::Wait);
+        assert_eq!(watch.look(at(21), true, Some(&gone)), Verdict::CannotTell);
+        let mut change = watching(BOTH);
+        change.look(at(5), true, Some(&gone));
+        change.look(at(9), true, Some(&works()));
+        assert_eq!(change.look(at(29), true, Some(&works())), Verdict::Works, "someone signed in meanwhile");
         let mut never = watching(Needs::default());
         never.look(at(5), true, Some(&gone));
         assert_eq!(never.look(at(25), true, Some(&gone)), Verdict::Works, "there was none before either");
     }
 
     fn tries(tries: u32, last: u64) -> Tries {
-        Tries { version: "0.8.0".into(), tries, last }
+        Tries { version: "0.8.0".into(), tries, last, first: last }
     }
 
     #[test]
@@ -549,7 +590,11 @@ mod tests {
         let folder = scratch("memory");
         begin(&folder, "0.8.0", 5).unwrap();
         begin(&folder, "0.8.0", 6).unwrap();
-        assert_eq!(remembered(&folder), Some(tries(2, 6)));
+        assert_eq!(remembered(&folder), Some(Tries { first: 5, ..tries(2, 6) }));
+        let old = remembered(&folder);
+        assert!(!long_known(old.as_ref(), "0.8.0", 6));
+        assert!(long_known(old.as_ref(), "0.8.0", 5 + PATIENCE.as_secs()));
+        assert!(!long_known(old.as_ref(), "0.8.1", 5 + PATIENCE.as_secs()));
         begin(&folder, "0.8.1", 7).unwrap();
         assert_eq!(remembered(&folder).map(|t| t.tries), Some(1));
         settle(&folder, &folder, "0.8.0");

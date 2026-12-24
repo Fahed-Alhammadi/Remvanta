@@ -276,13 +276,22 @@ pc "sudo test ! -e $STATE/service/trial && sudo grep -q '\"tries\":1' $STATE/ser
 pass "a power cut in the middle of a trial leaves the PC with the version it had"
 
 feed_start
+# With a text terminal in front no helper runs, so a new version could not show that its own does.
+SCREEN_VT=$(pc "sudo fgconsole")
+pc "sudo chvt 5"
+sleep 3
+pc "sudo truncate -s 0 $LOG"
 trial ""
+sleep 30
+if pc "sudo grep -q 'trying version' $LOG"; then fail "a version was tried with no screen on which its helper could run"; fi
+pc "sudo chvt $SCREEN_VT"
 within 180 pc "sudo grep -q '\"version\":\"99.0.0\"' $STATUS && sudo grep -q '\"online\":true' $STATUS" ||
     fail "the service did not become the new version: $(pc "sudo tail -3 $STATE/service/logs/remvanta.log" | cut -c1-300)"
 [ "$(pc "sudo cat $STATE/service/updated-to")" = 99.0.0 ] || fail "the service did not note the version it took"
 [ "$(pc "sudo sed -n 's/.*\"device_id\" *: *\"\\([^\"]*\\)\".*/\\1/p' $STATE/identity.json")" = "$DEVICE" ] || fail "the PC is another computer after the update"
 reach updated --frames 10 || fail "the PC cannot be reached after its update: $(said updated)"
 pc "sudo test ! -e $STATE/service/trial.json && test ! -e /opt/remvanta-dev-service.old && test ! -e /opt/remvanta-dev-service.new" || fail "the update left something behind"
+pass "with a text terminal in front the new version waited for the screen"
 pass "the service found version 99.0.0, checked it, tried it, put it in place and started again as it; the PC is still the same computer"
 
 # 6. Removing it.

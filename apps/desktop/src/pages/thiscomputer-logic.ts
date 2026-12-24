@@ -25,6 +25,8 @@ export interface ServiceStatus {
   unattended: boolean; verification_code: string; key_protection: string; connected: string[];
   /** Linux: what the screen shows now cannot be shared. */
   no_screen?: boolean;
+  /** A newer version that was tried on this PC and did not work. */
+  refused?: string;
   /** Its direct connections, once it has said how they stand. */
   direct?: ServiceDirect;
 }
@@ -36,6 +38,11 @@ export interface ServiceDirect {
 
 export interface ServiceView { lead: string; rows: { title: string; value: string; good?: boolean }[]; unattended: boolean | null; connected: string }
 
+/** The service's version, and a newer one that did not work here. The service tries it again by itself. */
+function running(status: ServiceStatus): string {
+  return `Running, version ${status.version}${status.refused ? `. Version ${status.refused} did not work on this PC, so this one stays.` : ""}`;
+}
+
 /** What the page shows on a PC the service makes reachable. `status` is null when the service says nothing. */
 export function serviceView(status: ServiceStatus | null): ServiceView {
   if (!status) {
@@ -46,7 +53,7 @@ export function serviceView(status: ServiceStatus | null): ServiceView {
       lead: status.no_screen
         ? "The Remvanta service shares this PC, but what its screen shows now cannot be shared: a Wayland session or a text terminal is in front. Nobody can connect until an X11 screen is."
         : "The Remvanta service shares this PC by its address. It can be reached before anyone has signed in and while it is locked.",
-      rows: [{ title: "Service", value: `Running, version ${status.version}` }],
+      rows: [{ title: "Service", value: running(status) }],
       unattended: null,
       connected: status.connected.length ? `Connected now: ${status.connected.join(", ")}.` : "Nobody is connected.",
     };
@@ -54,7 +61,7 @@ export function serviceView(status: ServiceStatus | null): ServiceView {
   if (!status.enrolled) {
     return {
       lead: "The Remvanta service is set up on this PC, but the PC is not added to a server yet. An administrator adds it with: remvanta service-join and the line from the console.",
-      rows: [{ title: "Service", value: `Running, version ${status.version}` }],
+      rows: [{ title: "Service", value: running(status) }],
       unattended: null,
       connected: "",
     };
@@ -69,7 +76,7 @@ export function serviceView(status: ServiceStatus | null): ServiceView {
       { title: "Server", value: `${status.online ? "Connected" : "Not connected"} · ${status.server}`, good: status.online },
       { title: "Verification code", value: status.verification_code },
       { title: "Device key", value: status.key_protection === "hardware" ? "In this PC's security chip" : "In a file on this PC" },
-      { title: "Service", value: `Running, version ${status.version}` },
+      { title: "Service", value: running(status) },
     ],
     unattended: status.unattended,
     connected: status.connected.length ? `Connected now: ${status.connected.join(", ")}.` : "Nobody is connected.",
