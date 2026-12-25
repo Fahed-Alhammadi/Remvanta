@@ -185,6 +185,10 @@ pub enum Command {
         /// Start without anyone at that computer answering. It must allow that itself.
         #[serde(default)]
         unattended: bool,
+        /// The saved computer of direct connections that is the same one. It is called by its
+        /// address when no connection to the server came about. Never after an answer.
+        #[serde(default)]
+        or_saved: Option<Uuid>,
     },
     /// The person's answer to a `session_requested`.
     Decide {
@@ -339,6 +343,8 @@ pub struct Known {
     pub last_used: u64,
     /// What a computer this one connects to said it runs.
     pub system: String,
+    /// The computer of this person's server that it has proven to be. Null: not known.
+    pub on_server: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -681,6 +687,8 @@ struct Core {
     identity: Identity,
     key: Option<Arc<Key>>,
     pins: HashMap<Uuid, Pin>,
+    /// The public keys in the server's last list of computers.
+    server_keys: HashMap<Uuid, String>,
     api: Option<Api>,
     tokens: Option<Tokens>,
     user: Value,
@@ -795,6 +803,7 @@ impl Core {
             api: (!identity.server.is_empty()).then(|| Api::new(&identity.server)),
             key: Key::load(&store, config.hardware.as_ref()).map(Arc::new),
             pins: store.pins(),
+            server_keys: HashMap::new(),
             hosting: config.can_host && !config.trial,
             unattended: Arc::new(std::sync::atomic::AtomicBool::new(
                 config.can_host && identity.unattended && identity.device_id.is_some(),
@@ -1024,7 +1033,7 @@ impl Core {
         {
             return Ok(tokens.access.clone());
         }
-        let signed_out = || ApiError { status: 401, code: "SIGNED_OUT".into(), message: "Sign in first.".into() };
+        let signed_out = || ApiError { status: 401, ..ApiError::new("SIGNED_OUT", "Sign in first.") };
         let api = self.api.clone().ok_or_else(signed_out)?;
         let refresh = self.store.refresh_token().ok_or_else(signed_out)?;
         match api.post("/apps/token", json!({"grant_type": "refresh_token", "refresh_token": refresh}), &Auth::default()).await {
@@ -1037,6 +1046,7 @@ impl Core {
                 let _ = self.store.save_refresh_token(None);
                 self.tokens = None;
                 self.user = Value::Null;
+                self.direct_listed(&[]);
                 self.emit_state();
                 Err(signed_out())
             }
@@ -1120,6 +1130,7 @@ impl Core {
                 }
                 self.forget_key();
                 self.pins.clear();
+                self.direct_listed(&[]);
                 self.tokens = None;
                 self.user = Value::Null;
                 self.api = None;
@@ -1153,6 +1164,7 @@ impl Core {
                 self.identity = self.store.identity();
                 self.forget_key();
                 self.pins.clear();
+                self.direct_listed(&[]);
                 self.start_connector();
                 self.emit_state();
             }
@@ -1187,6 +1199,7 @@ impl Core {
                 let forgotten = self.store.save_refresh_token(None);
                 self.tokens = None;
                 self.user = Value::Null;
+                self.direct_listed(&[]);
                 self.emit_state();
                 if let Err(error) = forgotten {
                     self.error(
@@ -1230,10 +1243,13 @@ impl Core {
                 }
                 match failed {
                     Some(error) => self.api_error(&error, None),
-                    None => self.emit(Event::Devices { items: Value::Array(items) }),
+                    None => {
+                        self.direct_listed(&items);
+                        self.emit(Event::Devices { items: Value::Array(items) });
+                    }
                 }
             }
-            Command::Connect { device_id, capabilities, unattended } => {
+            Command::Connect { device_id, capabilities, unattended, or_saved } => {
                 let mut body = json!({"device_id": device_id, "capabilities": capabilities});
                 if unattended {
                     body["unattended"] = json!(true);
@@ -1258,7 +1274,13 @@ impl Core {
                                 unattended: false,
                                 via: "server".to_owned(),
                             });
+                        } else {
+                            self.error("BAD_RESPONSE", "The server sent an answer the app could not read.", None);
                         }
+                    }
+                    Err(error) if error.not_sent && or_saved.is_some() => {
+                        log!("the server cannot be reached; the computer is called by its address");
+                        self.direct_open(or_saved.unwrap_or_default(), capabilities);
                     }
                     Err(error) => self.api_error(&error, None),
                 }
@@ -1435,6 +1457,7 @@ impl Core {
                     let _ = self.store.forget_device();
                     self.forget_key();
                     self.pins.clear();
+                    self.direct_listed(&[]);
                     self.tokens = None;
                     self.user = Value::Null;
                     self.identity = Identity::default();

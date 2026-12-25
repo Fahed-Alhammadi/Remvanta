@@ -43,7 +43,7 @@ Until 0.3.0 three separate apps linked the core as a C library (`crates/ffi`). T
 | `sign_in` | | Starts sign-in in the browser. Answered with `sign_in_url`. |
 | `sign_out` | | Ends this app's sign-in on the server. |
 | `devices` | | Asks for the device list. Answered with `devices`. |
-| `connect` | `device_id`, `capabilities`, `unattended` | Asks to see (and control) a device. With `unattended: true` nobody there is asked; see decision record 0008. |
+| `connect` | `device_id`, `capabilities`, `unattended`, `or_saved` | Asks to see (and control) a device. With `unattended: true` nobody there is asked; see decision record 0008. `or_saved`: the `device_id` in `saved` that is the same computer; it is called by its address when no connection to the server came about, never after an answer. |
 | `decide` | `session_id`, `approve`, `capabilities` | The host's answer to a request. May allow less than was asked. |
 | `end` | `session_id` | Ends a session, from either side. |
 | `input` | `session_id`, `input` | Mouse and keyboard for the remote computer, see `contracts/control.md`. |
@@ -92,7 +92,7 @@ Until 0.3.0 three separate apps linked the core as a C library (`crates/ffi`). T
 | `update` | `state`, `version`, `notes`, `error`, `automatic` | Where the app's own update stands: `idle`, `checking`, `current` (this is the newest), `downloading`, `ready` (downloaded and its signature checked: offer "Restart to update"; with `refused` true it was tried on this computer and did not work), `trying` (the desktop app tries it, and nobody can connect meanwhile), `installed` (start the app again), `manual` (a newer version exists and this build cannot replace itself: link to the release page), `failed`, `unsupported` (a build without updates). The core never restarts the app. |
 | `audio` | `session_id`, `playing`, `hertz` | Controller, in a session granted `audio`: sound from the other computer started or stopped. `hertz` is the pitch of a steady tone and is there for tests. |
 | `displays` | `session_id`, `displays`, `current` | Controller: the host's screens (`id`, `name`) in its system's order and the `id` of the one that is shared. Comes once after connecting and after each `display_select`. An empty list means the host offers no choice; show a way to choose only when there are two or more. A `name` may be empty: label screens by their place in the list. After a change the `session` event comes again with the new `width` and `height`. |
-| `direct` | `possible`, `enabled`, `has_password`, `port`, `listening`, `problem`, `addresses`, `callers`, `saved`, `recent`: everything about direct connections, at the start and after each change. `possible` is empty, or why this computer cannot be reached this way: `service` (this program does not share it) or `wayland`. `problem` is empty or `port_taken` (tried again every ten seconds). `callers` may use this computer without the password, `saved` are the ones this computer uses; both hold `device_id`, `name`, `platform`, `address`, `last_used` (Unix seconds, 0 for `saved`) and `system` (what a saved one said it runs). `recent` holds the last 200 connections and wrong passwords, oldest first: `at`, `name`, `address`, `seconds`, `result` (`connected`, `wrong_password`, `too_many`, `not_known` or `busy`). |
+| `direct` | `possible`, `enabled`, `has_password`, `port`, `listening`, `problem`, `addresses`, `callers`, `saved`, `recent`: everything about direct connections, at the start and after each change. `possible` is empty, or why this computer cannot be reached this way: `service` (this program does not share it) or `wayland`. `problem` is empty or `port_taken` (tried again every ten seconds). `callers` may use this computer without the password, `saved` are the ones this computer uses; both hold `device_id`, `name`, `platform`, `address`, `last_used` (Unix seconds, 0 for `saved`) and `system` (what a saved one said it runs). `recent` holds the last 200 connections and wrong passwords, oldest first: `at`, `name`, `address`, `seconds`, `result` (`connected`, `wrong_password`, `too_many`, `not_known` or `busy`). `on_server` in `saved`: the id of the computer of this person's server that it has proven to be, or null; looked at again after each `devices` |
 | `direct_key` | `public_key` |
 | `direct_marked` | `id` |
 | `direct_given` | `given`: goes to the program that takes over and nowhere else; it holds the password's record |
@@ -175,11 +175,13 @@ The folder is mode 0700 and the files 0600.
 - **A still screen sends no pictures.** libwebrtc reports "nothing new" while the screen does not change. The
   first version took that for a refused permission and ended the session. Now the newest picture is sent again
   four times a second, and only five seconds with no picture at all counts as a refusal.
-- **One screen capturer per process, kept for good.** Letting go of libwebrtc's capturer on macOS left screen
-  capture unusable for other programs built on libwebrtc until the process quit (seen 2026-12-19 with two
-  copies of the test agent; the system's own screenshot tool was not affected). The core now makes one
-  capturer at the first session and keeps it idle between sessions. Not checked: whether macOS keeps showing
-  its screen-recording indicator while the capturer is idle. A person has to look at that.
+- **On macOS the screen capturer is let go of after every session.** The library has no pause, and macOS goes on
+  delivering pictures to a capturer that nobody asks for any (found 2026-12-25, up to 0.8.0; the pictures were thrown
+  away). Until then the capturer was kept, because letting go of it had left a second copy of the test agent without
+  pictures. That happens only between two command-line programs: macOS' capture service then keeps cutting one
+  connection for the other. Two apps, or an app and a command-line program, do not disturb each other. So never test
+  capture with two copies of the agent on one Mac while the first one still runs.
+- On Windows and Linux the capturers are kept. Not checked: whether Windows goes on capturing between sessions.
 - Hardware H.264 encoding and Retina-resolution capture are still unproven (the questions from Phase 0).
 - **Linux needs clang 21 or newer and lld.** The prebuilt libwebrtc is made with a newer clang than Debian 13
   ships, and GNU ld needed more than 2 GB to link it. The build image takes clang and lld from apt.llvm.org.

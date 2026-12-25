@@ -26,7 +26,7 @@ use super::{
     channel::Channel,
     limits::{Limits, Places},
     password::PasswordFile,
-    prove::{Desk, End, Message, Proven, Refusal, Wanted, prove_caller, prove_host, turn_away, welcome},
+    prove::{Desk, End, Message, OnServer, Proven, Refusal, Wanted, prove_caller, prove_host, turn_away, welcome},
 };
 use crate::{grant::now_unix, store::Store};
 
@@ -104,6 +104,8 @@ impl Door {
         let kept = self.change(|book| match book.saved.iter_mut().find(|s| s.device_id == peer.device_id) {
             Some(saved) => {
                 saved.system = proven.system.clone();
+                // Also when it says nothing: it is on no server any more.
+                saved.on_server = proven.on_server.clone();
                 if proven.by_password {
                     saved.address = address.to_owned();
                 } else {
@@ -117,6 +119,7 @@ impl Door {
                 platform: peer.platform.clone(),
                 address: address.to_owned(),
                 system: proven.system.clone(),
+                on_server: proven.on_server.clone(),
             }),
             // Removed from the list while it was being called.
             None => {}
@@ -423,19 +426,27 @@ pub async fn busy(mut channel: Channel<TcpStream>) {
     let _ = tokio::time::timeout(CALL_TIME, turn_away(&mut channel)).await;
 }
 
+/// What the far computer tells a caller it lets in.
+pub struct Greeting {
+    pub end: End,
+    pub proven: Proven,
+    pub on_server: Option<OnServer>,
+}
+
 /// Carries a session's messages both ways until either side ends it. `greet`: this side
 /// was called, and first lets the caller in.
 pub async fn carry(
     mut channel: Channel<TcpStream>,
     id: Uuid,
-    greet: Option<(End, Proven)>,
+    greet: Option<Greeting>,
     mut outgoing: mpsc::UnboundedReceiver<wire::Envelope>,
     tell: Tell,
 ) {
-    if let Some((end, proven)) = greet
-        && !matches!(tokio::time::timeout(CALL_TIME, welcome(&mut channel, &end, &proven, proven.expires_at)).await, Ok(Ok(())))
-    {
-        return tell(News::Gone(id));
+    if let Some(Greeting { end, proven, on_server }) = greet {
+        let said = welcome(&mut channel, &end, &proven, proven.expires_at, on_server);
+        if !matches!(tokio::time::timeout(CALL_TIME, said).await, Ok(Ok(()))) {
+            return tell(News::Gone(id));
+        }
     }
     let (mut sender, mut receiver) = channel.split();
     let heard = tell.clone();
@@ -518,6 +529,18 @@ mod tests {
         let port = socket.local_addr().unwrap().port();
         let listening = tokio::spawn(listen(socket, door.clone(), Arc::new(move |n| drop(news.send(n)))));
         (door, port, heard, listening)
+    }
+
+    #[tokio::test]
+    async fn what_a_computer_says_of_its_server_is_kept_and_forgotten() {
+        let (door, ..) = far();
+        let id = Uuid::new_v4();
+        let said = super::super::book::ServerProof { device_id: Uuid::new_v4(), hash: "aa".into(), signature: "bb".into() };
+        let on_server = || door.book.lock().unwrap().saved[0].on_server.clone();
+        door.keep(&Proven { on_server: Some(said.clone()), ..proven(id, "key", true) }, "192.168.1.20").unwrap();
+        assert_eq!(on_server(), Some(said));
+        door.keep(&proven(id, "key", false), "192.168.1.20").unwrap();
+        assert_eq!(on_server(), None, "it left its server");
     }
 
     async fn knock(port: u16) -> Channel<TcpStream> {
@@ -603,6 +626,7 @@ mod tests {
             expires_at: 0,
             by_password,
             round: 0,
+            on_server: None,
         }
     }
 

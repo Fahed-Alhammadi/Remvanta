@@ -381,7 +381,7 @@ fn main() -> Result<()> {
                 capabilities.push("audio".into());
             }
             if !direct {
-                engine.send(Command::Connect { device_id: Uuid::parse_str(&to)?, capabilities, unattended });
+                engine.send(Command::Connect { device_id: Uuid::parse_str(&to)?, capabilities, unattended, or_saved: None });
             } else if let Some(password) = direct_password {
                 engine.send(Command::DirectConnect { address: to, password, capabilities });
             } else {

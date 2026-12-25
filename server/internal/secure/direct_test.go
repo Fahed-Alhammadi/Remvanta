@@ -23,11 +23,13 @@ func TestDirectVectors(t *testing.T) {
 		Key       string `json:"device_public_key_base64url"`
 		Host      string `json:"host_device_id_hex"`
 		Caller    string `json:"caller_device_id_hex"`
+		OnServer  string `json:"on_server_device_id_hex"`
 		Handshake string `json:"handshake_hash_hex"`
 		NewKey    string `json:"new_public_key_base64url"`
 		HostSaid  signed `json:"host"`
 		CallSaid  signed `json:"caller"`
 		Replaced  signed `json:"replaced"`
+		Server    signed `json:"server"`
 	}
 	if err := json.Unmarshal(raw, &v); err != nil {
 		t.Fatal(err)
@@ -56,6 +58,7 @@ func TestDirectVectors(t *testing.T) {
 		"host":     {SignedFields(label, []byte("host"), handshake, host), v.HostSaid},
 		"caller":   {SignedFields(label, []byte("caller"), handshake, caller, host), v.CallSaid},
 		"replaced": {SignedFields(label, []byte("replaced"), host, newKey), v.Replaced},
+		"server":   {SignedFields(label, []byte("server"), handshake, host, unhex(v.OnServer)), v.Server},
 	} {
 		if hex.EncodeToString(c.built) != c.want.Message {
 			t.Errorf("%s: the bytes differ", name)

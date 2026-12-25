@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 const HOST: Uuid = Uuid::from_bytes([0x21; 16]);
 const CALLER: Uuid = Uuid::from_bytes([0x42; 16]);
+const ON_SERVER: Uuid = Uuid::from_bytes([0x53; 16]);
 const HANDSHAKE: [u8; 64] = [0x63; 64];
 
 fn device() -> DeviceKey {
@@ -18,11 +19,12 @@ fn new_key() -> Vec<u8> {
     DeviceKey::from_bytes(&[0x37; 32]).unwrap().public_key()
 }
 
-fn messages() -> [(&'static str, Vec<u8>); 3] {
+fn messages() -> [(&'static str, Vec<u8>); 4] {
     [
         ("host", direct::host_message(&HANDSHAKE, HOST)),
         ("caller", direct::caller_message(&HANDSHAKE, CALLER, HOST)),
         ("replaced", direct::replaced_message(HOST, &new_key())),
+        ("server", direct::server_message(&HANDSHAKE, HOST, ON_SERVER)),
     ]
 }
 
@@ -34,6 +36,7 @@ fn vectors() -> Value {
             "device_public_key_base64url": encode(&device().public_key()),
             "host_device_id_hex": hex::encode(HOST),
             "caller_device_id_hex": hex::encode(CALLER),
+            "on_server_device_id_hex": hex::encode(ON_SERVER),
             "handshake_hash_hex": hex::encode(HANDSHAKE),
             "new_public_key_base64url": encode(&new_key()),
         });

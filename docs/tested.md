@@ -24,6 +24,9 @@ Said plainly, because remote control software has to be trusted.
   a small virtual PC with a real sign-in screen ([`scripts/e2e-linux-pc.sh`](../scripts/e2e-linux-pc.sh), by
   hand before a release: set up from the AppImage, sign-in screen, password typed from far, restart, update,
   removal).
+- One entry for a computer that is on the server and also reached by its address, in the Linux app, with a test program as the
+  other computer: joined after one connection by address, and reached by its address while the server was away. Not on a
+  Mac or Windows, and not with the system service.
 - The desktop app on this one Mac, as a development build: added with a key made in the Secure Enclave,
   signed in, connected to another computer. The old Mac app added the Mac and the new app carried on with
   the same key. A test copy updated itself to a newer test copy with nobody asked.
@@ -73,8 +76,9 @@ Said plainly, because remote control software has to be trusted.
 
 - Direct connections on Windows Home, over a VPN, and from Mac to Mac. The
   administrator's question that opens the Windows firewall for the app was not answered by a person yet.
-- Two different computers with the internet between them. Every session so far had both ends on one Mac, in
-  containers, or on one LAN.
+- Two different computers with the internet between them, by a script. A person did it with 0.8.0: a laptop controlled a
+  Mac at home through a VPN, and without it through the relay, for a few minutes at most. Files and
+  sound through the relay were not tried there.
 - In the app on Windows: the tray, starting with Windows, files, the clipboard and sound. Only the sessions of a person
   between a Mac and a Windows PC used released copies; the scripts used development copies. A PC that the 0.3.0 app added with
   a TPM key was not moved over as a whole; the key part was tested alone.
@@ -84,7 +88,8 @@ Said plainly, because remote control software has to be trusted.
 - A new version whose fault shows only later. The trial does not see it.
 - Sound heard from real speakers, and a host with two
   screens on macOS or Windows.
-- Updates from the real release feed. Every update so far came from a test feed with a test key.
+- The system service updating itself from the real release feed. The app did it on 2026-12-24, from 0.7.4 to 0.8.0, on
+  one Mac and on the Linux and Windows test machines.
 - Control from a browser of a real computer: a real screen, a person's mouse and keyboard, a keyboard layout
   other than US, a phone or tablet browser.
 - Starting with the computer after a real restart. On Linux only the entry file was checked.

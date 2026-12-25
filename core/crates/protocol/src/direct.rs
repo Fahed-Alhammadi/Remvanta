@@ -23,3 +23,10 @@ pub fn caller_message(handshake: &[u8], caller: Uuid, host: Uuid) -> Vec<u8> {
 pub fn replaced_message(host: Uuid, new_public_key: &[u8]) -> Vec<u8> {
     signed_fields(&[LABEL_DIRECT.as_bytes(), b"replaced", host.as_bytes(), new_public_key])
 }
+
+/// The computer that was called says which computer of a server it is, signed with the key
+/// that server knows. It names this one connection and its id here, so that nobody can pass
+/// it on as their own.
+pub fn server_message(handshake: &[u8], host: Uuid, on_server: Uuid) -> Vec<u8> {
+    signed_fields(&[LABEL_DIRECT.as_bytes(), b"server", handshake, host.as_bytes(), on_server.as_bytes()])
+}

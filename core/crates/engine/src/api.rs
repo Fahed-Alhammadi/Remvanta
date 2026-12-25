@@ -10,6 +10,8 @@ pub struct ApiError {
     pub status: u16,
     pub code: String,
     pub message: String,
+    /// No connection to the server came about, so it cannot have done anything.
+    pub not_sent: bool,
 }
 
 impl std::fmt::Display for ApiError {
@@ -22,7 +24,7 @@ impl std::error::Error for ApiError {}
 
 impl ApiError {
     pub fn new(code: &str, message: &str) -> Self {
-        ApiError { status: 0, code: code.to_owned(), message: message.to_owned() }
+        ApiError { status: 0, code: code.to_owned(), message: message.to_owned(), not_sent: false }
     }
 }
 
@@ -62,10 +64,10 @@ impl Api {
         if let Some(body) = body {
             request = request.json(&body);
         }
-        let response = request
-            .send()
-            .await
-            .map_err(|_| ApiError::new("UNREACHABLE", "Cannot reach your server. Check the connection and try again."))?;
+        let response = request.send().await.map_err(|error| ApiError {
+            not_sent: error.is_connect(),
+            ..ApiError::new("UNREACHABLE", "Cannot reach your server. Check the connection and try again.")
+        })?;
         let status = response.status().as_u16();
         let bytes = response.bytes().await.map_err(|_| ApiError::new("UNREACHABLE", "The connection to your server was lost."))?;
         let value: Value = if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).unwrap_or(Value::Null) };
@@ -77,6 +79,7 @@ impl Api {
             status,
             code: error["code"].as_str().unwrap_or("ERROR").to_owned(),
             message: error["message"].as_str().unwrap_or("Something went wrong.").to_owned(),
+            not_sent: false,
         })
     }
 

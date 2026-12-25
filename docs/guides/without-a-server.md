@@ -29,6 +29,9 @@ What to know:
   removes all of them. A lost laptop has to be removed on each computer it connected to.
 - **A server does not see these connections.** A computer can be on a server and take direct connections as
   well. The console then may show it as free while someone uses it directly.
+- **A computer that is also on your server is listed once.** Connect to it by its address one time, and the app knows that both
+  are the same computer. Its Connect goes through the server, and uses the address when the server is away. When the server
+  refuses, the address is not tried.
 - **At the sign-in screen**, on Windows and on Linux with X11: choose **Set up the service** on the same page. The
   service takes over the password and the list. If it was set up in another way, the page offers to move them. After that each change needs an administrator. If you remove the service
   later, turn direct connections on again in the app.

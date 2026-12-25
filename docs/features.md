@@ -43,6 +43,8 @@ Not planned: remote shell or scripts, hidden monitoring, keystroke logging, cred
 ## Known limitations
 
 - This is a first preview. It has not been used between two real computers over the internet.
+- A computer that is on the server and also reached by its address is one entry only after the two met by address once, both
+  with 0.9.0 or newer. The app has to be signed in to see it.
 - Direct connections were not tried on Windows Home, over a VPN, or from Mac to Mac.
 - On Windows the app was tried on one test machine, and by one person on their own PC. On Linux it has run in containers and on
   one small virtual PC.
@@ -54,7 +56,8 @@ Not planned: remote shell or scripts, hidden monitoring, keystroke logging, cred
 - There is no Mac build for Intel, and no Linux or server build for Arm.
 - RDP and VNC: your server sees those sessions. No files, sound or printing. The remote keyboard layout is US
   English. Windows Home has no Remote Desktop service.
-- Updates were tested against a test feed on all three systems, never from the real release feed. The trial of a new version
+- Updates were tested against a test feed on all three systems. From the real release feed, the app updated itself from
+  0.7.4 to 0.8.0 on one computer of each system; the service has not done that yet. The trial of a new version
   does not see a fault that comes later, a black picture or a window that does not open. The AppImage needs glibc 2.41 or newer (Debian 13, Ubuntu 25.04, Fedora 42).
 - On Linux, a host in a Wayland session is watch only, and Wayland is untested.
 - The apps show one of the other computer's screens at a time, pass clipboard text only (no pictures), send
@@ -106,7 +109,6 @@ Not planned: remote shell or scripts, hidden monitoring, keystroke logging, cred
 - Before a file is received, the app checks that it leaves 256 MB free on the disk. Where the system cannot
   say how much is free, the file is taken anyway.
 - The Windows installer is not code signed, so Windows shows a warning when it is installed.
-- Hardware video encoding, Retina-resolution capture, Safari and Firefox, and real networks between two machines
-  are untested. Every session so far had both ends on one
-  computer or on one local network.
+- Hardware video encoding, Retina-resolution capture, and Safari and Firefox are untested. Over the
+  internet only one pair of computers was used, by hand and briefly, through the relay and through a VPN.
 - The peer verification design has not had an outside review.

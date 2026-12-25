@@ -318,6 +318,7 @@ mod tests {
             address: "192.168.1.9".into(),
             last_used: 5,
             system: String::new(),
+            on_server: None,
         };
         let recent =
             remvanta_engine::Recent { at: 5, name: "Laptop".into(), address: "192.168.1.9".into(), seconds: 1, result: "connected".into() };

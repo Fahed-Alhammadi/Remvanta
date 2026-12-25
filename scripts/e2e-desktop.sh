@@ -16,7 +16,9 @@
 #   6. The app signs in through the server's page and lists the other computer. Connect
 #      opens a window with that computer's screen. The pointer, a click and a key arrive
 #      there, its second screen can be chosen, clipboard text goes both ways, a file is
-#      sent, End ends it, and when the other computer stops, the window says so.
+#      sent, End ends it, and when the other computer stops, the window says so. Reached by
+#      its address too, that computer stays one entry, whose Connect uses the address while
+#      the server is away.
 #   7. Once added, the app registers itself to start when its user signs in (a
 #      development build only when the test asks, under its own name). Started with
 #      --background it shows no window and still serves. Started a second time, the
@@ -425,8 +427,63 @@ session_page "Close" 60 || fail "the window does not notice that the other compu
 a grep -q 'The app on that computer was closed\|The connection was lost\|stopped on the other computer' /work/page.txt.session \
     || fail "the window does not say why the session ended: $(a head -3 /work/page.txt.session | tr '\n' ' ')"
 shot "$session" 08-session-ended
-app_stop
+press "$session" /work/page.txt.session "Close" || fail "the ended session's window has no Close"
 pass "a view only session offers no control, and the window says why when the other computer stops"
+
+# The same computer by its address as well. It is on the list once, before it was ever reached that way and after.
+WORD=meadow-lamp-river
+B_IP=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NAME\").IPAddress}}" "$B")
+printf '%s\n' "$WORD" | docker exec -i "$B" sh -c 'cat > /work/word'
+docker exec -d -e DISPLAY=:7 -e REMVANTA_AGENT_NAME="Office PC" "$B" sh -c "echo \$\$ > /work/host.pid; exec $AGENT --state /work/controller host --approve --system-input --direct --direct-password-file /work/word > /work/host.log 2>&1"
+i=0
+until b grep -q '"listening":true' /work/host.log 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -le 60 ] || fail "the other computer does not wait for callers"
+    sleep 0.5
+done
+rows() { a grep -c '^control "Connect to ' /work/page.txt || true; }
+[ "$(rows)" = 1 ] || fail "the list does not begin with one computer"
+page 'control "Connect by address"' || fail "the page does not ask for an address"
+# The field is next to its button, which is off while the field is empty.
+# shellcheck disable=SC2046  # two numbers
+set -- $(a sed -n 's/^control "Connect by address" \([0-9]*\) \([0-9]*\).*$/\1 \2/p' /work/page.txt | head -1)
+a xdotool mousemove --window "$id" $(($1 - 250)) "$2" click 1
+a xdotool type --delay 5 "$B_IP"
+a xdotool key Return
+page "Password of $B_IP" || fail "no password is asked for"
+a xdotool type --delay 5 "$WORD"
+a xdotool key Return
+session=$(window "Office PC" 40) || fail "the address did not open the computer"
+session_page "You control it" 60 || fail "the session by address did not connect"
+press "$session" /work/page.txt.session "End" || fail "there is no End button"
+press "$session" /work/page.txt.session "Close" || fail "the ended session's window has no Close"
+page " · $B_IP" || fail "the computer's entry does not show its address"
+[ "$(rows)" = 1 ] || fail "the same computer is on the list twice: $(a grep '^control "Connect to ' /work/page.txt | tr '\n' ' ')"
+sleep 1
+shot "$id" 19-one-entry
+pass "a computer of the server that is also reached by its address is on the list once"
+
+# With the server away, the same button uses the address.
+docker pause "$NAME" >/dev/null
+i=0
+until a grep -qF "By address" /work/page.txt && ! a grep -qF "Someone there is asked" /work/page.txt; do
+    i=$((i + 1))
+    [ "$i" -le 160 ] || fail "the entry does not go over to the address when the server is away"
+    sleep 0.5
+done
+a rm -f /work/page.txt.session
+press "$id" /work/page.txt "Connect to Office PC" || fail "the entry has no Connect while the server is away"
+session=$(window "Office PC" 40) || fail "Connect did not use the address while the server was away"
+session_page "You control it" 60 || fail "the session by address did not connect while the server was away"
+press "$session" /work/page.txt.session "End" || fail "there is no End button"
+press "$session" /work/page.txt.session "Close" || fail "the ended session's window has no Close"
+docker unpause "$NAME" >/dev/null
+page "Someone there is asked" 160 || fail "the entry does not go back to the server when that is there again"
+[ "$(rows)" = 1 ] || fail "the same computer is on the list twice after the server came back"
+# shellcheck disable=SC2016
+b sh -c 'kill "$(cat /work/host.pid)"'
+app_stop
+pass "while the server is away the same Connect uses the address, and goes back to the server after"
 
 # ---------------------------------------------------------------- 7. starting with the computer
 # A development build registers nothing: the place is shared with an installed Remvanta.

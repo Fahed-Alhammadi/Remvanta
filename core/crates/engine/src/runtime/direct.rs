@@ -4,11 +4,11 @@
 use super::*;
 use crate::direct::{
     address,
-    book::{Book, Caller, HandOver, Recent},
+    book::{Book, Caller, HandOver, Recent, Saved},
     channel::Channel,
-    net::{self, Call, Door, News, Tell},
+    net::{self, Call, Door, Greeting, News, Tell},
     password,
-    prove::{Desk, End, Proven, Refusal},
+    prove::{Desk, End, OnServer, Proven, Refusal},
 };
 
 /// How long a direct session lives without a sign of life from the other side.
@@ -194,6 +194,8 @@ impl Core {
     }
 
     pub(super) fn emit_direct(&mut self) {
+        // The door may have opened after the server's list came.
+        self.pin_proven();
         let possible = self.direct_possible().to_owned();
         let event = match &self.direct.door {
             None => Event::Direct {
@@ -228,6 +230,7 @@ impl Core {
                             address: c.address.clone(),
                             last_used: c.last_used,
                             system: String::new(),
+                            on_server: None,
                         })
                         .collect(),
                     saved: book
@@ -240,6 +243,7 @@ impl Core {
                             address: s.address.clone(),
                             last_used: 0,
                             system: s.system.clone(),
+                            on_server: joined(s, &self.server_keys, &self.pins),
                         })
                         .collect(),
                     recent: Recent::all(&door.store),
@@ -540,7 +544,7 @@ impl Core {
             return self.emit_direct();
         }
         proven.expires_at = now_unix() + GRANT_LIFE;
-        let greet = Some((door.end.clone(), proven_again(&proven)));
+        let greet = Some(Greeting { end: door.end.clone(), proven: proven_again(&proven), on_server: self.on_server(&channel, &door.end) });
         self.direct_session("host", channel, proven, from.to_string(), greet).await;
         self.emit_direct();
     }
@@ -550,8 +554,44 @@ impl Core {
         if let Err(refusal) = door.keep(&proven, &address) {
             return self.direct_failed(address, Some(proven.peer.device_id), &refusal);
         }
+        self.pin_proven();
         self.emit_direct();
         self.direct_session("controller", channel, proven, address, None).await;
+    }
+
+    /// This computer's word for which computer of its server it is, for a caller that is let in.
+    fn on_server(&self, channel: &Channel<tokio::net::TcpStream>, end: &End) -> Option<OnServer> {
+        let (id, key) = (self.identity.device_id?, self.key.as_ref()?);
+        OnServer::say(channel.hash(), end.device_id, id, key)
+            .inspect_err(|error| log!("direct: the server's key gave no signature: {error:#}"))
+            .ok()
+    }
+
+    /// The server's list came: what the saved computers said of themselves is looked at again.
+    pub(super) fn direct_listed(&mut self, items: &[Value]) {
+        let keys = items.iter().filter_map(|d| Some((Uuid::parse_str(d["id"].as_str()?).ok()?, d["public_key"].as_str()?.to_owned())));
+        let keys = keys.collect();
+        if self.server_keys != keys {
+            self.server_keys = keys;
+            self.pin_proven();
+            if self.direct.door.is_some() {
+                self.emit_direct();
+            }
+        }
+    }
+
+    /// Keeps the key a saved computer proved to have on the server, as if it had been met through
+    /// the server: from then on no server can name another key for it.
+    fn pin_proven(&mut self) {
+        let Some(door) = &self.direct.door else { return };
+        let new = newly_proven(&door.book.lock().expect("book").saved, &self.server_keys, &self.pins);
+        if new.is_empty() {
+            return;
+        }
+        self.pins.extend(new);
+        if let Err(error) = self.store.save_pins(&self.pins) {
+            log!("direct: a proven key could not be written: {error:#}");
+        }
     }
 
     /// Both sides proved themselves: from here on it is a session like any other.
@@ -561,7 +601,7 @@ impl Core {
         channel: Channel<tokio::net::TcpStream>,
         proven: Proven,
         address: String,
-        greet: Option<(End, Proven)>,
+        greet: Option<Greeting>,
     ) {
         let Some(door) = self.direct.door.clone() else { return };
         let (Ok(peer_key), Ok(own_nonce)) = (protocol::decode(&proven.peer.public_key), protocol::random()) else { return };
@@ -612,6 +652,19 @@ impl Core {
     }
 }
 
+/// The computer of the server a saved one is shown as. Not when that one is known by another key
+/// than it proved: the two are then not the same, whatever the server lists now.
+fn joined(saved: &Saved, listed: &HashMap<Uuid, String>, pins: &HashMap<Uuid, Pin>) -> Option<Uuid> {
+    let id = saved.on_server(listed)?;
+    pins.get(&id).is_none_or(|pin| Some(&pin.public_key) == listed.get(&id)).then_some(id)
+}
+
+fn newly_proven(saved: &[Saved], listed: &HashMap<Uuid, String>, pins: &HashMap<Uuid, Pin>) -> Vec<(Uuid, Pin)> {
+    let proven = saved.iter().filter_map(|s| Some((s.on_server(listed)?, s)));
+    let new = proven.filter(|(id, _)| !pins.contains_key(id));
+    new.map(|(id, s)| (id, Pin { public_key: listed[&id].clone(), name: s.name.clone(), verified: false, hosted: false })).collect()
+}
+
 /// What the greeting needs of a proven caller; the rest stays with the session.
 fn proven_again(proven: &Proven) -> Proven {
     Proven {
@@ -622,12 +675,50 @@ fn proven_again(proven: &Proven) -> Proven {
         expires_at: proven.expires_at,
         by_password: proven.by_password,
         round: proven.round,
+        on_server: None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_is_kept_once_it_is_proven_and_never_changed_by_the_server() {
+        use remvanta_protocol::{DeviceKey, direct::server_message, encode};
+        let (key, other, direct, id) = (DeviceKey::generate().unwrap(), DeviceKey::generate().unwrap(), Uuid::new_v4(), Uuid::new_v4());
+        let (proven, false_one) = (encode(&key.public_key()), encode(&other.public_key()));
+        let on_server = crate::direct::book::ServerProof {
+            device_id: id,
+            hash: encode(&[7; 64]),
+            signature: key.sign(&server_message(&[7; 64], direct, id)),
+        };
+        let saved = [Saved {
+            device_id: direct,
+            public_key: "direct key".into(),
+            name: "Office PC".into(),
+            platform: "linux".into(),
+            address: "192.168.1.20".into(),
+            system: String::new(),
+            on_server: Some(on_server),
+        }];
+        let listed = HashMap::from([(id, proven.clone())]);
+        let new = newly_proven(&saved, &listed, &HashMap::new());
+        assert_eq!((new.len(), new[0].0, new[0].1.public_key.as_str(), new[0].1.verified), (1, id, proven.as_str(), false));
+        let pins: HashMap<Uuid, Pin> = new.into_iter().collect();
+        // The server lists another key later: what was kept stays, and a session with it is refused (grant.rs).
+        let swapped = HashMap::from([(id, false_one)]);
+        assert!(newly_proven(&saved, &swapped, &pins).is_empty());
+        assert!(newly_proven(&saved, &swapped, &HashMap::new()).is_empty(), "a key that was not proven is not kept");
+        assert!(newly_proven(&saved, &listed, &pins).is_empty(), "kept once");
+        assert_eq!(joined(&saved[0], &listed, &HashMap::new()), Some(id));
+        assert_eq!(joined(&saved[0], &listed, &pins), Some(id));
+        // Met through the server under a false key first: never shown as one, and the first key is not replaced.
+        let wrong = HashMap::from([(id, Pin { public_key: swapped[&id].clone(), name: String::new(), verified: false, hosted: false })]);
+        assert_eq!(joined(&saved[0], &listed, &wrong), None);
+        assert!(newly_proven(&saved, &listed, &wrong).is_empty());
+        assert!(newly_proven(&[], &listed, &HashMap::new()).is_empty());
+    }
 
     #[test]
     fn only_session_messages_come_in_directly() {

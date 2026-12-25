@@ -17,7 +17,11 @@ The messages are in [`contracts/direct.md`](../../contracts/direct.md).
    the way the two sides find and trust each other is new. `judge()` still wants the server's signature for
    every session of a server.
 5. **An identity of its own.** The id and key for direct connections are not the ones a server knows, so joining or leaving a
-   server changes nothing about them.
+   server changes nothing about them. Since 2026-12-25 a computer that is also on a server proves to a caller it lets in which one
+   it is there, so that the app lists it once ([design](../superpowers/specs/2026-12-25-one-entry-per-computer-design.md)).
+   The server is still told nothing. When the service took over from the app, the entry stays one on the server's word alone
+   (`handover_from`) until the service is reached directly. The key a computer proved to have
+   on the server is kept like that of any computer met through it, so a server cannot name another one later.
 6. **Where the system service shares the PC, it keeps them.** It takes them over from the app: the app's key signs that
    the service's key takes its place, and other computers notice nothing. Each change needs an administrator.
 

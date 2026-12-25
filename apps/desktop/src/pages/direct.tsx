@@ -205,7 +205,8 @@ function Host({ direct, onServer, act, failed, service, onAllow, onRecent }: {
   );
 }
 
-function SavedForm({ computer, onClose }: { computer: Known; onClose: () => void }) {
+/** `all`: every saved entry of this computer. Removing it removes them all. */
+export function SavedForm({ computer, all, onClose }: { computer: Known; all: Known[]; onClose: () => void }) {
   const [name, setName] = useState(computer.name);
   const [address, setAddress] = useState(computer.address);
   return (
@@ -213,7 +214,7 @@ function SavedForm({ computer, onClose }: { computer: Known; onClose: () => void
       <label className="field"><span className="label">Name</span><input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} /></label>
       <label className="field"><span className="label">Its address</span><input className="input mono" value={address} spellCheck={false} onChange={(e) => setAddress(e.target.value)} /></label>
       <div className="row end">
-        <button className="button danger" type="button" onClick={() => { void send({ cmd: "direct_remove", device_id: computer.device_id }); onClose(); }}>Remove from this list</button>
+        <button className="button danger" type="button" onClick={() => { for (const one of all) void send({ cmd: "direct_remove", device_id: one.device_id }); onClose(); }}>Remove this address</button>
         <button className="button secondary" type="button" onClick={onClose}>Cancel</button>
         <button className="button primary" type="submit" disabled={!address.trim()}>Save</button>
       </div>
@@ -221,76 +222,79 @@ function SavedForm({ computer, onClose }: { computer: Known; onClose: () => void
   );
 }
 
-/** The way in to a computer by its address, and the ones that were used before. */
-export function ByAddress({ direct }: { direct: Direct }) {
+export interface Calls {
+  /** What is being called now: the buttons wait, and an answer belongs to it. */
+  calling: boolean;
+  asking: { address: string; everything: boolean } | null;
+  ask: (asking: { address: string; everything: boolean } | null) => void;
+  call: (to: string, saved: Known | null, everything: boolean, word: string) => void;
+}
+
+/** Calling computers by their address, for the list and for the form. */
+export function useCalls(): Calls {
   const core = useCore();
-  const [address, setAddress] = useState("");
   const [asking, setAsking] = useState<{ address: string; everything: boolean } | null>(null);
-  const [password, setPassword] = useState("");
-  // What is being called now: the button waits, and an answer belongs to it.
   const [calling, setCalling] = useState<{ address: string; everything: boolean } | null>(null);
-  const [changing, setChanging] = useState("");
   const failed = core.directFailed;
   const connected = Object.values(core.sessions).filter((s) => s.via === "direct" && s.role === "controller").length;
 
   // It worked: a window of its own shows the other computer.
-  useEffect(() => { setCalling(null); setAsking(null); setPassword(""); }, [connected]);
+  useEffect(() => { setCalling(null); setAsking(null); }, [connected]);
   useEffect(() => {
     if (!failed) return;
-    if (failedText(failed).askPassword) setAsking({ address: failed.address, everything: calling?.everything ?? true });
+    if (failedText(failed).askPassword) setAsking({ address: failed.address, everything: calling?.everything ?? false });
     setCalling(null);
+    // A call the core made in place of the server's is not known here: never more than to look, then.
     // Only a new failure counts, not a change of what is being called.
     // eslint-disable-next-line
   }, [failed]);
 
-  const call = (to: string, saved: Known | null, everything: boolean, word: string) => {
-    setCalling({ address: to, everything });
-    void send(directCommand(to, saved, word, everything));
+  return {
+    calling: !!calling, asking, ask: setAsking,
+    call: (to, saved, everything, word) => {
+      setCalling({ address: to, everything });
+      void send(directCommand(to, saved, word, everything));
+    },
   };
+}
+
+/** The way in to a computer by its address. */
+export function ByAddress({ direct, calls }: { direct: Direct; calls: Calls }) {
+  const [address, setAddress] = useState("");
+  const [password, setPassword] = useState("");
+  const { calling, asking, ask, call } = calls;
+  const failed = useCore().directFailed;
+  useEffect(() => { if (!asking) setPassword(""); }, [asking]);
+
   const start = (event: FormEvent) => {
     event.preventDefault();
     const saved = openFor(address, direct.saved);
     if (saved) call(saved.address, saved, true, "");
-    else setAsking({ address: address.trim(), everything: true });
+    else ask({ address: address.trim(), everything: true });
   };
   return (
     <>
-      <h2>By address</h2>
+      <h2>Connect by address</h2>
+      {failed && <p className="banner danger" role="alert">{failedText(failed).text}</p>}
       <form className="panel card" onSubmit={start} aria-label="Connect by address">
         <label className="field"><span className="label">Address of a computer that has Remvanta</span>
           <span className="row">
             <input className="input mono" value={address} placeholder="192.168.1.20" spellCheck={false} autoComplete="off" onChange={(e) => setAddress(e.target.value)} />
-            <button className="button primary" type="submit" aria-label="Connect by address" disabled={!address.trim() || !!calling}>{calling ? "Connecting" : "Connect"}</button>
+            <button className="button primary" type="submit" aria-label="Connect by address" disabled={!address.trim() || calling}>{calling ? "Connecting" : "Connect"}</button>
           </span></label>
         <p className="muted small">On that computer, turn on Direct connections under This computer. Both must be on one network or VPN. No server is needed.</p>
       </form>
-      {failed && <p className="banner danger" role="alert">{failedText(failed).text}</p>}
       {asking && (
         <form className="panel card" aria-label="Password of the other computer" onSubmit={(event) => { event.preventDefault(); call(asking.address, null, asking.everything, password); }}>
           <label className="field"><span className="label">Password of {asking.address}</span>
             <input className="input mono" type="password" autoFocus value={password} autoComplete="off" onChange={(e) => setPassword(e.target.value)} /></label>
           <p className="muted small">The password set on that computer. It is needed once and is not saved here.</p>
           <div className="row end">
-            <button className="button secondary" type="button" onClick={() => { setAsking(null); setPassword(""); }}>Cancel</button>
-            <button className="button primary" type="submit" aria-label="Connect with password" disabled={!password || !!calling}>{calling ? "Connecting" : "Connect"}</button>
+            <button className="button secondary" type="button" onClick={() => ask(null)}>Cancel</button>
+            <button className="button primary" type="submit" aria-label="Connect with password" disabled={!password || calling}>{calling ? "Connecting" : "Connect"}</button>
           </div>
         </form>
       )}
-      {direct.saved.length > 0 && (
-        <ul className="panel devices">
-          {direct.saved.map((computer) => (
-            <li className="device" key={computer.device_id}>
-              <span className="device-main"><strong>{computer.name}</strong><span className="muted small">{computer.address}</span></span>
-              <button className="button secondary compact" aria-label={`Change ${computer.name}`} onClick={() => setChanging(changing === computer.device_id ? "" : computer.device_id)}>Change…</button>
-              <span className="row end">
-                <button className="button secondary compact" disabled={!!calling} aria-label={`View ${computer.name} only`} onClick={() => call(computer.address, computer, false, "")}>View only</button>
-                <button className="button primary compact" disabled={!!calling} aria-label={`Connect to ${computer.name}`} onClick={() => call(computer.address, computer, true, "")}>Connect</button>
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-      {direct.saved.filter((computer) => computer.device_id === changing).map((computer) => <SavedForm key={computer.device_id} computer={computer} onClose={() => setChanging("")} />)}
     </>
   );
 }

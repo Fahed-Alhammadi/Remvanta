@@ -24,7 +24,7 @@ network: private, link-local and unique local ones count, and 100.64.0.0/10 only
 | 2a | caller that knows the host | `caller_proof` | see below; sent only when the host's key is the stored one |
 | 2b | caller with the password | `login1`, answered by `login2`, then `login3` | OPAQUE messages |
 | 3b | the same caller | `caller_proof` | after `login3`, in the same go |
-| 4 | host | `welcome` | `session_id`, `name`, `platform`, `key_protection`, `capabilities`, `expires_at`, `system` (what it runs, in the words a server is told; the menu of keys follows it) |
+| 4 | host | `welcome` | `session_id`, `name`, `platform`, `key_protection`, `capabilities`, `expires_at`, `system` (what it runs, in the words a server is told; the menu of keys follows it), and `on_server` when it is on a server |
 
 `caller_proof` holds `device_id`, `public_key`, `signature` over *caller*, `name`, `platform`, `key_protection` and the
 `capabilities` asked for.
@@ -33,6 +33,11 @@ network: private, link-local and unique local ones count, and 100.64.0.0/10 only
   `remvanta/direct/v1`: *host* is `host`, the hash, the host's id; *caller* is `caller`, the hash, the caller's id, the host's id;
   *replaced* is `replaced`, the host's id, the new public key, signed with the old key. Vectors:
   `contracts/vectors/direct-messages.json`.
+- `on_server` holds `device_id`, the id the host's server gave it, and `signature`, made with the key that server knows over
+  *server*: `server`, the hash, the host's id here, `device_id`. The caller keeps both with the hash, in place of what an earlier
+  `welcome` said, also when this one says nothing. It counts only while the signature fits the public key the caller's own server
+  lists for that id; then the two entries are one computer. It opens nothing: who may connect does not depend on it. Older
+  versions leave it out or ignore it.
 - OPAQUE uses Ristretto255, triple Diffie-Hellman with SHA-512, and Argon2id. Its context is the hash of the connection,
   so a password proof cannot be passed on to another one. The password never travels.
 - A caller that finds another key than the stored one stops there, unless `replaced` is signed by the stored key and names the new one.

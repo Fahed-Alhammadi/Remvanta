@@ -1,4 +1,6 @@
 //! What an installation remembers about direct connections, in a folder of its own.
+use std::collections::HashMap;
+
 use anyhow::{Result, anyhow};
 use remvanta_protocol as protocol;
 use serde::{Deserialize, Serialize};
@@ -36,6 +38,32 @@ pub struct Saved {
     /// What it said it runs, the last time.
     #[serde(default)]
     pub system: String,
+    /// Which computer of a server it said it is, the last time.
+    #[serde(default)]
+    pub on_server: Option<ServerProof>,
+}
+
+/// A computer's word that it is a certain computer of a server (`contracts/direct.md`). Kept as it
+/// was given: whether it is true is looked at against the server's list each time.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ServerProof {
+    /// The id that server gave it.
+    pub device_id: Uuid,
+    /// The hash of the connection it was said in.
+    pub hash: String,
+    pub signature: String,
+}
+
+impl Saved {
+    /// The computer of the server that this one has proven to be. `keys`: what the server lists.
+    pub fn on_server(&self, keys: &HashMap<Uuid, String>) -> Option<Uuid> {
+        let proof = self.on_server.as_ref()?;
+        let key = protocol::decode(keys.get(&proof.device_id)?).ok()?;
+        let hash = protocol::decode(&proof.hash).ok()?;
+        let message = protocol::direct::server_message(&hash, self.device_id, proof.device_id);
+        protocol::verify_signature(&key, &message, &proof.signature).ok()?;
+        Some(proof.device_id)
+    }
 }
 
 /// This computer's earlier key naming the one it has now (`contracts/direct.md`).

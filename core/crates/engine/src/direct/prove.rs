@@ -9,7 +9,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use uuid::Uuid;
 
 use super::{
-    book::{Replaced, Saved},
+    book::{Replaced, Saved, ServerProof},
     channel::Channel,
     password::{CallerLogin, HostLogin, PasswordFile},
 };
@@ -19,6 +19,8 @@ use crate::devkey::Key;
 const CAPABILITIES: [&str; 5] = ["view", "control", "clipboard", "files", "audio"];
 /// The longest name of a computer that is shown.
 const LONGEST_NAME: usize = 64;
+/// Longer than any signature is as text. What is longer is not kept.
+const LONGEST_SIGNATURE: usize = 128;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
@@ -58,6 +60,8 @@ pub enum Message {
         expires_at: u64,
         #[serde(default)]
         system: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on_server: Option<OnServer>,
     },
     Refused {
         code: String,
@@ -67,6 +71,20 @@ pub enum Message {
     Signal {
         envelope: wire::Envelope,
     },
+}
+
+/// Which computer of a server the host is, signed with the key that server knows.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OnServer {
+    device_id: Uuid,
+    signature: String,
+}
+
+impl OnServer {
+    /// `hash`: of the connection it is said in. `host`: this computer's id in direct connections.
+    pub fn say(hash: &[u8], host: Uuid, device_id: Uuid, key: &Key) -> Result<OnServer> {
+        Ok(OnServer { device_id, signature: key.sign(&direct::server_message(hash, host, device_id))? })
+    }
 }
 
 /// Why two computers did not come together.
@@ -167,6 +185,8 @@ pub struct Proven {
     pub by_password: bool,
     /// Host: which password it was (`Desk::password`).
     pub round: u64,
+    /// Caller: which computer of a server the host says it is. Not checked yet.
+    pub on_server: Option<ServerProof>,
 }
 
 /// A name as it may stand in a text.
@@ -282,6 +302,7 @@ pub async fn prove_host<S: AsyncRead + AsyncWrite + Unpin>(
         expires_at: 0,
         by_password,
         round,
+        on_server: None,
     })
 }
 
@@ -291,6 +312,7 @@ pub async fn welcome<S: AsyncRead + AsyncWrite + Unpin>(
     end: &End,
     proven: &Proven,
     expires_at: u64,
+    on_server: Option<OnServer>,
 ) -> Result<(), Refusal> {
     let message = Message::Welcome {
         session_id: proven.session_id,
@@ -300,6 +322,7 @@ pub async fn welcome<S: AsyncRead + AsyncWrite + Unpin>(
         capabilities: proven.capabilities.clone(),
         expires_at,
         system: end.system.clone(),
+        on_server,
     };
     channel.say(&message).await
 }
@@ -366,7 +389,7 @@ pub async fn prove_caller<S: AsyncRead + AsyncWrite + Unpin>(
         capabilities: capabilities.to_vec(),
     };
     channel.say(&proof).await?;
-    let Message::Welcome { session_id, name, platform, key_protection, capabilities: given, expires_at, system } =
+    let Message::Welcome { session_id, name, platform, key_protection, capabilities: given, expires_at, system, on_server } =
         channel.message().await?
     else {
         return Err(Refusal::Broken);
@@ -383,6 +406,11 @@ pub async fn prove_caller<S: AsyncRead + AsyncWrite + Unpin>(
         expires_at,
         by_password,
         round: 0,
+        on_server: on_server.filter(|s| s.signature.len() <= LONGEST_SIGNATURE).map(|s| ServerProof {
+            device_id: s.device_id,
+            hash: protocol::encode(&hash),
+            signature: s.signature,
+        }),
     })
 }
 
@@ -419,6 +447,8 @@ mod tests {
         callers: Mutex<Vec<(Uuid, String)>>,
         wrong: Mutex<i32>,
         wait: Option<u64>,
+        /// The id and key a server knows it by.
+        on_server: Option<(Uuid, Key)>,
     }
 
     impl Host {
@@ -430,6 +460,7 @@ mod tests {
                 callers: Default::default(),
                 wrong: Default::default(),
                 wait: None,
+                on_server: None,
             }
         }
 
@@ -441,6 +472,7 @@ mod tests {
                 platform: "linux".into(),
                 address: "192.168.1.20".into(),
                 system: String::new(),
+                on_server: None,
             }
         }
     }
@@ -487,7 +519,8 @@ mod tests {
             if proven.by_password {
                 host.callers.lock().unwrap().push((proven.peer.device_id, proven.peer.public_key.clone()));
             }
-            welcome(&mut far, host.end(), &proven, 1_900_000_000).await?;
+            let on_server = host.on_server.as_ref().map(|(id, key)| OnServer::say(far.hash(), host.end.device_id, *id, key).unwrap());
+            welcome(&mut far, host.end(), &proven, 1_900_000_000, on_server).await?;
             Ok(proven)
         };
         // Each side leaves when it is done, as a real one closes its connection.
@@ -510,6 +543,71 @@ mod tests {
 
         let (near, far) = meet(&host, &me, Wanted::Known(&host.saved())).await;
         assert!(!near.unwrap().by_password && !far.unwrap().by_password);
+    }
+
+    /// The saved entry a caller has after this meeting.
+    fn kept(host: &Host, near: &Proven) -> Saved {
+        Saved { on_server: near.on_server.clone(), ..host.saved() }
+    }
+
+    fn listed(id: Uuid, key: &Key) -> std::collections::HashMap<Uuid, String> {
+        [(id, protocol::encode(&key.public_key()))].into()
+    }
+
+    fn server_key() -> Key {
+        Key::Software(DeviceKey::generate().unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_computer_proves_which_one_of_the_server_it_is() {
+        let (mut host, me, id) = (Host::new(WORD), end("Laptop"), Uuid::new_v4());
+        host.on_server = Some((id, server_key()));
+        let keys = listed(id, &host.on_server.as_ref().unwrap().1);
+        let near = meet(&host, &me, Wanted::Password(WORD)).await.0.unwrap();
+        assert_eq!(kept(&host, &near).on_server(&keys), Some(id));
+        // Also without the password, and it survives being written and read.
+        let near = meet(&host, &me, Wanted::Known(&host.saved())).await.0.unwrap();
+        let text = serde_json::to_string(&kept(&host, &near)).unwrap();
+        assert_eq!(serde_json::from_str::<Saved>(&text).unwrap().on_server(&keys), Some(id));
+        // No list, or a list with another computer or another key: nothing is believed.
+        assert_eq!(kept(&host, &near).on_server(&Default::default()), None);
+        assert_eq!(kept(&host, &near).on_server(&listed(Uuid::new_v4(), &server_key())), None);
+        assert_eq!(kept(&host, &near).on_server(&listed(id, &server_key())), None);
+    }
+
+    #[tokio::test]
+    async fn a_computer_on_no_server_says_nothing() {
+        let (host, me) = (Host::new(WORD), end("Laptop"));
+        assert!(meet(&host, &me, Wanted::Password(WORD)).await.0.unwrap().on_server.is_none());
+    }
+
+    #[tokio::test]
+    async fn nobody_can_pose_as_another_computer_of_the_server() {
+        let (me, id, real) = (end("Laptop"), Uuid::new_v4(), server_key());
+        let keys = listed(id, &real);
+        // It knows the id, but has only a key of its own.
+        let mut liar = Host::new(WORD);
+        liar.on_server = Some((id, server_key()));
+        let near = meet(&liar, &me, Wanted::Password(WORD)).await.0.unwrap();
+        assert_eq!(kept(&liar, &near).on_server(&keys), None);
+        // It has what the real one signed for it, as a caller of that one, and passes it on.
+        let mut honest = Host::new(WORD);
+        honest.on_server = Some((id, real));
+        let theirs = meet(&honest, &liar.end, Wanted::Password(WORD)).await.0.unwrap().on_server.unwrap();
+        assert_eq!(kept(&honest, &near).on_server(&keys), None);
+        let passed_on = Saved { on_server: Some(theirs.clone()), ..liar.saved() };
+        assert_eq!(passed_on.on_server(&keys), None, "it was signed for another direct id");
+        let hash = near.on_server.unwrap().hash;
+        let here = Saved { on_server: Some(ServerProof { hash, ..theirs }), ..honest.saved() };
+        assert_eq!(here.on_server(&keys), None, "it was signed in another connection");
+    }
+
+    #[test]
+    fn an_older_welcome_and_an_older_entry_are_read() {
+        let old = r#"{"t":"welcome","session_id":"00000000-0000-0000-0000-000000000001","name":"a","platform":"linux","key_protection":"software","capabilities":["view"],"expires_at":1}"#;
+        assert!(matches!(serde_json::from_str(old).unwrap(), Message::Welcome { on_server: None, .. }));
+        let old = r#"{"device_id":"00000000-0000-0000-0000-000000000001","public_key":"k","name":"a","platform":"linux","address":"192.168.1.20"}"#;
+        assert!(serde_json::from_str::<Saved>(old).unwrap().on_server.is_none());
     }
 
     #[tokio::test]
