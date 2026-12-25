@@ -1,6 +1,6 @@
 # Screenshots
 
-All pictures show version 0.7.1. First the real console, running in the built image. The devices are simulated by a test tool.
+The pictures show version 0.7.1, and the app's page Computers 0.9.0. First the real console, running in the built image. The devices are simulated by a test tool.
 
 | | |
 |---|---|

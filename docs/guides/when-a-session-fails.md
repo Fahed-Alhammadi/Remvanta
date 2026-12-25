@@ -4,6 +4,10 @@ The session window and the console (Sessions, then the session's details) say wh
 example "The other computer could not capture its screen." A [direct connection](without-a-server.md) does not go through
 a server, so the console does not show it. Look at the session window and at the logs.
 
+**"Negotiation timeout", or "route none" in the log:** the two computers found no way to each other. At home or over a VPN they
+connect directly. From outside they need the relay, so check that [port 3478](install.md#ports) reaches your server from the
+internet.
+
 Each app also keeps a log. Open Settings and choose "Show log file".
 
 | System | Log file |

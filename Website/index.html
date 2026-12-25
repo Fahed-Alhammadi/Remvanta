@@ -117,7 +117,7 @@
         <div class="card"><h3>Nobody there, or someone asked</h3><p>A switch on the computer and one in its group's policy decide. With either off, the person there sees who is asking and approves view, control, clipboard, files and audio separately.</p></div>
         <div class="card"><h3>Always visible</h3><p>An indicator and a Stop button stay on the host's screen for the whole session.</p></div>
         <div class="card"><h3>No open port unless you want one</h3><p>With a server, computers connect outward only, and there is no reusable remote-access password.</p></div>
-        <div class="card"><h3>Or no server at all</h3><p>Two computers with the app reach each other by address and password, on your own network or VPN. It is off until you turn it on. The password is needed once and is never sent.</p></div>
+        <div class="card"><h3>Or no server at all</h3><p>Two computers with the app reach each other by address and password, on your own network or VPN. It is off until you turn it on. The password is needed once and is never sent. A computer that is on your server too is listed once.</p></div>
         <div class="card"><h3>Encrypted between the two sides</h3><p>Between a browser or an app and a computer that runs the app, the server introduces them. It never sees the screen. With nobody there, the computer trusts your server about who is asking.</p></div>
         <div class="card"><h3>Or nothing to install</h3><p>A computer with Remote Desktop or VNC turned on can be used from the browser, through your server. Nobody there is asked, so a policy must allow it, and the server does see that screen.</p></div>
         <div class="card"><h3>Honest labels</h3><p>"Device verified" appears only when a device was verified. "Relay" appears when a session is relayed.</p></div>
@@ -174,9 +174,9 @@
           <tr><td>Starting with the computer</td><td>Built for the user's own session. Checked on Linux; not yet seen after a real restart on a Mac or on Windows. A Mac waiting at its login window is not reachable.</td></tr>
           <tr><td>A Windows PC at its sign-in screen</td><td>New in 0.5.0: an optional service that starts with Windows. Checked by a script on one Windows 11 test machine with development builds. A real sign-in screen and lock screen were not tried.</td></tr>
           <tr><td>A Linux PC at its sign-in screen</td><td>New in 0.6.0: an optional service for X11 screens (not Wayland). Checked by scripts on one small virtual PC with LightDM: the sign-in screen seen, the password typed from far, a restart, an update.</td></tr>
-          <tr><td>Without a server, by address and password</td><td>New in 0.7.0. Tested by scripts between Linux computers, and to the service on one Windows 11 machine through its firewall. A person also used 0.7.2 from a real Mac to a real Windows PC and back. Not tried on Windows Home, over a VPN, or from Mac to Mac.</td></tr>
+          <tr><td>Without a server, by address and password</td><td>New in 0.7.0. Tested by scripts between Linux computers, and to the service on one Windows 11 machine through its firewall. A person also used 0.7.2 from a real Mac to a real Windows PC and back. Since 0.9.0 a computer that is also on the server is one entry; that was tested in the Linux app only. Not tried on Windows Home, over a VPN, or from Mac to Mac.</td></tr>
           <tr><td>RDP and VNC from the browser</td><td>Built. Tested by automated tests against xrdp and TigerVNC on Linux, not against a real Windows PC or a Mac.</td></tr>
-          <tr><td>Two real computers over the internet</td><td>One pair, by hand and for a few minutes, through the relay and through a VPN.</td></tr>
+          <tr><td>Two real computers over the internet</td><td>One pair, by hand and for about ten minutes, through the relay and through a VPN.</td></tr>
         </tbody>
       </table>
       </div>

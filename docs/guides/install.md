@@ -98,6 +98,12 @@ For the single container:
 
 On a LAN or over a VPN only the first one is needed.
 
+**A server at home, used from outside:** in your router, forward port 3478 (UDP and TCP) to the server. Without it, two computers
+that cannot reach each other directly find no way, and the session ends with "Negotiation timeout". The name in
+`REMVANTA_PUBLIC_URL` (or the relay address in Settings) must lead to your home itself: a service in front of it that passes on
+only web pages, such as a CDN, does not carry the relay. In the one home where this was tried, 3478 alone was enough to reach a computer
+in that home. When a session still finds no way, publish and forward 49160 to 49179 (UDP) as well, and set `REMVANTA_EXTERNAL_IP`.
+
 A computer that takes [direct connections](without-a-server.md) listens on port 47820 (TCP) itself. That is on the
 computer, not on the server, and it is not to be forwarded from the internet.
 

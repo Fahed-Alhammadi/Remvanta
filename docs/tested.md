@@ -77,7 +77,7 @@ Said plainly, because remote control software has to be trusted.
 - Direct connections on Windows Home, over a VPN, and from Mac to Mac. The
   administrator's question that opens the Windows firewall for the app was not answered by a person yet.
 - Two different computers with the internet between them, by a script. A person did it with 0.8.0: a laptop controlled a
-  Mac at home through a VPN, and without it through the relay, for a few minutes at most. Files and
+  Mac at home through a VPN, and without it through the relay, for about ten minutes at most. Files and
   sound through the relay were not tried there.
 - In the app on Windows: the tray, starting with Windows, files, the clipboard and sound. Only the sessions of a person
   between a Mac and a Windows PC used released copies; the scripts used development copies. A PC that the 0.3.0 app added with

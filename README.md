@@ -29,8 +29,8 @@ wherever you are, without walking over to click "Accept", and without a company 
 computer once. After that you open it from a browser or from the app, and a computer with the app always shows
 that you are there.
 
-> **Status:** 0.9.0 is a preview for testing. One person has used it between two real computers over the internet, for a
-> few minutes, and no independent security review has been done. Do not rely on it for important computers yet.
+> **Status:** 0.9.0 is a preview for testing. One person has used it between two real computers over the internet, for
+> about ten minutes, and no independent security review has been done. Do not rely on it for important computers yet.
 > [What has been tested](docs/tested.md) says exactly what was tried and what was not.
 
 ## Contents
@@ -81,6 +81,9 @@ Open `http://YOUR_SERVER:8080`, sign in, and set up two-step sign-in. Use the se
 `localhost`: the line for another computer contains the address you opened. Under **Devices**, choose **Add device**: it
 gives you the app for the other computer and one line to paste into it. That computer is then in your list.
 
+To reach your computers from outside your home without a VPN, your router also has to forward port 3478 (UDP and TCP) to the
+server. [Ports](docs/guides/install.md#ports) explains it.
+
 > [!IMPORTANT]
 > A browser connects to a computer with the app only when the console is opened by `https://` (or on `localhost`). Put a
 > [reverse proxy](docs/guides/https.md) in front of it. The app itself also works over plain `http://` on your own network.
@@ -121,6 +124,7 @@ address and that password. [The guide](docs/guides/without-a-server.md) has the 
 <img src="docs/assets/direct.png" alt="Two parts of the app: direct connections turned on with an address and a password, and a saved computer with its Connect button" width="100%">
 
 - Type an address and a password once. After that, one click
+- A computer that is on your server too stays one entry. The address is used when the server is away
 - On your own network or over a VPN, with no account and no internet
 - Off until you turn it on. Addresses on the internet are refused
 
@@ -203,7 +207,7 @@ docker exec remvanta remvanta backup - > remvanta-backup.tar
 
 </details>
 
-The pictures show version 0.7.1, with simulated devices and test computers. [More screenshots](docs/screenshots.md)
+The pictures show version 0.7.1, and the app's page Computers 0.9.0, with simulated devices and test computers. [More screenshots](docs/screenshots.md)
 
 ## Development
 
