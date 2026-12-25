@@ -3,7 +3,7 @@
 use std::{
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -123,15 +123,16 @@ static WANTED: Mutex<Option<u64>> = Mutex::new(None);
 /// The screen whose pictures are passed on right now.
 static ACTIVE: Mutex<Option<u64>> = Mutex::new(None);
 static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
+/// How many of the system's capturers this process holds right now.
+static HELD: AtomicUsize = AtomicUsize::new(0);
 
 /// Captures a screen into `source` until `stop` is set. It starts with the first screen the
 /// system lists; `choose` changes it.
 ///
-/// The process makes one capturer for each screen it is asked to share and keeps them until
-/// it ends. Between sessions they are idle: no picture is asked for. They are kept because
-/// letting go of libwebrtc's capturer on macOS left screen capture unusable for other
-/// programs built on libwebrtc until this process quit (seen 2026-12-19, see
-/// docs/core-interface.md).
+/// The process makes one capturer for each screen it is asked to share. On macOS they are let
+/// go of when the session ends: there the system goes on delivering pictures to a capturer
+/// that nobody asks for any. Elsewhere they are kept, and give a picture only when asked. See
+/// docs/core-interface.md.
 pub fn start(source: NativeVideoSource, stop: Arc<AtomicBool>, on_start: impl Fn(bool) + Send + Sync + 'static) {
     if let Ok(mut wanted) = WANTED.lock() {
         *wanted = None;
@@ -262,8 +263,9 @@ fn worker() {
     if let Ok(mut now) = ACTIVE.lock() {
         *now = active;
     }
-    // One capturer for each screen that was ever shared, none of them let go of.
+    // One capturer for each screen that was shared.
     let mut capturers = vec![(active, begin(first, sources.first().cloned(), epoch))];
+    HELD.store(capturers.len(), Ordering::Relaxed);
     let interval = Duration::from_micros(1_000_000 / FRAMES_PER_SECOND);
     loop {
         let tick = Instant::now();
@@ -275,15 +277,33 @@ fn worker() {
             slot.is_some()
         };
         if !running {
+            if cfg!(target_os = "macos") && !capturers.is_empty() {
+                capturers.clear();
+                HELD.store(0, Ordering::Relaxed);
+                log!("screen capture: stopped");
+            }
             std::thread::sleep(Duration::from_millis(100));
             continue;
         }
         let wanted = WANTED.lock().ok().and_then(|w| *w).or(default);
-        if wanted != active {
+        if wanted != active || capturers.is_empty() {
             if !capturers.iter().any(|(key, _)| *key == wanted) {
                 let source = sources.iter().find(|s| Some(s.id()) == wanted).cloned();
-                match (source, DesktopCapturer::new(options())) {
-                    (Some(source), Some(capturer)) => capturers.push((wanted, begin(capturer, Some(source), epoch))),
+                match DesktopCapturer::new(options()) {
+                    // Without a list there is no source to name: the system shares its main screen.
+                    Some(capturer) if source.is_some() || wanted.is_none() => {
+                        capturers.push((wanted, begin(capturer, source, epoch)));
+                        HELD.store(capturers.len(), Ordering::Relaxed);
+                    }
+                    _ if capturers.is_empty() => {
+                        if let Ok(mut slot) = TARGET.lock()
+                            && let Some(target) = slot.as_mut()
+                        {
+                            report(target, Err("the system gave no screen capturer"));
+                        }
+                        std::thread::sleep(Duration::from_millis(200));
+                        continue;
+                    }
                     // This screen cannot be shared: stay on the one that works.
                     _ => {
                         if let Ok(mut wanted) = WANTED.lock() {
@@ -379,8 +399,10 @@ pub fn check(seconds: u64, pick: Option<usize>) -> Option<CaptureCheck> {
         capturer.capture_frame();
         std::thread::sleep(Duration::from_millis(33));
     }
-    // Kept, not dropped, for the reason given at `start`.
-    std::mem::forget(capturer);
+    // Only macOS needs it gone (see `start`); elsewhere it stays until the program ends.
+    if cfg!(not(target_os = "macos")) {
+        std::mem::forget(capturer);
+    }
     let mut seen = result.lock().ok()?;
     Some(CaptureCheck {
         displays: std::mem::take(&mut seen.displays),
@@ -393,4 +415,40 @@ pub fn check(seconds: u64, pick: Option<usize>) -> Option<CaptureCheck> {
         width: seen.width,
         height: seen.height,
     })
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    fn wait(what: &str, limit: Duration, done: impl Fn() -> bool) {
+        let started = Instant::now();
+        while !done() {
+            assert!(started.elapsed() < limit, "{what} did not happen within {limit:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Needs a Mac whose terminal may record the screen, so it runs by hand:
+    /// `cargo test -p remvanta-engine --lib capture -- --ignored`. It keeps no picture. It sees
+    /// that the capturer is gone, not that macOS stopped: that was measured by hand.
+    #[test]
+    #[ignore = "needs permission to record the screen"]
+    fn the_screen_is_let_go_of_after_every_session() {
+        // The picture source starts a task of its own.
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _inside = runtime.enter();
+        for session in 1..=3 {
+            let stop = Arc::new(AtomicBool::new(false));
+            let started = Arc::new(Mutex::new(None));
+            let told = started.clone();
+            let source = NativeVideoSource::new(VideoResolution { width: 1280, height: 720 }, true);
+            start(source, stop.clone(), move |ok| *told.lock().unwrap() = Some(ok));
+            wait("the first picture", Duration::from_secs(6), || started.lock().unwrap().is_some());
+            assert_eq!(*started.lock().unwrap(), Some(true), "session {session} got no picture");
+            assert_eq!(HELD.load(Ordering::Relaxed), 1);
+            stop.store(true, Ordering::Relaxed);
+            wait("letting go of the screen", Duration::from_secs(1), || HELD.load(Ordering::Relaxed) == 0);
+        }
+    }
 }

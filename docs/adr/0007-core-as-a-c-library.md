@@ -11,7 +11,8 @@ the core as a Rust crate; the C library is gone. The commands and events are the
 3. The host creates the WebRTC offer, after it has the controller's nonce.
 4. The device key is a file in the state folder that only the user can read. Every session says so
    (`key_protection: software`) and the apps show it when codes are compared.
-5. On macOS the core keeps one screen capturer for the life of the process.
+5. On macOS the core keeps one screen capturer for the life of the process. (No longer: since 2026-12-25 it is let go
+   of after every session, see `docs/core-interface.md`.)
 
 ## Why
 
