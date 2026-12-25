@@ -207,7 +207,7 @@ docker exec remvanta remvanta backup - > remvanta-backup.tar
 
 </details>
 
-The pictures show version 0.7.1, and the app's page Computers 0.9.0, with simulated devices and test computers. [More screenshots](docs/screenshots.md)
+The pictures show version 0.9.0, with simulated devices and test computers. [More screenshots](docs/screenshots.md)
 
 ## Development
 
