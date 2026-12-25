@@ -4,6 +4,19 @@ Newest first.
 
 ## Unreleased
 
+## 0.9.0 (2026-12-25)
+
+**Each computer is on the list once.**
+
+**Before you update:** a computer that is listed twice stays so until both computers have this version and you have connected
+to it by its address once.
+
+- A computer that is on your server and that you also reach by its address is one entry now, with one Connect button. It
+  goes through the server, and uses the address when the server is away or does not see the computer. When the server
+  refuses, the address is not tried.
+- Fixed: on a Mac, macOS went on capturing the screen for Remvanta after a session ended, until the app was quit. The
+  pictures were thrown away and never sent. Capture now stops with the session.
+
 ## 0.8.0 (2026-12-24)
 
 **A new version is tried on your computer before it is installed.**

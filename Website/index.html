@@ -94,7 +94,7 @@
 
 <main>
   <div class="wrap hero">
-    <span class="status">0.8.0. A preview for testing.</span>
+    <span class="status">0.9.0. A preview for testing.</span>
     <h1>Your devices. Anywhere.</h1>
     <p class="lead">Remvanta is remote desktop you host yourself. You run the server, add each computer once, and use it from a browser, with nobody sitting there. Or have the person there asked first.</p>
     <div class="actions">
@@ -158,7 +158,7 @@
   <section id="status">
     <div class="wrap">
       <h2>Status</h2>
-      <p class="sub">0.8.0 is a preview. This table is kept honest.</p>
+      <p class="sub">0.9.0 is a preview. This table is kept honest.</p>
       <div class="table-scroll">
       <table>
         <thead><tr><th>Part</th><th>State</th></tr></thead>
@@ -168,7 +168,7 @@
           <tr><td>On a Mac (Apple silicon)</td><td>Signed and notarized. Tested as a development build on one Mac: added with a key in the Secure Enclave, a session, an update.</td></tr>
           <tr><td>On Linux (x86-64 AppImage)</td><td>Tested in containers on a virtual screen in both roles, not on a real desktop. Since 0.7.4 it brings the libraries a small system lacks; its window opened on Debian 13, Fedora and Arch without any desktop package.</td></tr>
           <tr><td>On Windows (x64 installer)</td><td>Not code signed. Tested on one Windows 11 machine: install, first page, updating, the key in the TPM, and sessions in both directions with development builds.</td></tr>
-          <tr><td>Updates</td><td>The app updates itself from a signed feed. A computer used with nobody there installs updates by itself when nobody is connected. Since 0.8.0 a new version is first tried on the computer and not installed when it does not work there. Tested with a test feed, not the real one.</td></tr>
+          <tr><td>Updates</td><td>The app updates itself from a signed feed. A computer used with nobody there installs updates by itself when nobody is connected. Since 0.8.0 a new version is first tried on the computer and not installed when it does not work there. The app has updated itself from the real feed on all three systems; the system service has not yet.</td></tr>
           <tr><td>Control from the browser, adding a computer with one line, access with nobody there</td><td>Built. Tested by automated tests with a real browser against test programs that stand in for computers, not by a person on real computers.</td></tr>
           <tr><td>Clipboard, files, sound, choosing a screen</td><td>Built. Tested in the core and the server by automated tests.</td></tr>
           <tr><td>Starting with the computer</td><td>Built for the user's own session. Checked on Linux; not yet seen after a real restart on a Mac or on Windows. A Mac waiting at its login window is not reachable.</td></tr>
@@ -176,7 +176,7 @@
           <tr><td>A Linux PC at its sign-in screen</td><td>New in 0.6.0: an optional service for X11 screens (not Wayland). Checked by scripts on one small virtual PC with LightDM: the sign-in screen seen, the password typed from far, a restart, an update.</td></tr>
           <tr><td>Without a server, by address and password</td><td>New in 0.7.0. Tested by scripts between Linux computers, and to the service on one Windows 11 machine through its firewall. A person also used 0.7.2 from a real Mac to a real Windows PC and back. Not tried on Windows Home, over a VPN, or from Mac to Mac.</td></tr>
           <tr><td>RDP and VNC from the browser</td><td>Built. Tested by automated tests against xrdp and TigerVNC on Linux, not against a real Windows PC or a Mac.</td></tr>
-          <tr><td>Two real computers over the internet</td><td>Not tested yet.</td></tr>
+          <tr><td>Two real computers over the internet</td><td>One pair, by hand and for a few minutes, through the relay and through a VPN.</td></tr>
         </tbody>
       </table>
       </div>
