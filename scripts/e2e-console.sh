@@ -42,6 +42,13 @@ cleanup() {
         echo "---- server log" >&2
         tail -40 "$WORK/server.log" >&2
     fi
+    if [ "$status" -ne 0 ]; then
+        for f in "$WORK"/sim/*/log; do
+            [ -s "$f" ] && { echo "---- simulated device $(basename "$(dirname "$f")")" >&2; tail -10 "$f" >&2; }
+        done
+        # What the page showed at that moment, as Playwright wrote it down.
+        find "$ROOT/apps/console/test-results" -name error-context.md -exec head -150 {} + >&2 2>/dev/null || true
+    fi
     rm -rf "${WORK:?}"
     exit "$status"
 }

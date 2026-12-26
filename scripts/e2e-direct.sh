@@ -217,7 +217,10 @@ host "$OTHER" liar "--direct-password-file /work/wrong"
 stop_host "$OTHER" liar
 docker exec "$OTHER" sed -i "s/^  \"device_id\": \".*\"/  \"device_id\": \"$FAR_ID\"/" /work/liar/direct/book.json
 host "$OTHER" liar
+# With one id only the one heard first is listed: the true one is silent while the false one is looked for.
+tell_host "$FAR" far '{"cmd":"direct_discoverable","enabled":false}'
 until_true 1 "the false computer does not show itself" sh -c "docker exec $NEAR timeout 20 $AGENT --state /work/finder find 'Far liar' | grep -q '\"address\":\"$(address "$OTHER")\"'"
+tell_host "$FAR" far '{"cmd":"direct_discoverable","enabled":true}'
 connect "$NEAR" near "$IP:5000" --look || fail "a false computer kept the near one from the true one: $(tail -1 "$WORK/near.log")"
 stop_host "$FAR" far
 refused NO_ANSWER "$NEAR" near "$IP:5000" --look

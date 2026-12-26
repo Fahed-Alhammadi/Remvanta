@@ -8,7 +8,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const password = process.env.REMVANTA_E2E_PASSWORD!;
@@ -43,7 +43,8 @@ function simulate(name: string, code: string, args: string[], keepRunning = true
     if (done.status !== 0) throw new Error(`simulated device ${name}: ${done.stderr}`);
     return state;
   }
-  const child = spawn(simBinary, all, { stdio: "ignore", detached: false });
+  const said = openSync(join(state, "log"), "a"); // shown by scripts/e2e-console.sh when the test fails
+  const child = spawn(simBinary, all, { stdio: ["ignore", said, said], detached: false });
   writeFileSync(join(state, "pid"), String(child.pid));
   return state;
 }
