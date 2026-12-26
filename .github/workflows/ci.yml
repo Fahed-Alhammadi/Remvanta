@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -39,11 +39,12 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          # A push is compared with the last commit that passed, not with the one before it: that one's
+          # A push is compared with the last push that passed (not a pull request, whose branch may have the same
+          # name), not with the one before it: that one's
           # run may have failed, or been cancelled by this push.
           case "$EVENT" in
             pull_request) BEFORE="$BASE" ;;
-            push) BEFORE="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=$GITHUB_REF_NAME&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // ""' || true)" ;;
+            push) BEFORE="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=$GITHUB_REF_NAME&event=push&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // ""' || true)" ;;
             *) BEFORE="" ;;
           esac
           code="code=true"

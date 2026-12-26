@@ -36,6 +36,9 @@ const MOST_NAMED: usize = 8;
 /// Questions read in a second, and answers given: more is nobody looking for a computer.
 const MOST_READ: u32 = 300;
 const MOST_GIVEN: u32 = 30;
+/// Longer than any packet meant here. Names in one can point to each other, so that reading a long
+/// one made for it takes long: it is not read.
+const LONGEST: usize = 1500;
 /// Between two looks at the networks this computer is in.
 const LOOK_AGAIN: Duration = Duration::from_secs(5);
 /// The group is joined anew after this in any case.
@@ -61,8 +64,8 @@ pub struct Card {
 }
 
 impl Card {
-    /// The answer to a question for computers. `asked`: a question of the old kind, from a port of its own, wants its id and itself back.
-    fn answer(&self, ip: Ipv4Addr, asked: Option<(u16, &Question)>) -> simple_dns::Result<Vec<u8>> {
+    /// The answer to a question for computers. `here`: where the asking one reaches this one, the likeliest first. `asked`: a question of the old kind, from a port of its own, wants its id and itself back.
+    fn answer(&self, here: &[Ipv4Addr], asked: Option<(u16, &Question)>) -> simple_dns::Result<Vec<u8>> {
         // Named after the id: two computers with one name are not in each other's way.
         let id = self.device_id.to_string();
         let (instance, host) = (format!("{id}.{SERVICE}"), format!("remvanta-{id}.local"));
@@ -80,7 +83,7 @@ impl Card {
             .additional_records
             .push(record(&instance, RData::SRV(SRV { priority: 0, weight: 0, port: self.port, target: host.clone() })));
         packet.additional_records.push(record(&instance, RData::TXT(told)));
-        packet.additional_records.push(record(&host, RData::A(A { address: ip.into() })));
+        packet.additional_records.extend(here.iter().take(MOST_NAMED).map(|ip| record(&host, RData::A(A { address: (*ip).into() }))));
         packet.build_bytes_vec()
     }
 }
@@ -118,8 +121,16 @@ fn nets() -> Vec<Net> {
         .collect()
 }
 
+/// The networks an address is in, the narrowest first: Docker, for one, can take a range the home network lies in.
+fn around(nets: &[Net], ip: Ipv4Addr) -> Vec<usize> {
+    let mut found: Vec<usize> = (0..nets.len()).filter(|at| nets[*at].holds(ip)).collect();
+    found.sort_by_key(|at| std::cmp::Reverse(u32::from(nets[*at].mask)));
+    found
+}
+
 /// A socket that hears what is asked in these networks, next to the system's own program on that port.
-fn hearing(nets: &[Net]) -> io::Result<UdpSocket> {
+/// `missed` is told each network that could not be joined.
+fn hearing(nets: &[Net], mut missed: impl FnMut(&Net, &io::Error)) -> io::Result<UdpSocket> {
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     socket.set_reuse_address(true)?;
     #[cfg(target_os = "macos")]
@@ -131,8 +142,12 @@ fn hearing(nets: &[Net]) -> io::Result<UdpSocket> {
     socket.bind(&at.into())?;
     let mut joined = Err(io::Error::from(io::ErrorKind::NetworkUnreachable));
     for net in nets {
-        // Two addresses of one interface: the second is joined already.
-        joined = joined.or(socket.join_multicast_v4(GROUP.ip(), &net.ip));
+        match socket.join_multicast_v4(GROUP.ip(), &net.ip) {
+            Ok(()) => joined = Ok(()),
+            // Two addresses of one interface: the second is joined already.
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => {}
+            Err(error) => missed(net, &error),
+        }
     }
     joined?;
     UdpSocket::from_std(socket.into())
@@ -158,9 +173,15 @@ impl Drop for Shown {
 
 async fn show(card: Card) {
     let mut failed = false;
+    let mut said = HashSet::new();
     loop {
         let nets = nets();
-        match hearing(&nets) {
+        let missed = |net: &Net, error: &io::Error| {
+            if said.len() < MOST && said.insert(net.ip) {
+                log!("direct: others cannot find this computer at {}: {error}", net.ip);
+            }
+        };
+        match hearing(&nets, missed) {
             Ok(socket) => {
                 failed = false;
                 let since = Instant::now();
@@ -192,11 +213,14 @@ async fn show(card: Card) {
 /// Answers questions for computers, in a second at most as many as somebody could mean.
 async fn reply(socket: &UdpSocket, card: &Card, nets: &[Net]) {
     let mut bytes = vec![0; 9000];
-    let (mut second, mut read, mut given, mut to_all) = (Instant::now(), 0, 0, false);
+    let (mut second, mut read, mut given) = (Instant::now(), 0, 0);
+    // Everybody in a network hears an answer to the group, so one a second is enough there.
+    let mut told = vec![false; nets.len()];
     loop {
         let heard = socket.recv_from(&mut bytes).await;
         if second.elapsed() >= Duration::from_secs(1) {
-            (second, read, given, to_all) = (Instant::now(), 0, 0, false);
+            (second, read, given) = (Instant::now(), 0, 0);
+            told.fill(false);
         }
         read += 1;
         if read > MOST_READ {
@@ -208,25 +232,29 @@ async fn reply(socket: &UdpSocket, card: &Card, nets: &[Net]) {
             tokio::time::sleep(Duration::from_millis(20)).await;
             continue;
         };
-        // Only a neighbour is answered, with the address this computer has in that network.
-        let Some(net) = nets.iter().find(|net| net.holds(*from.ip())) else { continue };
-        let Ok(packet) = Packet::parse(&bytes[..length]) else { continue };
-        if packet.has_flags(PacketFlag::RESPONSE) || given >= MOST_GIVEN {
+        // Only a neighbour is answered. The first bit of the third byte: an answer, no question.
+        let near = around(nets, *from.ip());
+        if near.is_empty() || given >= MOST_GIVEN || !(12..=LONGEST).contains(&length) || bytes[2] & 0x80 != 0 {
             continue;
         }
+        let Ok(packet) = Packet::parse(&bytes[..length]) else { continue };
         let Some(question) = asked_for(&packet) else { continue };
-        let (asked, to) = if from.port() == GROUP.port() {
-            // Everybody hears this one, so once a second is enough.
-            if std::mem::replace(&mut to_all, true) || socket2::SockRef::from(socket).set_multicast_if_v4(&net.ip).is_err() {
-                continue;
-            }
-            (None, GROUP)
-        } else {
-            (Some((packet.id(), question)), from)
-        };
         given += 1;
-        if let Ok(answer) = card.answer(net.ip, asked) {
-            let _ = socket.send_to(&answer, to).await;
+        if from.port() != GROUP.port() {
+            let here: Vec<Ipv4Addr> = near.iter().map(|at| nets[*at].ip).collect();
+            if let Ok(answer) = card.answer(&here, Some((packet.id(), question))) {
+                let _ = socket.send_to(&answer, from).await;
+            }
+            continue;
+        }
+        for at in near {
+            let ip = nets[at].ip;
+            if !std::mem::replace(&mut told[at], true)
+                && socket2::SockRef::from(socket).set_multicast_if_v4(&ip).is_ok()
+                && let Ok(answer) = card.answer(&[ip], None)
+            {
+                let _ = socket.send_to(&answer, GROUP).await;
+            }
         }
     }
 }
@@ -251,6 +279,9 @@ fn question(id: u16) -> Vec<u8> {
 /// `own`: this computer's addresses. One that has no other is this computer: the app and the
 /// service on one PC do not list each other.
 fn answer(bytes: &[u8], from: IpAddr, id: Option<u16>, own: &HashSet<IpAddr>) -> Vec<Nearby> {
+    if bytes.len() > LONGEST {
+        return Vec::new();
+    }
     let Ok(packet) = Packet::parse(bytes) else { return Vec::new() };
     if !packet.has_flags(PacketFlag::RESPONSE) || id.is_some_and(|id| packet.id() != id) {
         return Vec::new();
@@ -353,7 +384,7 @@ fn asking(own: Ipv4Addr) -> io::Result<UdpSocket> {
 /// Linux's usual firewall (`ufw`) drops such an answer, but lets in what is sent to the group.
 #[cfg(target_os = "linux")]
 fn listening(net: &Net) -> io::Result<UdpSocket> {
-    let socket = hearing(std::slice::from_ref(net))?;
+    let socket = hearing(std::slice::from_ref(net), |_, _| ())?;
     socket2::SockRef::from(&socket).set_multicast_if_v4(&net.ip)?;
     Ok(socket)
 }
@@ -519,7 +550,8 @@ mod tests {
         }
         let more = |count| packet(&OFFICE, |p| p.answers.extend(std::iter::repeat_n(p.answers[0].clone(), count)));
         assert!(answer(&more(500), ip(from), Some(7), &HashSet::new()).is_empty(), "too much to be one answer");
-        let many = more(100);
+        let many = more(20);
+        assert!(many.len() <= LONGEST);
         assert!(answer(&many, ip(from), Some(7), &HashSet::new()).len() <= MOST_NAMED);
     }
 
@@ -551,14 +583,14 @@ mod tests {
         let here = Ipv4Addr::new(192, 168, 1, 20);
         let asked = question(77);
         let packet = Packet::parse(&asked).unwrap();
-        let said = card.answer(here, Some((packet.id(), asked_for(&packet).unwrap()))).unwrap();
+        let said = card.answer(&[here], Some((packet.id(), asked_for(&packet).unwrap()))).unwrap();
         let read = answer(&said, here.into(), Some(77), &HashSet::new());
         let wanted =
             Nearby { device_id: card.device_id, name: "Büro PC".into(), platform: "macos".into(), address: "192.168.1.20:5000".into() };
-        assert_eq!(read, answer(&card.answer(here, None).unwrap(), here.into(), None, &HashSet::new()));
+        assert_eq!(read, answer(&card.answer(&[here], None).unwrap(), here.into(), None, &HashSet::new()));
         assert_eq!(read, [wanted]);
         let long = Card { name: "ü".repeat(500), ..card };
-        assert!(long.answer(here, None).unwrap().len() < 1200, "one packet");
+        assert!(long.answer(&[here], None).unwrap().len() < 1200, "one packet");
     }
 
     #[test]
@@ -580,6 +612,10 @@ mod tests {
         assert!(home.holds(Ipv4Addr::new(192, 168, 1, 99)));
         assert!(!home.holds(Ipv4Addr::new(192, 168, 2, 99)) && !home.holds(Ipv4Addr::new(8, 8, 8, 8)));
         assert!(!net([192, 168, 1, 20], [0; 4]).holds(Ipv4Addr::new(8, 8, 8, 8)));
+        // Docker's range around the home network, listed first: the narrower one is the likelier.
+        let both = [net([192, 168, 0, 1], [255, 255, 240, 0]), home];
+        assert_eq!(around(&both, Ipv4Addr::new(192, 168, 1, 99)), [1, 0]);
+        assert!(around(&both, Ipv4Addr::new(10, 0, 0, 1)).is_empty());
     }
 
     #[test]
