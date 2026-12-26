@@ -159,6 +159,7 @@ fn carry(word: Word) -> Result<String, String> {
         Word::Join { server, name } => join(&server, name.as_deref(), asks()),
         Word::Unattended(on) => set("unattended", on),
         Word::Files(on) => set("files", on),
+        Word::Leave => leave(),
         // An address that cannot work is refused before anything is set up.
         Word::Setup { server: Some(server), name } => {
             super::can_be_asked(&server, waits())?;
@@ -495,6 +496,13 @@ fn set(what: &str, on: bool) -> Result<String, String> {
     host::set(&state_dir(), what, on)
 }
 
+fn leave() -> Result<String, String> {
+    if !service_exists() {
+        return Err("There is no Remvanta service on this PC.".into());
+    }
+    host::leave(&state_dir(), || read_status().is_some_and(|status| status.enrolled), Duration::from_secs(20))
+}
+
 const POLICIES: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System";
 const SAS: &str = "SoftwareSASGeneration";
 
@@ -530,12 +538,46 @@ fn restore_sas(folder: &Path) {
 fn stop_service() {
     let name = super::service_name(DEV);
     let _ = tool("sc.exe", &["stop", name]);
-    for _ in 0..40 {
+    // It ends its helper first, and a trial if one runs.
+    for _ in 0..80 {
         match tool("sc.exe", &["query", name]) {
             Ok(text) if !text.contains("STOPPED") => std::thread::sleep(Duration::from_millis(250)),
             _ => break,
         }
     }
+}
+
+/// Tried for ten seconds: a virus scanner, or a program that is just ending, may hold a file for a moment.
+fn patiently(mut work: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match work() {
+            Err(_) if tries < 40 => tries += 1,
+            done => return done,
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Puts `next` in the place of `target`. The program that was there stays as `old`. It is renamed and not
+/// written over, so there is a whole one at every moment.
+fn put_in_place(next: &Path, target: &Path, old: &Path) -> Result<(), String> {
+    if target.exists() {
+        patiently(|| std::fs::rename(target, old)).map_err(|e| format!("move the old program away: {e}"))?;
+    }
+    patiently(|| std::fs::rename(next, target)).map_err(|e| {
+        let _ = std::fs::rename(old, target);
+        format!("put the program in place: {e}")
+    })
+}
+
+/// Copies this program next to where the service's lives, and waits until it is on the disk.
+fn own_copy(own: &Path, next: &Path) -> Result<(), String> {
+    let folder = next.parent().ok_or("no folder for the service")?;
+    std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e} (run this as an administrator)", folder.display()))?;
+    std::fs::copy(own, next)
+        .and_then(|_| std::fs::OpenOptions::new().write(true).open(next)?.sync_all())
+        .map_err(|e| format!("{}: {e} (run this as an administrator)", next.display()))
 }
 
 fn install() -> Result<String, String> {
@@ -549,26 +591,60 @@ fn install() -> Result<String, String> {
         }
         return Ok(format!("{} is running. Its program is newer than this one and stays.", super::display_name(DEV)));
     }
-    if service_exists() {
-        stop_service();
-    }
-    if own != target {
-        let folder = target.parent().ok_or("no folder for the service")?;
-        std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e} (run this as an administrator)", folder.display()))?;
-        // The copy that just stopped may hold its file for a moment longer.
-        let mut tries = 0;
-        while let Err(error) = std::fs::copy(&own, &target) {
-            tries += 1;
-            if tries > 40 {
-                return Err(format!("{}: {error} (run this as an administrator)", target.display()));
+    // The service that is there, to be as it was again when something fails.
+    let (had, alive) = (service_exists(), alive());
+    // Not the name the service's own updates use: it still runs while this one is written.
+    let (next, old) = (target.with_extension("setup.exe"), target.with_extension("old.exe"));
+    let done = super::exchange_program(
+        || {
+            if state_dir().exists() {
+                folder_trusted(&state_dir())?;
             }
-            std::thread::sleep(Duration::from_millis(250));
-        }
-    }
+            // Started from the service's own copy, it is in place already.
+            if own == target { Ok(()) } else { own_copy(&own, &next) }
+        },
+        || {
+            if had {
+                stop_service();
+            }
+            let _ = std::fs::remove_file(&old);
+        },
+        |()| {
+            if own != target {
+                put_in_place(&next, &target, &old)?;
+            }
+            set_going(name, &target)
+        },
+        || {
+            if !had {
+                // There was none: a half of one would only be in the way.
+                let _ = uninstall();
+                return;
+            }
+            stop_service();
+            if old.exists() {
+                let _ = std::fs::rename(&target, &next);
+                let _ = patiently(|| std::fs::rename(&old, &target));
+            }
+            // Everybody may read again how the service stands, also when that was cut short.
+            let _ = make_status_dir();
+            if alive.0 || alive.1 {
+                let _ = tool("sc.exe", &["start", name]);
+            }
+        },
+    );
+    let _ = std::fs::remove_file(&next);
+    done?;
+    let _ = std::fs::remove_file(&old);
+    Ok(format!("{} is installed and running.", super::display_name(DEV)))
+}
+
+/// Everything around the program: its folders, what Windows is told, and the start.
+fn set_going(name: &str, target: &Path) -> Result<(), String> {
     let state = make_state_dir()?;
     make_status_dir()?;
     allow_sas(&state)?;
-    let command = super::command_line(&target, "service");
+    let command = super::command_line(target, "service");
     if service_exists() {
         tool("sc.exe", &["config", name, "binPath=", &command, "start=", "auto"])?;
     } else {
@@ -580,8 +656,7 @@ fn install() -> Result<String, String> {
     )?;
     // Started again if it ever ends by itself: after 5 s, 5 s, then a minute.
     tool("sc.exe", &["failure", name, "reset=", "86400", "actions=", "restart/5000/restart/5000/restart/60000"])?;
-    tool("sc.exe", &["start", name])?;
-    Ok(format!("{} is installed and running.", super::display_name(DEV)))
+    tool("sc.exe", &["start", name]).map(drop)
 }
 
 fn uninstall() -> Result<String, String> {
@@ -592,6 +667,10 @@ fn uninstall() -> Result<String, String> {
     }
     let _ = firewall::set(false, &installed_exe(), &firewall::rule_name(true, DEV));
     restore_sas(&state_dir());
+    // Its last word would be taken for the next one's.
+    if folder_trusted(&state_dir()).is_ok() {
+        let _ = std::fs::remove_file(status_file());
+    }
     if let Some(folder) = installed_exe().parent() {
         // The helper may need a moment to be gone before its file can be.
         for _ in 0..20 {
@@ -1521,6 +1600,26 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_program_that_cannot_be_put_in_place_leaves_the_old_one() {
+        let folder = std::env::temp_dir().join(format!("remvanta-place-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let [own, next, target, old] = ["own.exe", "remvanta.setup.exe", "remvanta.exe", "remvanta.old.exe"].map(|name| folder.join(name));
+        let text = |file: &Path| std::fs::read_to_string(file).ok();
+        std::fs::write(&own, "new").unwrap();
+        own_copy(&own, &next).unwrap();
+        put_in_place(&next, &target, &old).unwrap();
+        assert_eq!((text(&target).as_deref(), text(&old), text(&next)), (Some("new"), None, None), "there was none before");
+        std::fs::write(&target, "old").unwrap();
+        assert!(put_in_place(&next, &target, &old).is_err(), "nothing was prepared");
+        assert_eq!(text(&target).as_deref(), Some("old"));
+        own_copy(&own, &next).unwrap();
+        put_in_place(&next, &target, &old).unwrap();
+        assert_eq!((text(&target).as_deref(), text(&old).as_deref()), (Some("new"), Some("old")));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     /// Needs an administrator's rights, as the program at the other end has them.
     #[test]

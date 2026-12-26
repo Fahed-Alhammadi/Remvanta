@@ -167,7 +167,8 @@ export function DeviceDetail({ id }: { id: string }) {
         <Confirm title={g ? "Remove computer" : "Revoke device"} action={g ? "Remove computer" : "Revoke device"} danger onClose={() => setRevoking(false)}
           onConfirm={async () => { await api.delete(`/devices/${d.id}`); toast(`${d.name} ${g ? "removed" : "revoked"}`); navigate("/devices"); }}>
           {g ? <>Remove <strong>{d.name}</strong> and end its active session? Nobody can reach it through this server until it is added again. Nothing changes on the computer itself.</>
-            : <>Revoke access for <strong>{d.name}</strong> and end its active sessions? The computer must be enrolled again with a new code before anyone can reach it.</>}
+            : <>Revoke access for <strong>{d.name}</strong> and end its active sessions? It must be added and accepted again before anyone can reach it.
+              {d.handover_from && " If the app on that PC is older than 0.11, it comes back in the list as a computer of its own."}</>}
         </Confirm>
       )}
     </>

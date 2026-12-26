@@ -48,12 +48,6 @@ describe("what the pages know, from the core's events", () => {
     expect(reduce(empty, { event: "update", state: "ready", version: "0.4.1" }).update?.state).toBe("ready");
   });
 
-  it("keeps the last error until something is sent again", () => {
-    const failed = reduce(empty, { event: "error", code: "CODE_INVALID", message: "That code is not valid.", session_id: "" });
-    expect(failed.error?.code).toBe("CODE_INVALID");
-    expect(reduce(failed, { event: "sent", cmd: "add_here" }).error).toBeNull();
-  });
-
   it("ignores an event it does not know, and those only the test agent still uses", () => {
     expect(reduce(empty, { event: "devices", items: [] } as unknown as CoreEvent)).toBe(empty);
     expect(reduce(empty, { event: "something_new" } as unknown as CoreEvent)).toBe(empty);

@@ -291,6 +291,12 @@ func versionAtLeast(have, want string) bool {
 	return true
 }
 
+// versionOlder says that `have` is surely older than `than`. A build without a release number
+// ("dev") counts as new.
+func versionOlder(have, than string) bool {
+	return versionAtLeast(have, "0.0.0") && !versionAtLeast(have, than)
+}
+
 // browserMay lists what a browser may be offered on a host of that version: an app before
 // 0.3.0 only lets a browser watch. `browse` is said by an app that has it, from 0.11.0 on.
 func browserMay(hostVersion string) []string {

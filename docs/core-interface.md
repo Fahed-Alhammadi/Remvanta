@@ -39,8 +39,8 @@ Until 0.3.0 three separate apps linked the core as a C library (`crates/ffi`). T
 Who sends them:
 
 - The app's pages: `state`, `set_server`, `forget_server`, `ask_to_join`, `confirm_asking`, `stop_asking`,
-  `unenroll`, `handover`, `decide`, `end`, `set_unattended`, `set_files`, `sign_out`.
-- The app's Rust code and the system service also: `join`, `set_hosting`, `direct_host`, `direct_password_file`,
+  `unenroll`, `decide`, `end`, `set_unattended`, `set_files`, `sign_out`.
+- The app's Rust code and the system service also: `join`, `handover`, `set_hosting`, `direct_host`, `direct_password_file`,
   `direct_port`, `direct_discoverable`, `direct_forget`, `direct_key`, `direct_mark`, `direct_give`, `direct_take`.
 - Only the test agent, which also plays the controller: `enroll`, `add_this_device`, `sign_in`, `devices`,
   `connect`, `input`, `verify_peer`, `file_send`, `file_accept`, `file_cancel`, `clipboard_send`,
@@ -49,15 +49,15 @@ Who sends them:
 
 | Command | Fields | What it does |
 |---|---|---|
-| `set_server` | `url` | Checks the address and remembers the server and its signing key. |
-| `forget_server` | | Ends sessions, signs out, forgets the enrollment and the server. |
+| `set_server` | `url` | Checks the address and remembers the server and its signing key. Another server than before also takes an open request of `ask_to_join` back. |
+| `forget_server` | | Ends sessions, signs out, forgets the enrollment and the server, and takes an open request of `ask_to_join` back. |
 | `enroll` | `code`, `name` | Adds this installation with a one-time code. Makes the device key. |
 | `join` | `line`, `name`, `unattended` | Adds this computer with an address and a code in one line (`<server address>#<one-time code>`), as the server gives for a hand-over: does what `set_server` and `enroll` do, then turns the unattended switch on unless `unattended` is `false`. `name` may be empty (the computer's own name). Errors: `BAD_LINE`, and those of `set_server` and `enroll`. |
-| `ask_to_join` | `server`, `name`, `unattended`, `request` (comes back in `asking`) | Asks that server to add this computer; an owner or admin accepts it in the console. `https://` may be left out. While it waits, `state` has `asking`. It ends with a `state` that says `enrolled`, or an `error` (`ALREADY_ADDED`, `CANNOT_HOST`, `SERVER_TOO_OLD`, `JOIN_OFF`, `JOIN_FULL`, `JOIN_REJECTED`, `JOIN_GONE`, `JOIN_TIMEOUT`, `REDIRECTED`, and those of `set_server`) and a `state` without `asking`. The request is kept: a core that is started again goes on with it. A computer that is added already may ask only while `refused` in `state` is not empty, else `ALREADY_ADDED`. Until the yes it keeps its id, key and server; the yes replaces them, also at another server. |
+| `ask_to_join` | `server`, `name`, `unattended`, `request` (comes back in `asking`) | Asks that server to add this computer; an owner or admin accepts it in the console. `https://` may be left out. While it waits, `state` has `asking`. It ends with a `state` that says `enrolled`, or an `error` (`ALREADY_ADDED`, `CANNOT_HOST`, `SERVER_TOO_OLD`, `JOIN_OFF`, `JOIN_FULL`, `JOIN_REJECTED`, `JOIN_GONE`, `JOIN_TIMEOUT`, `REDIRECTED`, and those of `set_server`) and a `state` without `asking`. The request is kept: a core that is started again goes on with it. A computer that is added already may ask only while `refused` in `state` is not empty or `app_only` is true, else `ALREADY_ADDED`. Until the yes it keeps its id, key and server; the yes replaces them, also at another server. When the new ones cannot be saved it keeps the old ones, tells the server and says `STORE`. |
 | `confirm_asking` | `code` | The person here compared the codes. Only when `asking.confirm` is true. |
 | `stop_asking` | | Takes the request back. |
 | `add_this_device` | `name` | The same, as the signed-in person, without typing a code. Needs a role that may add devices. |
-| `unenroll` | | Forgets the device key and the pinned keys of other devices. |
+| `unenroll` | | Forgets the device key and the pinned keys of other devices, and takes an open request of `ask_to_join` back. |
 | `handover` | | Asks the server for a line with which another key takes this computer's place: the computer added with it gets this one's name and group, and this enrollment is removed at that moment. Answered with `handover`. Error `OFFLINE` when the server is not reached. The Windows app uses it when the system service takes over the PC. |
 | `sign_in` | | Starts sign-in in the browser. Answered with `sign_in_url`. |
 | `sign_out` | | Ends this app's sign-in on the server. |
@@ -103,7 +103,7 @@ Who sends them:
 
 | Event | Fields |
 |---|---|
-| `state` | `server`, `organization`, `enrolled`, `device_id`, `device_name`, `verification_code`, `signed_in`, `user`, `online`, `hosting`, `unattended`, `files` (the switch of `set_files`), `key_protection`, `log_file`, `refused` (see below), `asking` (null, or `server`, `code` to compare, and `confirm`: the server says yes over plain http and the person here has the last word) |
+| `state` | `server`, `organization`, `enrolled`, `device_id`, `device_name`, `verification_code`, `signed_in`, `user`, `online`, `hosting`, `unattended`, `files` (the switch of `set_files`), `key_protection`, `log_file`, `refused` and `app_only` (see below), `asking` (null, or `server`, `code` to compare, and `confirm`: the server says yes over plain http and the person here has the last word) |
 | `sign_in_url` | `url`: open it in the browser |
 | `handover` | `join_line`: give it to the program that takes over (`service-setup` on Windows) |
 | `devices` | `items` |
@@ -130,8 +130,14 @@ why; it may have been restored from an older backup. Empty otherwise, and again 
 enrollment. The core forgets nothing because of it. It goes on trying, but more and more rarely: after 2 seconds, 30
 seconds, 5 minutes, 15 minutes, and then every 30 minutes, each up to a fifth longer. The server counts refused
 sign-ins by address, so one refused computer could keep out the others behind the same address. When the server says
-"too many tries" (429), the core waits as long as it asks for (`Retry-After`, else a minute), and that is no refusal.
+"too many tries" (429), the core waits as long as it asks for (`Retry-After`, else a minute), but 5 minutes at most and also up to a fifth
+longer, and that is no refusal.
 A server that cannot be reached is tried again after 30 seconds at most.
+
+`app_only` in `state` says that the server keeps this computer only as an app, because the system service took its
+place: nobody can connect to it through the server. The server says it at every sign-in (one before 0.11 does not, and
+then it is false). It stays while the server is away, is false again after a new enrollment, and is not kept in a file:
+after a start it is false until the first sign-in.
 
 `log_file` in `state` is the path of the core's log (`logs/remvanta.log` in the state folder, with the two files
 before it kept as `.1` and `.2`, each at most about 1 MiB). Offer "Show log file" when it is not empty. The log
@@ -196,7 +202,7 @@ copied files leave a device that has to enroll again.
 
 ## Files in the state folder
 
-`identity.json` (server, device id, name, the switches for unattended access and for files), `asking.json` (a request to be added that is out), `device.key` (or `device.hwkey`, the handle of a key in secure hardware), `pins.json` (other devices' keys), `refresh.token`.
+`identity.json` (server, device id, name, the switches for unattended access and for files), `asking.json` (a request to be added that is out; it also notes the yes before anything of an old enrollment is replaced and goes last, so that the next start can finish what a stop interrupted), `device.key` (or `device.hwkey`, the handle of a key in secure hardware), `pins.json` (other devices' keys), `refresh.token`.
 `direct/` holds what belongs to direct connections and stays when a server is left: `book.json` (the two switches, the port,
 this computer's own id, the two lists), `device.key` or `device.hwkey` (a key of its own), `password.json` (the password's
 record, not the password), `limits.json` (wrong passwords), `recent.json`.

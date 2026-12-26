@@ -276,7 +276,7 @@ pass "Quit while someone is connected stops the app, and the other computer is t
 
 # ---------------------------------------------------------------- 6. used from far
 # Control, with nobody asked: the pointer, a click and a key arrive on this app's screen, and clipboard
-# text goes both ways. The clipboard is a file in this test.
+# text goes both ways. The clipboard is a file in this test. The click is beside the app's own window.
 owner allow view control clipboard
 docker exec -d -e DISPLAY=:7 "$A" sh -c 'xev -root -event keyboard -event button > /work/xev.log 2>&1'
 a sh -c 'printf "from this computer" > /work/app.clip'
@@ -294,12 +294,12 @@ from_far() { # log, options
         sleep 2
     done
 }
-from_far use.log --control --keys "click:0.25:0.5,wait:500,KeyA,wait:1000" --frames 5
+from_far use.log --control --keys "click:0.75:0.5,wait:500,KeyA,wait:1000" --frames 5
 after=$(a xdotool getmouselocation --shell | tr '\n' ' ')
 echo "    pointer on this app's screen: $after"
 x=$(echo "$after" | sed -n 's/.*X=\([0-9]*\).*/\1/p')
 y=$(echo "$after" | sed -n 's/.*Y=\([0-9]*\).*/\1/p')
-[ "$x" -ge 314 ] && [ "$x" -le 326 ] && [ "$y" -ge 394 ] && [ "$y" -le 406 ] || fail "the pointer is not where it was sent"
+[ "$x" -ge 954 ] && [ "$x" -le 966 ] && [ "$y" -ge 394 ] && [ "$y" -le 406 ] || fail "the pointer is not where it was sent"
 a cat /work/xev.log >"$WORK/xev.log"
 grep -A3 'KeyPress' "$WORK/xev.log" | grep -q 'keycode 38 ' || fail "the key did not arrive as the A key"
 [ "$(grep -c 'KeyPress' "$WORK/xev.log" || true)" = "$(grep -c 'KeyRelease' "$WORK/xev.log" || true)" ] || fail "a key was left held down"

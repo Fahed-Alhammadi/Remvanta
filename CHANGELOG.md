@@ -4,12 +4,28 @@ Newest first.
 
 ## Unreleased
 
+**The app only shares this computer. You use your computers from the web page.**
+
+**Before you update:** update the server first, open "Ready to be reached" there and look at each computer. Then update the apps. The app on a PC with the
+Remvanta service waits for a click: Settings, **Restart to update**. Until then its window is the old one; the PC is reached all the same.
+
+- Changed: **the app is one small window.** It says whether this computer is connected, whether that also works after a restart and when locked, and it has the
+  switches for access and for files. If something is missing it says what, with one button that repairs it.
+- Removed: the page Computers, the window of a session and signing in to the app. Open your server's address in a browser instead. A sign-in the
+  app still has is ended by itself.
+- Changed: **the service is set up when you add a PC.** Leave "Also after a restart and when locked" ticked; an administrator is asked once. The page in
+  the Windows installer that asked for it is gone. The installer's options `/SERVICE` and `/SERVER=` stay.
+- New: a computer that was removed on the web page says so and can be added again from its window.
+- New: the app of a PC with the service updates itself once the service runs the new version.
+- Fixed: a PC on which the service was installed but never added went off the air when the app started again.
+- Fixed: computers that were removed, or whose server was restored from an older backup, could shut the others at the same address out for minutes.
+- Fixed: setting the service up again could put an older version in its place, and a setup that failed could leave the service stopped.
 - New: **Ready to be reached**, a page that says for each computer whether you can use it from the browser with nobody there, and what is missing.
   Open it from the line above the list of devices. It changes nothing by itself.
 - New: **files on the web page.** While you are connected, choose Files: look through the computer's disk, download files, and send files into the
   folder you see. You can open what the person signed in there can open. While its screen is locked or nobody is signed in there are no files.
   An existing group's policy has to allow it once: Policies, "See and fetch files" and "Send files". A new server allows it from the start. Each computer
-  can turn it off: This computer, "Whoever connects can use my files".
+  can turn it off with "Whoever connects can use my files".
 - New: **sound on the web page.** Sound is off until you turn it on, and the computer records what it plays only then.
 - New: **a computer asks, and you accept it on the web page.** Type only your server's address in the app. The web page shows the computer,
   and both show the same code. This replaces the line that was pasted before; the installer's `/LINE=` is now `/SERVER=` with the address.

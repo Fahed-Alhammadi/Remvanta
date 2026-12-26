@@ -33,6 +33,15 @@ impl From<ApiError> for LookFailed {
     }
 }
 
+/// Does this work and gives its result at once. A name lookup that is still out by then is left
+/// behind: it cannot be stopped, and dropping the runtime would wait for it.
+fn run<T>(work: impl Future<Output = T>) -> std::io::Result<T> {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let done = runtime.block_on(work);
+    runtime.shutdown_background();
+    Ok(done)
+}
+
 /// Looks at the server at this address. Waits for the answer, 20 seconds at most.
 pub fn look_at_server(address: &str) -> Result<ServerFound, LookFailed> {
     let server = typed_address(address).map_err(|(code, message)| ApiError::new(code, message))?;
@@ -41,8 +50,7 @@ pub fn look_at_server(address: &str) -> Result<ServerFound, LookFailed> {
     let asked = server.clone();
     let info = std::thread::spawn(move || {
         let failed = |_| ApiError::new("FAILED", "This computer could not start the connection.");
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(failed)?;
-        runtime.block_on(Api::strict(&asked).get("/server/info", &Auth::default()))
+        run(async { Api::strict(&asked).get("/server/info", &Auth::default()).await }).map_err(failed)?
     })
     .join()
     .unwrap_or_else(|_| Err(ApiError::new("FAILED", "This computer could not start the connection.")));
@@ -124,6 +132,25 @@ mod tests {
         let address = server.address.clone();
         let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
         assert!(runtime.block_on(async move { look_at_server(&address) }).is_ok());
+    }
+
+    #[test]
+    fn a_name_lookup_that_hangs_is_left_behind() {
+        let (end, ended) = std::sync::mpsc::channel::<()>();
+        let begun = std::time::Instant::now();
+        // As a lookup does it: a blocking call that goes on after nobody wants its answer.
+        let (started, running) = tokio::sync::oneshot::channel();
+        run(async move {
+            tokio::task::spawn_blocking(move || {
+                let _ = started.send(());
+                ended.recv_timeout(std::time::Duration::from_secs(20))
+            });
+            running.await
+        })
+        .unwrap()
+        .unwrap();
+        assert!(begun.elapsed() < std::time::Duration::from_secs(10));
+        drop(end);
     }
 
     #[test]

@@ -47,7 +47,7 @@ Looked up at the source on 2026-12-18; every entry was checked again on 2026-12-
 | clang and lld | 21.1 (apt.llvm.org) | Linux build: the prebuilt libwebrtc needs clang 21 or newer |
 | cargo-about | 0.9.3 | Third-party license texts in the desktop app |
 | Tauri | 2.13.1 (`@tauri-apps/cli` 2.13.1) | Desktop app |
-| Tauri plugins | updater 2.14.1, dialog 2.9.0, opener 2.7.3, single-instance 2.5.5 | Desktop app |
+| Tauri plugins | updater 2.14.1, opener 2.7.3, single-instance 2.5.5 | Desktop app |
 | windows-registry | 0.101.0 | Desktop app on Windows: the start-up entry |
 | NSIS | 3.13 on the Windows test machine; what `choco` gives in CI | Windows installer |
 

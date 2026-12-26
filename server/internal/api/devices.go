@@ -246,6 +246,12 @@ func (s *Server) updateDevice(q *request) error {
 		if _, err := tx.Exec(q.ctx(), `UPDATE devices SET name=COALESCE($2, name), group_id=COALESCE($3, group_id) WHERE id=$1`, id, body.Name, body.GroupID); err != nil {
 			return err
 		}
+		// The app's own entry on a PC that the service shares is always in the PC's group. It is
+		// hidden, so nobody could move it.
+		if _, err := tx.Exec(q.ctx(), `UPDATE devices a SET group_id=pc.group_id
+			FROM devices pc WHERE pc.id=$1 AND a.id=pc.handover_from AND a.app_only AND a.revoked_at IS NULL`, id); err != nil {
+			return err
+		}
 		if err := s.updateGateway(q, tx, current, body.gatewayInput, body.Credentials, meta); err != nil {
 			return err
 		}
@@ -260,6 +266,9 @@ func (s *Server) updateDevice(q *request) error {
 	return q.json(http.StatusOK, updated)
 }
 
+// readdsItselfSince is the first version whose app offers to add its PC again after it was removed.
+const readdsItselfSince = "0.11.0"
+
 // revokeDevice keeps the row for the audit trail but ends the device's key and tokens.
 func (s *Server) revokeDevice(q *request) error {
 	id, err := q.pathID()
@@ -269,33 +278,57 @@ func (s *Server) revokeDevice(q *request) error {
 	if err := q.requireRecent(); err != nil {
 		return err
 	}
+	var app *uuid.UUID
 	if err := s.inTx(q.ctx(), func(tx pgx.Tx, out *outbox) error {
-		var name string
-		err := tx.QueryRow(q.ctx(), `UPDATE devices SET revoked_at=$3 WHERE id=$1 AND tenant_id=$2 AND revoked_at IS NULL RETURNING name`,
-			id, s.tenantID, s.now()).Scan(&name)
+		if err := s.revokeOne(q, tx, out, id); err != nil {
+			return err
+		}
+		// A PC the system service shared: the app on it has an entry of its own.
+		var appID uuid.UUID
+		var version string
+		err := tx.QueryRow(q.ctx(), `SELECT a.id, a.agent_version FROM devices pc JOIN devices a ON a.id=pc.handover_from
+			WHERE pc.id=$1 AND a.app_only AND a.revoked_at IS NULL FOR UPDATE OF a`, id).Scan(&appID, &version)
 		if isNoRows(err) {
-			return errNotFound
+			return nil
 		} else if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(q.ctx(), `DELETE FROM device_tokens WHERE device_id=$1`, id); err != nil {
-			return err
+		// A new app offers to add the PC again, as a new entry, so its old one goes too.
+		if !versionOlder(version, readdsItselfSince) {
+			app = &appID
+			return s.revokeOne(q, tx, out, appID)
 		}
-		// A PC the system service shared: with its entry gone, the app on it is an
-		// ordinary computer again, under the PC's name, and says itself what it can share.
-		if _, err := tx.Exec(q.ctx(), `UPDATE devices a SET app_only=false, name=regexp_replace(a.name, ' \(app\)$', '')
-			FROM devices pc WHERE pc.id=$1 AND a.id=pc.handover_from AND a.app_only AND a.revoked_at IS NULL`, id); err != nil {
-			return err
-		}
-		if err := s.revokeSessions(q.ctx(), tx, out, "device_revoked", `(s.host_device_id=$2 OR s.controller_device_id=$2)`, id); err != nil {
-			return err
-		}
-		return s.audit(q.ctx(), tx, q.auditAs(auditEntry{Event: "device.revoked", DeviceID: &id, DeviceName: name}))
+		// An older one is an ordinary computer again, under the PC's name and in its group,
+		// and says itself what it can share.
+		_, err = tx.Exec(q.ctx(), `UPDATE devices a SET app_only=false, name=regexp_replace(a.name, ' \(app\)$', ''), group_id=pc.group_id
+			FROM devices pc WHERE pc.id=$1 AND a.id=$2`, id, appID)
+		return err
 	}); err != nil {
 		return err
 	}
 	s.hub.drop(id)
+	if app != nil {
+		s.hub.drop(*app)
+	}
 	return q.noContent()
+}
+
+func (s *Server) revokeOne(q *request, tx pgx.Tx, out *outbox, id uuid.UUID) error {
+	var name string
+	err := tx.QueryRow(q.ctx(), `UPDATE devices SET revoked_at=$3 WHERE id=$1 AND tenant_id=$2 AND revoked_at IS NULL RETURNING name`,
+		id, s.tenantID, s.now()).Scan(&name)
+	if isNoRows(err) {
+		return errNotFound
+	} else if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(q.ctx(), `DELETE FROM device_tokens WHERE device_id=$1`, id); err != nil {
+		return err
+	}
+	if err := s.revokeSessions(q.ctx(), tx, out, "device_revoked", `(s.host_device_id=$2 OR s.controller_device_id=$2)`, id); err != nil {
+		return err
+	}
+	return s.audit(q.ctx(), tx, q.auditAs(auditEntry{Event: "device.revoked", DeviceID: &id, DeviceName: name}))
 }
 
 // ---------------------------------------------------------------- enrollment
@@ -521,7 +554,8 @@ func (s *Server) agentEnroll(q *request) error {
 // agentAuth gives an enrolled device a short-lived token in exchange for a signed nonce.
 // A removed device that proves its key is told that it was removed. It is not counted
 // against its address: apps up to 0.10 ask again every 30 seconds for ever, which would lock
-// out every other computer behind the same address.
+// out every other computer behind the same address. Nor is a device this server does not know:
+// after a restored backup several computers of one home would shut each other out.
 func (s *Server) agentAuth(q *request) error {
 	var body struct {
 		ChallengeID uuid.UUID `json:"challenge_id"`
@@ -536,7 +570,7 @@ func (s *Server) agentAuth(q *request) error {
 		return errRateLimited(wait)
 	}
 	token, expires := secure.NewToken(), s.now().Add(deviceTokenTTL)
-	ok, removed := false, false
+	ok, removed, unknown, appOnly := false, false, false, false
 	err := s.tx(q.ctx(), func(tx pgx.Tx) error {
 		nonce, found, err := s.takeChallenge(q, tx, body.ChallengeID)
 		if err != nil || !found {
@@ -544,7 +578,8 @@ func (s *Server) agentAuth(q *request) error {
 		}
 		var raw []byte
 		var revoked bool
-		if err := tx.QueryRow(q.ctx(), `SELECT public_key, revoked_at IS NOT NULL FROM devices WHERE id=$1 AND tenant_id=$2`, body.DeviceID, s.tenantID).Scan(&raw, &revoked); isNoRows(err) {
+		if err := tx.QueryRow(q.ctx(), `SELECT public_key, revoked_at IS NOT NULL, app_only FROM devices WHERE id=$1 AND tenant_id=$2`, body.DeviceID, s.tenantID).Scan(&raw, &revoked, &appOnly); isNoRows(err) {
+			unknown = true
 			return nil
 		} else if err != nil {
 			return err
@@ -571,10 +606,12 @@ func (s *Server) agentAuth(q *request) error {
 		return errDeviceRemoved
 	}
 	if !ok {
-		s.limiter.fail(key, s.now())
+		if !unknown {
+			s.limiter.fail(key, s.now())
+		}
 		return errUnauthenticated
 	}
-	return q.json(http.StatusOK, map[string]any{"token": token, "expires_at": expires})
+	return q.json(http.StatusOK, map[string]any{"token": token, "expires_at": expires, "app_only": appOnly})
 }
 
 type deviceAuth struct {

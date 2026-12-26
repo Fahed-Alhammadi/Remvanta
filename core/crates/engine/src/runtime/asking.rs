@@ -2,10 +2,13 @@
 //! or admin accepts on the server's web page, where the same code is shown as here.
 //!
 //! Nothing of this computer changes before the yes: the server and the id are taken over when it
-//! comes. A computer that is added already may ask again while its server refuses it, there or at
-//! another server, and it too stays what it is until the yes. The request itself is kept in the
+//! comes. A computer that is added already may ask again while its server refuses it or keeps it only
+//! as an app, there or at another server, and it too stays what it is until the yes. The request itself is kept in the
 //! state folder, so that a program that is started again in between (the service's helper is, when
 //! someone signs in) goes on with the same code.
+//!
+//! The yes is written down there too before anything of an old enrollment is touched, and that file
+//! goes last. So a computer that loses its power in between is the new one after its next start.
 //!
 //! The code protects both sides, but only if a person compares it. The server's side does before it
 //! accepts. Over https the certificate says who the server is, and that is enough for this side.
@@ -24,6 +27,7 @@ use uuid::Uuid;
 use super::{Core, Internal, now_unix};
 use crate::api::{Api, ApiError, Auth, SERVER_TOO_OLD};
 use crate::devkey::Key;
+use crate::store::Identity;
 
 /// How often the server is asked for the answer.
 const EVERY: Duration = Duration::from_secs(2);
@@ -58,9 +62,12 @@ pub(crate) struct Kept {
     since: u64,
     key: (String, String),
     request: String,
-    /// Asked by a computer that was added already and is refused by its server.
+    /// Asked by a computer that was added already.
     #[serde(default)]
     again: bool,
+    /// The yes, as soon as this computer believes it. From then on the server is not needed any more.
+    #[serde(default)]
+    accepted: Option<Accepted>,
 }
 
 /// A request that is out.
@@ -75,6 +82,7 @@ pub(super) struct Asked {
     accepted: Option<Accepted>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Accepted {
     info: Value,
     device_id: Uuid,
@@ -159,6 +167,7 @@ async fn ask(request: Request, news: &impl Fn(News)) -> Result<Kept, ApiError> {
         key: key.kept(),
         request: request.request,
         again: request.again,
+        accepted: None,
     })
 }
 
@@ -243,7 +252,7 @@ impl Core {
         self.stop_asking();
         let refused = if !self.config.can_host || self.config.trial {
             Some(("CANNOT_HOST", "This computer is not shared by this app."))
-        } else if self.enrolled() && self.refused.is_empty() {
+        } else if self.enrolled() && self.refused.is_empty() && !self.app_only {
             Some(("ALREADY_ADDED", "This computer is already added to a server. Remove it there first."))
         } else {
             None
@@ -292,6 +301,11 @@ impl Core {
         }
         let age = now_unix().saturating_sub(kept.since);
         let key = Key::from_kept(&kept.key, self.config.hardware.as_ref()).map(Arc::new);
+        if let Some(accepted) = &kept.accepted {
+            // The secure hardware may answer at the next start.
+            let Some(key) = key else { return log!("the key this computer was accepted with cannot be reached") };
+            return self.finish_accepted(&kept, accepted, key);
+        }
         let Some(key) = key else { return self.store.forget_asking() };
         if !self.config.can_host || (self.enrolled() && !kept.again) || age >= AT_MOST {
             key.destroy();
@@ -330,8 +344,9 @@ impl Core {
             if let Some(key) = asked.key.take() {
                 key.destroy();
             }
-            self.store.forget_asking();
         }
+        // Also one that could not be removed earlier: it must not add this computer again.
+        self.store.forget_asking();
     }
 
     /// The person here says that the server's web page shows this code. A word about another
@@ -344,51 +359,83 @@ impl Core {
 
     fn take_accepted(&mut self, accepted: Accepted) {
         let Some(Asked { shown, unattended, key: Some(key), stop, .. }) = self.asked.take() else { return };
-        // Accepted there and not kept here: the server is told, so that no dead entry stays.
-        let leave = || {
-            if let Some(stop) = stop {
-                let _ = stop.send(());
-            }
+        let noted = match self.store.asking() {
+            Some(kept) => self.store.save_asking(&Kept { accepted: Some(accepted.clone()), ..kept }),
+            // It could not be kept when it went out. This works without it.
+            None => Ok(()),
         };
-        self.store.forget_asking();
-        if self.enrolled()
-            && let Err(error) = self.make_room(&shown.server, &accepted.info)
-        {
-            key.destroy();
-            leave();
-            self.error("STORE", &format!("The sign-in for the old server could not be removed: {error}"), None);
-            return self.emit_state();
-        }
-        self.take_server(&shown.server, &accepted.info);
-        if self.identity.server != shown.server {
-            // It said why itself.
-            key.destroy();
-            leave();
-            return self.emit_state();
-        }
-        match self.take_device(key, accepted.device_id, accepted.name, unattended) {
+        match noted.and_then(|()| self.replace_enrollment(&shown.server, &accepted, key.clone(), unattended)) {
             Ok(()) => log!("this computer was accepted on the server's web page"),
             Err(error) => {
-                leave();
-                self.api_error(&error, None);
+                self.store.forget_asking();
+                key.destroy();
+                // Accepted there and not kept here: the server is told, so that no dead entry stays.
+                if let Some(stop) = stop {
+                    let _ = stop.send(());
+                }
+                self.error("STORE", &format!("This computer was accepted, but that could not be saved here: {error}"), None);
             }
         }
         self.emit_state();
     }
 
-    /// The old enrollment of a computer that asked again goes, now that there is a new one. A server
-    /// that was set up anew may have another signing key: it is a new server, whatever its address.
-    fn make_room(&mut self, server: &str, info: &Value) -> Result<()> {
-        if self.identity.server != server || info["signing_key"].as_str() != Some(&self.identity.signing_key) {
-            // First, because it is the one step whose failure must stop the rest.
-            self.store.save_refresh_token(None)?;
+    /// This program ended in the middle of taking over a yes.
+    fn finish_accepted(&mut self, kept: &Kept, accepted: &Accepted, key: Arc<Key>) {
+        let taken = self.identity.device_id == Some(accepted.device_id)
+            && self.key.as_ref().is_some_and(|own| own.public_key() == key.public_key());
+        if taken {
+            // Only the end was missing. The switches may have been changed since.
+            self.forget_pins();
+            return self.store.forget_asking();
+        }
+        match self.replace_enrollment(&kept.server, accepted, key, kept.unattended) {
+            Ok(()) => log!("this computer was accepted before the last stop"),
+            // The file stays for the next start.
+            Err(error) => self.error("STORE", &format!("This computer was accepted, but that could not be saved here: {error}"), None),
+        }
+    }
+
+    /// Makes this computer the accepted one. The new enrollment is written first and the old one goes
+    /// last. After an error the old one is as it was.
+    fn replace_enrollment(&mut self, server: &str, accepted: &Accepted, key: Arc<Key>, unattended: bool) -> Result<()> {
+        let word = |name: &str| accepted.info[name].as_str().unwrap_or_default().to_owned();
+        let identity = Identity {
+            server: server.to_owned(),
+            organization: word("organization"),
+            signing_key: word("signing_key"),
+            device_id: Some(accepted.device_id),
+            device_name: accepted.name.clone(),
+            // Never what an earlier enrollment had, only what was asked for now.
+            unattended: unattended && self.config.can_host,
+            no_files: self.identity.no_files,
+        };
+        // A server that was set up anew has another signing key: it is a new server, whatever its address.
+        let new_server = self.identity.server != identity.server || self.identity.signing_key != identity.signing_key;
+        self.keep_device(&key, &identity, new_server)?;
+        for id in self.server_sessions() {
+            self.end(id, "unenrolled");
+        }
+        if new_server {
             self.tokens = None;
             self.user = Value::Null;
         }
-        if let Err(error) = self.forget_enrollment() {
-            log!("the old enrollment could not be removed completely: {error:#}");
+        self.forget_pins();
+        self.direct_listed(&[]);
+        let old = self.key.take().filter(|old| old.public_key() != key.public_key());
+        self.api = Some(Api::new(server));
+        self.use_device(key, identity);
+        if let Some(old) = old {
+            old.destroy();
         }
+        self.store.forget_asking();
         Ok(())
+    }
+
+    fn forget_pins(&mut self) {
+        self.pins.clear();
+        if let Err(error) = self.store.forget_pins() {
+            log!("the keys of the old enrollment's computers could not be removed: {error:#}");
+        }
     }
 
     pub(super) fn asking_news(&mut self, number: u64, news: News) {

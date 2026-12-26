@@ -1110,26 +1110,160 @@ func TestARemovedDeviceIsToldAndLocksNobodyOut(t *testing.T) {
 	}
 }
 
-// Whoever cannot prove the removed device's key learns nothing, and is counted.
-func TestOnlyTheKeyOfARemovedDeviceIsTold(t *testing.T) {
-	for _, known := range []bool{true, false} {
+// Whoever cannot prove the key of a device learns nothing, and is counted: for a device that
+// was removed as for one that is here.
+func TestAWrongKeyIsCountedAndNotTold(t *testing.T) {
+	for _, removed := range []bool{true, false} {
 		hn := newHarness(t)
 		owner, secret, _ := hn.owner()
 		group := hn.defaultGroup(owner)
-		gone, other := hn.enroll(owner, group), hn.enroll(owner, group)
-		hn.stepUp(owner, secret)
-		owner.do("DELETE", "/devices/"+gone.id, nil, 204)
-		id, key := uuid.NewString(), gone.key
-		if known {
-			id = gone.id
-			key, _ = newKey(t)
+		d, other := hn.enroll(owner, group), hn.enroll(owner, group)
+		if removed {
+			hn.stepUp(owner, secret)
+			owner.do("DELETE", "/devices/"+d.id, nil, 204)
 		}
+		wrong, _ := newKey(t)
 		for range 10 {
-			if code := hn.client().do("POST", "/agent/auth", hn.authBody(id, key), 401).code(); code != "UNAUTHENTICATED" {
-				t.Fatalf("removed device %v: %s", known, code)
+			if code := hn.client().do("POST", "/agent/auth", hn.authBody(d.id, wrong), 401).code(); code != "UNAUTHENTICATED" {
+				t.Fatalf("removed %v: %s", removed, code)
 			}
 		}
 		hn.client().do("POST", "/agent/auth", hn.authBody(other.id, other.key), 429)
+	}
+}
+
+// After an older backup was restored the server knows none of the computers added since.
+// Several of them behind one address must not shut out the one that is accepted again.
+func TestDevicesTheServerDoesNotKnowLockNobodyOut(t *testing.T) {
+	hn := newHarness(t)
+	owner, _, _ := hn.owner()
+	other := hn.enroll(owner, hn.defaultGroup(owner))
+	for range 4 {
+		id := uuid.NewString()
+		key, _ := newKey(t)
+		for range 4 {
+			if code := hn.client().do("POST", "/agent/auth", hn.authBody(id, key), 401).code(); code != "UNAUTHENTICATED" {
+				t.Fatalf("an unknown device gets %s", code)
+			}
+		}
+	}
+	hn.deviceToken(other)
+}
+
+// handedOver is a Windows PC that its app added and the service then took over: the app's own
+// entry and the PC's. The app says that it is this version.
+func (hn *harness) handedOver(owner *client, group, version string) (app, pc *testDevice) {
+	hn.t.Helper()
+	app, pc = &testDevice{}, &testDevice{}
+	app.key, app.pub = newKey(hn.t)
+	pc.key, pc.pub = newKey(hn.t)
+	enroll := func(d *testDevice, code string) {
+		body := hn.enrollBody(d, code, code)
+		body["platform"], body["agent_version"] = "windows", version
+		d.id = hn.client().do("POST", "/agent/enroll", body, 201).body["device"].(map[string]any)["id"].(string)
+	}
+	enroll(app, owner.do("POST", "/enrollments", map[string]any{"group_id": group}, 201).body["code"].(string))
+	agent := hn.client()
+	agent.bearer = hn.deviceToken(app)
+	enroll(pc, agent.do("POST", "/agent/handover", nil, 201).body["code"].(string))
+	return app, pc
+}
+
+// The app learns at its sign-in that the service has taken its place, and that it no longer has.
+func TestADeviceIsToldAtSignInWhetherItIsAnAppOnly(t *testing.T) {
+	hn := newHarness(t)
+	owner, secret, _ := hn.owner()
+	app, pc := hn.handedOver(owner, hn.defaultGroup(owner), "0.10.0")
+	told := func(d *testDevice) any {
+		return hn.client().do("POST", "/agent/auth", hn.authBody(d.id, d.key), 200).body["app_only"]
+	}
+	if a, b := told(app), told(pc); a != true || b != false {
+		t.Fatalf("app_only: the app is told %v, the PC %v", a, b)
+	}
+	hn.stepUp(owner, secret)
+	owner.do("DELETE", "/devices/"+pc.id, nil, 204)
+	if a := told(app); a != false {
+		t.Fatalf("app_only after the way back: %v", a)
+	}
+}
+
+// The app's hidden entry goes where its PC goes: else the old group could not be deleted and
+// nothing would say why, and the way back would lead to the people of the old group.
+func TestTheAppsEntryMovesWithItsPC(t *testing.T) {
+	hn := newHarness(t)
+	owner, secret, _ := hn.owner()
+	policy := owner.do("GET", "/policies", nil, 200).body["items"].([]any)[0].(map[string]any)["id"].(string)
+	group := func(name string) string {
+		return owner.do("POST", "/groups", map[string]any{"name": name, "policy_id": policy}, 201).body["id"].(string)
+	}
+	in := func(d *testDevice) any { return owner.do("GET", "/devices/"+d.id, nil, 200).body["group_id"] }
+	first, second, third := group("First"), group("Second"), group("Third")
+	app, pc := hn.handedOver(owner, first, "0.10.0")
+	owner.do("PATCH", "/devices/"+pc.id, map[string]any{"group_id": second}, 200)
+	if in(app) != second {
+		t.Fatalf("the app's entry is in %v, its PC in %v", in(app), in(pc))
+	}
+	owner.do("DELETE", "/groups/"+first, nil, 204)
+	// One that a server before 0.11 left behind follows at the latest when it is needed.
+	if _, err := hn.s.db.Exec(context.Background(), `UPDATE devices SET group_id=$2 WHERE id=$1`, app.id, third); err != nil {
+		t.Fatal(err)
+	}
+	hn.stepUp(owner, secret)
+	owner.do("DELETE", "/devices/"+pc.id, nil, 204)
+	if in(app) != second {
+		t.Fatalf("after the way back the app's entry is in %v, its PC was in %v", in(app), second)
+	}
+	// By then it is a computer of its own: it moves alone.
+	owner.do("PATCH", "/devices/"+app.id, map[string]any{"group_id": third}, 200)
+	if in(app) != third {
+		t.Fatalf("an ordinary computer did not move: %v", in(app))
+	}
+}
+
+// An app from 0.11 on offers to add the PC again, which makes a new entry. Its old one goes
+// with the PC, or the PC would be in the list twice.
+func TestRemovingAPCRemovesTheEntryOfANewAppToo(t *testing.T) {
+	for version, goes := range map[string]bool{"0.10.0": false, "0.11.0": true, "0.11.0-test": true, "dev": true} {
+		hn := newHarness(t)
+		owner, secret, _ := hn.owner()
+		app, pc := hn.handedOver(owner, hn.defaultGroup(owner), version)
+		agent := hn.client()
+		agent.bearer = hn.deviceToken(app)
+		hn.stepUp(owner, secret)
+		owner.do("DELETE", "/devices/"+pc.id, nil, 204)
+		left := len(owner.do("GET", "/devices?app_only=true", nil, 200).body["items"].([]any))
+		events := len(owner.do("GET", "/audit?event=device.revoked", nil, 200).body["items"].([]any))
+		if !goes {
+			agent.do("POST", "/agent/heartbeat", heartbeat, 200)
+			if left != 1 || events != 1 {
+				t.Fatalf("%s: %d devices left, %d audit lines", version, left, events)
+			}
+			continue
+		}
+		if left != 0 || events != 2 {
+			t.Fatalf("%s: %d devices left, %d audit lines", version, left, events)
+		}
+		// Its token ends at once, and it is told why.
+		agent.do("POST", "/agent/heartbeat", heartbeat, 401)
+		if code := hn.client().do("POST", "/agent/auth", hn.authBody(app.id, app.key), 401).code(); code != "DEVICE_REMOVED" {
+			t.Fatalf("%s: the app is told %s", version, code)
+		}
+	}
+}
+
+func TestVersionOlder(t *testing.T) {
+	for _, c := range []struct {
+		have, than string
+		want       bool
+	}{
+		{"0.10.0", "0.11.0", true}, {"0.9.12", "0.11.0", true}, {"0.10.9-agent", "0.11.0", true},
+		{"0.11.0", "0.11.0", false}, {"0.11.0-test", "0.11.0", false}, {"0.12.1", "0.11.0", false}, {"1.0.0", "0.11.0", false},
+		// Without a release number nothing says that it is old.
+		{"dev", "0.11.0", false}, {"", "0.11.0", false}, {"0.10", "0.11.0", false},
+	} {
+		if got := versionOlder(c.have, c.than); got != c.want {
+			t.Errorf("versionOlder(%q, %q) = %v", c.have, c.than, got)
+		}
 	}
 }
 

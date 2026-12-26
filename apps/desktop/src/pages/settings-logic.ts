@@ -1,4 +1,5 @@
 // What the Settings and About pages say. No drawing here.
+import type { Standing } from "../bridge";
 import type { Update } from "../core";
 
 export interface UpdateView { text: string; action: "" | "check" | "restart" | "retry" | "download"; bad: boolean; busy: boolean }
@@ -86,9 +87,29 @@ export function updateHint(name: string, automatic: boolean, alone: boolean): st
     : `${finds} It restarts only when you say so.`;
 }
 
+type Stands = Pick<Standing, "kind" | "by_service">;
+
 /** What quitting means, said before it happens. */
-export function quitText(name: string, here: string, byService: boolean, starts: boolean): string {
-  if (byService) return `The service goes on sharing ${here}. Only this window and ${name} itself stop.`;
+export function quitText(name: string, here: string, now: Stands | null, starts: boolean): string {
+  if (now?.kind === "service_stopped") return `The service on ${here} is not running, so nobody can connect. Quitting ${name} does not change that.`;
+  if (now?.kind === "removed") return `The server does not accept ${here} any more, so nobody can connect. Quitting ${name} does not change that.`;
+  if (now?.kind === "not_added") return `Nobody can connect to ${here} until it is added to a server. Quitting ${name} does not change that.`;
+  if (now?.by_service) return `The service goes on sharing ${here}. Only this window and ${name} itself stop.`;
   const until = `Until ${name} is started again, nobody can connect to ${here}.`;
   return starts ? `${until} It starts by itself the next time you sign in.` : until;
+}
+
+/** Whether there is a server to forget here. `enrolled`: this app's own core has one. */
+export function canRemove(now: Stands | null, enrolled: boolean): boolean {
+  if (!now || !["connected", "not_connected", "removed", "no_screen"].includes(now.kind)) return false;
+  return now.by_service || enrolled;
+}
+
+/** What removing means, said before it happens. */
+export function removeText(here: string, now: Stands): string {
+  const parts = now.kind === "removed"
+    ? [`The server does not accept ${here} any more. This removes what ${here} still knows of it.`]
+    : [`Nobody can connect to ${here} until it is added and accepted again. Its entry stays on the server's web page: remove it there too.`];
+  if (now.by_service) parts.push("An administrator has to agree.");
+  return parts.join(" ");
 }

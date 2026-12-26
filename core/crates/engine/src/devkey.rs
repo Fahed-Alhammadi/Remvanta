@@ -182,6 +182,14 @@ pub(crate) mod tests {
         pub broken: bool,
     }
 
+    impl Fake {
+        /// The hardware as it is now.
+        pub fn copy(&self) -> Fake {
+            let copy = |key: &Option<DeviceKey>| key.as_ref().map(|key| DeviceKey::from_bytes(&key.to_bytes()).unwrap());
+            Fake { keys: Mutex::new(self.keys.lock().unwrap().iter().map(copy).collect()), broken: self.broken }
+        }
+    }
+
     impl KeyStore for Fake {
         fn create(&self) -> Option<Vec<u8>> {
             let mut keys = self.keys.lock().unwrap();

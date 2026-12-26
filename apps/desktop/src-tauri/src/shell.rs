@@ -10,10 +10,10 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
 
-use crate::pipe::{self, Pipe};
+use crate::pipe::{self, Held, Pipe};
 use crate::settings::{self, Settings};
 use crate::standing::Standing;
-use crate::{autostart, links, paths, service, trial};
+use crate::{autostart, links, paths, service, standing, trial};
 
 pub struct Shell {
     state_dir: PathBuf,
@@ -23,6 +23,69 @@ pub struct Shell {
     /// Wakes the thread that works it out. The other end is taken by that thread.
     nudge: Sender<()>,
     news: Mutex<Option<Receiver<()>>>,
+    /// What an administrator is being asked for (`Standing::busy`), or empty.
+    busy: Mutex<&'static str>,
+}
+
+/// The service is being set up.
+const SETUP: &str = "setup";
+/// An administrator is being asked for something else.
+const ASKED: &str = "asked";
+
+/// Said to who comes second.
+const ONE_AT_A_TIME: &str = "An administrator is being asked already.";
+
+/// One thing at a time that needs an administrator, and none while a new version is tried: the core that
+/// runs is needed until all is said.
+fn begin(busy: &Mutex<&'static str>, what: &'static str, hold: impl FnOnce() -> Option<Held>) -> Result<Held, String> {
+    let mut busy = busy.lock().map_err(|_| pipe::NO_CORE)?;
+    if !busy.is_empty() {
+        return Err(ONE_AT_A_TIME.into());
+    }
+    let held = hold().ok_or(pipe::NO_CORE)?;
+    *busy = what;
+    Ok(held)
+}
+
+/// Runs what needs an administrator, on a thread of its own.
+async fn with_administrator(
+    app: AppHandle,
+    what: &'static str,
+    work: impl FnOnce(&AppHandle) -> Result<(), String> + Send + 'static,
+) -> Result<(), String> {
+    apart(move || {
+        let turn = Turn::take(&app, what)?;
+        let done = work(&app);
+        drop(turn);
+        done
+    })
+    .await?
+}
+
+struct Turn {
+    app: AppHandle,
+    held: Option<Held>,
+}
+
+impl Turn {
+    fn take(app: &AppHandle, what: &'static str) -> Result<Turn, String> {
+        let shell = app.state::<Shell>();
+        let held = begin(&shell.busy, what, || app.state::<Pipe>().hold())?;
+        shell.nudge();
+        Ok(Turn { app: app.clone(), held: Some(held) })
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.held = None;
+        let shell = self.app.state::<Shell>();
+        *shell.busy.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = "";
+        shell.nudge();
+        // A version that waited for this may go in now.
+        let app = self.app.clone();
+        std::thread::spawn(move || crate::updater::install_if_alone(&app));
+    }
 }
 
 impl Shell {
@@ -38,7 +101,19 @@ impl Shell {
             settings.start_with_computer = chosen;
         }
         let (nudge, news) = channel();
-        Shell { state_dir, settings: Mutex::new(settings), standing: Mutex::default(), nudge, news: Mutex::new(Some(news)) }
+        Shell {
+            state_dir,
+            settings: Mutex::new(settings),
+            standing: Mutex::default(),
+            nudge,
+            news: Mutex::new(Some(news)),
+            busy: Mutex::new(""),
+        }
+    }
+
+    /// What an administrator is being asked for right now, or empty.
+    pub fn busy(&self) -> &'static str {
+        self.busy.lock().map(|busy| *busy).unwrap_or_default()
     }
 
     pub fn settings(&self) -> Settings {
@@ -160,47 +235,69 @@ fn add(app: &AppHandle, server: &str, unattended: bool, wanted: bool) -> Result<
     })?;
     let (shell, pipe) = (app.state::<Shell>(), app.state::<Pipe>());
     if who_asks(found.https, wanted, &shell.standing())? == Asks::App {
+        if !shell.busy().is_empty() {
+            return Err(ONE_AT_A_TIME.into());
+        }
+        // The core does not know yet that its enrollment is one nobody can connect to: an older server does
+        // not say it, and one that is away cannot. It would call this computer added already.
+        let said = pipe.said().unwrap_or_default();
+        if said.enrolled && !said.app_only && said.refused.is_empty() && standing::was_handed_over(shell.state_dir()) {
+            pipe.send(Command::Unenroll);
+        }
         let ask = Command::AskToJoin { server: found.address, name: String::new(), unattended, request: String::new() };
         return if pipe.send(ask) { Ok(()) } else { Err(pipe::NO_CORE.into()) };
     }
-    #[cfg(any(windows, target_os = "linux"))]
-    {
-        // The service's own program where it runs and knows how to ask. Else this one, which puts
-        // the service in place or starts it.
-        let there = service::seen()
-            .is_some_and(|seen| seen.runs && seen.status.is_some_and(|status| service::knows_asking(&status.version, service::VERSION)));
-        // A switch for files the person never touched is on.
-        let files = pipe.said().is_none_or(|said| said.files);
-        let words = if there { service::ask_again_arguments } else { service::ask_arguments }(&found.address, unattended, files);
-        let words = words.ok_or("The service cannot be given this address. Type only the address of your server.")?;
-        if let Some(message) = pipe::set_up(app, there, &words)? {
-            remvanta_engine::note(&message);
-        }
-        shell.nudge();
-        Ok(())
+    // The service's own program where it runs and knows how to ask. Else this one, which puts
+    // the service in place or starts it.
+    let there = service::seen()
+        .is_some_and(|seen| seen.runs && seen.status.is_some_and(|status| service::knows_asking(&status.version, service::VERSION)));
+    // A switch for files the person never touched is on.
+    let files = pipe.said().is_none_or(|said| said.files);
+    let words = if there { service::ask_again_arguments } else { service::ask_arguments }(&found.address, unattended, files);
+    let words = words.ok_or("The service cannot be given this address. Type only the address of your server.")?;
+    let _turn = Turn::take(app, if there { ASKED } else { SETUP })?;
+    if let Some(message) = pipe::set_up(app, there, &words)? {
+        remvanta_engine::note(&message);
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
-    Err(NO_SERVICE.into())
+    Ok(())
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
-const NO_SERVICE: &str = "This computer has no Remvanta service.";
+/// Whether the service can take this computer over from the app now.
+fn may_take_over(now: &Standing) -> Result<(), &'static str> {
+    match now {
+        Standing { by_service: true, .. } => Err("This computer belongs to the service already."),
+        Standing { can_have_service: false, .. } => Err("The service cannot be set up on this computer."),
+        Standing { online: false, .. } => Err("This computer is not connected to its server right now. Try again in a moment."),
+        _ => Ok(()),
+    }
+}
+
+/// Hands this computer from the app to the service, which is put in place for it. Comes back when the service
+/// shares it.
+#[tauri::command]
+pub async fn set_up_service(app: AppHandle) -> Result<(), String> {
+    with_administrator(app, SETUP, |app| {
+        may_take_over(&app.state::<Shell>().standing())?;
+        pipe::take_over(app)
+    })
+    .await
+}
 
 /// Starts a service again that does not run, with its program put in place anew where this app has
-/// a version that is as new.
+/// a version that is as new. One that is gone is set up again, and finds the identity it left on this computer.
 #[tauri::command]
 pub async fn service_repair(app: AppHandle) -> Result<(), String> {
-    #[cfg(any(windows, target_os = "linux"))]
-    {
-        let done = apart(|| service::system::converse(false, "service-setup", |_| Ok(()))).await?;
-        app.state::<Shell>().nudge();
-        done
-    }
-    #[cfg(not(any(windows, target_os = "linux")))]
-    {
-        let _ = app;
-        Err(NO_SERVICE.into())
-    }
+    with_administrator(app, SETUP, |_| service::administer(false, "service-setup")).await
+}
+
+/// Lets the service forget its server. Its entry there stays until somebody removes it on the web page.
+#[tauri::command]
+pub async fn service_leave(app: AppHandle) -> Result<(), String> {
+    with_administrator(app, ASKED, |_| {
+        service::can_leave(service::seen().as_ref(), service::VERSION)?;
+        service::administer(true, "service-leave")
+    })
+    .await
 }
 
 /// Asks an administrator (the system's own question) to turn one of the service's switches on or off:
@@ -215,30 +312,17 @@ pub async fn service_switch(app: AppHandle, what: String, on: bool) -> Result<()
         ("files", false) => "service-files off",
         _ => return Err("There is no such switch.".into()),
     };
-    #[cfg(any(windows, target_os = "linux"))]
-    {
-        let done = apart(move || {
-            let status = service::system::read_status().unwrap_or_default();
-            // The service's own program carries it out. An older one takes a word it does not know
-            // for a start of the app, and would open that as an administrator.
-            if what == "files" && status.files.is_none() {
-                return Err("The service on this PC does not have this switch yet. It updates itself.".to_owned());
-            }
-            // Before 0.8 it did not say what came of a switch.
-            if trial::at_least("0.7.99", &status.version) {
-                return service::system::elevate(words);
-            }
-            service::system::converse(true, words, |_| Ok(()))
-        })
-        .await?;
-        app.state::<Shell>().nudge();
-        done
-    }
-    #[cfg(not(any(windows, target_os = "linux")))]
-    {
-        let _ = (app, words);
-        Err(NO_SERVICE.into())
-    }
+    with_administrator(app, ASKED, move |_| {
+        let status = service::seen().and_then(|seen| seen.status).unwrap_or_default();
+        // The service's own program carries it out. An older one takes a word it does not know
+        // for a start of the app, and would open that as an administrator.
+        if what == "files" && status.files.is_none() {
+            return Err("The service on this PC does not have this switch yet. It updates itself.".to_owned());
+        }
+        // Before 0.8 it did not say what came of a switch.
+        if trial::at_least("0.7.99", &status.version) { service::administer_unheard(words) } else { service::administer(true, words) }
+    })
+    .await
 }
 
 /// Turns one of the app's switches on or off and remembers it.
@@ -341,6 +425,32 @@ mod tests {
         let own = Standing { by_service: false, ..shared("0.12.0") };
         assert!(!installs_alone(&nobody_chose, &own, "0.12.0"));
         assert!(installs_alone(&nobody_chose, &Standing { far: true, ..own }, "0.12.0"));
+    }
+
+    #[test]
+    fn an_administrator_is_asked_for_one_thing_at_a_time() {
+        let (busy, pipe) = (Mutex::new(""), Pipe::default());
+        let held = begin(&busy, SETUP, || pipe.hold()).unwrap();
+        assert_eq!(*busy.lock().unwrap(), "setup");
+        assert_eq!(begin(&busy, ASKED, || pipe.hold()).err().as_deref(), Some("An administrator is being asked already."));
+        assert_eq!(*busy.lock().unwrap(), "setup", "the second one changes nothing");
+        drop(held);
+        *busy.lock().unwrap() = "";
+        // A new version is being tried.
+        let held = pipe.hold();
+        assert_eq!(begin(&busy, ASKED, || pipe.hold()).err().as_deref(), Some(pipe::NO_CORE));
+        assert_eq!(*busy.lock().unwrap(), "", "and nobody is asked");
+        drop(held);
+        assert!(begin(&busy, ASKED, || pipe.hold()).is_ok());
+    }
+
+    #[test]
+    fn the_service_takes_over_only_what_the_app_shares_and_the_server_knows() {
+        let good = Standing { can_have_service: true, online: true, ..Standing::default() };
+        assert!(may_take_over(&good).is_ok());
+        assert!(may_take_over(&Standing { by_service: true, ..good.clone() }).is_err());
+        assert!(may_take_over(&Standing { can_have_service: false, ..good.clone() }).is_err());
+        assert!(may_take_over(&Standing { online: false, ..good }).is_err());
     }
 
     #[test]

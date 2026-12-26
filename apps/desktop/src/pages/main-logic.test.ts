@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { Permissions, Standing } from "../bridge";
-import { addService, hostOf, view } from "./main-logic";
+import { addService, failure, hostOf, view } from "./main-logic";
 
 const standing = (over: Partial<Standing> = {}): Standing => ({
   kind: "connected", name: "Den PC", server: "https://remote.example.com", by_service: false, online: true, access: true, files: true, after_restart: "signed_in",
-  asking: null, problem: "", connected: [], service_version: "", can_have_service: false, no_service_why: "", ...over,
+  asking: null, problem: "", connected: [], service_version: "", can_have_service: false, no_service_why: "", busy: "", ...over,
 });
 const byService = (over: Partial<Standing> = {}) => standing({ by_service: true, after_restart: "yes", service_version: "0.11.0", ...over });
 const windows: Permissions = { system: "windows", screen: "granted", control: "granted" };
@@ -47,6 +47,14 @@ describe("what the main page says", () => {
     expect(view(standing({ access: false, connected: ["Mona"] }), windows).lead).toMatch(/Mona.*asked here/);
   });
 
+  it("does not say that a PC can be reached after a restart when nobody can", () => {
+    const restart = (now: Standing) => view(now, windows).rows.find((row) => row.name === "restart");
+    expect(restart(byService())).toMatchObject({ value: "Yes" });
+    expect(restart(byService({ access: false }))).toMatchObject({ value: "Only while you are signed in" });
+    expect(restart(byService({ access: false, after_restart: "no" }))).toMatchObject({ value: "No" });
+    expect(restart(byService({ kind: "no_screen" }))).toBeUndefined();
+  });
+
   it("leaves the switch for files out when a service does not say how it stands", () => {
     expect(view(byService({ files: null }), windows).rows.map((row) => row.name)).toEqual(["restart", "access"]);
   });
@@ -70,7 +78,7 @@ describe("what the main page says", () => {
   it("shows no switches where nothing would hear them", () => {
     expect(view(byService({ kind: "removed" }), windows).rows).toEqual([]);
     expect(view(byService({ kind: "service_stopped" }), windows).rows).toEqual([]);
-    expect(view(byService({ kind: "no_screen" }), windows).rows).toHaveLength(3);
+    expect(view(byService({ kind: "no_screen" }), windows).rows.map((row) => row.name)).toEqual(["access", "files"]);
   });
 
   it("does not take a helper that says nothing yet for a PC that was never added", () => {
@@ -132,8 +140,22 @@ describe("the one repair button", () => {
     expect(label(standing({ kind: "not_connected", online: false }), mac("denied", "granted"))).toBe("Allow Screen Recording");
   });
 
+  it("does not offer the service while access is off: at the sign-in screen nobody could be asked", () => {
+    expect(label(standing({ can_have_service: true, access: false }))).toBeNull();
+    expect(label(standing({ can_have_service: true, access: false, service_version: "0.11.0" }))).toBeNull();
+  });
+
   it("does not offer a service that cannot help with this screen", () => {
     expect(label(byService({ kind: "no_screen", can_have_service: true }))).toBeNull();
+  });
+});
+
+describe("what went wrong", () => {
+  it("is said once, and why a request ended is said on this page too", () => {
+    expect(failure(null, "It is disabled.", "this PC")).toEqual({ problem: "It is disabled.", failed: "", bySwitch: false });
+    expect(failure({ what: "service", text: "It is disabled." }, "It is disabled.", "this PC")).toEqual({ problem: "", failed: "It is disabled.", bySwitch: false });
+    expect(failure({ what: "add", text: "Rejected." }, "", "this Mac").failed).toBe("This Mac was not added: Rejected.");
+    expect(failure({ what: "files", text: "Could not save the setting." }, "", "this PC").bySwitch).toBe(true);
   });
 });
 

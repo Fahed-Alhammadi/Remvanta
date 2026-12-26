@@ -16,17 +16,14 @@ Said plainly, because remote control software has to be trusted.
   a server that lies about a grant ([`scripts/e2e-core.sh`](../scripts/e2e-core.sh)).
 - A Mac controlling a Linux host with two screens ([`scripts/e2e-linux.sh`](../scripts/e2e-linux.sh)).
 - The desktop app on Linux, on a virtual screen, driven like a person (the test reads the window's text and
-  moves the mouse to its buttons), in both roles: adding the computer with one pasted line, the question
-  and the banner, sign-in, the list, a session with mouse, keys, clipboard and a file, Settings, Account,
-  About, the start-up entry, the tray, and updates ([`scripts/e2e-desktop.sh`](../scripts/e2e-desktop.sh)).
+  moves the mouse to its buttons): adding the computer with the server's address and the code, the question
+  and the banner, pointer, keys and clipboard text from far, the switch for access, a person's old sign-in that is ended, Settings,
+  About, the start-up entry, and updates ([`scripts/e2e-desktop.sh`](../scripts/e2e-desktop.sh)).
 - The Linux service: in containers ([`scripts/e2e-linux-service.sh`](../scripts/e2e-linux-service.sh): hand-over,
   control with nobody asked, banner, question, clipboard, files, a pretend screen of a normal user), and on
   a small virtual PC with a real sign-in screen ([`scripts/e2e-linux-pc.sh`](../scripts/e2e-linux-pc.sh), by
   hand before a release: set up from the AppImage, sign-in screen, password typed from far, restart, update,
   removal).
-- One entry for a computer that is on the server and also reached by its address, in the Linux app, with a test program as the
-  other computer: joined after one connection by address, and reached by its address while the server was away. Not on a
-  Mac or Windows, and not with the system service.
 - The desktop app on this one Mac, as a development build: added with a key made in the Secure Enclave,
   signed in, connected to another computer. The old Mac app added the Mac and the new app carried on with
   the same key. A test copy updated itself to a newer test copy with nobody asked.

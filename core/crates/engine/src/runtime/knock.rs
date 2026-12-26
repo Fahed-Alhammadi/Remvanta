@@ -24,9 +24,9 @@ const REFUSED: [Duration; 5] = [
 ];
 /// The wait after "too many tries" when the server does not say how long.
 const BUSY: Duration = Duration::from_secs(60);
-/// The longest a server may ask for, which is the longest its settings allow. A proxy in between with
-/// a mistake must not send this computer away for a year.
-const BUSY_MOST: u64 = 2 * 60 * 60;
+/// The longest wait after it, whatever the server says. Asking while the address is shut costs nothing
+/// there, and an owner who opens it again should not wait for hours until this computer notices.
+const BUSY_MOST: u64 = 5 * 60;
 /// So many refused sign-ins in a row are no accident, such as a question that ran out.
 const CERTAIN: u32 = 3;
 
@@ -129,9 +129,11 @@ mod tests {
     }
 
     #[test]
-    fn too_many_tries_waits_as_long_as_the_server_says() {
+    fn too_many_tries_waits_as_the_server_says_but_five_minutes_at_most() {
         let before = Duration::from_secs(1);
-        for (said, expected) in [(None, 60), (Some(7), 7), (Some(900), 900), (Some(7200), 7200), (Some(0), 1), (Some(u64::MAX), 7200)] {
+        for (said, expected) in
+            [(None, 60), (Some(7), 7), (Some(300), 300), (Some(301), 300), (Some(7200), 300), (Some(0), 1), (Some(u64::MAX), 300)]
+        {
             assert_eq!(seconds(next_wait(before, Ended::Busy(said), 0)), expected, "{said:?}");
         }
         assert_eq!(seconds(next_wait(before, Ended::Busy(None), 4)), 60, "however often it was refused before");

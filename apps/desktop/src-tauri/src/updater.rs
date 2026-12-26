@@ -64,7 +64,8 @@ pub struct Alone {
     pub automatic: bool,
     /// The switch "Install updates without asking", or what stands in for it.
     pub wanted: bool,
-    /// Someone is asking for this computer or connected, either way round.
+    /// Someone is asking for this computer or connected, either way round, or an administrator is
+    /// being asked for the service.
     pub busy: bool,
     /// It has not failed here before, or it is time to try it again (`trial::may_try`).
     pub may_try: bool,
@@ -178,8 +179,8 @@ pub async fn check(app: AppHandle) {
 }
 
 /// Installs the version that waits, with nobody asked, when the rules allow it right now.
-/// Called when a version becomes ready, when the last session ends, when the person turns the
-/// switch on and when the service on this computer became another version.
+/// Called when a version becomes ready, when the last session ends, when an administrator has
+/// answered, when the person turns the switch on and when the service on this computer became another version.
 pub fn install_if_alone(app: &AppHandle) {
     let shell = app.state::<Shell>();
     let Some(offered) = app.state::<Updater>().0.lock().ok().and_then(|slot| slot.ready.as_ref().map(|(update, _)| update.version.clone()))
@@ -189,7 +190,7 @@ pub fn install_if_alone(app: &AppHandle) {
     let alone = Alone {
         automatic: shell.settings().automatic_updates,
         wanted: shell.installs_alone(&offered),
-        busy: app.state::<Pipe>().busy(),
+        busy: app.state::<Pipe>().busy() || app.state::<Pipe>().is_held(),
         may_try: trial::may_try(trial::remembered(shell.state_dir()).as_ref(), &offered, trial::now()),
     };
     if installs_alone(&alone) {
@@ -202,7 +203,7 @@ enum Tried {
     Works,
     /// It does not work here, or that could not be told. The core was stopped for it.
     Not,
-    /// Someone connected meanwhile. Nothing was stopped.
+    /// Someone connected meanwhile, or the service is being set up. Nothing was stopped.
     Busy,
     /// This computer could not try it, a full disk for one. Nothing was stopped.
     Unable(String),
@@ -299,7 +300,17 @@ fn try_out(app: &AppHandle, version: &str, bytes: &[u8], alone: bool) -> Tried {
         Err(error) => return unable(error),
     };
     // What works here is looked at now and must not change until the trial is over.
-    let held = pipe.hold();
+    let held = loop {
+        match pipe.hold() {
+            Some(held) => break held,
+            // The service is being set up, and needs the core that runs. The end of that calls again.
+            None if alone => {
+                trial::remove_folder(&trial);
+                return Tried::Busy;
+            }
+            None => std::thread::sleep(Duration::from_millis(500)),
+        }
+    };
     let since = std::time::Instant::now();
     while !(alone && pipe.busy()) && !trial::settled(pipe.added(), pipe.needs().online, since.elapsed()) {
         std::thread::sleep(Duration::from_millis(500));

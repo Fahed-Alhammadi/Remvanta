@@ -45,24 +45,27 @@ pub struct Places {
 fn take_wish(folder: &Path, engine: &Engine) {
     let wish = folder.join("set.json");
     let Ok(text) = std::fs::read_to_string(&wish) else { return };
-    let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-    if let Some(enabled) = value["unattended"].as_bool() {
-        remvanta_engine::note(if enabled {
-            "helper: an administrator turned on connections with nobody here"
-        } else {
-            "helper: an administrator turned off connections with nobody here"
-        });
-        engine.send(Command::SetUnattended { enabled });
-    }
-    if let Some(enabled) = value["files"].as_bool() {
-        remvanta_engine::note(if enabled {
-            "helper: an administrator turned on files"
-        } else {
-            "helper: an administrator turned off files"
-        });
-        engine.send(Command::SetFiles { enabled });
+    for (command, said) in wished(&serde_json::from_str(&text).unwrap_or_default()) {
+        remvanta_engine::note(&format!("helper: an administrator {said}"));
+        engine.send(command);
     }
     let _ = std::fs::remove_file(&wish);
+}
+
+/// What a request asks of the core, and how the log names it.
+fn wished(value: &serde_json::Value) -> Vec<(Command, &'static str)> {
+    let mut wishes = Vec::new();
+    if let Some(enabled) = value["unattended"].as_bool() {
+        let said = if enabled { "turned on connections with nobody here" } else { "turned off connections with nobody here" };
+        wishes.push((Command::SetUnattended { enabled }, said));
+    }
+    if let Some(enabled) = value["files"].as_bool() {
+        wishes.push((Command::SetFiles { enabled }, if enabled { "turned on files" } else { "turned off files" }));
+    }
+    if value["leave"] == true {
+        wishes.push((Command::Unenroll, "let this PC forget its server"));
+    }
+    wishes
 }
 
 /// Writes what the app may read, in one step, so a reader never finds half a file.
@@ -261,24 +264,43 @@ pub fn join(
 /// One of the administrator's switches: `unattended` ("connect when nobody is here") or `files`. The
 /// helper holds the PC's identity, so the wish is left for it, as with adding the PC.
 pub fn set(folder: &Path, what: &str, on: bool) -> Result<String, String> {
-    let wish = folder.join("set.json");
-    std::fs::write(&wish, serde_json::json!({ what: on }).to_string())
-        .map_err(|e| format!("{}: {e} (run this as an administrator)", wish.display()))?;
-    let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(15) {
-        if !wish.exists() {
-            return Ok(match (what, on) {
-                ("files", true) => "Whoever connects can use the files of the person signed in here.",
-                ("files", false) => "Nobody who connects can use files on this PC.",
-                (_, true) => "People in this PC's group can connect when nobody is here.",
-                (_, false) => "Nobody connects to this PC without a yes from a person signed in here.",
-            }
-            .into());
-        }
-        std::thread::sleep(Duration::from_millis(200));
+    leave_wish(folder, &serde_json::json!({ what: on }), Duration::from_secs(15))?;
+    Ok(match (what, on) {
+        ("files", true) => "Whoever connects can use the files of the person signed in here.",
+        ("files", false) => "Nobody who connects can use files on this PC.",
+        (_, true) => "People in this PC's group can connect when nobody is here.",
+        (_, false) => "Nobody connects to this PC without a yes from a person signed in here.",
     }
-    let _ = std::fs::remove_file(&wish);
-    Err("The service did not answer.".into())
+    .into())
+}
+
+/// Lets the PC forget its server. `added`: whether the helper still says that it is on one. `at_most`: how long
+/// each of the two steps may take.
+pub fn leave(folder: &Path, added: impl Fn() -> bool, at_most: Duration) -> Result<String, String> {
+    leave_wish(folder, &serde_json::json!({ "leave": true }), at_most)?;
+    let started = Instant::now();
+    while added() {
+        if started.elapsed() > at_most {
+            return Err("The service still says that this PC is added. Its log may say why.".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok("This PC has forgotten its server. Its entry on the server's web page has to be removed there.".into())
+}
+
+/// Leaves a request for the helper, and waits until it has taken it.
+fn leave_wish(folder: &Path, wish: &serde_json::Value, at_most: Duration) -> Result<(), String> {
+    let file = folder.join("set.json");
+    std::fs::write(&file, wish.to_string()).map_err(|e| format!("{}: {e} (run this as an administrator)", file.display()))?;
+    let started = Instant::now();
+    while started.elapsed() < at_most {
+        if !file.exists() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = std::fs::remove_file(&file);
+    Err("The service did not answer. Is someone's session, or the sign-in screen, on this PC's screen?".into())
 }
 
 /// Runs the helper until its service is gone or the core stops. Gives the exit code.
@@ -502,6 +524,45 @@ mod tests {
         assert!(!added(&joining(Some(old), false, false), Some(old), true));
         assert!(added(&joining(Some(old), false, false), Some(new), true));
         assert!(!added(&joining(None, false, false), Some(new), false), "the switch is not as asked yet");
+    }
+
+    #[test]
+    fn a_wish_changes_what_it_names_and_nothing_else() {
+        let wished = |value| wished(&value).into_iter().map(|(command, _)| command).collect::<Vec<_>>();
+        assert!(matches!(wished(serde_json::json!({"unattended": false}))[..], [Command::SetUnattended { enabled: false }]));
+        assert!(matches!(wished(serde_json::json!({"files": true}))[..], [Command::SetFiles { enabled: true }]));
+        assert!(matches!(wished(serde_json::json!({"leave": true}))[..], [Command::Unenroll]));
+        for nothing in [serde_json::json!({"leave": false}), serde_json::json!({"leave": "true"}), serde_json::Value::Null] {
+            assert!(wished(nothing).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_pc_has_left_its_server_only_once_the_service_says_so() {
+        let folder = std::env::temp_dir().join(format!("remvanta-leave-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let wish = folder.join("set.json");
+        let short = Duration::from_millis(300);
+        assert!(leave(&folder, || false, short).unwrap_err().contains("did not answer"), "no helper took it");
+        assert!(!wish.exists(), "and none takes it later");
+        // A helper that takes the wish, as this one's loop does.
+        let helper = |answer: bool| {
+            let taken = std::thread::spawn({
+                let wish = wish.clone();
+                move || {
+                    while std::fs::remove_file(&wish).is_err() {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                }
+            });
+            let done = leave(&folder, || answer, Duration::from_secs(2));
+            taken.join().unwrap();
+            done
+        };
+        assert!(helper(false).is_ok());
+        assert!(helper(true).unwrap_err().contains("still says"));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

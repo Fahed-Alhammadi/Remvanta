@@ -3,7 +3,8 @@ import "./app.css";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { StrictMode, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { appInfo, connect, connectStanding, devOption, send, useCore, useStanding, watchWindow } from "./bridge";
+import { appInfo, connect, connectStanding, devOption, send, useCore, useDesk, watchWindow } from "./bridge";
+import { pageOf } from "./desk";
 import { First, Waiting } from "./pages/first";
 import { MainPage } from "./pages/main";
 import { Settings } from "./pages/settings";
@@ -34,18 +35,23 @@ function useTestHooks() {
 function Main() {
   useTestHooks();
   const { update } = useCore();
-  const standing = useStanding();
+  const desk = useDesk();
+  const { standing } = desk;
+  const shown = pageOf(desk);
   const [page, setPage] = useState<"" | "settings" | "about">("");
   const [name, setName] = useState("Remvanta");
   useEffect(() => { void appInfo().then((info) => setName(info.name)).catch(() => undefined); }, []);
-  // Back here the keyboard and a screen reader follow to the title. Not at the start: there the address field has the keyboard.
-  const from = useRef(page);
+  // The keyboard and a screen reader follow to the title of a page that comes. Not where the
+  // address is what a person came for: at the start and after "Add this PC again".
+  const at = page || shown;
+  const from = useRef<string>(at);
   useEffect(() => {
-    if (from.current === page) return;
-    from.current = page;
+    if (from.current === at) return;
+    const field = at === "first" && from.current === "main";
+    from.current = at;
     window.scrollTo(0, 0);
-    if (!page) document.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
-  }, [page]);
+    if (!page && !field) document.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
+  }, [at, page]);
 
   if (update?.state === "trying") return <main className="home"><p className="panel panel-body" role="status">{updateView(update).text}</p></main>;
   if (page) return <main><Settings about={page === "about"} onBack={() => setPage("")} /></main>;
@@ -54,9 +60,9 @@ function Main() {
   return (
     <main className="home">
       {!standing ? <p className="muted" role="status">Starting</p>
-        : standing.kind === "asking" ? <Waiting standing={standing} asking={standing.asking ?? { server: standing.server, code: "" }} />
-        : standing.kind === "not_added" ? <First standing={standing} />
-        : <MainPage standing={standing} />}
+        : shown === "asking" || shown === "confirm" ? <Waiting desk={desk} standing={standing} />
+        : shown === "first" ? <First desk={desk} standing={standing} />
+        : <MainPage desk={desk} standing={standing} />}
       <nav className="panel rows home-foot" aria-label="More">
         <button className="row-button" onClick={() => setPage("settings")}>
           <span className="row-title">Settings</span>{waiting && <span className="nav-dot" role="img" aria-label="A new version is waiting" />}<span className="row-end" aria-hidden="true">›</span>

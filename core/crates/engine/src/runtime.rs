@@ -179,8 +179,8 @@ pub enum Command {
     /// Ask a server to add this computer: only its address is needed, and an owner or admin
     /// accepts on its web page. `state` holds the code to compare while it waits. The
     /// switch for unattended access is set as asked for once it is added.
-    /// A computer that is added already may ask only while its server refuses it (`refused` in
-    /// `state`). Until the yes it stays what it is.
+    /// A computer that is added already may ask only while its server refuses it or keeps it only as
+    /// an app (`refused` and `app_only` in `state`). Until the yes it stays what it is.
     AskToJoin {
         server: String,
         #[serde(default)]
@@ -422,6 +422,9 @@ pub enum Event {
         /// Empty, or why the server does not let this computer sign in: `removed` (it was removed
         /// there) or `unknown` (refused again and again, and the server does not say why).
         refused: String,
+        /// The system service took this computer's place on the server: nobody can connect to this
+        /// program through it. As the server said at the last sign-in, so false before the first.
+        app_only: bool,
     },
     SignInUrl {
         url: String,
@@ -635,6 +638,8 @@ enum Internal {
     Online(u64, Option<String>),
     /// What `refused` in `state` is from now on. Empty: a sign-in worked.
     Refused(u64, &'static str),
+    /// What `app_only` in `state` is from now on.
+    AppOnly(u64, bool),
     Signal(wire::Envelope),
     Rtc(Uuid, RtcEvent),
     /// News from a thread that sends a file.
@@ -777,6 +782,8 @@ struct Core {
     connectors: u64,
     /// Why the server refuses this computer, as `state` says it.
     refused: &'static str,
+    /// The server keeps this computer only as an app, as `state` says it.
+    app_only: bool,
     internal: mpsc::UnboundedSender<Internal>,
     internal_rx: Option<mpsc::UnboundedReceiver<Internal>>,
     sessions: HashMap<Uuid, Live>,
@@ -940,6 +947,7 @@ impl Core {
             connector: None,
             connectors: 0,
             refused: "",
+            app_only: false,
             internal,
             internal_rx: Some(internal_rx),
             sessions: HashMap::new(),
@@ -989,12 +997,14 @@ impl Core {
             log_file: crate::log::path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
             asking: self.asking(),
             refused: self.refused.to_owned(),
+            app_only: self.app_only,
         });
     }
 
     /// Drops the device key, and removes it from the secure hardware when it lives there.
     fn forget_key(&mut self) {
         self.refused = "";
+        self.app_only = false;
         if let Some(key) = self.key.take() {
             key.destroy();
         }
@@ -1075,8 +1085,9 @@ impl Core {
                 interval.tick().await;
             }
         });
-        self.start_connector();
+        // First, because it may find that this computer is another one by now.
         self.go_on_asking();
+        self.start_connector();
         self.direct_start().await;
         if self.store.refresh_token().is_some()
             && let Ok(access) = self.access().await
@@ -1281,6 +1292,8 @@ impl Core {
             }
             Command::ConfirmAsking { code } => self.confirm_asking(&code),
             Command::ForgetServer => {
+                // A later yes must not bring back what the person here removes.
+                self.stop_asking();
                 for id in self.server_sessions() {
                     self.end(id, "unenrolled");
                 }
@@ -1320,6 +1333,7 @@ impl Core {
                 self.emit_state();
             }
             Command::Unenroll => {
+                self.stop_asking();
                 if let Err(error) = self.forget_enrollment() {
                     self.error("STORE", &format!("This computer could not be removed completely: {error}"), None);
                 }
@@ -1634,6 +1648,7 @@ impl Core {
             return self.error("SERVER_KEY_CHANGED", "This server's signing key is not the one this device enrolled with.", None);
         }
         if self.identity.server != url {
+            self.stop_asking();
             // Another server: nothing from the old one carries over. If the old sign-in
             // cannot be removed it must not be offered to the new server, so stop here.
             if let Err(error) = self.store.save_refresh_token(None) {
@@ -1656,21 +1671,41 @@ impl Core {
     }
 
     /// Makes this the key and id of this computer on its server. A key that cannot be kept is removed.
-    fn take_device(&mut self, key: Arc<Key>, id: Uuid, name: String, unattended: bool) -> Result<(), ApiError> {
-        let save = |error: anyhow::Error| ApiError::new("STORE", &format!("Could not save the device key: {error}"));
-        if let Err(error) = key.save(&self.store) {
+    fn take_device(&mut self, key: Arc<Key>, id: Uuid, name: String) -> Result<(), ApiError> {
+        // The switch is off: what an earlier enrollment had does not count for this one.
+        let identity = Identity { device_id: Some(id), device_name: name, unattended: false, ..self.identity.clone() };
+        if let Err(error) = self.keep_device(&key, &identity, false) {
             key.destroy();
-            return Err(save(error));
+            return Err(ApiError::new("STORE", &format!("Could not save the device key: {error}")));
         }
-        self.identity.device_id = Some(id);
-        self.identity.device_name = name;
-        // Never what an earlier enrollment had, only what was asked for now.
-        self.identity.unattended = unattended && self.config.can_host;
-        self.store.save_identity(&self.identity).map_err(save)?;
-        self.key = Some(key);
-        self.refused = "";
-        self.start_connector();
+        self.use_device(key, identity);
         Ok(())
+    }
+
+    /// Writes who this computer is from now on. After an error the files say what they said before.
+    fn keep_device(&self, key: &Key, identity: &Identity, new_server: bool) -> Result<()> {
+        let before = self.store.key_files();
+        let kept = key.save(&self.store).and_then(|()| {
+            if new_server {
+                // The person's sign-in must never be offered to another server.
+                self.store.save_refresh_token(None)?;
+            }
+            self.store.save_identity(identity)
+        });
+        if kept.is_err()
+            && let Err(error) = self.store.put_key_files(&before)
+        {
+            log!("the key from before could not be put back: {error:#}");
+        }
+        kept
+    }
+
+    fn use_device(&mut self, key: Arc<Key>, identity: Identity) {
+        self.key = Some(key);
+        self.identity = identity;
+        self.refused = "";
+        self.app_only = false;
+        self.start_connector();
     }
 
     async fn enroll(&mut self, code: &str, name: &str) -> Result<(), ApiError> {
@@ -1716,7 +1751,7 @@ impl Core {
                 .ok_or_else(|| ApiError::new("BAD_RESPONSE", "The server sent an answer the app could not read."))
         });
         match id {
-            Ok(id) => self.take_device(Arc::new(key), id, name, false),
+            Ok(id) => self.take_device(Arc::new(key), id, name),
             Err(error) => {
                 key.destroy();
                 Err(error)
@@ -1767,12 +1802,18 @@ impl Core {
 
     async fn internal(&mut self, event: Internal) {
         match event {
-            Internal::Online(number, _) | Internal::Refused(number, _) if number != self.connectors => {}
+            Internal::Online(number, _) | Internal::Refused(number, _) | Internal::AppOnly(number, _) if number != self.connectors => {}
             Internal::Refused(_, word) => {
                 // Once the server said that this computer was removed, a refusal without a reason is no news.
                 if word != self.refused && !(word == "unknown" && self.refused == "removed") {
                     log!("{}", if word.is_empty() { "the server accepts this computer again" } else { "the server refuses this computer" });
                     self.refused = word;
+                    self.emit_state();
+                }
+            }
+            Internal::AppOnly(_, app_only) => {
+                if app_only != self.app_only {
+                    self.app_only = app_only;
                     self.emit_state();
                 }
             }
@@ -2702,9 +2743,12 @@ async fn connect_once(
         .post("/agent/auth", json!({"challenge_id": challenge["challenge_id"], "device_id": device_id, "signature": key.sign(&protocol::device_auth_message(device_id, &nonce))?}), &Auth::default())
         .await
         .map_err(|error| if error.status == 401 { anyhow::Error::from(knock::Refused(error)) } else { error.into() })?;
+    // A server before 0.11 does not say it.
+    let app_only = token["app_only"] == true;
     let token = token["token"].as_str().ok_or_else(|| anyhow!("no token"))?.to_owned();
     // Whatever becomes of the connection: the server takes this computer.
     *refusals = 0;
+    let _ = internal.send(Internal::AppOnly(number, app_only));
     let _ = internal.send(Internal::Refused(number, ""));
     let auth = Auth { device_token: Some(token.clone()), access_token: None };
     // The unattended switch is said at once when it changes, not at the next heartbeat:

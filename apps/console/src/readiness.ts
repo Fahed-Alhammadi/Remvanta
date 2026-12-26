@@ -36,12 +36,25 @@ const hasService = (d: Device) => !!d.os_version?.endsWith(SERVICE_MARK);
 
 const oldWindow = (d: Device) => older(d.agent_version, NEW_WINDOW);
 
-/** Where someone at that computer lets people in when nobody is there, in the words of the window it has. */
+/**
+ * Where someone at that computer lets people in when nobody is there, in the words of the window it has.
+ * With the service the version is the service's own. The app there may be older or newer, so both windows are named.
+ */
 export function allowAccess(d: Device): string {
-  if (!oldWindow(d)) return "Open Remvanta there and turn on \"Allow access to this computer\".";
-  return hasService(d)
-    ? "In the app there: This computer, turn on \"People in this PC's group connect when nobody is here\"."
+  const now = "Open Remvanta there and turn on \"Allow access to this computer\"";
+  if (hasService(d)) return `${now} (in an app older than 0.11: This computer, turn on "People in this PC's group connect when nobody is here").`;
+  return !oldWindow(d) ? `${now}.`
     : "In the app there: This computer, turn on \"Allow requests to connect to this computer\", then \"Allow connections when nobody is here\".";
+}
+
+const LET_POLICY = "Edit the policy and turn on \"Allow sessions that nobody at the device answers\".";
+
+/** After a request that nobody there answered: what made that computer ask, and where to change it. Nothing when neither side is off. */
+export function whyAsked(d: Device): string {
+  const said: string[] = [];
+  if (!d.unattended_enabled) said.push(allowAccess(d));
+  if (d.unattended_allowed === false) said.push(`The policy of its group wants a person there to say yes. ${LET_POLICY}`);
+  return said.length ? `To connect when nobody is there: ${said.join(" ")}` : "";
 }
 
 /** The computers the list is about: not the app's own entry on a PC that the service shares. */
@@ -100,7 +113,7 @@ export function missing(d: Device, server: { version: string; policy?: Policy })
     found.push({ code: "switch_off", on: "computer", title: "It lets nobody connect while nobody is there", fix: allowAccess(d) });
   }
   if (d.unattended_allowed === false) {
-    found.push({ code: "rule_asks", on: "server", title: "Its group's policy wants a person there to say yes", fix: "Edit the policy and turn on \"Allow sessions that nobody at the device answers\"." });
+    found.push({ code: "rule_asks", on: "server", title: "Its group's policy wants a person there to say yes", fix: LET_POLICY });
   }
   const p = server.policy;
   if (!p) {

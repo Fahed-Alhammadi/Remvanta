@@ -115,6 +115,7 @@ fn carry(word: Word) -> Result<String, String> {
         Word::Join { server, name } => join(&server, name.as_deref(), asks()),
         Word::Unattended(on) => set("unattended", on),
         Word::Files(on) => set("files", on),
+        Word::Leave => leave(),
         // An address that cannot work is refused before anything is set up.
         Word::Setup { server: Some(server), name } => {
             super::can_be_asked(&server, waits())?;
@@ -365,6 +366,20 @@ fn on_this_pc(name: &str) -> bool {
     ["/usr/sbin", "/usr/bin", "/sbin", "/bin"].iter().any(|folder| Path::new(folder).join(name).is_file())
 }
 
+/// Copies the program this was started from into `scratch`, for the service.
+fn own_copy(own: &Path, scratch: &Path) -> Result<PathBuf, String> {
+    if let Some(package) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|file| file.is_file()) {
+        return unpack(&package, scratch);
+    }
+    // A program that is no package (a development build): it runs with this PC's own libraries.
+    let _ = std::fs::remove_dir_all(scratch);
+    let bin = seat::program(scratch, false);
+    std::fs::DirBuilder::new().recursive(true).mode(0o755).create(bin.parent().ok_or("no folder")?).map_err(|e| e.to_string())?;
+    std::fs::copy(own, &bin).map_err(|e| format!("{}: {e}", bin.display()))?;
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    Ok(scratch.to_owned())
+}
+
 fn install() -> Result<String, String> {
     let lacks: Vec<&str> = ["systemctl", "loginctl", "chmod"].into_iter().filter(|name| !on_this_pc(name)).collect();
     // The folder systemd itself makes when it is what started the system (sd_booted).
@@ -372,7 +387,8 @@ fn install() -> Result<String, String> {
     let unit = seat::unit_name(DEV);
     let folder = seat::program_dir(DEV);
     let own = std::env::current_exe().map_err(|e| e.to_string())?;
-    let scratch = folder.with_extension("new");
+    // Not the folder of the service's own updates: it still runs while this one is filled.
+    let scratch = folder.with_extension("setup");
     let there = || std::fs::read(seat::program(&folder, false)).ok().and_then(|bytes| seat::version_in(&bytes));
     if installed() && !own.starts_with(&folder) && super::keeps_program(there().as_deref(), VERSION) {
         trusted(&folder)?;
@@ -380,33 +396,53 @@ fn install() -> Result<String, String> {
         tool("systemctl", &["start", unit])?;
         return Ok(format!("The Remvanta service is running ({unit}). Its program is newer than this one and stays."));
     }
-    if installed() {
-        let _ = tool("systemctl", &["stop", unit]);
-    }
-    if own.starts_with(&folder) {
-        // Started from the service's own copy: it is in place already.
-    } else if let Some(package) = std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|file| file.is_file()) {
-        let unpacked = unpack(&package, &scratch)?;
-        put_in_place(&unpacked)?;
-    } else {
-        // A program that is no package (a development build): it runs with this PC's own libraries.
-        let _ = std::fs::remove_dir_all(&scratch);
-        let bin = seat::program(&scratch, false);
-        std::fs::DirBuilder::new().recursive(true).mode(0o755).create(bin.parent().ok_or("no folder")?).map_err(|e| e.to_string())?;
-        std::fs::copy(&own, &bin).map_err(|e| format!("{}: {e}", bin.display()))?;
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
-        put_in_place(&scratch)?;
-    }
+    let old = folder.with_extension("old");
+    // The service that is there, to be as it was again when something fails.
+    let (before, alive) = (std::fs::read(unit_file()).ok(), alive());
+    let done = super::exchange_program(
+        || {
+            make_dir(&state_dir(), 0o700)?;
+            make_dir(&seat::files_dir(DEV), 0o755)?;
+            // Started from the service's own copy, it is in place already.
+            if own.starts_with(&folder) { Ok(None) } else { own_copy(&own, &scratch).map(Some) }
+        },
+        || {
+            if before.is_some() {
+                let _ = tool("systemctl", &["stop", unit]);
+            }
+            let _ = std::fs::remove_dir_all(&old);
+        },
+        |ready| {
+            if let Some(ready) = ready {
+                put_in_place(&ready)?;
+            }
+            trusted(&folder)?;
+            let program = seat::program(&folder, folder.join("AppRun").exists());
+            std::fs::write(unit_file(), seat::unit(&program)).map_err(|e| format!("{}: {e}", unit_file().display()))?;
+            tool("systemctl", &["daemon-reload"])?;
+            tool("systemctl", &["enable", unit])?;
+            tool("systemctl", &["restart", unit]).map(drop)
+        },
+        || {
+            let Some(text) = &before else {
+                // There was none: a half of one would only be in the way.
+                let _ = uninstall();
+                return;
+            };
+            if old.exists() {
+                let _ = std::fs::remove_dir_all(&folder);
+                let _ = std::fs::rename(&old, &folder);
+            }
+            let _ = std::fs::write(unit_file(), text);
+            let _ = tool("systemctl", &["daemon-reload"]);
+            if alive.0 || alive.1 {
+                let _ = tool("systemctl", &["restart", unit]);
+            }
+        },
+    );
     let _ = std::fs::remove_dir_all(&scratch);
-    let _ = std::fs::remove_dir_all(folder.with_extension("old"));
-    trusted(&folder)?;
-    make_dir(&state_dir(), 0o700)?;
-    make_dir(&seat::files_dir(DEV), 0o755)?;
-    let program = seat::program(&folder, folder.join("AppRun").exists());
-    std::fs::write(unit_file(), seat::unit(&program)).map_err(|e| format!("{}: {e}", unit_file().display()))?;
-    tool("systemctl", &["daemon-reload"])?;
-    tool("systemctl", &["enable", unit])?;
-    tool("systemctl", &["restart", unit])?;
+    done?;
+    let _ = std::fs::remove_dir_all(&old);
     let done = format!("The Remvanta service is installed and running ({unit}).");
     Ok(match seat::no_screen_note(on_this_pc("Xorg") || on_this_pc("X"), on_this_pc("apt")) {
         Some(note) => format!("{done}\n{note}"),
@@ -422,7 +458,10 @@ fn uninstall() -> Result<String, String> {
         let _ = tool("systemctl", &["daemon-reload"]);
     }
     let folder = seat::program_dir(DEV);
-    for gone in [folder.clone(), folder.with_extension("old"), folder.with_extension("new"), seat::status_dir(DEV)] {
+    for left in ["old", "new", "setup"] {
+        let _ = std::fs::remove_dir_all(folder.with_extension(left));
+    }
+    for gone in [folder, seat::status_dir(DEV)] {
         let _ = std::fs::remove_dir_all(gone);
     }
     Ok(format!(
@@ -453,6 +492,13 @@ fn set(what: &str, on: bool) -> Result<String, String> {
         return Err("Install the service first: sudo remvanta service-install".into());
     }
     host::set(&state_dir(), what, on)
+}
+
+fn leave() -> Result<String, String> {
+    if !serving() {
+        return Err("There is no Remvanta service on this PC.".into());
+    }
+    host::leave(&state_dir(), || read_status().is_some_and(|status| status.enrolled), Duration::from_secs(20))
 }
 
 // ---------------------------------------------------------------- the screen in front
@@ -1169,9 +1215,19 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         let status = about("status");
-        let mut files: Vec<_> =
-            std::fs::read_dir(format!("/proc/{}/fd", child.id())).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
-        files.sort();
+        // Its own start opens its libraries for a moment. What it was given stays open.
+        let files = || {
+            let list = std::fs::read_dir(format!("/proc/{}/fd", child.id())).unwrap();
+            let mut files: Vec<_> = list.map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+            files.sort();
+            files
+        };
+        let (started, mut now) = (Instant::now(), files());
+        while now.len() > 3 && started.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(20));
+            now = files();
+        }
+        let files = now;
         // SAFETY: opened above.
         unsafe { libc::close(open) };
         assert_eq!(files, ["0", "1", "2"], "a file of root's went along");

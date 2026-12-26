@@ -8,7 +8,7 @@
 .home h1, .page h1 { font-size: 1.35rem; margin: 0; }
 .home h1 { line-height: 1.35; }
 .home h1, .break { overflow-wrap: anywhere; }
-h1:focus { outline: none; }
+h1:focus, .kept:focus { outline: none; }
 .page-top { display: grid; gap: 6px; }
 /* The picture has an empty edge of its own: this puts the mark in line with the text. */
 .first-icon { margin: -5px 0 2px -5px; }
@@ -25,6 +25,8 @@ h1:focus { outline: none; }
 .standing.bad::before { background: var(--danger); box-shadow: 0 0 0 4px var(--danger-bg); }
 .repair { padding: 16px; display: grid; gap: 14px; justify-items: start; }
 .repair .banner { width: 100%; }
+.home .banner { overflow-wrap: anywhere; }
+.check [aria-disabled="true"] { cursor: default; }
 .row-value { flex: none; max-width: 45%; text-align: right; text-wrap: balance; color: var(--muted); }
 .notes { display: grid; gap: 6px; }
 
@@ -36,7 +38,7 @@ h1:focus { outline: none; }
 .switch:checked { background: var(--action); }
 /* The knob takes the colour of text on that background: in the dark the track itself is light. */
 .switch:checked::after { transform: translateX(16px); background: var(--action-text); }
-.switch:disabled { opacity: 0.5; cursor: default; }
+.switch[aria-disabled="true"] { opacity: 0.5; cursor: default; }
 .switch:focus-visible { outline: 2px solid var(--action); outline-offset: 2px; }
 .confirm { width: min(460px, calc(100vw - 32px)); padding: 22px; }
 .confirm[open] { display: grid; gap: 12px; }

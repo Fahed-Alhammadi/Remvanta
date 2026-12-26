@@ -9,9 +9,16 @@ const [port, file] = process.argv.slice(2);
 const browser = await attach(Number(port));
 try {
   const page = await pageOf(browser);
-  await page.getByText(/^Connected/).first().waitFor({ timeout: 30_000 });
-  // The card that shows the service's state, alone: its heading's own box.
-  await page.getByRole('heading', { name: 'This PC', exact: true }).locator('..').screenshot({ path: file });
+  // What the window must say on a PC the service shares.
+  await page.getByText(/ is connected to /).first().waitFor({ timeout: 30_000 });
+  const text = await page.locator('body').innerText();
+  for (const wanted of ['Works after a restart and when locked', 'Yes', 'Allow access to this computer']) {
+    if (!text.includes(wanted)) throw new Error(`the window does not say "${wanted}": ${text}`);
+  }
+  for (const wrong of ["Your server's address", 'Set up the service', 'Repair the service', '(app)']) {
+    if (text.includes(wrong)) throw new Error(`the window says "${wrong}": ${text}`);
+  }
+  await page.screenshot({ path: file });
   console.log('taken');
 } finally {
   await browser.close();

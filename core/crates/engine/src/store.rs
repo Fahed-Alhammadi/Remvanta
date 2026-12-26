@@ -54,7 +54,13 @@ pub struct Pin {
 
 pub struct Store {
     dir: PathBuf,
+    /// Called after every step, so that a test sees the folder as a stop there leaves it.
+    #[cfg(test)]
+    pub(crate) after: Option<Box<dyn Fn() + Send + Sync>>,
 }
+
+/// The two files a device key can be in.
+const KEY_FILES: [&str; 2] = ["device.key", "device.hwkey"];
 
 impl Store {
     pub fn open(dir: &Path) -> Result<Self> {
@@ -64,7 +70,11 @@ impl Store {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
         }
-        Ok(Store { dir: dir.to_owned() })
+        Ok(Store {
+            dir: dir.to_owned(),
+            #[cfg(test)]
+            after: None,
+        })
     }
 
     /// What belongs to direct connections: a folder of its own, with a key of its own, that
@@ -103,13 +113,24 @@ impl Store {
             file.sync_all()?;
         }
         fs::rename(&tmp, self.dir.join(name))?;
+        self.stepped();
         Ok(())
+    }
+
+    fn stepped(&self) {
+        #[cfg(test)]
+        if let Some(after) = &self.after {
+            after();
+        }
     }
 
     /// Removes a file. One that is already gone counts as removed; any other failure is told.
     fn remove(&self, name: &str) -> Result<()> {
         match fs::remove_file(self.dir.join(name)) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                self.stepped();
+                Ok(())
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error.into()),
         }
@@ -140,9 +161,10 @@ impl Store {
         DeviceKey::from_bytes(&self.read("device.key")?).ok()
     }
 
+    /// The new key is written before the other kind goes: a write that fails leaves the old key.
     pub fn save_key(&self, key: &DeviceKey) -> Result<()> {
-        self.remove("device.hwkey")?;
-        self.write("device.key", &key.to_bytes())
+        self.write("device.key", &key.to_bytes())?;
+        self.remove("device.hwkey")
     }
 
     /// The handle of a key that lives in secure hardware (see `devkey`). Not a secret.
@@ -151,8 +173,24 @@ impl Store {
     }
 
     pub fn save_hardware_key(&self, handle: &[u8]) -> Result<()> {
-        self.remove("device.key")?;
-        self.write("device.hwkey", handle)
+        self.write("device.hwkey", handle)?;
+        self.remove("device.key")
+    }
+
+    /// The key files as they are, for `put_key_files`.
+    pub(crate) fn key_files(&self) -> [Option<Vec<u8>>; 2] {
+        KEY_FILES.map(|name| self.read(name))
+    }
+
+    /// Puts the key files back as they were. What did not change is not touched.
+    pub(crate) fn put_key_files(&self, before: &[Option<Vec<u8>>; 2]) -> Result<()> {
+        let changed = || KEY_FILES.iter().zip(before).filter(|(name, bytes)| self.read(name) != **bytes);
+        for (name, bytes) in changed() {
+            if let Some(bytes) = bytes {
+                self.write(name, bytes)?;
+            }
+        }
+        changed().try_for_each(|(name, _)| self.remove(name))
     }
 
     pub fn pins(&self) -> HashMap<Uuid, Pin> {
@@ -161,6 +199,10 @@ impl Store {
 
     pub fn save_pins(&self, pins: &HashMap<Uuid, Pin>) -> Result<()> {
         self.write("pins.json", &serde_json::to_vec_pretty(pins)?)
+    }
+
+    pub(crate) fn forget_pins(&self) -> Result<()> {
+        self.remove("pins.json")
     }
 
     pub fn refresh_token(&self) -> Option<String> {
@@ -187,7 +229,7 @@ impl Store {
         let saved = self.save_identity(&identity);
         let key = self.remove("device.key");
         let hardware = self.remove("device.hwkey");
-        let pins = self.remove("pins.json");
+        let pins = self.forget_pins();
         saved.and(key).and(hardware).and(pins)
     }
 }
@@ -257,6 +299,26 @@ mod tests {
         assert_eq!(store.refresh_token().as_deref(), Some("secret"));
         fs::remove_dir_all(&from).unwrap();
         fs::remove_dir_all(&to).unwrap();
+    }
+
+    #[test]
+    fn a_key_that_cannot_be_written_leaves_the_one_of_the_other_kind() {
+        let dir = scratch("kinds");
+        let store = Store::open(&dir).unwrap();
+        // Nothing can be written over a folder.
+        let shut = |name: &str| fs::create_dir(dir.join(format!(".{name}.tmp"))).unwrap();
+        store.save_hardware_key(b"handle").unwrap();
+        shut("device.key");
+        assert!(store.save_key(&DeviceKey::generate().unwrap()).is_err());
+        assert_eq!(store.hardware_key().as_deref(), Some(&b"handle"[..]));
+        fs::remove_dir(dir.join(".device.key.tmp")).unwrap();
+
+        store.save_key(&DeviceKey::generate().unwrap()).unwrap();
+        assert!(store.hardware_key().is_none());
+        shut("device.hwkey");
+        assert!(store.save_hardware_key(b"handle").is_err());
+        assert!(store.key().is_some());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

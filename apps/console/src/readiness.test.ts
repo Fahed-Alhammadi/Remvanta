@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Device, Policy } from "./api";
-import { allowAccess, listed, missing, remarks } from "./readiness";
+import { allowAccess, listed, missing, remarks, whyAsked } from "./readiness";
 
 const policy: Policy = {
   id: "p", name: "Standard", revision: 1, allowed_capabilities: ["view", "control", "clipboard"], unattended_allowed: true, browser_unattended_allowed: false,
@@ -99,17 +99,34 @@ describe("what a computer lacks to be reached with nobody there", () => {
     const app = { os_version: "Windows 11" };
     expect(fix({ ...now, ...app }, "no_service")).toContain('Open Remvanta there and choose "Set up the service"');
     expect(fix(app, "no_service")).toContain('This computer, "Set up the service"');
-    for (const system of [{}, app]) {
-      const said = fix({ ...now, ...system, unattended_enabled: false }, "switch_off");
-      expect(said).toBe('Open Remvanta there and turn on "Allow access to this computer".');
-    }
-    expect(fix({ unattended_enabled: false }, "switch_off")).toContain("People in this PC's group connect when nobody is here");
+    expect(fix({ ...now, ...app, unattended_enabled: false }, "switch_off")).toBe('Open Remvanta there and turn on "Allow access to this computer".');
     expect(fix({ ...app, unattended_enabled: false }, "switch_off")).toContain("Allow connections when nobody is here");
     const mac = { platform: "macos" as const, os_version: "27.2", readiness: { screen: "denied", control: "denied", audio: "unknown" } };
     expect(fix({ ...now, ...mac }, "screen")).toContain('"Allow Screen Recording"');
     expect(fix({ ...now, ...mac }, "control")).toContain('"Allow Accessibility"');
     expect(fix(mac, "screen")).not.toContain('"Allow Screen Recording"');
     expect(fix(mac, "control")).not.toContain('"Allow Accessibility"');
+  });
+
+  it("names both windows for a PC with the service, whose version says nothing about the window there", () => {
+    for (const agent_version of ["0.10.0", "0.11.0", "dev"]) {
+      const said = allowAccess({ ...good, agent_version });
+      expect(said).toContain('Open Remvanta there and turn on "Allow access to this computer"');
+      expect(said).toContain('older than 0.11: This computer, turn on "People in this PC\'s group connect when nobody is here"');
+    }
+  });
+
+  it("says after a question nobody answered what made the computer ask", () => {
+    const why = (d: Partial<Device>) => whyAsked({ ...good, os_version: "Windows 11", agent_version: "0.11.0", ...d });
+    expect(why({ unattended_enabled: false })).toContain("Allow access to this computer");
+    expect(why({ unattended_enabled: false })).not.toContain("policy");
+    // The switch there is on already: nobody has to go to that computer for it.
+    expect(why({ unattended_allowed: false })).toContain('"Allow sessions that nobody at the device answers"');
+    expect(why({ unattended_allowed: false })).not.toContain("Open Remvanta there");
+    const both = why({ unattended_enabled: false, unattended_allowed: false });
+    expect(both).toContain("Allow access to this computer");
+    expect(both).toContain("Allow sessions that nobody at the device answers");
+    expect(why({})).toBe("");
   });
 
   it("does not say of a new app that it connects to other computers", () => {

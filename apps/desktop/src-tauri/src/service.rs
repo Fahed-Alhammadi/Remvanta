@@ -6,8 +6,8 @@
 //!   helper alive in the session that owns the screen and keyboard.
 //! - `helper`: started by the service, as the system, inside that session. It is the host:
 //!   it runs the core with the computer's own identity.
-//! - `service-install`, `service-uninstall`, `service-join <server> [name]`: run once by an
-//!   administrator.
+//! - `service-install`, `service-uninstall`, `service-join <server> [name]`, `service-leave`:
+//!   run once by an administrator.
 //!
 //! This file holds what can be decided without Windows, so it is tested everywhere.
 
@@ -43,6 +43,8 @@ pub enum Word {
     Unattended(bool),
     /// The same for files: whether sessions may pass them and look at the disk.
     Files(bool),
+    /// An administrator lets the service forget its server. It names none.
+    Leave,
     /// An administrator changes direct connections of the service: one command a line.
     Direct,
     /// Windows: an administrator lets other computers reach the app, or takes that back.
@@ -199,6 +201,10 @@ pub fn word(arguments: &[String]) -> Word {
             [choice] if choice == "on" => Word::Files(true),
             [choice] if choice == "off" => Word::Files(false),
             _ => Word::Wrong("usage: remvanta service-files on|off"),
+        },
+        Some("service-leave") => match rest {
+            [] => Word::Leave,
+            _ => Word::Wrong("usage: remvanta service-leave"),
         },
         Some("service-direct") => Word::Direct,
         Some("direct-firewall") => match rest {
@@ -422,6 +428,62 @@ const FIRST_THAT_ASKS: &str = "0.11.0";
 /// version does, also while that still carries the number of the last release.
 pub fn knows_asking(version: &str, own: &str) -> bool {
     version == own || crate::trial::at_least(version, FIRST_THAT_ASKS)
+}
+
+/// Whether the service can be told now to forget its server. An older program takes the word for a start of
+/// the app, and would open that as an administrator.
+pub fn can_leave(seen: Option<&Seen>, own: &str) -> Result<(), &'static str> {
+    let seen = seen.ok_or("There is no Remvanta service on this computer.")?;
+    let version = seen.status.as_ref().map(|status| status.version.as_str()).unwrap_or_default();
+    match version {
+        _ if !seen.runs => Err("The Remvanta service does not run. Repair it first."),
+        "" => Err("The Remvanta service has not said yet how it stands. Try again in a moment."),
+        _ if !knows_asking(version, own) => Err("The service on this PC cannot do this yet. It updates itself."),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+const NO_SERVICE: &str = "This computer has no Remvanta service.";
+
+/// Lets an administrator run one of the service's commands, and says what came of it. `there`: with the
+/// service's own program, else with this one.
+pub fn administer(there: bool, words: &str) -> Result<(), String> {
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        system::converse(there, words, |_| Ok(()))
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = (there, words);
+        Err(NO_SERVICE.into())
+    }
+}
+
+/// The same for a service from before 0.8, which does not say what came of it.
+pub fn administer_unheard(words: &str) -> Result<(), String> {
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        system::elevate(words)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = words;
+        Err(NO_SERVICE.into())
+    }
+}
+
+/// Puts a program in the place of the service's. All that can fail by itself is done in `prepare`, while
+/// the service that is there still serves. After an error in `put` it is brought `back`.
+pub fn exchange_program<T>(
+    prepare: impl FnOnce() -> Result<T, String>,
+    stop: impl FnOnce(),
+    put: impl FnOnce(T) -> Result<(), String>,
+    back: impl FnOnce(),
+) -> Result<(), String> {
+    let ready = prepare()?;
+    stop();
+    put(ready).inspect_err(|_| back())
 }
 
 /// Where a file sent to this PC through the service is put. The service is nobody's own
@@ -984,6 +1046,41 @@ mod tests {
         assert!(knows_asking("0.11.0", "0.12.0") && knows_asking("0.12.0", "0.11.0"));
         assert!(!knows_asking("0.10.0", "0.11.0") && !knows_asking("", "0.11.0"));
         assert!(knows_asking("0.10.0", "0.10.0"), "a build of this version before its release");
+    }
+
+    #[test]
+    fn a_setup_that_fails_leaves_the_service_that_was_there_running() {
+        let steps = std::cell::RefCell::new(Vec::new());
+        let run = |prepared: bool, placed: bool| {
+            steps.borrow_mut().clear();
+            let step = |name: &'static str, works: bool| {
+                steps.borrow_mut().push(name);
+                if works { Ok(()) } else { Err(name.to_owned()) }
+            };
+            let done = exchange_program(
+                || step("prepare", prepared),
+                || drop(step("stop", true)),
+                |()| step("put", placed),
+                || drop(step("back", true)),
+            );
+            (done, steps.borrow().join(" "))
+        };
+        assert_eq!(run(true, true), (Ok(()), "prepare stop put".into()));
+        assert_eq!(run(false, true), (Err("prepare".into()), "prepare".into()), "a full disk: it was never stopped");
+        assert_eq!(run(true, false), (Err("put".into()), "prepare stop put back".into()));
+    }
+
+    #[test]
+    fn an_administrator_lets_the_service_forget_its_server_and_names_none() {
+        assert_eq!(word(&arguments(&["service-leave"])), Word::Leave);
+        assert_eq!(word(&arguments(&["service-leave", "--talk=-"])), Word::Leave);
+        assert!(matches!(word(&arguments(&["service-leave", "https://r.example"])), Word::Wrong(_)));
+        let seen = |runs, version: &str| Seen { runs, starts: true, status: Some(Status { version: version.into(), ..Status::default() }) };
+        assert!(can_leave(Some(&seen(true, "0.11.0")), "0.11.0").is_ok());
+        assert!(can_leave(Some(&seen(true, "0.10.0")), "0.11.0").is_err(), "it would start the app as an administrator");
+        assert!(can_leave(Some(&seen(true, "")), "0.11.0").is_err());
+        assert!(can_leave(Some(&seen(false, "0.11.0")), "0.11.0").is_err());
+        assert!(can_leave(None, "0.11.0").is_err());
     }
 
     #[test]

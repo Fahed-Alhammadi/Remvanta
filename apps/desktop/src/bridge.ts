@@ -4,6 +4,8 @@ import { listen } from "@tauri-apps/api/event";
 import { useSyncExternalStore } from "react";
 import { empty, reduce } from "./core";
 import type { Asking, CoreEvent, Snapshot } from "./core";
+import { busy, emptyDesk, reduceDesk } from "./desk";
+import type { Desk, DeskEvent, What } from "./desk";
 
 /** How this computer stands, worked out in one place (src-tauri/src/standing.rs). */
 export interface Standing {
@@ -19,6 +21,8 @@ export interface Standing {
   /** Who is connected right now. */
   connected: string[];
   service_version: string; can_have_service: boolean; no_service_why: "" | "mac" | "wayland" | "no_systemd" | "no_pkexec";
+  /** `setup`: the service is being set up. `asked`: an administrator is being asked for something else. */
+  busy: "" | "setup" | "asked";
 }
 
 /** What the system lets the app do: each "granted", "denied" or "unknown". */
@@ -28,22 +32,29 @@ let snapshot: Snapshot = empty;
 const listeners = new Set<() => void>();
 
 function take(event: CoreEvent) {
+  if (event.event === "error") return put(event);
   const next = reduce(snapshot, event);
   if (next === snapshot) return;
   snapshot = next;
   for (const listener of listeners) listener();
 }
 
-let standing: Standing | null = null;
+let desk: Desk = emptyDesk;
+
+function put(event: DeskEvent) {
+  const next = reduceDesk(desk, event);
+  if (next === desk) return;
+  desk = next;
+  for (const listener of listeners) listener();
+}
+
 let looks = 0;
 
 /** Asks how this computer stands. An answer that a later question has overtaken is dropped. */
 async function look(): Promise<void> {
   const mine = ++looks;
   const now = await invoke<Standing>("standing");
-  if (mine !== looks) return;
-  standing = now;
-  for (const listener of listeners) listener();
+  if (mine === looks) put({ event: "standing", now });
 }
 
 /** Starts listening. Called once, before the first page is drawn. */
@@ -62,7 +73,6 @@ export async function connectStanding(): Promise<void> {
 
 /** One command for the core, as docs/core-interface.md names it. */
 export function send(command: { cmd: string; [key: string]: unknown }): Promise<void> {
-  take({ event: "sent", cmd: command.cmd });
   return invoke("core_send", { command: JSON.stringify(command) });
 }
 
@@ -72,23 +82,72 @@ export function useCore(): Snapshot {
   return useSyncExternalStore(subscribe, () => snapshot);
 }
 
-/** How this computer stands, or null until the app has said it for the first time. */
-export function useStanding(): Standing | null {
-  return useSyncExternalStore(subscribe, () => standing);
+/** How this computer stands, and what the person started here (desk.ts). */
+export function useDesk(): Desk {
+  return useSyncExternalStore(subscribe, () => desk);
 }
 
+let actions = 0;
+const timers = new Map<What, ReturnType<typeof setTimeout>>();
+
 /**
- * Adds this computer to a server: the server is looked at first, then the service or the app
- * itself asks it. Resolves once that has begun. Rejects with a sentence for the person.
+ * Runs one action and keeps on the desk what becomes of it. `blocks`: it may ask an administrator
+ * or take long, so nothing else starts meanwhile.
  */
-export function addHere(server: string, unattended: boolean, service: boolean): Promise<void> {
-  take({ event: "sent", cmd: "add_here" });
-  return invoke("add_here", { server, unattended, service });
+function act(what: What, call: () => Promise<void>, { blocks, on, settle = 20000 }: { blocks: boolean; on?: boolean; settle?: number }): void {
+  if (busy(desk)) return;
+  const id = ++actions;
+  clearTimeout(timers.get(what));
+  put({ event: "start", id, what, blocks, on });
+  const after = () => {
+    put({ event: "begun", id });
+    // It is done, but the standing may never say so: then the person can press again.
+    timers.set(what, setTimeout(() => put({ event: "settled", id, what }), settle));
+  };
+  call().then(after, (why) => put({ event: "rejected", id, what, text: String(why) })).finally(() => void look().catch(() => undefined));
+}
+
+/** What is typed and ticked on the page with the address. */
+export function typed(form: { address?: string; unattended?: boolean; service?: boolean }): void {
+  put({ event: "typed", form });
+}
+
+/** Opens the page with the address for a computer that its server removed, or closes it. */
+export function addAgain(open: boolean): void {
+  put({ event: "again", open });
+}
+
+/** Adds this computer to a server: the server is looked at first, then the service or the app itself asks it. */
+export function addHere(server: string, unattended: boolean, service: boolean): void {
+  act("add", () => invoke("add_here", { server, unattended, service }), { blocks: true });
 }
 
 /** Starts a service again that does not run. The system asks for an administrator. */
-export function serviceRepair(): Promise<void> {
-  return invoke("service_repair");
+export function serviceRepair(): void {
+  act("service", () => invoke("service_repair"), { blocks: true });
+}
+
+/** Hands this computer from the app to the service, which is put in place for it. */
+export function setUpService(): void {
+  act("setup", () => invoke("set_up_service"), { blocks: true });
+}
+
+/** Turns one of the switches of the main page. Where the service shares this computer, an administrator is asked. */
+export function change(name: "access" | "files", on: boolean): void {
+  const what = name === "access" ? "unattended" : "files";
+  if (desk.standing?.by_service) act(name, () => invoke("service_switch", { what, on }), { blocks: true, on, settle: 10000 });
+  else act(name, () => send({ cmd: `set_${what}`, enabled: on }), { blocks: false, on, settle: 10000 });
+}
+
+/** Forgets the server. Its entry there stays: nothing on this computer can remove it. */
+export function removeHere(): void {
+  if (desk.standing?.by_service) act("leave", () => invoke("service_leave"), { blocks: true });
+  else act("remove", () => send({ cmd: "unenroll" }), { blocks: false });
+}
+
+/** A button on the page with the code. */
+export function answer(command: { cmd: "stop_asking" } | { cmd: "confirm_asking"; code: string }): void {
+  act("answer", () => send(command), { blocks: false });
 }
 
 /** A test option of a development build (`REMVANTA_<NAME>`), or "". */
@@ -109,7 +168,7 @@ export function watchWindow(): () => void {
       const box = element.getBoundingClientRect();
       // The first line only: a row's arrow or detail is not part of its name.
       const name = (element.getAttribute("aria-label") || element.innerText || "").trim().split("\n")[0] ?? "";
-      const off = (element as HTMLButtonElement).disabled ? " off" : "";
+      const off = (element as HTMLButtonElement).disabled || element.getAttribute("aria-disabled") === "true" ? " off" : "";
       return `control "${name.trim()}" ${Math.round(box.left + box.width / 2)} ${Math.round(box.top + box.height / 2)}${off}`;
     });
     void invoke("window_dump", { text: `${document.body.innerText}\n${controls.join("\n")}\n`, part: "" });
@@ -156,19 +215,11 @@ export function permissions(): Promise<Permissions> {
 }
 
 /** Shows the system's own question for one permission, or its settings when it was answered before. */
-export function permissionAsk(name: "screen" | "control"): Promise<void> {
-  return invoke("permission_ask", { name });
+export function permissionAsk(name: "screen" | "control", then: () => void): void {
+  act("permission", () => invoke<void>("permission_ask", { name }).then(then), { blocks: false });
 }
 
 /** Stops the app for good. */
 export function quit(): void {
   void invoke("app_quit");
-}
-
-/**
- * Asks an administrator to turn one of the service's switches on or off. Resolves when it is
- * done, and rejects with a sentence when the question was refused.
- */
-export function serviceSwitch(what: "unattended" | "files", on: boolean): Promise<void> {
-  return invoke("service_switch", { what, on });
 }

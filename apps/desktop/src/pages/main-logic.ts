@@ -1,5 +1,6 @@
 // What the main page says about this computer. No drawing here.
 import type { Permissions, Standing } from "../bridge";
+import type { Desk } from "../desk";
 
 export type Row =
   | { name: "restart"; title: string; value: string }
@@ -70,7 +71,7 @@ function title(now: Standing, here: string): string {
 function repair(now: Standing, held: Permissions | null, here: string): Repair | null {
   if (now.kind === "service_stopped") return { what: "service", label: "Repair the service", why: "This starts the service again. An administrator has to agree." };
   if (now.kind === "removed") {
-    return { what: "again", label: `Add ${here} again`, why: `You accept it on the server's web page, like the first time.${now.by_service ? " An administrator has to agree." : ""}` };
+    return { what: "again", label: `Add ${here} again`, why: `Check the server's address, then accept ${here} on the server's web page, like the first time.` };
   }
   if (now.kind !== "connected" && now.kind !== "not_connected") return null;
   if (now.by_service) return null;
@@ -82,7 +83,8 @@ function repair(now: Standing, held: Permissions | null, here: string): Repair |
     return { what: "control", label: "Allow Accessibility", why: "Without it people who connect can look, but not use the mouse and keyboard." };
   }
   // The service takes this computer over through the server: without a connection it cannot.
-  if (now.kind !== "connected" || !now.can_have_service) return null;
+  // And with access off it would be of no use: nobody could be asked at the sign-in screen.
+  if (now.kind !== "connected" || !now.can_have_service || !now.access) return null;
   const better = `With the service ${here} can also be reached after a restart and while it is locked. It keeps its name and its group. An administrator has to agree once.`;
   return now.service_version
     ? { what: "finish", label: "Finish setting up the service", why: `The service is installed but does not share ${here} yet. ${better}` }
@@ -97,13 +99,23 @@ const NO_SERVICE: Record<Standing["no_service_why"], string> = {
   no_pkexec: "The service that would share this computer after a restart needs pkexec to ask for an administrator. Install it, then open this window again.",
 };
 
+/** What went wrong, each thing once: `problem` is what the standing says, `failed` what came of a button or switch here. */
+export function failure(failed: Desk["failed"], problem: string, here: string): { problem: string; failed: string; bySwitch: boolean } {
+  if (!failed) return { problem, failed: "", bySwitch: false };
+  const text = failed.what === "add" ? `${here.charAt(0).toUpperCase() + here.slice(1)} was not added: ${failed.text}` : failed.text;
+  return { problem: problem === failed.text ? "" : problem, failed: text, bySwitch: failed.what === "access" || failed.what === "files" };
+}
+
 /** What the main page shows. `here`: "this PC", "this Mac" or "this computer". */
 export function view(now: Standing, held: Permissions | null, here = "this PC"): View {
   const shares = now.kind === "connected" || now.kind === "not_connected" || now.kind === "no_screen";
   const rows: Row[] = [];
   const notes: string[] = [];
   if (shares) {
-    rows.push({ name: "restart", title: "Works after a restart and when locked", value: AFTER_RESTART[now.after_restart] });
+    // With access off somebody here is asked each time, and nobody can be before the sign-in. A
+    // screen that cannot be shared now says nothing about the next start.
+    const after = now.after_restart === "yes" && !now.access ? "signed_in" : now.after_restart;
+    if (now.kind !== "no_screen") rows.push({ name: "restart", title: "Works after a restart and when locked", value: AFTER_RESTART[after] });
     rows.push({ name: "access", title: "Allow access to this computer", on: now.access });
     // A service from before this switch does not say how it stands: that is not "off".
     if (now.files !== null) rows.push({ name: "files", title: "Whoever connects can use my files", on: now.files });

@@ -152,7 +152,7 @@ containers of their own and remove them afterwards. The pictures of the README a
 | Server | Go, PostgreSQL 17, coturn, Apache Guacamole's guacd (RDP and VNC) |
 | Web console | React, TypeScript, Vite. No interface framework; the console is compiled into the server |
 | Shared core | Rust, libwebrtc |
-| Desktop app | One app for Mac, Windows and Linux: Tauri 2 (Rust) around the core, pages in React and TypeScript drawn by the system's web view, the picture drawn with WebGL. Tauri's updater. A small Swift part on a Mac (Secure Enclave, login item) |
+| Desktop app | One app for Mac, Windows and Linux: Tauri 2 (Rust) around the core, pages in React and TypeScript drawn by the system's web view. It only shares the computer it runs on. Tauri's updater. A small Swift part on a Mac (Secure Enclave, login item) |
 
 ```
 apps/        console (the web console); desktop (the app for Mac, Windows and Linux)

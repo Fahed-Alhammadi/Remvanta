@@ -11,6 +11,8 @@ export interface State {
   files?: boolean;
   /** Why the server does not let this computer in any more: "", "removed" or "unknown". */
   refused?: string;
+  /** Its entry on the server only shows that the service took this computer over. */
+  app_only?: boolean;
 }
 /** confirm: the server says yes, but its address has no https, so the person here has the last word. */
 export interface Asking { server: string; code: string; confirm?: boolean }
@@ -29,15 +31,14 @@ export type CoreEvent =
   | ({ event: "session_requested" } & Request)
   | ({ event: "session" } & Session)
   | ({ event: "update" } & Update)
-  | ({ event: "error" } & CoreError)
-  // Made by the pages themselves: a command was sent, so an older error no longer applies.
-  | { event: "sent"; cmd: string };
+  // Not kept here: the desk knows what it is the answer to (desk.ts).
+  | ({ event: "error" } & CoreError);
 
 export interface Snapshot {
-  loaded: boolean; state: State | null; requests: Request[]; sessions: Record<string, Session>; update: Update | null; error: CoreError | null;
+  loaded: boolean; state: State | null; requests: Request[]; sessions: Record<string, Session>; update: Update | null;
 }
 
-export const empty: Snapshot = { loaded: false, state: null, requests: [], sessions: {}, update: null, error: null };
+export const empty: Snapshot = { loaded: false, state: null, requests: [], sessions: {}, update: null };
 
 /** The next snapshot after one event. Never changes the one it is given. */
 export function reduce(snapshot: Snapshot, incoming: CoreEvent): Snapshot {
@@ -58,12 +59,6 @@ export function reduce(snapshot: Snapshot, incoming: CoreEvent): Snapshot {
       const { event: _, ...update } = incoming;
       return { ...snapshot, update };
     }
-    case "error": {
-      const { event: _, ...error } = incoming;
-      return { ...snapshot, error };
-    }
-    case "sent":
-      return { ...snapshot, error: null };
     default:
       return snapshot;
   }

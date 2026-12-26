@@ -470,6 +470,7 @@ paths:
     patch:
       tags: [devices]
       operationId: updateDevice
+      description: The app's own `app_only` entry on a PC that the system service shares moves to another group with the PC.
       requestBody:
         required: true
         content: { application/json: { schema: { $ref: "#/components/schemas/DevicePatch" } } }
@@ -480,6 +481,10 @@ paths:
       tags: [devices]
       operationId: revokeDevice
       summary: Revoke a device. Its key and tokens stop working at once.
+      description: >
+        On a PC that the system service shares, the app's own `app_only` entry goes with it when that app is
+        0.11.0 or newer (such an app offers to add the PC again). The entry of an older app becomes an ordinary
+        device again, with the PC's name and group.
       responses:
         "204": { description: "Revoked" }
         default: { $ref: "#/components/responses/Error" }
@@ -640,7 +645,7 @@ paths:
       summary: Exchange a signed challenge for a short-lived device token.
       description: >
         Every refused sign-in is a 401 with UNAUTHENTICATED and counts against the address (RATE_LIMITED after
-        too many). One is told apart: a device that was removed and signed the challenge with its own
+        too many), except for a device id this server does not know, which is not counted. One is told apart: a device that was removed and signed the challenge with its own
         key gets a 401 with DEVICE_REMOVED, which is not counted. It may then ask to be added again. Servers before
         0.11 answer UNAUTHENTICATED there too.
       security: []
@@ -1578,10 +1583,11 @@ components:
     DeviceToken:
       type: object
       additionalProperties: false
-      required: [token, expires_at]
+      required: [token, expires_at, app_only]
       properties:
         token: { type: string }
         expires_at: { $ref: "#/components/schemas/Timestamp" }
+        app_only: { type: boolean, description: "The system service shares this PC, and this is the app's own entry there. Servers before 0.11 do not send it." }
     Heartbeat:
       type: object
       additionalProperties: false

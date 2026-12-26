@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "../../../console/src/icons";
-import { appInfo, appSet, openLink, quit, send, showLog, updateCheck, updateInstall, useCore, useStanding } from "../bridge";
+import { appInfo, appSet, openLink, quit, removeHere, showLog, updateCheck, updateInstall, useCore, useDesk } from "../bridge";
 import type { AppInfo } from "../bridge";
+import { busy, sentence } from "../desk";
 import { hasNotices, license, news, notices } from "../legal";
 import { Confirm, mainPage, Switch, thisComputer } from "../ui";
-import { hostOf } from "./main-logic";
-import { aboutSections, changelog, quitText, updateView, updateHint } from "./settings-logic";
+import { aboutSections, canRemove, changelog, quitText, removeText, updateView, updateHint } from "./settings-logic";
 
 type Page = "" | "about" | "news" | "license" | "notices";
 
@@ -86,7 +86,8 @@ function About({ info, back, onBack, go }: { info: AppInfo; back: string; onBack
 /** Settings, and About behind it. `about`: the main page opened About itself, and Back leads there again. */
 export function Settings({ about, onBack }: { about?: boolean; onBack: () => void }) {
   const core = useCore();
-  const standing = useStanding();
+  const desk = useDesk();
+  const { standing } = desk;
   const [page, setPage] = useState<Page>(about ? "about" : "");
   const [asking, setAsking] = useState<"" | "remove" | "quit">("");
   const [info, setInfo] = useState<AppInfo | null>(null);
@@ -101,8 +102,7 @@ export function Settings({ about, onBack }: { about?: boolean; onBack: () => voi
 
   const set = (name: "automatic_updates" | "start_with_computer" | "install_updates_alone", on: boolean) => { setInfo({ ...info, [name]: on }); void appSet(name, on).catch(() => void appInfo().then(setInfo)); };
   const byService = standing?.by_service === true;
-  // The app can only forget what it holds itself. A PC the service shares is removed on the server's page.
-  const own = !byService && core.state?.enrolled === true && standing?.kind !== "asking";
+  const own = canRemove(standing, core.state?.enrolled === true);
   const update = updateView(core.update);
   return (
     <section className="page narrow">
@@ -131,25 +131,24 @@ export function Settings({ about, onBack }: { about?: boolean; onBack: () => voi
           {update.action === "download" && <button className="button secondary compact" onClick={() => openLink("releases")}>Open the download page</button>}
         </div>
       </div>
-      <p className="muted small">{updateHint(info.name, info.automatic_updates, info.install_updates_alone)}{byService && standing.service_version && ` The service on ${thisComputer} runs version ${standing.service_version} and updates itself.`}</p>
+      <p className="muted small">{updateHint(info.name, info.automatic_updates, info.install_updates_alone)}{byService && standing.kind !== "service_stopped" && standing.service_version && ` The service on ${thisComputer} runs version ${standing.service_version} and updates itself.`}</p>
 
       <div className="panel rows">
         <button className="row-button" onClick={showLog}><Tile icon="clipboard" tone="grey" /><span className="row-title">Show log file</span><span className="row-end" aria-hidden="true">↗</span></button>
       </div>
       <div className="panel rows">
-        {own && <button className="row-button" onClick={() => setAsking("remove")}><Tile icon="trash" tone="grey" /><span className="row-title">Remove this computer</span></button>}
+        {own && !busy(desk) && <button className="row-button" onClick={() => setAsking("remove")}><Tile icon="trash" tone="grey" /><span className="row-title">Remove this computer</span></button>}
         <button className="row-button" onClick={() => setAsking("quit")}><Tile icon="stop" tone="grey" /><span className="row-title">Quit {info.name}</span></button>
+        <div role="status">{busy(desk) && <p className="row-plain muted">{sentence(desk)}</p>}</div>
       </div>
-      {byService && <p className="muted small">To remove {thisComputer}, remove it on the web page of {hostOf(standing.server)}.</p>}
       <div className="panel rows">
         <button className="row-button" onClick={() => setPage("about")}><Tile icon="info" tone="dark" /><span className="row-title">About {info.name}</span><span className="row-end" aria-hidden="true">›</span></button>
       </div>
 
-      {asking === "remove" && <Confirm title="Remove this computer?" action="Remove" danger onClose={() => setAsking("")}
-        text={`Nobody can connect to ${thisComputer} until it is added and accepted again. Its entry stays on the server's web page: remove it there too.`}
-        onConfirm={() => void send({ cmd: "unenroll" })} />}
+      {asking === "remove" && standing && <Confirm title="Remove this computer?" action="Remove" danger onClose={() => setAsking("")} text={removeText(thisComputer, standing)}
+        onConfirm={() => { removeHere(); onBack(); }} />}
       {asking === "quit" && <Confirm title={`Quit ${info.name}?`} action="Quit" onClose={() => setAsking("")}
-        text={quitText(info.name, thisComputer, byService, info.can_start_with_computer && info.start_with_computer)} onConfirm={quit} />}
+        text={quitText(info.name, thisComputer, standing, info.can_start_with_computer && info.start_with_computer)} onConfirm={quit} />}
     </section>
   );
 }

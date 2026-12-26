@@ -1,5 +1,6 @@
 // The small parts several pages are made of.
 import { useEffect, useId, useRef } from "react";
+import type { RefObject } from "react";
 
 /** What people call this kind of computer. */
 export const thisComputer = navigator.userAgent.includes("Mac") ? "this Mac" : navigator.userAgent.includes("Windows") ? "this PC" : "this computer";
@@ -7,8 +8,27 @@ export const onWindows = navigator.userAgent.includes("Windows");
 /** The name of the main page, for the way back to it. */
 export const mainPage = `T${thisComputer.slice(1)}`;
 
-export function Switch({ label, checked, disabled, onChange }: { label: string; checked: boolean; disabled?: boolean; onChange: (on: boolean) => void }) {
-  return <input type="checkbox" role="switch" className="switch" aria-label={label} checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />;
+/** `off`: it cannot be changed now. It keeps the keyboard, which a disabled one would lose. */
+export function Switch({ label, checked, off, onChange }: { label: string; checked: boolean; off?: boolean; onChange: (on: boolean) => void }) {
+  return <input type="checkbox" role="switch" className="switch" aria-label={label} checked={checked} aria-disabled={off || undefined} onChange={(e) => { if (!off) onChange(e.target.checked); }} />;
+}
+
+/**
+ * When the control that had the keyboard is gone, the keyboard goes to what came in its place, or
+ * to the title, and not to the top of the window.
+ */
+export function useKeptFocus<T extends HTMLElement>(changes: string): RefObject<T | null> {
+  const place = useRef<T>(null);
+  const before = useRef(changes);
+  useEffect(() => {
+    if (before.current === changes) return;
+    before.current = changes;
+    const has = document.activeElement;
+    if (has && has !== document.body && has !== place.current) return;
+    const next = place.current?.querySelector<HTMLElement>("button.primary") ?? place.current ?? document.querySelector<HTMLElement>("h1");
+    next?.focus({ preventScroll: true });
+  }, [changes]);
+  return place;
 }
 
 /** One more question before something that matters. The system's own dialog keeps the keyboard inside and closes on Escape. */

@@ -131,3 +131,10 @@
 - "Add this PC again" opens the first page with the old address filled in, so that it can be changed (W3). "Remove this computer" is there for the service too and calls `service_leave`; the text says that the entry on the web page has to be removed there.
 - `after_restart` is only shown as `Yes` while access is on; not shown for `no_screen` (W5). With access off the service is not offered.
 - All other findings W4, W7 to W10, W12 to W14 as proposed by the review.
+
+## After the second review: decisions
+
+- `Event::State.app_only` becomes `Option<bool>` (None: the server did not say). A real no also removes the plain note `handed-over`.
+- Under "Add this PC again" both boxes always start ticked.
+- Handed over, no service, and the service cannot run or share here (Wayland, no systemd, no pkexec): `not_added` with `by_service` false, so that the app can ask.
+- Everything else as the review proposes (`findings-2`): the engine's task decides nothing after the yes; a take-over that could not be put back is finished by the next start; the app's entry takes the PC's group in every case; the page names two-step sign-in and an old app as reasons; the window keeps the service's reason, never moves the focus by itself, and keeps what was typed; `trying` is said only once the trial has the core; `install()` looks at the version again after the stop and goes back only to what it moved.

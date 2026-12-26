@@ -173,8 +173,9 @@ case $SHUT in *CLIPBOARD*|*clipboard*) pass "the clipboard stays shut at Windows
 
 # What the app is told, the administrator's switch, and the question a person answers.
 windows status on || fail "the service's state"
-# REMVANTA_E2E_SHOTS=1: a picture of the app on that PC, kept in the project's _vm\shots there.
-if [ "${REMVANTA_E2E_SHOTS:-0}" = 1 ]; then windows shot || fail "the picture"; fi
+# The app's window on that PC: what the service says, and no second way to add the PC. It leaves a picture
+# in the project's _vm\shots there.
+windows shot || fail "the app's window"
 windows switch off || fail "the switch"
 windows status off || fail "the service's state after the switch"
 ssh "$LINUX" "docker exec -d $NAME-b sh -c 'timeout 60 /target/debug/remvanta-agent --state /work/controller connect $DEVICE --frames 5 > /work/asked.log 2>&1; echo \$? > /work/asked.code'"

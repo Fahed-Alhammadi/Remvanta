@@ -9,7 +9,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use remvanta_engine::Asking;
+use remvanta_engine::{Asking, Uuid};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -73,6 +73,8 @@ pub struct Standing {
     pub can_have_service: bool,
     /// Why not: `mac`, `wayland`, `no_systemd` or `no_pkexec`.
     pub no_service_why: &'static str,
+    /// `setup` while the service is being set up, `asked` while an administrator is asked for something else.
+    pub busy: &'static str,
     /// Others can reach this computer in some way, so the app starts with it. None: not known yet.
     #[serde(skip)]
     pub reached: Option<bool>,
@@ -88,6 +90,10 @@ pub struct Standing {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct App {
     pub enrolled: bool,
+    /// Which computer it is for its server.
+    pub device_id: Option<Uuid>,
+    /// The server says that the service took this app's place: nobody can connect to the app.
+    pub app_only: bool,
     pub name: String,
     pub server: String,
     pub online: bool,
@@ -145,6 +151,9 @@ pub struct Facts {
     pub service: Option<Service>,
     /// This app is the one that shares the computer (`app_shares`).
     pub shares: bool,
+    /// The service took this app's place on the server (`note_after`). Whatever the app says, nobody can
+    /// connect to it through the server.
+    pub handed_over: bool,
     /// The app starts when its person signs in.
     pub starts: bool,
     /// Why this computer cannot have the service, or empty.
@@ -160,14 +169,19 @@ fn known(status: Option<&Status>) -> Option<&Status> {
 }
 
 /// Whether this app shares the computer, or leaves that to the service. A service that is only set
-/// up shares nothing, so the app must go on. `mark`: when the service last said how it stood, it
-/// was added (`keep_mark`). That is what counts while it says nothing.
-pub fn app_shares(installed: bool, status: Option<&Status>, mark: bool) -> bool {
+/// up shares nothing, so the app must go on. `noted`: when the service last said how it stood, it
+/// shared the computer, or the app was handed over to it. That is what counts while it says nothing.
+pub fn app_shares(installed: bool, status: Option<&Status>, noted: bool) -> bool {
     match known(status) {
         _ if !installed => true,
-        Some(status) => !(status.enrolled || status.direct.as_ref().is_some_and(|direct| direct.enabled)),
-        None => !mark,
+        Some(status) => !serves(status),
+        None => !noted,
     }
+}
+
+/// Whether a service that says this is reached by others, in one way or the other.
+fn serves(status: &Status) -> bool {
+    status.enrolled || status.direct.as_ref().is_some_and(|direct| direct.enabled)
 }
 
 pub fn stand(facts: &Facts) -> Standing {
@@ -209,6 +223,32 @@ pub fn stand(facts: &Facts) -> Standing {
     if !app.enrolled && app.asking.is_none() && facts.service.is_some() && said.is_none() {
         // Somebody set the service up, and it may well share this computer.
         return by_service(facts, base);
+    }
+    if facts.handed_over && app.asking.is_none() {
+        let theirs = match &facts.service {
+            // Both entries are gone from the server: there is nothing to repair.
+            None if !app.refused.is_empty() => None,
+            // It left with the app, or by an administrator's hand. What it was is still on this computer.
+            None => Some(Standing { kind: Kind::ServiceStopped, by_service: true, no_service_why: "", ..base.clone() }),
+            // It is on no server, and could not share this screen: there the app asks.
+            Some(service) if service.life == Life::Runs && facts.lacks == "wayland" => {
+                Some(Standing { kind: Kind::NotAdded, ..base.clone() })
+            }
+            Some(_) => Some(by_service(facts, base.clone())),
+        };
+        if let Some(theirs) = theirs {
+            let or = |theirs: String, own: &str| if theirs.is_empty() { own.to_owned() } else { theirs };
+            return Standing {
+                name: or(theirs.name, &app.name),
+                server: or(theirs.server, &app.server),
+                connected: facts.connected.clone(),
+                // The app is where this is noticed and repaired.
+                reached: Some(true),
+                far: app.far(),
+                by_address: app.listening,
+                ..theirs
+            };
+        }
     }
     let kind = match app {
         App { asking: Some(_), .. } => Kind::Asking,
@@ -279,24 +319,73 @@ fn by_service(facts: &Facts, base: Standing) -> Standing {
 /// The note in the app's own folder that the service shares this computer.
 const MARK: &str = "service-shares";
 
-pub fn marked(folder: &Path) -> bool {
+fn marked(folder: &Path) -> bool {
     folder.join(MARK).exists()
+}
+
+/// The note that the service took this app's place on the server: the id the app has there. Another id is
+/// another enrollment, which it says nothing about. The word behind it: the server itself has said so.
+const HANDED: &str = "handed-over";
+const SAID: &str = " server";
+
+/// What the notes say while nobody else does.
+pub fn noted(folder: &Path) -> bool {
+    marked(folder) || was_handed_over(folder)
+}
+
+pub fn was_handed_over(folder: &Path) -> bool {
+    folder.join(HANDED).exists()
+}
+
+/// The service has just taken this app's place.
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))] // a Mac has no service
+pub fn note_hand_over(folder: &Path, id: Option<Uuid>) {
+    if let Some(id) = id {
+        write_note(folder, HANDED, Some(&id.to_string()));
+    }
+}
+
+/// What the note says after the app's core has said this; None: there is none. A server from before 0.11
+/// never says `app_only`, so its silence takes away only what a server said before.
+fn note_after(note: Option<&str>, app: &App) -> Option<String> {
+    let id = app.device_id?.to_string();
+    let by_server = format!("{id}{SAID}");
+    match note.map(str::trim) {
+        _ if app.app_only => Some(by_server),
+        Some(note) if note == by_server => (!app.online).then_some(by_server),
+        Some(note) if note == id => Some(id),
+        _ => None,
+    }
+}
+
+/// Keeps that note, and says whether this app was handed over.
+fn keep_handed_over(folder: &Path, app: Option<&App>) -> bool {
+    let note = std::fs::read_to_string(folder.join(HANDED)).ok();
+    let Some(app) = app else { return note.is_some() };
+    let now = note_after(note.as_deref(), app);
+    if now.as_deref() != note.as_deref().map(str::trim) {
+        write_note(folder, HANDED, now.as_deref());
+    }
+    now.is_some()
+}
+
+fn write_note(folder: &Path, name: &str, text: Option<&str>) {
+    let file = folder.join(name);
+    let done = text.map_or_else(|| std::fs::remove_file(&file), |text| std::fs::write(&file, text));
+    if let Err(error) = done {
+        remvanta_engine::note(&format!("the note about the service could not be changed: {error}"));
+    }
 }
 
 /// Keeps the note as the service last said it. A service that says nothing changes nothing.
 fn keep_mark(folder: &Path, installed: bool, status: Option<&Status>) {
     let wanted = match known(status) {
         _ if !installed => false,
-        Some(status) => status.enrolled,
+        Some(status) => serves(status),
         None => return,
     };
-    if wanted == marked(folder) {
-        return;
-    }
-    let file = folder.join(MARK);
-    let done = if wanted { std::fs::write(file, "") } else { std::fs::remove_file(file) };
-    if let Err(error) = done {
-        remvanta_engine::note(&format!("the note about the service could not be changed: {error}"));
+    if wanted != marked(folder) {
+        write_note(folder, MARK, wanted.then_some(""));
     }
 }
 
@@ -349,16 +438,20 @@ impl Eyes {
         });
         let status = service.as_ref().and_then(|service| service.status.as_ref());
         keep_mark(shell.state_dir(), service.is_some(), status);
-        let shares = app_shares(service.is_some(), status, marked(shell.state_dir()));
+        let said = pipe.said();
+        let handed_over = keep_handed_over(shell.state_dir(), said.as_ref());
+        let shares = app_shares(service.is_some(), status, marked(shell.state_dir()) || handed_over);
         pipe.host_as(app, shares);
         let now = stand(&Facts {
             app: pipe.said(),
+            handed_over,
             service,
             shares,
             starts: shell.settings().start_with_computer && autostart::supported(),
             lacks: service::lacks(),
             connected: pipe.guests(),
         });
+        let now = Standing { busy: shell.busy(), ..now };
         let before = shell.stands(now.clone());
         if before != now {
             let _ = app.emit("standing", &now);
@@ -438,7 +531,14 @@ mod tests {
     fn standing(app: Option<App>, service: Option<Service>, mark: bool) -> Standing {
         let status = service.as_ref().and_then(|service| service.status.as_ref());
         let shares = app_shares(service.is_some(), status, mark);
-        stand(&Facts { app, service, shares, starts: true, lacks: "", connected: Vec::new() })
+        stand(&Facts { app, service, shares, starts: true, ..Facts::default() })
+    }
+
+    /// The same for an app whose place the service took.
+    fn handed(app: Option<App>, service: Option<Service>, lacks: &'static str) -> Standing {
+        let status = service.as_ref().and_then(|service| service.status.as_ref());
+        let shares = app_shares(service.is_some(), status, true);
+        stand(&Facts { app, service, shares, handed_over: true, starts: true, lacks, ..Facts::default() })
     }
 
     #[test]
@@ -455,7 +555,7 @@ mod tests {
             (true, Some(direct(false)), false, true, "that is turned off"),
             (true, None, false, true, "it has never said anything"),
             (true, None, true, false, "the computer has just started"),
-            (true, Some(Status::default()), true, false, "its helper has just started"),
+            (true, Some(Status::default()), true, false, "its helper has just started, or the app was handed over"),
             (true, Some(Status::default()), false, true, "the same, where it was never added"),
         ] {
             assert_eq!(app_shares(installed, status.as_ref(), mark), shares, "{why}");
@@ -479,7 +579,76 @@ mod tests {
         keep_mark(&folder, true, Some(&added()));
         keep_mark(&folder, false, Some(&added()));
         assert!(!marked(&folder), "the service is gone");
+        // Whatever makes the service the one that shares also leaves the note: else the app would
+        // share for a moment each time the helper starts again.
+        let by_address = Status { direct: Some(DirectStatus { enabled: true, ..DirectStatus::default() }), ..set_up() };
+        for status in [added(), by_address, set_up()] {
+            keep_mark(&folder, true, Some(&status));
+            let shares = app_shares(true, Some(&status), marked(&folder));
+            assert_eq!(app_shares(true, Some(&Status::default()), marked(&folder)), shares, "{status:?}");
+        }
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn the_note_of_a_hand_over_belongs_to_one_enrollment() {
+        let folder = std::env::temp_dir().join(format!("remvanta-handed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let id = |id: u128| Some(Uuid::from_u128(id));
+        let one = App { device_id: id(1), ..app() };
+        let keep = |app: &App| keep_handed_over(&folder, Some(app));
+        assert!(!keep(&one) && !noted(&folder));
+        note_hand_over(&folder, id(1));
+        assert!(noted(&folder) && keep_handed_over(&folder, None), "the core has said nothing yet");
+        assert!(keep(&one), "a server from before 0.11 does not say it");
+        assert!(keep(&App { app_only: true, ..one.clone() }));
+        assert!(keep(&App { online: false, ..one.clone() }), "after a start, until it is connected");
+        assert!(keep(&App { online: false, refused: "removed".into(), ..one.clone() }));
+        assert!(!keep(&one), "the server had said it, and says now that people can connect to the app again");
+        assert!(!noted(&folder));
+        assert!(keep(&App { app_only: true, ..one.clone() }), "from the server alone");
+        assert!(!keep(&App { device_id: id(2), online: false, ..one.clone() }), "it was added anew");
+        note_hand_over(&folder, id(1));
+        assert!(!keep(&not_added()) && !noted(&folder), "it is on no server");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn an_app_whose_place_the_service_took_never_says_that_it_can_be_reached() {
+        for app in [app(), App { online: false, ..app() }] {
+            // The service left with the app, which was installed again.
+            let now = handed(Some(app.clone()), None, "");
+            assert_eq!((now.kind, now.by_service, now.online, now.access), (Kind::ServiceStopped, true, false, false));
+            assert_eq!((now.name.as_str(), now.server.as_str()), ("Den", "https://r.example"));
+            assert_eq!((now.after_restart, now.reached), (AfterRestart::No, Some(true)));
+            // It is there again, or was set up by hand, and is on no server.
+            let now = handed(Some(app.clone()), service(Life::Runs, Some(set_up())), "");
+            assert_eq!((now.kind, now.by_service, now.can_have_service), (Kind::NotAdded, true, true));
+            assert_eq!(now.server, "https://r.example", "the last one known fills the field");
+            let now = handed(Some(app.clone()), service(Life::Stopped, Some(set_up())), "");
+            assert_eq!((now.kind, now.by_service), (Kind::ServiceStopped, true));
+            // With Wayland it could not ask, so the app does.
+            let now = handed(Some(app.clone()), service(Life::Runs, Some(set_up())), "wayland");
+            assert_eq!((now.kind, now.by_service, now.no_service_why), (Kind::NotAdded, false, "wayland"));
+            // Its helper says nothing: it has just started, or a Wayland session is in front.
+            for status in [None, Some(Status::default())] {
+                assert_eq!(handed(Some(app.clone()), service(Life::Runs, status), "").kind, Kind::Starting);
+            }
+            let dark = Status { no_screen: true, ..Status::default() };
+            assert_eq!(handed(Some(app.clone()), service(Life::Runs, Some(dark)), "wayland").kind, Kind::NoScreen);
+            // And where all is well the service is what is shown.
+            assert_eq!(handed(Some(app), service(Life::Runs, Some(added())), "").kind, Kind::Connected);
+        }
+        // The server removed both entries: this app can ask again.
+        let refused = App { online: false, refused: "removed".into(), ..app() };
+        let now = handed(Some(refused.clone()), None, "");
+        assert_eq!((now.kind, now.by_service), (Kind::Removed, false));
+        assert_eq!(handed(Some(refused), service(Life::Runs, Some(set_up())), "").kind, Kind::NotAdded);
+        let asking = Asking { server: "https://new.example".into(), code: "123 456".into(), confirm: false, request: String::new() };
+        let now = handed(Some(App { asking: Some(asking), ..app() }), None, "");
+        assert_eq!((now.kind, now.by_service), (Kind::Asking, false));
+        assert_eq!(handed(None, None, "").kind, Kind::Starting);
     }
 
     #[test]
@@ -656,7 +825,7 @@ mod tests {
         let text = serde_json::to_value(&now).unwrap();
         let mut names: Vec<_> = text.as_object().unwrap().keys().cloned().collect();
         names.sort();
-        let expected = "access after_restart asking by_service can_have_service connected files kind name no_service_why online problem server service_version";
+        let expected = "access after_restart asking busy by_service can_have_service connected files kind name no_service_why online problem server service_version";
         assert_eq!(names.join(" "), expected);
         assert_eq!((text["kind"].as_str(), text["after_restart"].as_str()), (Some("connected"), Some("signed_in")));
         for (kind, word) in [

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aboutSections, changelog, quitText, updateView, updateHint } from "./settings-logic";
+import { aboutSections, canRemove, changelog, quitText, removeText, updateView, updateHint } from "./settings-logic";
 
 describe("what Settings says about updates", () => {
   it("offers to look when nothing is known", () => {
@@ -76,12 +76,42 @@ describe("the line under the update switches", () => {
   });
 });
 
+const app = { kind: "connected", by_service: false } as const;
+const service = { kind: "connected", by_service: true } as const;
+
 describe("the question before quitting", () => {
   it("says that nobody can connect, and when that ends", () => {
-    expect(quitText("Remvanta", "this PC", false, true)).toBe("Until Remvanta is started again, nobody can connect to this PC. It starts by itself the next time you sign in.");
-    expect(quitText("Remvanta", "this PC", false, false)).not.toContain("by itself");
+    expect(quitText("Remvanta", "this PC", app, true)).toBe("Until Remvanta is started again, nobody can connect to this PC. It starts by itself the next time you sign in.");
+    expect(quitText("Remvanta", "this PC", app, false)).not.toContain("by itself");
   });
   it("does not say so where the service shares the PC", () => {
-    expect(quitText("Remvanta", "this PC", true, true)).toContain("goes on sharing");
+    expect(quitText("Remvanta", "this PC", service, true)).toContain("goes on sharing");
+  });
+  it("does not say that a service shares the PC when it does not", () => {
+    expect(quitText("Remvanta", "this PC", { kind: "service_stopped", by_service: true }, true)).toContain("is not running");
+    for (const by_service of [true, false]) {
+      const removed = quitText("Remvanta", "this PC", { kind: "removed", by_service }, true);
+      expect(removed).toContain("does not accept this PC any more");
+      expect(removed).not.toContain("sharing");
+      expect(quitText("Remvanta", "this PC", { kind: "not_added", by_service }, true)).not.toContain("sharing");
+    }
+  });
+});
+
+describe("removing this computer", () => {
+  it("is there for the app and for the service, and only where there is something to remove", () => {
+    expect(canRemove(app, true)).toBe(true);
+    expect(canRemove(app, false)).toBe(false);
+    expect(canRemove(service, false)).toBe(true);
+    expect(canRemove({ kind: "removed", by_service: true }, false)).toBe(true);
+    for (const kind of ["not_added", "asking", "starting", "service_stopped"] as const) expect(canRemove({ kind, by_service: true }, true), kind).toBe(false);
+    expect(canRemove(null, true)).toBe(false);
+  });
+  it("says that the entry stays on the web page, unless the server has removed it", () => {
+    expect(removeText("this PC", app)).toContain("remove it there too");
+    expect(removeText("this PC", app)).not.toContain("administrator");
+    expect(removeText("this PC", service)).toContain("An administrator has to agree.");
+    expect(removeText("this PC", service)).toContain("remove it there too");
+    expect(removeText("this PC", { kind: "removed", by_service: false })).not.toContain("remove it there too");
   });
 });

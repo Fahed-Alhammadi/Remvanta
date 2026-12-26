@@ -2,7 +2,8 @@
 //! in as the JSON of docs/core-interface.md, events come out the same way.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
 use remvanta_engine::{AudioMode, ClipboardMode, Command, Config, Engine, Event, InputMode, UpdateConfig};
@@ -20,13 +21,15 @@ pub struct Pipe {
     core: Mutex<Core>,
     /// Held while the core is started again as another one, which takes a moment.
     turn: Mutex<()>,
-    /// Who needs the core to stay the one it is (`hold`).
-    holds: Arc<AtomicUsize>,
+    /// Something needs the core to stay the one it is (`hold`).
+    held: Arc<AtomicBool>,
     track: Mutex<Track>,
     /// What the core last said about this computer. None until it has.
     said: Mutex<Option<App>>,
     /// Who waits for the direct connections this app hands over to the service.
     given: Mutex<Option<std::sync::mpsc::Sender<serde_json::Value>>>,
+    /// Who waits for the server's line with which the service takes this computer over.
+    line: Mutex<Option<Sender<Result<String, String>>>>,
 }
 
 #[derive(Default)]
@@ -42,11 +45,11 @@ struct Core {
 pub const NO_CORE: &str = "Remvanta is busy with itself for a moment. Try again in a minute.";
 
 /// The core stays the one it is until this is dropped.
-pub struct Held(Arc<AtomicUsize>);
+pub struct Held(Arc<AtomicBool>);
 
 impl Drop for Held {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 
@@ -92,11 +95,21 @@ impl Pipe {
     }
 
     /// For work that would lose its way if the core were started again in between. Waits for one
-    /// that is being started just now.
-    pub fn hold(&self) -> Held {
+    /// that is being started just now. None: somebody else holds it.
+    pub fn hold(&self) -> Option<Held> {
         let _turn = self.turn.lock();
-        self.holds.fetch_add(1, Ordering::SeqCst);
-        Held(self.holds.clone())
+        (!self.held.swap(true, Ordering::SeqCst)).then(|| Held(self.held.clone()))
+    }
+
+    pub fn is_held(&self) -> bool {
+        self.held.load(Ordering::SeqCst)
+    }
+
+    /// What the core said when it was asked for the server's line. An error that comes meanwhile is the
+    /// answer too. True: somebody waited for it.
+    fn line_is(&self, line: Result<&str, &str>) -> bool {
+        let waits = self.line.lock().ok().and_then(|mut slot| slot.take());
+        waits.is_some_and(|waits| waits.send(line.map(str::to_owned).map_err(str::to_owned)).is_ok())
     }
 
     /// Starts the core again when it should share this computer and does not, or the other way
@@ -108,7 +121,7 @@ impl Pipe {
             return;
         }
         let Ok(_turn) = self.turn.lock() else { return };
-        if self.holds.load(Ordering::SeqCst) > 0 || self.busy() {
+        if self.is_held() || self.busy() {
             return;
         }
         let old = {
@@ -139,6 +152,25 @@ impl Pipe {
             // The next look tries it again.
             Err(error) => remvanta_engine::note(&format!("the core could not be started again: {error}")),
         }
+    }
+
+    /// Asks the server for the line with which the service takes this computer's place.
+    #[cfg(any(windows, target_os = "linux"))]
+    fn ask_for_the_line(&self) -> Result<String, String> {
+        let (sender, heard) = std::sync::mpsc::channel();
+        if let Ok(mut slot) = self.line.lock() {
+            *slot = Some(sender);
+        }
+        let line = if self.send(Command::Handover) {
+            let late = |_| Err("The server did not answer in time. Try again in a moment.".into());
+            heard.recv_timeout(std::time::Duration::from_secs(45)).unwrap_or_else(late)
+        } else {
+            Err(NO_CORE.into())
+        };
+        if let Ok(mut slot) = self.line.lock() {
+            *slot = None;
+        }
+        line
     }
 
     fn keep(&self, engine: Engine, host: bool) {
@@ -220,7 +252,7 @@ fn config(app: &AppHandle, state_dir: PathBuf, host: bool) -> Config {
 /// Whether this app shares the computer, or the service does. `folder`: the app's own.
 fn shares(folder: &Path) -> bool {
     let seen = service::seen();
-    standing::app_shares(seen.is_some(), seen.and_then(|seen| seen.status).as_ref(), standing::marked(folder))
+    standing::app_shares(seen.is_some(), seen.and_then(|seen| seen.status).as_ref(), standing::noted(folder))
 }
 
 /// The core of a version that is being tried (`trial.rs`). It says in the trial's folder how
@@ -256,50 +288,42 @@ pub struct TriedCore {
     _engine: Mutex<Engine>,
 }
 
-/// The server gave the line with which the system service takes this PC over. An
-/// administrator sets the service up with it (the system asks); once the service says the PC
-/// is added, the server keeps this app's own entry as an app only, and the app stops sharing.
-/// Not on the core's own thread, which must stay free.
-fn take_over(app: &AppHandle, line: &str) {
-    #[cfg(any(windows, target_os = "linux"))]
-    {
-        let (app, line) = (app.clone(), line.to_owned());
-        std::thread::spawn(move || {
-            use crate::service::{system, taken_over};
-            let pipe = app.state::<Pipe>();
-            // The core that speaks with the service here must live until all is said.
-            let _held = pipe.hold();
-            let before = system::read_status();
-            let said = pipe.said().unwrap_or_default();
-            // A PC whose person is asked for each connection stays that way.
-            let words = service::take_over_arguments(&line, said.unattended, said.files);
-            let done = words.ok_or("The server's line could not be used.".to_owned()).and_then(|words| set_up(&app, false, &words));
-            // The PC may have moved to the service although its direct connections did not:
-            // that is told.
-            if let Ok(Some(message)) | Err(message) = &done {
-                let _ = app.emit(
-                    "core",
-                    serde_json::json!({"event": "error", "code": "SERVICE_SETUP", "message": message, "session_id": null}).to_string(),
-                );
-            }
-            if done.is_err() {
-                return;
-            }
-            // The code lives ten minutes; the administrator may take a while to agree.
-            for _ in 0..300 {
-                std::thread::sleep(std::time::Duration::from_secs(2));
-                if taken_over(before.as_ref(), system::read_status().as_ref(), &said.server) {
-                    remvanta_engine::note("the service has taken this PC over; the app stays added and no longer shares it");
-                    for command in service::stand_back() {
-                        pipe.send(command);
-                    }
-                    return;
-                }
-            }
-        });
+/// Hands this computer over to the system service, which is put in place for it. The server gives a line, an
+/// administrator sets the service up with it (the system asks), and the server keeps this app's own entry as an
+/// app only. Comes back once the service says that this computer is its own. An error: this app goes on as before,
+/// unless the service was set up and only does not say so. The caller holds the core.
+#[cfg(any(windows, target_os = "linux"))]
+pub fn take_over(app: &AppHandle) -> Result<(), String> {
+    use std::time::{Duration, Instant};
+    let pipe = app.state::<Pipe>();
+    // What is left of a service that is gone counts for nothing.
+    let before = service::seen().and_then(|seen| seen.status);
+    let said = pipe.said().ok_or(NO_CORE)?;
+    let line = pipe.ask_for_the_line()?;
+    // A PC whose person is asked for each connection stays that way.
+    let words = service::take_over_arguments(&line, said.unattended, said.files).ok_or("The server's line could not be used.")?;
+    if let Some(message) = set_up(app, false, &words)? {
+        remvanta_engine::note(&message);
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
-    let _ = (app, line);
+    // The service has used the line: from now on the server lets nobody connect to this app.
+    standing::note_hand_over(app.state::<Shell>().state_dir(), said.device_id);
+    let started = Instant::now();
+    while !service::taken_over(before.as_ref(), service::system::read_status().as_ref(), &said.server) {
+        if started.elapsed() > Duration::from_secs(60) {
+            return Err("The service is set up, but it does not say that it shares this computer. Look here again in a minute.".into());
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    remvanta_engine::note("the service has taken this PC over; the app stays added and no longer shares it");
+    for command in service::stand_back() {
+        pipe.send(command);
+    }
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn take_over(_app: &AppHandle) -> Result<(), String> {
+    service::administer(false, "service-setup")
 }
 
 /// Sets the system service up, from this very program, and hands it the direct connections
@@ -307,20 +331,27 @@ fn take_over(app: &AppHandle, line: &str) {
 /// nothing: the app's key signs that the service's key takes its place. `there`: the service
 /// is set up already, and its own program is used.
 ///
-/// An error: nothing was set up. A text: the service is there, but why the direct
-/// connections did not move. This app keeps them then.
+/// An error: the service has not been given this computer. A text: it was, but the direct
+/// connections did not move. They end then: once the service shares this computer, this app's port is closed.
 #[cfg(any(windows, target_os = "linux"))]
 pub fn set_up(app: &AppHandle, there: bool, words: &str) -> Result<Option<String>, String> {
-    let pipe = app.state::<Pipe>();
-    let _held = pipe.hold();
-    let direct = pipe.said().is_some_and(|said| said.direct == Some(true));
+    let direct = app.state::<Pipe>().said().is_some_and(|said| said.direct == Some(true));
     service::system::converse(there, words, |talk| Ok(if direct { hand_over(app, talk).err() } else { None }))
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn set_up(_app: &AppHandle, there: bool, words: &str) -> Result<Option<String>, String> {
+    service::administer(there, words).map(|()| None)
 }
 
 #[cfg(any(windows, target_os = "linux"))]
 fn hand_over(app: &AppHandle, talk: &mut crate::service::direct::Talk) -> Result<(), String> {
     use serde_json::json;
-    let failed = |why: &str| format!("The service is set up, but the direct connections were not moved to it: {why}");
+    let failed = |why: &str| {
+        format!(
+            "The direct connections were not moved to the service. Once it shares this computer, nobody reaches it by its address: {why}"
+        )
+    };
     let key = talk.ask(&json!({ "cmd": "direct_key" })).map_err(|e| failed(&e))?;
     let key = key["public_key"].as_str().ok_or_else(|| failed("it gave no key."))?.to_owned();
     let pipe = app.state::<Pipe>();
@@ -343,6 +374,7 @@ fn hand_over(app: &AppHandle, talk: &mut crate::service::direct::Talk) -> Result
             Ok(())
         }
         Err(error) => {
+            // Until the service shares this computer they go on here.
             if listening {
                 pipe.send(Command::DirectHost { enabled: true });
             }
@@ -376,10 +408,17 @@ fn begin(app: &AppHandle, host: bool) -> Result<Engine, String> {
         {
             return remvanta_engine::note(message);
         }
-        let Ok(json) = serde_json::to_string(&event) else { return };
-        if let Event::Handover { join_line } = &event {
-            take_over(&handle, join_line);
+        if let Event::Error { message, session_id: None, .. } = &event
+            && handle.state::<Pipe>().line_is(Err(message))
+        {
+            return;
         }
+        // For no page either: a computer can be added with it.
+        if let Event::Handover { join_line } = &event {
+            handle.state::<Pipe>().line_is(Ok(join_line));
+            return;
+        }
+        let Ok(json) = serde_json::to_string(&event) else { return };
         if let Ok(mut said) = handle.state::<Pipe>().said.lock() {
             hear(&mut said, &event);
         }
@@ -406,10 +445,26 @@ fn begin(app: &AppHandle, host: bool) -> Result<Engine, String> {
 /// Keeps what an event says about this computer.
 fn hear(said: &mut Option<App>, event: &Event) {
     match event {
-        Event::State { server, enrolled, device_name, signed_in, user, online, unattended, files, asking, refused, .. } => {
+        Event::State {
+            server,
+            enrolled,
+            device_id,
+            device_name,
+            signed_in,
+            user,
+            online,
+            unattended,
+            files,
+            asking,
+            refused,
+            app_only,
+            ..
+        } => {
             let before = said.take().unwrap_or_default();
             *said = Some(App {
                 enrolled: *enrolled,
+                device_id: device_id.filter(|_| *enrolled),
+                app_only: *app_only,
                 name: device_name.clone(),
                 server: server.clone(),
                 online: *online,
@@ -444,7 +499,6 @@ fn may_ask(command: &Command, dev: bool) -> bool {
             | Command::ConfirmAsking { .. }
             | Command::StopAsking
             | Command::Unenroll
-            | Command::Handover
             | Command::Decide { .. }
             | Command::End { .. }
             | Command::SetUnattended { .. }
@@ -491,7 +545,6 @@ mod tests {
             r#"{"cmd":"confirm_asking","code":"1"}"#.into(),
             r#"{"cmd":"stop_asking"}"#.into(),
             r#"{"cmd":"unenroll"}"#.into(),
-            r#"{"cmd":"handover"}"#.into(),
             format!(r#"{{"cmd":"decide","session_id":"{id}","approve":true}}"#),
             format!(r#"{{"cmd":"end","session_id":"{id}"}}"#),
             r#"{"cmd":"set_unattended","enabled":true}"#.into(),
@@ -502,6 +555,7 @@ mod tests {
         }
         for no in [
             r#"{"cmd":"join","line":"https://r.example#CODE"}"#.to_owned(),
+            r#"{"cmd":"handover"}"#.into(),
             r#"{"cmd":"sign_in"}"#.into(),
             r#"{"cmd":"devices"}"#.into(),
             r#"{"cmd":"set_hosting","enabled":true}"#.into(),
@@ -523,10 +577,59 @@ mod tests {
         assert!(pipe.added(), "nothing is known yet");
         pipe.shutdown();
         assert!(pipe.is_over());
-        let (one, other) = (pipe.hold(), pipe.hold());
-        drop(one);
-        assert_eq!(pipe.holds.load(Ordering::SeqCst), 1);
-        drop(other);
-        assert_eq!(pipe.holds.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn only_one_thing_at_a_time_holds_the_core() {
+        let pipe = Pipe::default();
+        let held = pipe.hold();
+        assert!(held.is_some() && pipe.is_held());
+        assert!(pipe.hold().is_none(), "an update waits while the service takes over, and the other way round");
+        assert!(pipe.is_held(), "and the one that was refused lets nothing go");
+        drop(held);
+        assert!(!pipe.is_held() && pipe.hold().is_some());
+    }
+
+    #[test]
+    fn the_servers_line_goes_to_who_waits_for_it_and_only_once() {
+        let pipe = Pipe::default();
+        assert!(!pipe.line_is(Err("No.")), "an error nobody waits for is the pages'");
+        let (sender, heard) = std::sync::mpsc::channel();
+        *pipe.line.lock().unwrap() = Some(sender);
+        assert!(pipe.line_is(Err("The server is away.")));
+        assert_eq!(heard.recv().unwrap(), Err("The server is away.".into()));
+        assert!(!pipe.line_is(Ok("https://r.example#CODE")));
+    }
+
+    #[test]
+    fn what_the_server_keeps_the_app_as_is_heard() {
+        let id = "00000000-0000-0000-0000-000000000001";
+        let state = |enrolled: bool| -> Event {
+            Event::State {
+                server: "https://r.example".into(),
+                organization: String::new(),
+                enrolled,
+                device_id: Some(id.parse().unwrap()),
+                device_name: "Den".into(),
+                verification_code: String::new(),
+                signed_in: false,
+                user: serde_json::Value::Null,
+                online: true,
+                hosting: true,
+                unattended: false,
+                files: true,
+                key_protection: String::new(),
+                log_file: String::new(),
+                refused: String::new(),
+                app_only: true,
+                asking: None,
+            }
+        };
+        let mut said = None;
+        hear(&mut said, &state(true));
+        let app = said.clone().unwrap();
+        assert_eq!((app.app_only, app.device_id.map(|id| id.to_string()).as_deref()), (true, Some(id)));
+        hear(&mut said, &state(false));
+        assert_eq!(said.unwrap().device_id, None);
     }
 }
