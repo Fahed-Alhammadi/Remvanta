@@ -354,7 +354,7 @@ func TestAnAppWithAnOldSignInFallsBackToAsking(t *testing.T) {
 
 func TestLookingAtTheDiskNeedsFilesAndAFreshProof(t *testing.T) {
 	w := newBrowserWorld(t, "0.11.0")
-	w.beatAs(w.host, "0.11.0", false, "view", "files", "browse")
+	w.beatAs(w.host, "0.11.0", false, "view", "control", "files", "browse")
 	allow := func(revision string, names ...string) {
 		t.Helper()
 		body := policyBody("Support")
@@ -367,16 +367,16 @@ func TestLookingAtTheDiskNeedsFilesAndAFreshProof(t *testing.T) {
 		t.Helper()
 		return w.owner.do("POST", "/sessions", map[string]any{"device_id": w.host.dev.id, "capabilities": names}, want)
 	}
-	// Without the right to pass files there is nothing to look for.
-	allow("1", "view", "browse")
-	ask(201, "view", "files", "browse")
-	if got := fmt.Sprint(w.host.expect("session.requested").Payload["requested_capabilities"]); got != "[view]" {
+	// Without the right to pass files there is nothing to look for, and a file put anywhere is as much as control.
+	allow("1", "view", "files", "browse")
+	ask(201, "view", "control", "files", "browse")
+	if got := fmt.Sprint(w.host.expect("session.requested").Payload["requested_capabilities"]); got != "[view files]" {
 		t.Fatalf("offered %s", got)
 	}
-	allow("2", "view", "files", "browse") // this also ends that session
+	allow("2", "view", "control", "files", "browse") // this also ends that session
 	w.hn.advance(11 * time.Minute)
 	w.owner.bearer = w.hn.deviceToken(w.browser.dev)
-	if got := ask(403, "view", "files", "browse").code(); got != "STEP_UP_REQUIRED" {
+	if got := ask(403, "view", "control", "files", "browse").code(); got != "STEP_UP_REQUIRED" {
 		t.Fatalf("got %s", got)
 	}
 	ask(201, "view", "files")

@@ -21,7 +21,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::disk::{self, Entry, Part, Person, Place};
+use crate::disk::{self, Entry, Part, Place};
 
 /// The most one file may be.
 pub const MAX_FILE: u64 = 1 << 30;
@@ -108,6 +108,31 @@ enum Control {
         id: u32,
         code: String,
     },
+    /// So much of a file for a chosen folder is on the disk.
+    Got {
+        id: u32,
+        bytes: u64,
+    },
+    /// Every file is off and no question is answered any more: the screen was locked, or the worker ended.
+    Gone {
+        code: String,
+    },
+}
+
+/// What a page that asks is told when nothing can be done for it now: at the lock screen, or without a worker.
+/// None for a message that needs no answer.
+pub fn no_answer(data: &[u8], code: &str) -> Option<String> {
+    let code = code.to_owned();
+    let answer = match serde_json::from_slice::<Control>(data).ok()? {
+        Control::List { id, .. } | Control::Fetch { id, .. } => Control::Refused { id, code },
+        Control::Offer { id, .. } => Control::Reject { id, code },
+        _ => return None,
+    };
+    serde_json::to_string(&answer).ok()
+}
+
+pub fn gone(code: &str) -> String {
+    serde_json::to_string(&Control::Gone { code: code.to_owned() }).unwrap_or_default()
 }
 
 /// One change of one transfer, for the app. Never carries file contents.
@@ -129,31 +154,8 @@ pub struct Update {
 /// News from the thread that reads a file and sends it.
 #[derive(Debug)]
 pub enum Progress {
-    Sent {
-        id: u32,
-        bytes: u64,
-    },
-    Finished {
-        id: u32,
-        error: Option<&'static str>,
-    },
-    /// The look at a folder is over.
-    Listed,
-    /// A file that was asked for is open, or why not.
-    Opened {
-        asked: u32,
-        file: Result<(File, String, u64), &'static str>,
-    },
-    /// The place for a file that comes is made.
-    Made {
-        id: u32,
-        part: Result<(File, Part), &'static str>,
-    },
-    /// A file that came has its name.
-    Kept {
-        id: u32,
-        path: Result<PathBuf, &'static str>,
-    },
+    Sent { id: u32, bytes: u64 },
+    Finished { id: u32, error: Option<&'static str> },
 }
 
 pub type Notify = Arc<dyn Fn(Progress) + Send + Sync>;
@@ -173,8 +175,8 @@ struct Incoming {
     shown: Instant,
     /// The folder the person at the controller chose.
     to: Option<PathBuf>,
-    /// A thread makes its place, or gives it its name.
-    waits: bool,
+    /// How much of it the sender was told about: it sends no more than a little ahead of that.
+    told: u64,
 }
 
 struct Outgoing {
@@ -200,15 +202,12 @@ enum Source {
     Gone,
 }
 
-/// What a session with `browse` may do on top: the disk, as the person who is signed in.
-pub struct Browse {
-    pub person: Option<Person>,
-}
+/// The sender of a file for a chosen folder hears of every this many bytes that they are on the disk.
+const TOLD_EVERY: u64 = 1 << 20;
 
 pub struct Transfers {
-    browse: Option<Browse>,
-    /// Looks at the disk that are not over.
-    looking: usize,
+    /// The session may look at the whole disk. Only in the worker, which runs as the person whose disk it is.
+    browse: bool,
     /// Free bytes on the disk that holds a folder. Tests replace it.
     space: fn(&Path) -> Option<u64>,
     dir: PathBuf,
@@ -277,10 +276,9 @@ fn free_path(dir: &Path, name: &str, attempt: u32) -> PathBuf {
 
 impl Transfers {
     /// `dir` is where received files go. `auto_accept` is true on a host.
-    pub fn new(dir: PathBuf, auto_accept: bool, browse: Option<Browse>, wire: Arc<dyn Wire>, notify: Notify) -> Self {
+    pub fn new(dir: PathBuf, auto_accept: bool, browse: bool, wire: Arc<dyn Wire>, notify: Notify) -> Self {
         Transfers {
             browse,
-            looking: 0,
             dir,
             auto_accept,
             wire,
@@ -423,105 +421,50 @@ impl Transfers {
                 self.say(&Control::Cancel { id });
                 Some(Self::out_update(id, &o, "failed", error))
             }
-            Progress::Listed => {
-                self.looking = self.looking.saturating_sub(1);
-                None
-            }
-            Progress::Opened { asked, file } => self.opened(asked, file),
-            Progress::Made { id, part } => {
-                // Dropping the part removes the file: nobody waits for it any more.
-                let i = self.incoming.get_mut(&id).filter(|i| i.waits)?;
-                i.waits = false;
-                match part {
-                    Ok((file, part)) => {
-                        i.writing = Some(Writing { file, part, hasher: Sha256::new(), got: 0, seq: 0 });
-                        self.say(&Control::Accept { id });
-                        Some(Self::in_update(id, self.incoming.get(&id)?, "active", "", ""))
-                    }
-                    Err(code) => self.fail_incoming(id, code),
-                }
-            }
-            Progress::Kept { id, path } => {
-                self.incoming.get(&id).filter(|i| i.waits)?;
-                match path {
-                    Ok(path) => self.saved(id, &path),
-                    Err(code) => self.fail_incoming(id, code),
-                }
-            }
         }
     }
 
     // ----------------------------------------------------------- browsing
 
-    /// The person whose disk it is, when this session may look at it now.
-    fn disk(&self) -> Result<Option<Person>, &'static str> {
-        let person = &self.browse.as_ref().ok_or("not_allowed")?.person;
-        if disk::here(person.as_ref()) { Ok(person.clone()) } else { Err("nobody") }
-    }
-
-    fn refuse(&self, id: u32, code: &str) {
-        self.say(&Control::Refused { id, code: code.to_owned() });
-    }
-
-    fn list(&mut self, id: u32, path: String) {
-        let start = path.is_empty();
-        let target = if start { Ok(PathBuf::new()) } else { disk::local_path(&path) };
-        let (person, target) = match (self.disk(), target) {
-            (Ok(person), Ok(target)) if self.looking < MAX_ACTIVE => (person, target),
-            (Err(code), _) | (_, Err(code)) => return self.refuse(id, code),
-            _ => return self.refuse(id, "busy"),
+    fn list(&self, id: u32, path: &str) -> Result<(), &'static str> {
+        if !self.browse {
+            return Err("not_allowed");
+        }
+        let (folder, mut places) = if path.is_empty() {
+            let home = std::env::home_dir().ok_or("failed")?;
+            (disk::list(&home)?, disk::places(&home))
+        } else {
+            (disk::list(&disk::local_path(path)?)?, Vec::new())
         };
-        self.looking += 1;
-        let (wire, notify) = (self.wire.clone(), self.notify.clone());
-        let work = move |home: &Path| {
-            let folder = disk::list(if start { home } else { &target })?;
-            Ok((folder, if start { disk::places(home) } else { Vec::new() }))
-        };
-        disk::as_person(person, work, move |found| {
-            let tell = |message: &Control| serde_json::to_string(message).is_ok_and(|json| wire.send(json.as_bytes(), false));
-            match found {
-                Err(code) => drop(tell(&Control::Refused { id, code: code.to_owned() })),
-                Ok((folder, mut places)) => {
-                    let mut parts = folder.entries.chunks(disk::PER_MESSAGE).peekable();
-                    loop {
-                        let entries = parts.next().unwrap_or_default().to_vec();
-                        let last = parts.peek().is_none();
-                        let (path, parent) = (folder.path.clone(), folder.parent.clone());
-                        let message =
-                            Control::Listing { id, path, parent, places: std::mem::take(&mut places), entries, cut: folder.cut, last };
-                        if !tell(&message) || last {
-                            break;
-                        }
-                    }
-                }
+        let mut pieces = disk::pieces(folder.entries).into_iter().peekable();
+        while let Some(entries) = pieces.next() {
+            let (path, parent, places) = (folder.path.clone(), folder.parent.clone(), std::mem::take(&mut places));
+            let last = pieces.peek().is_none();
+            if !self.say(&Control::Listing { id, path, parent, places, entries, cut: folder.cut, last }) {
+                break;
             }
-            notify(Progress::Listed);
-        });
+        }
+        Ok(())
     }
 
-    fn fetch(&mut self, asked: u32, path: &str) {
-        let (person, target) = match (self.disk(), disk::local_path(path)) {
-            (Ok(person), Ok(target)) if self.looking < MAX_ACTIVE && self.outgoing.len() < MAX_ACTIVE => (person, target),
-            (Err(code), _) | (_, Err(code)) => return self.refuse(asked, code),
-            _ => return self.refuse(asked, "busy"),
-        };
-        self.looking += 1;
-        let notify = self.notify.clone();
-        disk::as_person(person, move |_| disk::open(&target), move |file| notify(Progress::Opened { asked, file }));
-    }
-
-    fn opened(&mut self, asked: u32, file: Result<(File, String, u64), &'static str>) -> Option<Update> {
-        self.looking = self.looking.saturating_sub(1);
-        let (file, name, size) = match file {
-            Ok((_, _, size)) if size > MAX_FILE => return self.refused(asked, "too_large"),
-            Ok((_, _, size)) if self.sent + size > MAX_SESSION => return self.refused(asked, "session_limit"),
-            Ok(_) if self.outgoing.len() >= MAX_ACTIVE => return self.refused(asked, "busy"),
-            Ok(file) => file,
-            Err(code) => return self.refused(asked, code),
-        };
+    /// Offers a file that the controller asked for by its path.
+    fn fetch(&mut self, asked: u32, path: &str) -> Result<Update, &'static str> {
+        if !self.browse {
+            return Err("not_allowed");
+        }
+        if self.outgoing.len() >= MAX_ACTIVE {
+            return Err("busy");
+        }
+        let (file, name, size) = disk::open(&disk::local_path(path)?)?;
+        if size > MAX_FILE {
+            return Err("too_large");
+        }
+        if self.sent + size > MAX_SESSION {
+            return Err("session_limit");
+        }
         let id = self.next;
         if !self.say(&Control::Offer { id, name: name.clone(), size, answers: Some(asked), to: None }) {
-            return None;
+            return Err("failed");
         }
         self.next += 1;
         self.sent += size;
@@ -538,25 +481,28 @@ impl Transfers {
         };
         let update = Self::out_update(id, &outgoing, "offered", "");
         self.outgoing.insert(id, outgoing);
-        Some(update)
-    }
-
-    fn refused(&self, id: u32, code: &str) -> Option<Update> {
-        self.refuse(id, code);
-        None
+        Ok(update)
     }
 
     // ---------------------------------------------------------- receiving
 
+    /// Where this file goes: the folder that was chosen for it, or the one for received files.
+    fn folder(&self, i: &Incoming) -> PathBuf {
+        i.to.clone().unwrap_or_else(|| self.dir.clone())
+    }
+
     fn open(&mut self, id: u32) -> Result<(), &'static str> {
-        let i = self.incoming.get_mut(&id).ok_or("unknown")?;
-        // The folder is this device's own choice. A link in its place could send files elsewhere.
-        std::fs::create_dir_all(&self.dir).map_err(|_| "disk")?;
-        if std::fs::symlink_metadata(&self.dir).map_err(|_| "disk")?.file_type().is_symlink() {
-            return Err("disk");
+        let i = self.incoming.get(&id).ok_or("disk")?;
+        let folder = self.folder(i);
+        if i.to.is_none() {
+            // The folder is this device's own choice. A link in its place could send files elsewhere.
+            std::fs::create_dir_all(&folder).map_err(|_| "disk")?;
+            if std::fs::symlink_metadata(&folder).map_err(|_| "disk")?.file_type().is_symlink() {
+                return Err("disk");
+            }
         }
-        let (file, part) = Part::make(&self.dir, TEMP_PREFIX, None).map_err(|_| "disk")?;
-        i.writing = Some(Writing { file, part, hasher: Sha256::new(), got: 0, seq: 0 });
+        let (file, part) = Part::make(&folder, TEMP_PREFIX)?;
+        self.incoming.get_mut(&id).ok_or("disk")?.writing = Some(Writing { file, part, hasher: Sha256::new(), got: 0, seq: 0 });
         Ok(())
     }
 
@@ -579,45 +525,26 @@ impl Transfers {
     /// The app's answer to an offered file.
     pub fn accept(&mut self, id: &str) -> Option<Update> {
         let id: u32 = id.strip_prefix("in-")?.parse().ok()?;
-        if self.incoming.get(&id)?.writing.is_some() || self.incoming.get(&id)?.waits {
+        if self.incoming.get(&id)?.writing.is_some() {
             return None;
-        }
-        if let Some(to) = self.incoming.get(&id)?.to.clone() {
-            return self.make_place(id, to);
         }
         // Room for this file, for what is still to come of the others, and a reserve. When
         // the system cannot say how much is free, the file is taken and a full disk shows
         // as `disk` while writing.
-        let _ = std::fs::create_dir_all(&self.dir);
+        let folder = self.folder(self.incoming.get(&id)?);
+        if self.incoming.get(&id)?.to.is_none() {
+            let _ = std::fs::create_dir_all(&folder);
+        }
         let size = self.incoming.get(&id)?.size;
         let coming: u64 = self.incoming.values().filter_map(|i| i.writing.as_ref().map(|w| i.size.saturating_sub(w.got))).sum();
-        if (self.space)(&self.dir).is_some_and(|free| free < size.saturating_add(coming).saturating_add(RESERVE)) {
+        if (self.space)(&folder).is_some_and(|free| free < size.saturating_add(coming).saturating_add(RESERVE)) {
             return self.fail_incoming(id, "no_space");
         }
-        if self.open(id).is_err() {
-            return self.fail_incoming(id, "disk");
+        if let Err(code) = self.open(id) {
+            return self.fail_incoming(id, code);
         }
         self.say(&Control::Accept { id });
         Some(Self::in_update(id, self.incoming.get(&id)?, "active", "", ""))
-    }
-
-    /// The same for a folder that the person at the controller chose. The answer comes once the place is made.
-    fn make_place(&mut self, id: u32, to: PathBuf) -> Option<Update> {
-        let person = match self.disk() {
-            Ok(person) => person,
-            Err(code) => return self.fail_incoming(id, code),
-        };
-        let (space, notify, owner) = (self.space, self.notify.clone(), person.clone());
-        let size = self.incoming.get(&id)?.size;
-        self.incoming.get_mut(&id)?.waits = true;
-        let work = move |_: &Path| {
-            if space(&to).is_some_and(|free| free < size.saturating_add(RESERVE)) {
-                return Err("no_space");
-            }
-            Part::make(&to, TEMP_PREFIX, owner)
-        };
-        disk::as_person(person, work, move |part| notify(Progress::Made { id, part }));
-        None
     }
 
     /// Stops a transfer in either direction and removes what was received of it.
@@ -636,7 +563,7 @@ impl Transfers {
 
     /// A text message from the other side.
     pub fn text(&mut self, data: &[u8]) -> Option<Update> {
-        if data.len() > if self.browse.is_some() { 4 * disk::LONGEST_PATH } else { 2048 } {
+        if data.len() > if self.browse { 4 * disk::LONGEST_PATH } else { 2048 } {
             return None;
         }
         match serde_json::from_slice::<Control>(data).ok()? {
@@ -644,7 +571,7 @@ impl Transfers {
                 if self.incoming.contains_key(&id) {
                     return None;
                 }
-                let to = match to.map(|to| self.disk().and_then(|_| disk::local_path(&to))).transpose() {
+                let to = match to.map(|to| if self.browse { disk::local_path(&to) } else { Err("not_allowed") }).transpose() {
                     Ok(to) => to,
                     Err(code) => {
                         self.say(&Control::Reject { id, code: code.to_owned() });
@@ -668,7 +595,7 @@ impl Transfers {
                 }
                 self.received += size;
                 self.received_files += 1;
-                self.incoming.insert(id, Incoming { name, size, writing: None, shown: Instant::now(), to, waits: false });
+                self.incoming.insert(id, Incoming { name, size, writing: None, shown: Instant::now(), to, told: 0 });
                 if self.auto_accept {
                     self.accept(&format!("in-{id}"))
                 } else {
@@ -676,44 +603,37 @@ impl Transfers {
                 }
             }
             Control::Done { id, sha256 } => {
-                let i = self.incoming.get_mut(&id).filter(|i| !i.waits)?;
+                let i = self.incoming.get_mut(&id)?;
                 let Some(mut w) = i.writing.take() else {
                     return self.fail_incoming(id, "bad_data");
                 };
                 let whole = w.got == i.size && w.file.flush().is_ok() && w.file.sync_all().is_ok();
                 let matches = hex::encode(w.hasher.clone().finalize()) == sha256.to_ascii_lowercase();
                 let name = i.name.clone();
-                let (part, chosen) = (w.part, i.to.clone());
                 drop(w.file);
                 if !whole || !matches {
-                    drop(part);
+                    drop(w.part);
                     return self.fail_incoming(id, if whole { "checksum" } else { "bad_data" });
                 }
-                let folder = chosen.clone().unwrap_or_else(|| self.dir.clone());
-                let keep = move || {
-                    // Whoever may read the folder may read the file: it was written as its owner's alone.
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-                        if let Ok(about) = std::fs::metadata(&folder) {
-                            let _ = std::fs::set_permissions(part.path(), std::fs::Permissions::from_mode(0o600 | (about.mode() & 0o044)));
-                        }
+                let folder = self.folder(self.incoming.get(&id)?);
+                // Whoever may read the folder may read the file: it was written as its owner's alone.
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+                    if let Ok(about) = std::fs::metadata(&folder) {
+                        let mode = 0o600 | (about.mode() & 0o044);
+                        let _ = std::fs::set_permissions(w.part.path(), std::fs::Permissions::from_mode(mode));
                     }
-                    let path = part.keep(|attempt| free_path(&folder, &name, attempt))?;
-                    mark_downloaded(&path);
-                    Ok(path)
-                };
-                if chosen.is_none() {
-                    return match keep() {
-                        Ok(path) => self.saved(id, &path),
-                        Err(code) => self.fail_incoming(id, code),
-                    };
                 }
-                self.incoming.get_mut(&id)?.waits = true;
-                let person = self.browse.as_ref().and_then(|browse| browse.person.clone());
-                let notify = self.notify.clone();
-                disk::as_person(person, move |_| keep(), move |path| notify(Progress::Kept { id, path }));
-                None
+                let Ok(path) = w.part.keep(|attempt| free_path(&folder, &name, attempt)) else {
+                    return self.fail_incoming(id, "disk");
+                };
+                mark_downloaded(&path);
+                let i = self.incoming.remove(&id)?;
+                self.say(&Control::Saved { id });
+                let mut update = Self::in_update(id, &i, "done", "", &path.to_string_lossy());
+                update.done = i.size;
+                Some(update)
             }
             Control::Cancel { id } => {
                 let i = self.drop_incoming(id)?;
@@ -721,15 +641,20 @@ impl Transfers {
                 Some(Self::in_update(id, &i, "cancelled", "", ""))
             }
             Control::List { id, path } => {
-                self.list(id, path);
+                if let Err(code) = self.list(id, &path) {
+                    self.say(&Control::Refused { id, code: code.to_owned() });
+                }
                 None
             }
-            Control::Fetch { id, path } => {
-                self.fetch(id, &path);
-                None
-            }
+            Control::Fetch { id, path } => match self.fetch(id, &path) {
+                Ok(update) => Some(update),
+                Err(code) => {
+                    self.say(&Control::Refused { id, code: code.to_owned() });
+                    None
+                }
+            },
             // Answers to a browser. This side never asks.
-            Control::Listing { .. } | Control::Refused { .. } => None,
+            Control::Listing { .. } | Control::Refused { .. } | Control::Got { .. } | Control::Gone { .. } => None,
             Control::Accept { id } => self.start_sending(id),
             Control::Reject { id, code } | Control::Failed { id, code } => {
                 let known = ["bad_name", "too_large", "session_limit", "busy", "disk", "no_space", "checksum", "bad_data", "cancelled"];
@@ -746,14 +671,6 @@ impl Transfers {
                 None
             }
         }
-    }
-
-    fn saved(&mut self, id: u32, path: &Path) -> Option<Update> {
-        let i = self.incoming.remove(&id)?;
-        self.say(&Control::Saved { id });
-        let mut update = Self::in_update(id, &i, "done", "", &path.to_string_lossy());
-        update.done = i.size;
-        Some(update)
     }
 
     /// A binary message: transfer id, sequence number, then file bytes.
@@ -777,6 +694,13 @@ impl Transfers {
         w.hasher.update(bytes);
         w.got += bytes.len() as u64;
         w.seq += 1;
+        let got = w.got;
+        if i.to.is_some() && got - i.told >= TOLD_EVERY {
+            i.told = got;
+            if let Ok(json) = serde_json::to_string(&Control::Got { id, bytes: got }) {
+                self.wire.send(json.as_bytes(), false);
+            }
+        }
         if i.shown.elapsed() < Duration::from_millis(250) {
             return None;
         }
@@ -886,7 +810,7 @@ mod tests {
         let notify: Notify = Arc::new(move |p| {
             let _ = tx.lock().unwrap().send(p);
         });
-        Side { transfers: Transfers::new(dir.to_owned(), auto_accept, None, out.clone(), notify), out, news, updates: Vec::new() }
+        Side { transfers: Transfers::new(dir.to_owned(), auto_accept, false, out.clone(), notify), out, news, updates: Vec::new() }
     }
 
     /// Passes messages both ways until nothing moves any more.
@@ -1204,7 +1128,7 @@ mod tests {
     /// A host with `browse`, and what a page would send and get.
     fn browsed(dir: &Path) -> Side {
         let mut host = side(&dir.join("own"), true);
-        host.transfers.browse = Some(Browse { person: None });
+        host.transfers.browse = true;
         host
     }
 

@@ -61,7 +61,6 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
   const [showFiles, setShowFiles] = useState(false);
   // Sound is asked for only when the person wants it: a computer starts recording what it plays for it.
   const [sound, setSound] = useState(() => localStorage.getItem(SOUND) === "on");
-  const [withSound, setWithSound] = useState(sound);
   const session = useRef<Session | undefined>(undefined);
   const video = useRef<HTMLVideoElement>(null);
   const stage = useRef<HTMLDivElement>(null);
@@ -76,14 +75,14 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
   useEffect(() => {
     setState(idle);
     setRemoteText("");
-    const s = new Session(user.id, id, ["view", ...(mayControl ? ["control", "clipboard", "files", "browse"] : []), ...(withSound ? ["audio"] : [])], setState, saveHere);
+    const s = new Session(user.id, id, ["view", ...(mayControl ? ["control", "clipboard", "files", "browse"] : []), ...(localStorage.getItem(SOUND) === "on" ? ["audio"] : [])], setState, saveHere);
     session.current = s;
     void s.start();
     // Leaving the page ends the session: a screen is never left streaming to a closed page.
     const leave = () => s.end();
     window.addEventListener("pagehide", leave);
     return () => { window.removeEventListener("pagehide", leave); s.end(); };
-  }, [user.id, id, attempt, mayControl, withSound]);
+  }, [user.id, id, attempt, mayControl]);
 
   useEffect(() => {
     if (video.current && video.current.srcObject !== (state.stream ?? null)) video.current.srcObject = state.stream ?? null;
@@ -98,7 +97,8 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
     localStorage.setItem(SOUND, on ? "on" : "off");
     setSound(on);
     // This session has no sound: a new one asks for it.
-    if (on && !state.sound) setWithSound(true);
+    if (on && !state.sound) setAttempt(attempt + 1);
+    if (!on) session.current?.noSound();
   };
 
   const live = state.phase === "connected" || state.phase === "reconnecting";

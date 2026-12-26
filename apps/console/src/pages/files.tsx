@@ -17,6 +17,7 @@ const errors: Record<string, string> = {
   session_limit: "This session has moved as much as one may (5 GB). Connect again to go on.",
   no_space: "There is not enough free space there.",
   disk: "It could not be written there.",
+  failed: "That computer could not do it. Try again.",
   busy: "That computer is busy with other files. Try again in a moment.",
   checksum: "It did not arrive whole. Try again.",
   bad_data: "It did not arrive whole. Try again.",

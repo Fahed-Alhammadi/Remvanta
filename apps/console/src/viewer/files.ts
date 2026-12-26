@@ -10,6 +10,8 @@ export const MAX_FILE = 2 ** 30;
 const AT_ONCE = 2;
 const HIGH_WATER = 1 << 20;
 const LOW_WATER = 256 * 1024;
+/** How far a file for a chosen folder may run ahead of what the computer has on its disk. */
+const AHEAD = 4 * 1024 * 1024;
 /** Received bytes are handed to the browser in pieces of this size, which it may keep on the disk. */
 const PIECE = 4 * 1024 * 1024;
 
@@ -37,6 +39,9 @@ interface Job extends Transfer {
   /** What a `fetch` was asked with. */
   asked?: number;
   accepted?: () => void;
+  /** Bytes on the computer's disk, and who waits for more of them. */
+  there?: number;
+  more?: () => void;
   got?: { parts: Blob[]; piece: ArrayBuffer[]; pieceSize: number; hash: ReturnType<typeof sha256.create>; seq: number };
 }
 
@@ -103,6 +108,7 @@ export class Files {
     job.error = error;
     job.got = undefined;
     job.accepted?.();
+    job.more?.();
     this.tell();
     this.go();
   }
@@ -157,8 +163,7 @@ export class Files {
   close() {
     if (this.closed) return;
     this.closed = true;
-    for (const look of [...this.looks.values()]) look.done({ error: "closed" });
-    for (const job of this.jobs) this.end(job, "failed", "closed");
+    this.gone("closed");
   }
 
   /** Starts what waits, as far as the computer takes more. */
@@ -197,6 +202,8 @@ export class Files {
         for (let from = 0; from < piece.length && !over(); from += CHUNK) {
           const bytes = piece.subarray(from, from + CHUNK);
           if (this.channel.bufferedAmount > HIGH_WATER) await this.drained();
+          // Only a computer that says how far it is, is waited for.
+          while (job.to && !over() && job.done - (job.there ?? 0) >= AHEAD) await new Promise<void>((resolve) => { job.more = resolve; });
           if (over()) return;
           hash.update(bytes);
           const message = new Uint8Array(8 + bytes.length);
@@ -254,12 +261,23 @@ export class Files {
       }
       case "offer": return this.offered(id, m);
       case "accept": sending?.accepted?.(); return;
+      case "got": if (sending) { sending.there = num(m.bytes); sending.more?.(); } return;
+      case "gone": return this.gone(str(m.code) || "failed");
       case "saved": if (sending) { sending.done = sending.size; this.end(sending, "done"); } return;
       case "reject":
       case "failed": if (sending) this.end(sending, "failed", str(m.code) || "failed"); return;
       case "cancel": if (getting) this.end(getting, "failed", "stopped"); return;
       case "done": if (getting) this.finished(getting, str(m.sha256)); return;
     }
+  }
+
+  /** The computer does nothing with files any more, until it is asked again. */
+  private gone(code: string) {
+    for (const look of [...this.looks.values()]) look.done({ error: code });
+    // All of them first: ending one would start the next.
+    for (const job of this.jobs) if (job.state === "waiting") { job.state = "failed"; job.error = code; }
+    for (const job of this.jobs) this.end(job, "failed", code);
+    this.tell();
   }
 
   private listing(id: number, m: Text) {

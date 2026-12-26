@@ -935,7 +935,7 @@ components:
     Capability:
       type: string
       enum: [view, control, clipboard, files, browse, audio, restart]
-      description: "`files`: send files to the computer. `browse`, only with `files`: look at the disk as the person signed in there, fetch files, and choose where one is saved. It needs a recent step-up."
+      description: "`files`: send files to the computer. `browse`, only with `files` and `control`: look at the disk as the person signed in there, fetch files, and choose where one is saved. It needs a recent step-up."
     Capabilities:
       type: array
       uniqueItems: true

@@ -92,3 +92,14 @@ public func remvantaMacOldStartChoice() -> Int32 {
     guard let chosen = UserDefaults.standard.object(forKey: "startAtLogin") as? Bool else { return -1 }
     return chosen ? 1 : 0
 }
+
+/// Whether the person this app runs for has the screen, unlocked. Not known means no.
+@_cdecl("remvanta_mac_unlocked")
+public func remvantaMacUnlocked() -> Bool {
+    guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
+          session[kCGSessionOnConsoleKey as String] as? Bool == true,
+          session[kCGSessionLoginDoneKey as String] as? Bool == true
+    else { return false }
+    // The key is there only while the screen is locked.
+    return session["CGSSessionScreenIsLocked"] as? Bool != true
+}

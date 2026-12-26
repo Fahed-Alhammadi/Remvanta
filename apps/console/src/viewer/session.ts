@@ -457,6 +457,12 @@ export class Session {
     this.finish("ended_by_controller", "");
   }
 
+  /** The computer stops recording what it plays. A new session brings it back. */
+  noSound() {
+    if (this.control?.readyState === "open") this.control.send('{"t":"nosound"}');
+    this.set({ sound: false });
+  }
+
   /** Shows another of the device's screens. The device answers with its list again. */
   selectDisplay(id: string) {
     if (this.state.phase === "connected" && this.control?.readyState === "open" && this.state.displays.some((d) => d.id === id)) {

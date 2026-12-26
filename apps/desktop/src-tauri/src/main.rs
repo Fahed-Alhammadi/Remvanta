@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod autostart;
+mod files;
 mod firewall;
 mod frames;
 mod hooks;
@@ -23,6 +24,7 @@ mod windows;
 use tauri::Manager;
 
 fn main() {
+    files::run_if_asked();
     // On Windows and Linux the same program is also the system service and its helper: a
     // first word picks that role, and the app itself never starts.
     #[cfg(any(windows, target_os = "linux"))]

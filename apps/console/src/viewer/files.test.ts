@@ -121,6 +121,34 @@ describe("files to the computer", () => {
     expect(bytes).toHaveLength(0);
   });
 
+  it("does not run far ahead of the computer's disk", async () => {
+    const { files, said, bytes, hear } = setup();
+    const size = 6 * 1024 * 1024;
+    files.send(new File([new Uint8Array(size)], "big"), "/home/me");
+    const id = said[0]!.id;
+    hear({ t: "accept", id });
+    await settle();
+    const sent = () => bytes.reduce((n, b) => n + b.byteLength - 8, 0);
+    expect(sent()).toBe(4 * 1024 * 1024);
+    hear({ t: "got", id, bytes: 1024 * 1024 });
+    await settle();
+    expect(sent()).toBe(5 * 1024 * 1024);
+    hear({ t: "got", id, bytes: 4 * 1024 * 1024 });
+    await settle();
+    expect(sent()).toBe(size);
+  });
+
+  it("ends everything at once when the screen there is locked", async () => {
+    const { files, said, hear, now } = setup();
+    const look = files.list("/");
+    for (const name of ["a", "b", "c"]) files.fetch(`/${name}`, name, 1);
+    const before = said.length;
+    hear({ t: "gone", code: "nobody" });
+    expect(await look).toEqual({ error: "nobody" });
+    expect(now().map((t) => t.error)).toEqual(["nobody", "nobody", "nobody"]);
+    expect(said.length, "nothing new was asked for").toBe(before);
+  });
+
   it("refuses here what the computer would refuse, and ends everything with the session", () => {
     const { files, said, now } = setup();
     files.fetch("/huge", "huge", MAX_FILE + 1);

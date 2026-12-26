@@ -60,6 +60,8 @@ pub struct Peer {
     /// Controller: the host's sound, once it arrived.
     heard: Arc<std::sync::Mutex<Option<RtcAudioTrack>>>,
     capture_stop: Arc<AtomicBool>,
+    /// Set when the sound is no longer wanted, or with the end.
+    sound_stop: Arc<AtomicBool>,
     capturing: bool,
     /// Channels opened by the other side arrive here.
     incoming: Arc<std::sync::Mutex<Vec<DataChannel>>>,
@@ -185,6 +187,7 @@ impl Peer {
             audio_source,
             heard: Arc::default(),
             capture_stop: Arc::default(),
+            sound_stop: Arc::default(),
             capturing: false,
             incoming: Arc::default(),
         })
@@ -261,6 +264,7 @@ impl Peer {
             audio_source: None,
             heard,
             capture_stop: Arc::default(),
+            sound_stop: Arc::default(),
             capturing: false,
             incoming,
         })
@@ -314,6 +318,11 @@ impl Peer {
         }
     }
 
+    /// Host: stops recording what this computer plays, for the rest of the session.
+    pub fn stop_sound(&self) {
+        self.sound_stop.store(true, Ordering::Relaxed);
+    }
+
     pub fn start_capture(&mut self, emit: &Emit, pattern: bool, audio: crate::audio::AudioMode) {
         let Some(source) = self.source.clone() else {
             return;
@@ -324,7 +333,7 @@ impl Peer {
         self.capturing = true;
         if let Some(sound) = self.audio_source.clone().filter(|_| audio != crate::audio::AudioMode::Off) {
             let emit = emit.clone();
-            crate::audio::start(sound, self.capture_stop.clone(), audio, tokio::runtime::Handle::current(), move |ok| {
+            crate::audio::start(sound, self.sound_stop.clone(), audio, tokio::runtime::Handle::current(), move |ok| {
                 emit(RtcEvent::AudioCapture(ok))
             });
         }
@@ -389,6 +398,7 @@ impl Peer {
     }
 
     pub fn close(&mut self) {
+        self.sound_stop.store(true, Ordering::Relaxed);
         self.capture_stop.store(true, Ordering::Relaxed);
         self.pc.close();
     }

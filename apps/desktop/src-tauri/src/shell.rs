@@ -24,6 +24,7 @@ struct Known {
     enrolled: bool,
     /// People of its group may use it when nobody is at it.
     unattended: bool,
+    no_files: bool,
     /// Its direct connections are turned on, whether or not they work right now. None until
     /// the core has said so.
     direct: Option<bool>,
@@ -66,6 +67,10 @@ impl Shell {
 
     /// Whether people connect to this computer with nobody here, as the core last said.
     #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn has_files(&self) -> bool {
+        !self.known().no_files
+    }
+
     pub fn is_unattended(&self) -> bool {
         self.known().unattended
     }
@@ -86,8 +91,8 @@ impl Shell {
 
     /// The core said whether this computer is added, and used with nobody here: the start-up
     /// entry follows.
-    pub fn on_server(&self, enrolled: bool, unattended: bool) {
-        self.learn(|known| (known.enrolled, known.unattended) = (enrolled, unattended));
+    pub fn on_server(&self, enrolled: bool, unattended: bool, files: bool) {
+        self.learn(|known| (known.enrolled, known.unattended, known.no_files) = (enrolled, unattended, !files));
     }
 
     /// The core said whether this computer is reached directly.
@@ -295,7 +300,7 @@ mod tests {
     use super::*;
 
     fn known(enrolled: bool, unattended: bool, direct: Option<bool>) -> Known {
-        Known { enrolled, unattended, direct }
+        Known { enrolled, unattended, no_files: false, direct }
     }
 
     #[test]

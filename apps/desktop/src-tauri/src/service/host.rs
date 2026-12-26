@@ -103,6 +103,10 @@ fn start_join(engine: &Engine, value: &serde_json::Value) -> Option<Joining> {
     let name = value["name"].as_str().unwrap_or_default().to_owned();
     let unattended = value["unattended"].as_bool().unwrap_or(true);
     let asks = !server.contains('#');
+    // Before the PC can be reached at all.
+    if value["files"] == false {
+        engine.send(Command::SetFiles { enabled: false });
+    }
     let request = Uuid::new_v4().simple().to_string();
     if asks {
         engine.send(Command::AskToJoin { server, name, unattended, request: request.clone() });
@@ -174,7 +178,9 @@ pub fn join(
     let _ = std::fs::remove_file(&answer);
     let _ = std::fs::remove_file(folder.join("confirm.json"));
     // "line" is what the service up to 0.10 reads: it can still be the one that runs.
-    let text = serde_json::json!({ "server": server, "line": server, "name": name.unwrap_or_default(), "unattended": !ask }).to_string();
+    let text = serde_json::json!({ "server": server, "line": server, "name": name.unwrap_or_default(), "unattended": !ask,
+        "files": !std::env::args().any(|word| word == super::NO_FILES) })
+    .to_string();
     std::fs::write(&request, text).map_err(|e| format!("{}: {e} (run this as an administrator)", request.display()))?;
     let mut until = Instant::now() + Duration::from_secs(60);
     while Instant::now() < until {

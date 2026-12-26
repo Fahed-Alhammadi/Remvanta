@@ -837,27 +837,46 @@ impl host::Seat for Desk {
     }
 }
 
-/// The person signed in at the screen, whose files a session may see. The helper is root: a thread that
-/// touches the disk for somebody far away becomes this person first.
+/// The worker for files of the person signed in at the screen. The helper is root, so it starts one as that
+/// person: a process that is wholly theirs, from its first moment.
 struct AtTheScreen;
 
-impl remvanta_engine::AsPerson for AtTheScreen {
-    fn here(&self) -> bool {
-        own_desk()
+impl remvanta_engine::FilesWorker for AtTheScreen {
+    fn who(&self) -> Option<String> {
+        person_in_front().map(|id| id.to_string())
     }
 
-    fn become_person(&self) -> Result<PathBuf, &'static str> {
-        // Asked anew: the answer of a second ago may be about somebody else.
-        let session = session_in_front().filter(|session| seat::own_desk(Some(session))).ok_or("nobody")?;
-        let id = session.user.filter(|id| *id != 0).ok_or("nobody")?;
-        become_user(id)
+    fn start(&self) -> Result<remvanta_engine::Running, String> {
+        let person = person_in_front().ok_or("nobody is signed in at the screen")?;
+        crate::files::running(worker_as(&account(person)?)?)
     }
 }
 
-/// Gives this one thread the rights of a user, for good: their groups, then their group, then
-/// their name. The C library's own calls would change every thread of the program, so the system is
-/// asked directly. From root to somebody else the kernel also takes the thread's capabilities.
-fn become_user(id: u32) -> Result<PathBuf, &'static str> {
+/// The user whose own desktop is in front, unlocked. Never root: nobody signs in as root by accident, and a wrong
+/// answer here would open everything.
+fn person_in_front() -> Option<u32> {
+    if !own_desk() {
+        return None;
+    }
+    // Asked anew: the answer of a second ago may be about somebody else.
+    session_in_front().filter(|session| seat::own_desk(Some(session)))?.user.filter(|id| *id != 0)
+}
+
+/// For the app of an ordinary user: whether the desktop in front is their own.
+pub fn own_desk_in_front() -> bool {
+    // SAFETY: takes nothing and returns a number.
+    person_in_front() == Some(unsafe { libc::getuid() })
+}
+
+struct Account {
+    id: u32,
+    group: u32,
+    groups: Vec<libc::gid_t>,
+    name: String,
+    home: PathBuf,
+}
+
+fn account(id: u32) -> Result<Account, String> {
     use std::os::unix::ffi::OsStringExt;
     // SAFETY: a zeroed passwd is only read after the call filled it; the buffer it points into lives as long.
     let mut user: libc::passwd = unsafe { std::mem::zeroed() };
@@ -866,27 +885,64 @@ fn become_user(id: u32) -> Result<PathBuf, &'static str> {
     // SAFETY: every pointer is valid for the length given.
     let failed = unsafe { libc::getpwuid_r(id, &mut user, text.as_mut_ptr(), text.len(), &mut found) };
     if failed != 0 || found.is_null() {
-        return Err("nobody");
+        return Err(format!("there is no user {id}"));
     }
     let mut groups = vec![0 as libc::gid_t; 1024];
     let mut count = groups.len() as libc::c_int;
     // SAFETY: the name comes from the entry above, and `count` is the room there is.
     if unsafe { libc::getgrouplist(user.pw_name, user.pw_gid, groups.as_mut_ptr(), &mut count) } < 0 {
-        return Err("failed");
+        return Err(format!("the groups of user {id} could not be read"));
     }
-    // SAFETY: the pointer in the entry ends with a zero and points into `text`.
-    let home = unsafe { std::ffi::CStr::from_ptr(user.pw_dir) }.to_bytes().to_vec();
-    let gid = user.pw_gid;
-    // SAFETY: plain numbers and a list with its length. Each one must work, or nothing goes on.
-    let became = unsafe {
-        libc::syscall(libc::SYS_setgroups, count as libc::size_t, groups.as_ptr()) == 0
-            && libc::syscall(libc::SYS_setresgid, gid, gid, gid) == 0
-            && libc::syscall(libc::SYS_setresuid, id, id, id) == 0
-            // Looked at once more: root must not be left, nor a way back to it.
-            && libc::syscall(libc::SYS_geteuid) == libc::c_long::from(id)
-            && libc::syscall(libc::SYS_setresuid, 0, 0, 0) != 0
+    groups.truncate(usize::try_from(count).unwrap_or(0));
+    // SAFETY: the pointers in the entry end with a zero and point into `text`.
+    let (name, home) = unsafe { (std::ffi::CStr::from_ptr(user.pw_name), std::ffi::CStr::from_ptr(user.pw_dir)) };
+    Ok(Account {
+        id,
+        group: user.pw_gid,
+        groups,
+        name: name.to_string_lossy().into_owned(),
+        home: std::ffi::OsString::from_vec(home.to_bytes().to_vec()).into(),
+    })
+}
+
+/// Starts this program as a worker with the rights of a user and nothing of root's: no group, no variable
+/// but what it needs, no open file (Rust opens all of them to close at a start).
+fn worker_as(person: &Account) -> Result<Child, String> {
+    use std::os::unix::process::CommandExt;
+    let program = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut command = Program::new(program);
+    command.arg(crate::files::WORD).env_clear().current_dir("/");
+    // The package brings its libraries, and says so with these.
+    for name in ["LD_LIBRARY_PATH", "PATH", "LANG", "LC_ALL"] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    command.env("HOME", &person.home).env("USER", &person.name).env("LOGNAME", &person.name);
+    command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let (id, group, groups) = (person.id, person.group, person.groups.clone());
+    let become_them = move || {
+        // SAFETY: between fork and exec only these plain system calls are made, with numbers and a list
+        // that was made before. Each must work, or nothing is started.
+        let became = unsafe {
+            libc::setsid() >= 0
+                && libc::setgroups(groups.len() as _, groups.as_ptr()) == 0
+                && libc::setresgid(group, group, group) == 0
+                && libc::setresuid(id, id, id) == 0
+                // Looked at once more: there must be no way back to root.
+                && libc::geteuid() == id
+                && libc::setresuid(0, 0, 0) != 0
+                && libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0
+                && {
+                    libc::umask(0o022);
+                    true
+                }
+        };
+        if became { Ok(()) } else { Err(std::io::Error::from_raw_os_error(libc::EPERM)) }
     };
-    if became { Ok(PathBuf::from(std::ffi::OsString::from_vec(home))) } else { Err("failed") }
+    // SAFETY: the closure keeps to what may be done between fork and exec, see above.
+    unsafe { command.pre_exec(become_them) };
+    command.spawn().map_err(|e| format!("the worker for files did not start: {e}"))
 }
 
 /// Where received files go, when the folder is root's own. No folder, no files.
@@ -918,7 +974,7 @@ fn config(state_dir: PathBuf) -> Config {
         // the folder every user of the PC can read.
         clipboard: ClipboardMode::System,
         files_dir: received_files(),
-        person: Some(remvanta_engine::Person(std::sync::Arc::new(AtTheScreen))),
+        files_worker: Some(remvanta_engine::Worker(std::sync::Arc::new(AtTheScreen))),
         test_pattern: false,
         fail_capture: false,
         // Sound belongs to a person's own session; root has none to pass on.
@@ -951,41 +1007,26 @@ fn helper() -> i32 {
 mod tests {
     use super::*;
 
-    /// Runs only as root, as the tests in the container do.
+    /// Runs only as root, as the tests in the container do. The worker is this test's own program started with
+    /// another word, which does nothing: what counts here is who it is.
     #[test]
-    fn a_thread_that_became_a_user_has_no_rights_of_root_left_and_the_others_keep_theirs() {
+    fn a_worker_is_wholly_the_person_and_has_nothing_of_roots() {
         if !is_root() {
             return;
         }
-        let folder = std::env::temp_dir().join(format!("remvanta-person-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o777)).unwrap();
-        let secret = folder.join("secret");
-        std::fs::write(&secret, "root's").unwrap();
-        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
-        // The person's own link to it is no way in.
-        let link = folder.join("link");
-        std::os::unix::fs::symlink(&secret, &link).unwrap();
         // "daemon": every Debian has it.
-        let (at, tried) = (folder.clone(), [secret.clone(), link, PathBuf::from("/etc/shadow")]);
-        std::thread::spawn(move || {
-            assert!(become_user(1).is_ok());
-            for file in tried {
-                assert_eq!(std::fs::read(&file).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied, "{}", file.display());
-            }
-            std::fs::write(at.join("mine"), "daemon's").unwrap();
-            assert_eq!(std::fs::metadata(at.join("mine")).unwrap().uid(), 1);
-            let status = std::fs::read_to_string("/proc/thread-self/status").unwrap();
-            for line in ["Uid:\t1\t1\t1\t1", "CapEff:\t0000000000000000", "CapPrm:\t0000000000000000"] {
-                assert!(status.contains(line), "{line} in {status}");
-            }
-            let groups = status.lines().find(|line| line.starts_with("Groups:")).unwrap();
-            assert_eq!(groups.split_whitespace().skip(1).collect::<Vec<_>>(), ["1"], "root's groups are gone");
-        })
-        .join()
-        .unwrap();
-        assert_eq!(std::fs::read_to_string(&secret).unwrap(), "root's", "this thread is still root");
-        assert!(std::thread::spawn(|| become_user(4_000_000_000)).join().unwrap().is_err(), "nobody of that number");
-        std::fs::remove_dir_all(&folder).unwrap();
+        let person = account(1).unwrap();
+        assert_eq!((person.name.as_str(), person.id, person.groups.as_slice()), ("daemon", 1, &[1][..]));
+        assert!(account(4_000_000_000).is_err());
+        let mut child = worker_as(&person).unwrap();
+        let status = std::fs::read_to_string(format!("/proc/{}/status", child.id())).unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        for line in ["Uid:\t1\t1\t1\t1", "Gid:\t1\t1\t1\t1", "CapEff:\t0000000000000000", "CapPrm:\t0000000000000000", "NoNewPrivs:\t1"] {
+            assert!(status.contains(line), "{line} in {status}");
+        }
+        let groups = status.lines().find(|line| line.starts_with("Groups:")).unwrap();
+        assert_eq!(groups.split_whitespace().skip(1).collect::<Vec<_>>(), ["1"], "root's groups are gone");
+        assert!(is_root(), "this program is still root");
     }
 }

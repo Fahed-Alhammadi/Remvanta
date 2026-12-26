@@ -1,14 +1,11 @@
-//! The disk of this computer as the person signed in at its screen may use it, for a session that
-//! was granted `browse`. See `contracts/control.md`, "Browsing".
+//! The disk of this computer, for a session that was granted `browse`. See `contracts/control.md`, "Browsing".
 //!
-//! The service runs with the highest rights of the computer, so it must never touch a path that
-//! came from far with them: a link could lead anywhere. Every look at the disk happens on a thread of its
-//! own that first becomes that person (`Person`), and ends after it. The system then decides what may be opened.
+//! Nothing here asks whose rights it has: it runs in the worker (`worker.rs`), a process that is wholly the
+//! person signed in at the screen. The system then decides what may be opened.
 
 use std::{
     fs::{File, OpenOptions},
     path::{Component, Path, PathBuf},
-    sync::Arc,
     time::UNIX_EPOCH,
 };
 
@@ -16,52 +13,11 @@ use serde::{Deserialize, Serialize};
 
 /// The most entries one look at a folder gives.
 pub const MOST_ENTRIES: usize = 10_000;
-/// Entries in one message, which must stay under what a data channel takes.
+/// The most entries in one message, and about how long it may get: a data channel takes no more than 64 KiB for certain.
 pub const PER_MESSAGE: usize = 200;
+const MESSAGE: usize = 40 * 1024;
 /// The longest path that is looked at, in bytes.
 pub const LONGEST_PATH: usize = 4096;
-
-/// Whose files they are, on a computer that a service with more rights shares.
-pub trait AsPerson: Send + Sync {
-    /// Whether that person's own desktop is in front and unlocked.
-    fn here(&self) -> bool;
-    /// Gives this thread the rights of that person, for good, and says where their own folder is. The
-    /// thread does nothing afterwards but what it was made for.
-    fn become_person(&self) -> Result<PathBuf, &'static str>;
-}
-
-/// None in the config: this program runs as the person already.
-#[derive(Clone)]
-pub struct Person(pub Arc<dyn AsPerson>);
-
-impl std::fmt::Debug for Person {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Person")
-    }
-}
-
-pub fn here(person: Option<&Person>) -> bool {
-    person.is_none_or(|person| person.0.here())
-}
-
-/// Does `work` as the person, on a thread of its own, and hands the result to `done`.
-pub fn as_person<T: 'static>(
-    person: Option<Person>,
-    work: impl FnOnce(&Path) -> Result<T, &'static str> + Send + 'static,
-    done: impl FnOnce(Result<T, &'static str>) + Send + 'static,
-) {
-    let spawned = std::thread::Builder::new().name("remvanta-disk".into()).spawn(move || {
-        let home = match &person {
-            Some(person) if !person.0.here() => Err("nobody"),
-            Some(person) => person.0.become_person(),
-            None => std::env::home_dir().ok_or("failed"),
-        };
-        done(home.and_then(|home| work(&home)));
-    });
-    if spawned.is_err() {
-        log!("files: no thread could be started");
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
@@ -114,11 +70,7 @@ pub fn local_path(text: &str) -> Result<PathBuf, &'static str> {
     if parts.next() != Some(Component::RootDir) {
         return Err("bad_path");
     }
-    let mut clean = path.ancestors().last().map(Path::to_path_buf).unwrap_or_default();
-    #[cfg(windows)]
-    {
-        clean = PathBuf::from(format!("{}\\", &text[..2]));
-    }
+    let mut clean = PathBuf::from(if cfg!(windows) { format!("{}\\", &text[..2]) } else { "/".to_owned() });
     for part in parts {
         match part {
             // A colon names a hidden stream inside a file on Windows.
@@ -210,18 +162,33 @@ pub fn open(path: &Path) -> Result<(File, String, u64), &'static str> {
     Ok((file, name, about.len()))
 }
 
-/// A file that is not complete yet. It is removed when it is dropped, by the person whose folder it is in.
+/// The entries in pieces that each fit in one message. At least one piece, which may be empty.
+pub fn pieces(entries: Vec<Entry>) -> Vec<Vec<Entry>> {
+    let mut all = vec![Vec::new()];
+    let mut size = 0;
+    for entry in entries {
+        // A character of a name can take six in JSON.
+        let length = 60 + entry.n.chars().map(|c| if c.is_control() { 6 } else { c.len_utf8() + 1 }).sum::<usize>();
+        if size + length > MESSAGE || all.last().is_some_and(|piece| piece.len() >= PER_MESSAGE) {
+            all.push(Vec::new());
+            size = 0;
+        }
+        size += length;
+        all.last_mut().expect("one piece").push(entry);
+    }
+    all
+}
+
+/// A file that is not complete yet. It is removed when it is dropped.
 #[derive(Debug)]
 pub struct Part {
     path: PathBuf,
-    /// Set when somebody else than this program's own user has to remove it.
-    person: Option<Person>,
     kept: bool,
 }
 
 impl Part {
     /// Makes one with a name of its own in this folder, for this program's user alone.
-    pub fn make(folder: &Path, prefix: &str, person: Option<Person>) -> Result<(File, Part), &'static str> {
+    pub fn make(folder: &Path, prefix: &str) -> Result<(File, Part), &'static str> {
         let mut random = [0u8; 8];
         getrandom::fill(&mut random).map_err(|_| "disk")?;
         let path = folder.join(format!("{prefix}{}", hex::encode(random)));
@@ -233,9 +200,10 @@ impl Part {
             options.mode(0o600);
         }
         let file = options.open(&path).map_err(|e| if why(&e) == "failed" { "disk" } else { why(&e) })?;
-        Ok((file, Part { path, person, kept: false }))
+        Ok((file, Part { path, kept: false }))
     }
 
+    #[cfg(any(unix, test))]
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -263,28 +231,14 @@ impl Part {
                 Err(_) => break,
             }
         }
-        // This runs as the person already.
-        let _ = std::fs::remove_file(&self.path);
-        self.kept = true;
         Err("disk")
     }
 }
 
 impl Drop for Part {
     fn drop(&mut self) {
-        if self.kept {
-            return;
-        }
-        let path = std::mem::take(&mut self.path);
-        match self.person.take() {
-            None => drop(std::fs::remove_file(path)),
-            Some(person) => {
-                let remove = move |_: &Path| {
-                    let _ = std::fs::remove_file(path);
-                    Ok(())
-                };
-                as_person(Some(person), remove, |_| {});
-            }
+        if !self.kept {
+            let _ = std::fs::remove_file(&self.path);
         }
     }
 }
@@ -359,14 +313,14 @@ mod tests {
     #[test]
     fn a_part_file_goes_unless_it_is_kept_and_never_replaces_one() {
         let dir = scratch("part");
-        let (_, part) = Part::make(&dir, ".part-", None).unwrap();
+        let (_, part) = Part::make(&dir, ".part-").unwrap();
         let at = part.path().to_owned();
         assert!(at.exists());
         drop(part);
         assert!(!at.exists());
 
         std::fs::write(dir.join("x"), b"mine").unwrap();
-        let (_, part) = Part::make(&dir, ".part-", None).unwrap();
+        let (_, part) = Part::make(&dir, ".part-").unwrap();
         let to = dir.clone();
         let saved = part.keep(move |n| to.join(if n == 1 { "x".to_owned() } else { format!("x ({n})") })).unwrap();
         assert_eq!(saved, dir.join("x (2)"));
@@ -376,18 +330,13 @@ mod tests {
     }
 
     #[test]
-    fn at_the_lock_screen_nothing_is_touched() {
-        struct Away;
-        impl AsPerson for Away {
-            fn here(&self) -> bool {
-                false
-            }
-            fn become_person(&self) -> Result<PathBuf, &'static str> {
-                panic!("nobody is there")
-            }
+    fn a_long_folder_goes_in_pieces_that_fit() {
+        let entry = |n: String| Entry { n, k: 'f', s: 1, m: 1 };
+        assert_eq!(pieces(Vec::new()), vec![Vec::new()]);
+        let all = pieces((0..1000).map(|n| entry(format!("{n}{}", "ö".repeat(120)))).collect());
+        assert_eq!(all.iter().map(Vec::len).sum::<usize>(), 1000);
+        for piece in &all {
+            assert!(piece.len() <= PER_MESSAGE && serde_json::to_string(piece).unwrap().len() < 60_000);
         }
-        let (tell, told) = std::sync::mpsc::channel();
-        as_person(Some(Person(Arc::new(Away))), |_| Ok(()), move |result| tell.send(result).unwrap());
-        assert_eq!(told.recv().unwrap(), Err("nobody"));
     }
 }

@@ -170,7 +170,7 @@ pub fn word(arguments: &[String]) -> Word {
     let rest: Vec<String> = arguments
         .iter()
         .skip(1)
-        .filter(|argument| *argument != "--ask" && *argument != NO_WAIT && !argument.starts_with("--talk="))
+        .filter(|argument| *argument != "--ask" && *argument != NO_FILES && *argument != NO_WAIT && !argument.starts_with("--talk="))
         .cloned()
         .collect();
     let rest = rest.as_slice();
@@ -219,6 +219,9 @@ pub fn word(arguments: &[String]) -> Word {
 /// The installer's option: the setup step is done once the PC has asked. The app shows the
 /// code and that it waits, so the installer need not.
 pub const NO_WAIT: &str = "--no-wait";
+
+/// The PC is added with files turned off, as the app that hands it over had them.
+pub const NO_FILES: &str = "--no-files";
 
 /// Whether a word can be a server's address, so that a mistyped option is not taken for one.
 /// The core checks the address itself.
@@ -464,11 +467,12 @@ fn wish(capability: &str) -> Option<&'static str> {
     }
 }
 
-pub fn take_over_arguments(line: &str, unattended: bool) -> Option<String> {
+pub fn take_over_arguments(line: &str, unattended: bool, files: bool) -> Option<String> {
     let (address, code) = line.split_once('#')?;
     let plain = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_ascii_graphic() && c != '"' && c != '#');
     let web = address.starts_with("https://") || address.starts_with("http://");
-    (web && plain(address) && plain(code)).then(|| format!("service-setup {line}{}", if unattended { "" } else { " --ask" }))
+    (web && plain(address) && plain(code))
+        .then(|| format!("service-setup {line}{}{}", if unattended { "" } else { " --ask" }, if files { "" } else { " --no-files" }))
 }
 
 /// How the PC names its system to the server when the service hosts it. The console shows
@@ -815,7 +819,7 @@ mod tests {
     #[test]
     fn the_app_hands_the_servers_line_to_the_setup_step() {
         assert_eq!(
-            take_over_arguments("https://remote.example.com#ABCD-EFGH", true).as_deref(),
+            take_over_arguments("https://remote.example.com#ABCD-EFGH", true, true).as_deref(),
             Some("service-setup https://remote.example.com#ABCD-EFGH")
         );
         for bad in [
@@ -826,13 +830,16 @@ mod tests {
             "service-uninstall#x",
             "https://a.example#X\ty",
         ] {
-            assert_eq!(take_over_arguments(bad, true), None, "{bad:?}");
+            assert_eq!(take_over_arguments(bad, true, true), None, "{bad:?}");
         }
     }
 
     #[test]
     fn a_pc_whose_person_is_asked_stays_that_way_when_the_service_takes_over() {
-        assert_eq!(take_over_arguments("https://r.example#AB", false).as_deref(), Some("service-setup https://r.example#AB --ask"));
+        assert_eq!(
+            take_over_arguments("https://r.example#AB", false, false).as_deref(),
+            Some("service-setup https://r.example#AB --ask --no-files")
+        );
         let asked = arguments(&["service-setup", "https://r.example#AB", "--ask"]);
         assert!(asks(&asked));
         assert_eq!(word(&asked), Word::Setup { server: Some("https://r.example#AB".into()), name: None });

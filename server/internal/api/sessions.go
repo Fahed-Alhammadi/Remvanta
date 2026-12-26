@@ -484,7 +484,9 @@ func (s *Server) requestSession(q *request) error {
 		}
 		// The disk is more than a folder for files: it needs that right too, and a fresh proof of who asks.
 		if slices.Contains(offered, "browse") {
-			if !slices.Contains(offered, "files") {
+			// A file put into any folder can be a program that starts at the next sign-in, so this is
+			// worth as much as the mouse and keyboard.
+			if !slices.Contains(offered, "files") || !slices.Contains(offered, "control") {
 				offered = slices.DeleteFunc(offered, func(name string) bool { return name == "browse" })
 			} else if err := q.requireRecent(); err != nil {
 				return err

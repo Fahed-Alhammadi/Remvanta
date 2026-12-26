@@ -62,6 +62,8 @@ const DISPLAY_ASKS: u32 = 10;
 const UPDATE_EVERY: u64 = 24 * 60 * 60;
 const UPDATE_FIRST: u64 = 5;
 const ASK_DISPLAYS: &str = r#"{"t":"displays"}"#;
+/// Controller to host: the sound is not wanted any more. The host stops recording it.
+const NO_SOUND: &[u8] = br#"{"t":"nosound"}"#;
 /// Device list: at most this many pages of 100 are read, so a broken cursor cannot loop forever.
 const DEVICE_PAGES: usize = 100;
 /// How long a person's yes to a request stays good while the server's grant is awaited.
@@ -113,8 +115,9 @@ pub struct Config {
     pub clipboard: ClipboardMode,
     /// The folder received files go to. Without one this device passes no files.
     pub files_dir: Option<PathBuf>,
-    /// Whose files a session with `browse` sees. None: this program runs as that person.
-    pub person: Option<crate::disk::Person>,
+    /// Who does the work with files for a session with `browse`, as the person whose files they are. None: no
+    /// session can browse.
+    pub files_worker: Option<crate::worker::Worker>,
     /// Send a drawn picture instead of the real screen. For tests and screenshots.
     pub test_pattern: bool,
     /// Host: report a failed capture a second after the picture would start. For tests; a
@@ -623,6 +626,8 @@ enum Internal {
     Rtc(Uuid, RtcEvent),
     /// News from a thread that sends a file.
     File(Uuid, files::Progress),
+    /// News from a session's worker.
+    Worker(Uuid, files::Update),
     SignedIn(Result<Value, ApiError>),
     /// News of the request with this number to be added.
     Asking(u64, asking::News),
@@ -683,6 +688,10 @@ struct Live {
     plays: bool,
     /// File transfers, once the first one starts.
     files: Option<Transfers>,
+    /// Host, with `browse`: what passes the files channel on to the worker.
+    relay: Option<crate::worker::Relay>,
+    /// Whose files this session saw first. It never sees another person's.
+    files_of: Option<String>,
     /// Controller: file offers that came after the host was verified but before the first
     /// picture. They are looked at once the session is connected.
     early_files: Vec<Vec<u8>>,
@@ -723,6 +732,8 @@ impl Live {
             heard: None,
             plays: false,
             files: None,
+            relay: None,
+            files_of: None,
             early_files: Vec::new(),
         }
     }
@@ -850,7 +861,7 @@ fn status_report(config: &Config, unattended: bool, files: bool, browse: bool) -
         }
         if config.files_dir.is_some() && files {
             capabilities.push("files");
-            if browse {
+            if browse && config.files_worker.is_some() {
                 capabilities.push("browse");
             }
         }
@@ -1231,7 +1242,7 @@ impl Core {
                         api.call("DELETE", "/account/apps/current", None, &Auth { access_token: Some(access), ..Auth::default() }).await;
                 }
                 let forgotten = self.store.forget_device().and(self.store.save_refresh_token(None));
-                self.identity = Identity::default();
+                self.identity = Identity { no_files: self.identity.no_files, ..Identity::default() };
                 if let Err(error) = forgotten.and(self.store.save_identity(&self.identity)) {
                     self.error("STORE", &format!("The server could not be removed from this computer completely: {error}"), None);
                 }
@@ -1520,6 +1531,7 @@ impl Core {
                     // Dropping them stops every file and removes what is not complete.
                     for s in self.sessions.values_mut().filter(|s| s.role == "host") {
                         s.files = None;
+                        s.relay = None;
                     }
                 }
                 self.emit_state();
@@ -1589,7 +1601,7 @@ impl Core {
             self.direct_listed(&[]);
             self.tokens = None;
             self.user = Value::Null;
-            self.identity = Identity::default();
+            self.identity = Identity { no_files: self.identity.no_files, ..Identity::default() };
         }
         self.identity.server = url.to_owned();
         self.identity.organization = info["organization"].as_str().unwrap_or_default().to_owned();
@@ -1742,7 +1754,9 @@ impl Core {
                     self.file_update(id, update);
                 }
             }
+            Internal::Worker(id, update) => self.file_update(id, update),
             Internal::Tick => {
+                self.watch_files();
                 self.tick();
                 self.direct_tick().await;
             }
@@ -2281,6 +2295,12 @@ impl Core {
                 if s.state != "connected" {
                     return;
                 }
+                if s.role == "host" && data == NO_SOUND {
+                    if let Some(rtc) = &s.rtc {
+                        rtc.stop_sound();
+                    }
+                    return;
+                }
                 if s.role != "host" {
                     // The only thing a host says here: which screens it has.
                     if data.len() <= 4096
@@ -2349,7 +2369,7 @@ impl Core {
     fn transfers(&mut self, id: Uuid, arrived: bool) -> Option<&mut Transfers> {
         let dir = self.config.files_dir.clone()?;
         let internal = self.internal.clone();
-        let (person, off) = (self.config.person.clone(), self.identity.no_files);
+        let off = self.identity.no_files;
         let s = self.sessions.get_mut(&id)?;
         if off && s.role == "host" || !files_pass(s.state, arrived) || !s.grant.capabilities.iter().any(|c| c == "files") {
             return None;
@@ -2360,14 +2380,71 @@ impl Core {
                 let _ = internal.send(Internal::File(id, progress));
             });
             // A host takes what it was granted to take. A controller is asked for each file.
-            // Looking at the disk is a right of its own. Only a host has something to show.
-            let browse = (s.role == "host" && s.grant.capabilities.iter().any(|c| c == "browse")).then_some(files::Browse { person });
-            s.files = Some(Transfers::new(dir, s.role == "host", browse, wire, notify));
+            s.files = Some(Transfers::new(dir, s.role == "host", false, wire, notify));
         }
         s.files.as_mut()
     }
 
+    /// A host's session that may browse: its messages are the worker's work. False: it is none of those.
+    fn browsing(&mut self, id: Uuid, data: &[u8], binary: bool) -> bool {
+        let Some(worker) = self.config.files_worker.clone() else { return false };
+        let off = self.identity.no_files;
+        let internal = self.internal.clone();
+        let Some(s) = self.sessions.get_mut(&id) else { return false };
+        let may = |name: &str| s.grant.capabilities.iter().any(|c| c == name);
+        // A file put into any folder can be a program that starts at the next sign-in: browsing is worth as
+        // much as the mouse and keyboard, so it needs those too.
+        if s.role != "host" || !may("browse") || !may("files") || !may("control") {
+            return false;
+        }
+        let Some(wire) = s.rtc.as_ref().and_then(|rtc| rtc.files_wire()).filter(|_| !off && files_pass(s.state, true)) else { return true };
+        let refuse = |code: &str| {
+            if let Some(answer) = files::no_answer(data, code).filter(|_| !binary) {
+                wire.send(answer.as_bytes(), false);
+            }
+        };
+        if s.relay.is_none() {
+            // Asked now, and every second from here on (`watch_files`).
+            match worker.0.who() {
+                Some(who) if s.files_of.as_ref().is_none_or(|first| *first == who) => {
+                    s.files_of = Some(who.clone());
+                    let updates = move |update| drop(internal.send(Internal::Worker(id, update)));
+                    s.relay = Some(crate::worker::Relay::start(worker, who, wire.clone(), updates));
+                }
+                _ => {
+                    refuse("nobody");
+                    return true;
+                }
+            }
+        }
+        if s.relay.as_ref().is_some_and(|relay| !relay.message(data, binary)) {
+            // Gone, or hopelessly behind. The next message starts a new one.
+            s.relay = None;
+            refuse("failed");
+        }
+        true
+    }
+
+    /// Files stop the moment the person's own desktop is no longer in front: locked, signed out, or
+    /// somebody else's.
+    fn watch_files(&mut self) {
+        let Some(worker) = &self.config.files_worker else { return };
+        if self.sessions.values().all(|s| s.relay.is_none()) {
+            return;
+        }
+        let who = worker.0.who();
+        for s in self.sessions.values_mut().filter(|s| s.relay.as_ref().is_some_and(|relay| Some(&relay.who) != who.as_ref())) {
+            s.relay = None;
+            if let Some(wire) = s.rtc.as_ref().and_then(|rtc| rtc.files_wire()) {
+                wire.send(files::gone("nobody").as_bytes(), false);
+            }
+        }
+    }
+
     fn files_message(&mut self, id: Uuid, data: &[u8], binary: bool) {
+        if self.browsing(id, data, binary) {
+            return;
+        }
         let update = self.transfers(id, true).and_then(|t| if binary { t.binary(data) } else { t.text(data) });
         if let Some(update) = update {
             self.file_update(id, update);

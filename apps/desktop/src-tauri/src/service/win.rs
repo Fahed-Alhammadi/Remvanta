@@ -18,19 +18,24 @@ use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx, ImpersonateLoggedOnUser, OWNER_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, SecurityImpersonation, SetTokenInformation, TokenPrimary, TokenSessionId,
+    CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    SECURITY_ATTRIBUTES, SecurityImpersonation, SetTokenInformation, TokenPrimary, TokenSessionId,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateDirectoryW, FILE_FLAG_FIRST_PIPE_INSTANCE, GetFileVersionInfoSizeW, GetFileVersionInfoW, PIPE_ACCESS_DUPLEX, VS_FIXEDFILEINFO,
     VerQueryValueW,
 };
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, PIPE_NOWAIT, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, SetNamedPipeHandleState,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientSessionId, PIPE_NOWAIT, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+    SetNamedPipeHandleState,
 };
-use windows_sys::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSGetActiveConsoleSessionId, WTSQueryUserToken, WTSSendMessageW};
+use windows_sys::Win32::System::RemoteDesktop::{
+    ProcessIdToSessionId, WTSDomainName, WTSFreeMemory, WTSGetActiveConsoleSessionId, WTSQuerySessionInformationW, WTSQueryUserToken,
+    WTSSendMessageW, WTSUserName,
+};
 use windows_sys::Win32::System::Services::{
     RegisterServiceCtrlHandlerExW, SERVICE_ACCEPT_SESSIONCHANGE, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_CONTROL_INTERROGATE,
     SERVICE_CONTROL_SESSIONCHANGE, SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_RUNNING, SERVICE_START_PENDING, SERVICE_STATUS,
@@ -38,11 +43,11 @@ use windows_sys::Win32::System::Services::{
     StartServiceCtrlDispatcherW,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CreateEventW, CreateProcessAsUserW, GetCurrentProcess, GetCurrentProcessId, OpenEventW, OpenProcess,
-    OpenProcessToken, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessAsUserW, GetCurrentProcess, GetCurrentProcessId, OpenEventW,
+    OpenProcess, OpenProcessToken, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     QueryFullProcessImageNameW, STARTUPINFOW, SetEvent, TerminateProcess, WaitForSingleObject,
 };
-use windows_sys::Win32::UI::Shell::{GetUserProfileDirectoryW, ShellExecuteW};
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW,
 };
@@ -187,9 +192,14 @@ fn open_talk(name: &str) -> Result<direct::Talk, String> {
 /// The app's end of the pipe, made before the administrator's program is started. Only the
 /// system and the administrators may open the other end, one time, from this computer.
 fn make_talk(name: &str) -> Result<std::fs::File, String> {
+    make_pipe(name, "D:P(A;;GA;;;SY)(A;;GA;;;BA)")
+}
+
+/// A pipe with one place, for whom the rule names. Nobody can have made it before.
+fn make_pipe(name: &str, rule: &str) -> Result<std::fs::File, String> {
     use std::os::windows::io::FromRawHandle;
     let path = wide(&pipe_path(name));
-    let rule = wide("D:P(A;;GA;;;SY)(A;;GA;;;BA)");
+    let rule = wide(rule);
     // SAFETY: both texts end in zero; the descriptor Windows makes is freed after use; the
     // handle is checked and then owned by the file.
     unsafe {
@@ -201,6 +211,7 @@ fn make_talk(name: &str) -> Result<std::fs::File, String> {
             SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: descriptor, bInheritHandle: 0 };
         let handle = CreateNamedPipeW(
             path.as_ptr(),
+            // Both ways also where one is used: Windows changes how a pipe waits only for one it may write to.
             PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
             // Not waiting yet: see `joined`.
             PIPE_TYPE_BYTE | PIPE_NOWAIT | PIPE_REJECT_REMOTE_CLIENTS,
@@ -219,8 +230,8 @@ fn make_talk(name: &str) -> Result<std::fs::File, String> {
     }
 }
 
-/// Waits until the administrator's program is at the other end.
-fn joined(pipe: std::fs::File) -> Result<direct::Talk, String> {
+/// Waits until a program is at the other end. From then on reading and writing wait for each other.
+fn wait_for_other_end(pipe: &std::fs::File, at_most: Duration) -> Result<(), String> {
     use std::os::windows::io::AsRawHandle;
     let started = Instant::now();
     loop {
@@ -231,16 +242,21 @@ fn joined(pipe: std::fs::File) -> Result<direct::Talk, String> {
         if there {
             break;
         }
-        if started.elapsed() > Duration::from_secs(60) {
-            return Err("The administrator's program did not start.".into());
+        if started.elapsed() > at_most {
+            return Err("The other program did not start.".into());
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    // From here on reading waits for what comes.
     // SAFETY: the pipe is open and the mode lives through the call.
     if unsafe { SetNamedPipeHandleState(pipe.as_raw_handle(), &PIPE_WAIT, null(), null()) } == 0 {
         return Err("the private pipe could not be used".into());
     }
+    Ok(())
+}
+
+/// Waits until the administrator's program is at the other end.
+fn joined(pipe: std::fs::File) -> Result<direct::Talk, String> {
+    wait_for_other_end(&pipe, Duration::from_secs(60))?;
     let says = pipe.try_clone().map_err(|e| e.to_string())?;
     Ok(direct::Talk { hears: Box::new(std::io::BufReader::new(pipe)), says: Box::new(says) })
 }
@@ -988,6 +1004,7 @@ fn tried() -> i32 {
 /// screen, and a new version when one is ready.
 fn keep_helper() {
     let mut helper: Option<Helper> = None;
+    let mut worker: Option<FilesProcess> = None;
     let mut failures = 0u32;
     let mut not_before = Instant::now();
     while !STOP.load(Ordering::SeqCst) {
@@ -1025,6 +1042,7 @@ fn keep_helper() {
             not_before = Instant::now() + super::wait_before_start(failures);
             remvanta_engine::note(&format!("service: the helper in session {} ended", ended.session));
         }
+        take_files_wish(helper.as_ref().filter(|_| TRIAL.get().is_none()).map(|helper| helper.session), &mut worker);
         // SAFETY: no arguments.
         let console = unsafe { WTSGetActiveConsoleSessionId() };
         match super::step(console, helper.as_ref().map(|helper| helper.session)) {
@@ -1098,7 +1116,7 @@ fn config(state_dir: PathBuf) -> Config {
         // Both only when the group's rules grant them, as for the app.
         clipboard: ClipboardMode::System,
         files_dir: received_files(),
-        person: Some(remvanta_engine::Person(std::sync::Arc::new(AtTheScreen))),
+        files_worker: Some(remvanta_engine::Worker(std::sync::Arc::new(AtTheScreen))),
         test_pattern: false,
         fail_capture: false,
         audio: AudioMode::System,
@@ -1139,39 +1157,163 @@ fn ask_person(session_id: Uuid, text: String, answers: mpsc::Sender<(Uuid, bool)
     });
 }
 
-/// The person signed in to the session the helper runs in, whose files a session may see. The helper is
-/// the system: a thread that touches the disk for somebody far away becomes this person first.
+/// The worker for files of the person signed in to the session the helper runs in. The helper has none of the
+/// system's special rights and could not start one: it leaves the wish for the service, which can.
 struct AtTheScreen;
 
-impl remvanta_engine::AsPerson for AtTheScreen {
-    fn here(&self) -> bool {
-        super::may_ask(&banner::desktop_on_screen())
+/// Whether the person's own desktop is in front, unlocked, for the app of an ordinary user.
+pub fn own_desk_in_front() -> bool {
+    super::may_ask(&banner::desktop_on_screen())
+}
+
+fn own_session() -> u32 {
+    let mut session = 0u32;
+    // SAFETY: the number is written by the call; on a failure it stays 0, where nobody is signed in.
+    unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) };
+    session
+}
+
+/// Who is signed in to a session: the domain and the name.
+fn person_of(session: u32) -> Option<String> {
+    let said = |what| {
+        let mut text: *mut u16 = null_mut();
+        let mut bytes = 0u32;
+        // SAFETY: Windows makes the text, which ends with a zero, and it is freed after it was copied.
+        unsafe {
+            if WTSQuerySessionInformationW(null_mut(), session, what, &mut text, &mut bytes) == 0 || text.is_null() {
+                return None;
+            }
+            let units = std::slice::from_raw_parts(text, bytes as usize / 2);
+            let copy = String::from_utf16_lossy(units).trim_end_matches('\0').to_owned();
+            WTSFreeMemory(text.cast());
+            (!copy.is_empty()).then_some(copy)
+        }
+    };
+    Some(format!("{}\\{}", said(WTSDomainName).unwrap_or_default(), said(WTSUserName)?))
+}
+
+impl remvanta_engine::FilesWorker for AtTheScreen {
+    fn who(&self) -> Option<String> {
+        person_of(own_session()).filter(|_| own_desk_in_front())
     }
 
-    fn become_person(&self) -> Result<PathBuf, &'static str> {
-        if !self.here() {
-            return Err("nobody");
+    fn start(&self) -> Result<remvanta_engine::Running, String> {
+        let name = Uuid::new_v4().simple().to_string();
+        // The person's own programs may open these pipes too: they have the same rights as the worker. Nobody
+        // of another session gets in, which is looked at again once somebody is there.
+        let rule = "D:P(A;;GA;;;SY)(A;;GRGW;;;IU)";
+        let to = make_pipe(&format!("{name}-in"), rule)?;
+        let from = make_pipe(&format!("{name}-out"), rule)?;
+        std::fs::write(files_wish(), &name).map_err(|e| format!("the service could not be asked: {e}"))?;
+        for pipe in [&to, &from] {
+            wait_for_other_end(pipe, Duration::from_secs(10))?;
+            let mut session = 0u32;
+            // SAFETY: the pipe is open and somebody is at its other end.
+            let known = unsafe { GetNamedPipeClientSessionId(std::os::windows::io::AsRawHandle::as_raw_handle(pipe), &mut session) } != 0;
+            if !known || session != own_session() {
+                return Err("somebody of another session was at the pipe".into());
+            }
         }
-        let mut session = 0u32;
+        // The service ends a worker that does not end by itself.
+        let end = || drop(std::fs::write(files_wish(), "end"));
+        Ok(remvanta_engine::Running { to: Box::new(to), from: Box::new(from), end: Box::new(end) })
+    }
+}
+
+/// What the helper leaves for the service: the name of the pipes a worker is to use, or "end". In the
+/// folder that only the system and administrators may open.
+fn files_wish() -> PathBuf {
+    state_dir().join("service").join("files-wish")
+}
+
+/// The worker's ends of the pipes with this name.
+pub fn worker_pipes(name: &str) -> Result<(std::fs::File, std::fs::File), String> {
+    let open = |end: &str, write: bool| {
+        std::fs::OpenOptions::new().read(!write).write(write).open(pipe_path(&format!("{name}-{end}"))).map_err(|e| e.to_string())
+    };
+    Ok((open("in", false)?, open("out", true)?))
+}
+
+/// The service's part: the worker of the person in this session, started with that person's own everyday
+/// rights (for an administrator those without the special ones).
+fn start_worker(session: u32, pipes: &str) -> Result<HANDLE, String> {
+    if pipes.len() != 32 || !pipes.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("no name of pipes".into());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut command = wide(&super::command_line(&exe, &format!("{} {pipes}", crate::files::WORD)));
+    let mut desktop = wide(r"winsta0\default");
+    // SAFETY: every pointer is valid for its call, and what is opened here is closed here except the
+    // process, which goes to the caller.
+    unsafe {
         let mut token: HANDLE = null_mut();
-        // SAFETY: both results are read only after the call that fills them worked. The token is the
-        // everyday one of the person: for an administrator the one without their special rights.
-        if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) == 0 || WTSQueryUserToken(session, &mut token) == 0 } {
-            return Err("nobody");
+        if WTSQueryUserToken(session, &mut token) == 0 {
+            return Err(format!("WTSQueryUserToken {}", GetLastError()));
         }
-        let mut folder = vec![0u16; 1024];
-        let mut length = folder.len() as u32;
-        // SAFETY: the token is open, and `length` is the room in `folder`.
-        let known = unsafe { GetUserProfileDirectoryW(token, folder.as_mut_ptr(), &mut length) } != 0;
-        // SAFETY: the thread keeps the person's rights until it ends; the token itself is not needed after.
-        let became = unsafe { ImpersonateLoggedOnUser(token) } != 0;
-        // SAFETY: opened above, and closed once.
-        unsafe { CloseHandle(token) };
-        if !became || !known {
-            return Err("failed");
+        let mut variables = null_mut();
+        if CreateEnvironmentBlock(&mut variables, token, 0) == 0 {
+            let error = GetLastError();
+            CloseHandle(token);
+            return Err(format!("CreateEnvironmentBlock {error}"));
         }
-        let end = folder.iter().position(|c| *c == 0).unwrap_or(folder.len());
-        Ok(PathBuf::from(String::from_utf16_lossy(&folder[..end])))
+        let mut startup: STARTUPINFOW = std::mem::zeroed();
+        startup.cb = size_of::<STARTUPINFOW>() as u32;
+        startup.lpDesktop = desktop.as_mut_ptr();
+        let mut made: PROCESS_INFORMATION = std::mem::zeroed();
+        let ok = CreateProcessAsUserW(
+            token,
+            null(),
+            command.as_mut_ptr(),
+            null(),
+            null(),
+            0,
+            CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+            variables,
+            null(),
+            &startup,
+            &mut made,
+        );
+        let error = GetLastError();
+        DestroyEnvironmentBlock(variables);
+        CloseHandle(token);
+        if ok == 0 {
+            return Err(format!("CreateProcessAsUserW {error}"));
+        }
+        CloseHandle(made.hThread);
+        Ok(made.hProcess)
+    }
+}
+
+/// The one worker for files there may be.
+struct FilesProcess(HANDLE);
+
+impl Drop for FilesProcess {
+    fn drop(&mut self) {
+        // SAFETY: the process was opened by its start and is closed once. One that ended is not ended again.
+        unsafe {
+            TerminateProcess(self.0, 1);
+            CloseHandle(self.0);
+        }
+    }
+}
+
+/// Carries out what the helper wished for, if it did.
+fn take_files_wish(session: Option<u32>, worker: &mut Option<FilesProcess>) {
+    let Some(session) = session else {
+        // Without a helper nobody uses it.
+        *worker = None;
+        return;
+    };
+    let Ok(wish) = std::fs::read_to_string(files_wish()) else { return };
+    let _ = std::fs::remove_file(files_wish());
+    // The one before ends in any case.
+    *worker = None;
+    if wish == "end" {
+        return;
+    }
+    match start_worker(session, &wish) {
+        Ok(process) => *worker = Some(FilesProcess(process)),
+        Err(error) => remvanta_engine::note(&format!("service: no worker for files: {error}")),
     }
 }
 

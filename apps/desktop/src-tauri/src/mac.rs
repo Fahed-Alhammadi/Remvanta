@@ -19,6 +19,7 @@ unsafe extern "C" {
     fn remvanta_mac_login_item(wanted: bool) -> i32;
     fn remvanta_mac_started_at_login() -> bool;
     fn remvanta_mac_old_start_choice() -> i32;
+    fn remvanta_mac_unlocked() -> bool;
 }
 
 /// The Secure Enclave as the home of the device key.
@@ -68,6 +69,12 @@ impl KeyStore for Enclave {
 pub fn key_store() -> Option<Hardware> {
     // SAFETY: takes nothing and returns a plain value.
     unsafe { remvanta_mac_key_available() }.then(|| Hardware(Arc::new(Enclave)))
+}
+
+/// Whether the person this app runs for has the screen, unlocked.
+pub fn unlocked() -> bool {
+    // SAFETY: takes nothing and returns a plain value.
+    unsafe { remvanta_mac_unlocked() }
 }
 
 /// Registers the app as a login item, or takes that back.

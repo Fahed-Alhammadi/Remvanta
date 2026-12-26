@@ -173,7 +173,7 @@ docker exec -i "$VM" pc-ssh "cat > Remvanta.AppImage && chmod +x Remvanta.AppIma
 owner() { b /work/testowner -state /work/owner.json "$@"; }
 agent() { b "$AGENT" --state /work/controller "$@"; }
 owner -server "$URL" -password "$PASSWORD" setup >/dev/null
-owner allow view control clipboard files >/dev/null
+owner allow view control clipboard files browse >/dev/null
 owner unattended on >/dev/null
 agent server "$URL" >/dev/null 2>&1
 agent enroll "$(owner code)" "Test controller" >/dev/null 2>&1
@@ -230,6 +230,25 @@ b sh -c 'printf %s "typed far away" > /work/clip'
 reach clip --frames 5 --clipboard-file /work/clip --clipboard-send || fail "the clipboard stays shut on the person's own desktop: $(said clip)"
 pass "the name and the password typed from far signed the person in, in the same connection, and the clipboard opened"
 
+# 3b. Its files from a browser, with the rights of the person who is signed in and nothing more.
+docker cp -q "$ROOT/scripts/lib/files-in-browser.mjs" "$B:/work/files-in-browser.mjs"
+docker cp -q "$B:/work/owner.json" "$WORK/owner.json"
+cp "$ROOT/scripts/lib/files-in-browser.mjs" "$WORK/files-in-browser.mjs"
+PLAYWRIGHT=$(sed -n 's/.*"@playwright\/test": *"\([^"]*\)".*/\1/p' "$ROOT/apps/console/package.json")
+# In the server's own network, so that the page is on localhost: a browser needs that or https.
+in_browser() {
+    docker run --rm --name "$NAME-browser" --network "container:$NAME" -v "$WORK":/w:ro -e URL=http://localhost:8080 -e OWNER=/w/owner.json \
+        -e PASSWORD="$PASSWORD" -e PC="PC in the den" -e DENIED="/root|/var/lib/remvanta-dev" -e INTO=/etc "mcr.microsoft.com/playwright:v$PLAYWRIGHT-noble" \
+        sh -c "mkdir /t && cd /t && npm init -y >/dev/null && npm install playwright@$PLAYWRIGHT >/dev/null 2>&1 && cp /w/files-in-browser.mjs . && timeout 150 node files-in-browser.mjs" 2>&1
+}
+SEEN=$(in_browser) || fail "the browser could not use the PC's files: $(echo "$SEEN" | tail -4)"
+for line in "home /home/tester" "back hello from far" "denied /root" "denied /var/lib/remvanta-dev" "denied into /etc"; do
+    echo "$SEEN" | grep -qxF "$line" || fail "in the browser: no \"$line\" in: $SEEN"
+done
+[ "$(pc "stat -c '%U %a' /home/tester/from-browser.txt")" = "tester 644" ] || fail "the sent file is not the person's own: $(pc "ls -la /home/tester")"
+within 10 pc "! pgrep -f '[f]iles-worker'" || fail "a worker for files stays after the session"
+pass "a browser opens the files of the person signed in, sends one, and gets nowhere that person may not go"
+
 # 4. A restart. Nobody signs in; the PC must be back by itself.
 pc "sudo systemctl reboot" || true
 sleep 15
@@ -238,6 +257,9 @@ within 90 pc "sudo grep -q '\"online\":true' $STATUS" || fail "after the restart
 [ -z "$(pc "loginctl list-sessions --no-legend | grep -v greeter | grep seat0" || true)" ] || fail "somebody is signed in after the restart"
 reach restarted --frames 30 --snapshot /work/shots/03-after-restart.png || fail "the PC cannot be reached after its restart: $(said restarted)"
 banner_in 03-after-restart.png || fail "no banner shows after the restart"
+SEEN=$(in_browser) || fail "the browser could not connect after the restart: $(echo "$SEEN" | tail -4)"
+[ "$SEEN" = shut ] || fail "files are open at the sign-in screen: $SEEN"
+pass "at the sign-in screen there are no files"
 pass "after a restart, with nobody signed in, the PC is back and can be reached"
 
 # 5. An update, from a feed on the PC itself that a key made for this run signed.

@@ -132,7 +132,8 @@ the server.
 
 ### Browsing
 
-A session that was granted `browse` as well may look at the host's disk and ask for files. The host sees it with
+A session that was granted `browse` as well (and `control`: a file put into any folder can be a program that
+starts at the next sign-in) may look at the host's disk and ask for files. The host sees it with
 the rights of the person signed in at its screen, never with those of the service that shares the computer. While
 the lock screen or the sign-in screen is in front it answers `nobody`. Nothing is deleted, renamed or replaced.
 
@@ -143,6 +144,8 @@ the lock screen or the sign-in screen is in front it answers `nobody`. Nothing i
 | controller | `{"t":"fetch","id":N,"path":"..."}` | Offer me this file. The host answers with an `offer` that has `"for":N`. |
 | host | `{"t":"refused","id":N,"code":"..."}` | `not_allowed`, `not_found`, `not_a_file`, `bad_path`, `nobody`, `busy`, `too_large`, `session_limit`, `failed`. |
 | controller | `offer` with `"to":"..."` | Save it in this folder instead of the one for received files. |
+| host | `{"t":"got","id":N,"bytes":B}` | So much of a file with `to` is on the disk, about every MiB. The controller sends at most 4 MiB ahead of it. |
+| host | `{"t":"gone","code":"..."}` | Every file is off and no question will be answered: `nobody` (the screen was locked, or somebody else has it) or `failed`. Asking again starts afresh. |
 
 A path is absolute, at most 4,096 bytes, without `..`, on a disk of the host: no network path and no device. The
 name in an `offer` with `for` is the file's own and can hold anything the host's system allows: the receiver makes it
@@ -158,7 +161,8 @@ grant has no audio track, and a controller opens its speakers only for a session
 grant has `audio`.
 
 The controller plays the track on its own speakers and can stop playing it at any time.
-Stopping is local: nothing is sent to the host. A browser plays it once the person turned it on.
+Stopping is local. A browser asks for `audio` only once the person turned it on, and sends
+`{"t":"nosound"}` on `control` when they turn it off: the host then stops recording for the rest of the session.
 
 If the host cannot record its sound, the session continues without it and the host shows
 `AUDIO_UNAVAILABLE`.

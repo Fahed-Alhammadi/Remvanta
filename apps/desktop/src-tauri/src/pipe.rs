@@ -128,7 +128,7 @@ fn config(app: &AppHandle, state_dir: PathBuf) -> Config {
             None => ClipboardMode::System,
         },
         files_dir,
-        person: None,
+        files_worker: Some(remvanta_engine::Worker(std::sync::Arc::new(crate::files::Own))),
         test_pattern: false,
         fail_capture: false,
         audio: AudioMode::System,
@@ -191,7 +191,7 @@ fn take_over(app: &AppHandle, line: &str) {
             let before = system::read_status();
             let server = app.state::<Pipe>().server.lock().map(|known| known.clone()).unwrap_or_default();
             // A PC whose person is asked for each connection stays that way.
-            let words = crate::service::take_over_arguments(&line, app.state::<Shell>().is_unattended());
+            let words = crate::service::take_over_arguments(&line, app.state::<Shell>().is_unattended(), app.state::<Shell>().has_files());
             let done = words.ok_or("The server's line could not be used.".to_owned()).and_then(|words| set_up(&app, false, &words));
             // The PC may have moved to the service although its direct connections did not:
             // that is told, and the page offers to move them again.
@@ -284,11 +284,11 @@ pub fn start(app: &AppHandle) -> Result<(), String> {
         match &event {
             Event::SignInUrl { url } => open_sign_in(&handle, url),
             Event::Handover { join_line } => take_over(&handle, join_line),
-            Event::State { enrolled, online, hosting, unattended, server, .. } => {
+            Event::State { enrolled, online, hosting, unattended, files, server, .. } => {
                 if let Ok(mut known) = handle.state::<Pipe>().server.lock() {
                     known.clone_from(server);
                 }
-                handle.state::<Shell>().on_server(*enrolled, *enrolled && *unattended);
+                handle.state::<Shell>().on_server(*enrolled, *enrolled && *unattended, *files);
                 if let Ok(mut known) = handle.state::<Pipe>().reach.lock() {
                     *known = Some((*enrolled, *online, *hosting));
                 }
