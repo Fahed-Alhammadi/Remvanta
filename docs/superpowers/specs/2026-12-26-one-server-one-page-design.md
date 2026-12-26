@@ -128,7 +128,8 @@ What fails here is repaired first. The black window once seen on a Windows PC be
 - New apps must work with a 0.10 server, and a new server with apps from 0.7 to 0.10. New things are used only when both sides say they can. Both directions are tested.
   The changelog says: server first.
 - **A readiness list on the page** shows, for each computer, what would stop it: the switch is off, no service, an old version. The owner puts this right while still able to go there.
-  This list must exist, and be green, before the parts below take anything away. Claude's call: ship it as a small 0.10.1.
+  This list must exist, and be green, before the parts below take anything away. The owner wants one update at the end, so it ships inside 0.11.0. Then it is seen only after
+  the server was updated: the changelog must say to update the server first and look at the list before the apps are updated.
 
 **a. The page can do what the app can.** Only files and sound are missing; the host already serves both, and the server keeps them from
 browsers on purpose (`browserMay` in `sessions.go`).
