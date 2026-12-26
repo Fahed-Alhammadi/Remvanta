@@ -165,13 +165,13 @@ func main() {
 		must("POST", "/account/totp/confirm", map[string]any{"code": freshCode()}, 200)
 	case "code":
 		groups := must("GET", "/groups", nil, 200)["items"].([]any)
-		code := must("POST", "/enrollments", map[string]any{"group_id": groups[0].(map[string]any)["id"]}, 201)["code"]
+		code := recent("POST", "/enrollments", map[string]any{"group_id": groups[0].(map[string]any)["id"]}, 201)["code"]
 		fmt.Println(code)
 	case "line":
 		// The whole line the console shows for adding a computer, with the address the
 		// server gives for itself.
 		groups := must("GET", "/groups", nil, 200)["items"].([]any)
-		fmt.Println(must("POST", "/enrollments", map[string]any{"group_id": groups[0].(map[string]any)["id"]}, 201)["join_line"])
+		fmt.Println(recent("POST", "/enrollments", map[string]any{"group_id": groups[0].(map[string]any)["id"]}, 201)["join_line"])
 	case "accept", "reject":
 		answerJoin(flag.Arg(0), flag.Arg(1))
 	case "allow":

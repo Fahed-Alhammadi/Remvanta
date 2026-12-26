@@ -74,8 +74,9 @@ else
         "$WORK/remvanta" serve >"$WORK/server.log" 2>&1 &
     SERVER_PID=$!
     # The test loses its password on purpose at the end. In the image the command finds these by itself.
-    REMVANTA_E2E_RESET="REMVANTA_DATABASE_URL='$BASE_DB/remvanta_e2e' REMVANTA_DATA_DIR='$WORK/data' '$WORK/remvanta' reset-owner"
-    export REMVANTA_E2E_RESET
+    printf '#!/bin/sh\nREMVANTA_DATABASE_URL="%s" REMVANTA_DATA_DIR="%s" exec "%s" reset-owner\n' "$BASE_DB/remvanta_e2e" "$WORK/data" "$WORK/remvanta" >"$WORK/reset"
+    chmod +x "$WORK/reset"
+    export REMVANTA_E2E_RESET="$WORK/reset"
 fi
 
 i=0
