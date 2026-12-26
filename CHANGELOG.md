@@ -6,6 +6,11 @@ Newest first.
 
 - New: **Ready to be reached**, a page that says for each computer whether you can use it from the browser with nobody there, and what is missing.
   Open it from the line above the list of devices. It changes nothing by itself.
+- New: **files on the web page.** While you are connected, choose Files: look through the computer's disk, download files, and send files into the
+  folder you see. You can open what the person signed in there can open. While its screen is locked or nobody is signed in there are no files.
+  An existing group's policy has to allow it once: Policies, "See and fetch files" and "Send files". A new server allows it from the start. Each computer
+  can turn it off: This computer, "Whoever connects can use my files".
+- New: **sound on the web page.** Sound is off until you turn it on, and the computer records what it plays only then.
 - New: **a computer asks, and you accept it on the web page.** Type only your server's address in the app. The web page shows the computer,
   and both show the same code. This replaces the line that was pasted before; the installer's `/LINE=` is now `/SERVER=` with the address.
   Update the server first: a new app cannot be added to an older server.

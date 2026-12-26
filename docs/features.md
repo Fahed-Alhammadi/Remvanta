@@ -13,6 +13,8 @@ Everything Remvanta does today, and what it does not do or has not proved yet.
   no reusable remote-access password.
 - **RDP and VNC from the browser.** Add a computer by its address and use it in the console: screen,
   keyboard, mouse and clipboard text. Nothing is installed on it.
+- **Files and sound in the browser.** Look through the disk of a computer, fetch files, send files to any folder you may write to, and turn its
+  sound on. You see what the person signed in there may open, and nothing at the lock or sign-in screen. Each computer has a switch for files.
 - **Control from the browser.** Open a computer that runs the Remvanta app and choose Connect: its screen, your
   mouse and keyboard, and clipboard text. Nothing is installed on the computer you sit at.
 - **A computer asks, you accept.** Type the server's address in the app on that computer. It shows up in the console; accept it when
@@ -68,13 +70,14 @@ Not planned: remote shell or scripts, hidden monitoring, keystroke logging, cred
 - Sound was tested by measuring what arrives: a Linux host played a tone and the test agent on a Mac received
   the same pitch. Nobody has listened to it from an app's speakers yet. A Mac host (needs macOS 14.6) and a
   Windows host record their sound through the same library, and neither was tried. On Linux the host needs
-  PulseAudio, or PipeWire with its PulseAudio layer. The browser viewer has no sound.
+  PulseAudio, or PipeWire with its PulseAudio layer.
 - Choosing which screen to show was tested with a Linux host that has two screens (X11), from the test
   agent on a Mac. A Mac host always shares its main screen: the capture library
   gives no list of screens there, and the one Mac this was built on has a single display. A Windows host
   with two screens is written and has never been run. The picker in the app and in the browser has not
   been seen with a host that has two screens.
-- From a browser: no files and no sound. Tested only in Chromium, against test agents. The browser keeps its
+- From a browser: files up to 1 GB each and 5 GB a session, no whole folders, and nothing is deleted or renamed there. A fetched file is kept in the
+  browser until it is whole. On Linux the service sends no sound. Tested only in Chromium, against test agents. The browser keeps its
   key in its storage; clearing the site data registers that browser again. With an app older than 0.3.0 on
   the computer, a browser can only watch.
 - From a browser, connecting to a computer that runs the app needs the console on HTTPS or localhost.

@@ -671,6 +671,9 @@ fn tried() -> i32 {
 }
 
 fn service() -> i32 {
+    if TRIAL.get().is_none() {
+        for_everyone_to_start(&seat::program_dir(DEV));
+    }
     let state = state_dir();
     if let Err(why) = make_dir(&status_dir(), 0o755) {
         eprintln!("{why}");
@@ -909,6 +912,27 @@ fn close_at_start() {
     }
 }
 
+/// The package unpacks into folders that only root may open. The worker for files is this same program run by an
+/// ordinary user, so everybody may read and start it, and only root may change it. Done at each start of
+/// the service: an update may have been unpacked by an older version. A link is left alone.
+fn for_everyone_to_start(path: &Path) {
+    let Ok(about) = std::fs::symlink_metadata(path) else { return };
+    if about.file_type().is_symlink() || about.uid() != 0 {
+        return;
+    }
+    let mode = about.mode() & 0o777;
+    // Whoever may start it as root may start it at all.
+    let wanted = (mode | 0o444 | if about.is_dir() || mode & 0o100 != 0 { 0o111 } else { 0 }) & !0o022;
+    if wanted != mode {
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(wanted));
+    }
+    if about.is_dir() {
+        for entry in std::fs::read_dir(path).into_iter().flatten().flatten() {
+            for_everyone_to_start(&entry.path());
+        }
+    }
+}
+
 struct Account {
     id: u32,
     group: u32,
@@ -1047,6 +1071,30 @@ fn helper() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn everybody_may_start_the_program_and_only_root_may_change_it() {
+        if !is_root() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("remvanta-program-{}", std::process::id()));
+        let sub = dir.join("usr");
+        std::fs::create_dir_all(&sub).unwrap();
+        let made = |name: &str, mode: u32| {
+            std::fs::write(sub.join(name), "x").unwrap();
+            std::fs::set_permissions(sub.join(name), std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        made("program", 0o700);
+        made("data", 0o622);
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::symlink("/etc/shadow", sub.join("link")).unwrap();
+        let shadow = std::fs::metadata("/etc/shadow").unwrap().mode();
+        for_everyone_to_start(&dir);
+        let mode = |path: PathBuf| std::fs::metadata(path).unwrap().mode() & 0o777;
+        assert_eq!((mode(sub.clone()), mode(sub.join("program")), mode(sub.join("data"))), (0o755, 0o755, 0o644));
+        assert_eq!(std::fs::metadata("/etc/shadow").unwrap().mode(), shadow, "a link leads nowhere");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// Runs only as root, as the tests in the container do. The worker is this test's own program started with
     /// another word, which does nothing: what counts here is who it is.

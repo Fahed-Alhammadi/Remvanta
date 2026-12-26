@@ -53,6 +53,8 @@ Then, in the console, open the computer and choose **Connect**.
 
 What to know:
 
+- **Files.** Whoever may use the mouse and keyboard and has the right "See and fetch files" sees the disk as the person signed in there does. To keep files
+  out, turn off "Whoever connects can use my files" on that computer, or the right in the policy.
 - **Anyone who knows your server's address can ask.** That gives them nothing until you accept. A request ends after 15 minutes, and
   the server takes only so many at a time. When all your computers are added, turn off **Allow new computers to ask** in Settings.
 - **Without https** the computer asks you once more whether the code was the same, because somebody else on the network could have

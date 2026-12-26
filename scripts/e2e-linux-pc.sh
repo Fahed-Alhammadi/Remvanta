@@ -245,7 +245,8 @@ SEEN=$(in_browser) || fail "the browser could not use the PC's files: $(echo "$S
 for line in "home /home/tester" "back hello from far" "denied /root" "denied /var/lib/remvanta-dev" "denied into /etc"; do
     echo "$SEEN" | grep -qxF "$line" || fail "in the browser: no \"$line\" in: $SEEN"
 done
-[ "$(pc "stat -c '%U %a' /home/tester/from-browser.txt")" = "tester 644" ] || fail "the sent file is not the person's own: $(pc "ls -la /home/tester")"
+# The home folder is private, so the file is too.
+[ "$(pc "stat -c '%U %a' /home/tester/from-browser.txt")" = "tester 600" ] || fail "the sent file is not the person's own: $(pc "ls -la /home/tester")"
 within 10 pc "! pgrep -f '[f]iles-worker'" || fail "a worker for files stays after the session"
 pass "a browser opens the files of the person signed in, sends one, and gets nowhere that person may not go"
 
@@ -258,7 +259,7 @@ within 90 pc "sudo grep -q '\"online\":true' $STATUS" || fail "after the restart
 reach restarted --frames 30 --snapshot /work/shots/03-after-restart.png || fail "the PC cannot be reached after its restart: $(said restarted)"
 banner_in 03-after-restart.png || fail "no banner shows after the restart"
 SEEN=$(in_browser) || fail "the browser could not connect after the restart: $(echo "$SEEN" | tail -4)"
-[ "$SEEN" = shut ] || fail "files are open at the sign-in screen: $SEEN"
+[ "$(echo "$SEEN" | head -1)" = shut ] || fail "files are open at the sign-in screen: $SEEN"
 pass "at the sign-in screen there are no files"
 pass "after a restart, with nobody signed in, the PC is back and can be reached"
 

@@ -99,6 +99,9 @@ Said plainly, because remote control software has to be trusted.
   one Mac and on the Linux and Windows test machines.
 - Control from a browser of a real computer: a real screen, a person's mouse and keyboard, a keyboard layout
   other than US, a phone or tablet browser.
+- Files from a browser: with a mapped network drive, a USB stick, a Mac host, or a real lock screen (Windows' Ctrl+Alt+Del screen, which is treated as
+  "wait", was seen on the Windows test PC; on the virtual Linux PC the sign-in screen).
+- Sound in a browser from a real computer: only a test tone was heard, from a test program.
 - The page "Ready to be reached" with real computers. It was tested with simulated ones, and its rules with unit tests.
 - Starting with the computer after a real restart. On Linux only the entry file was checked.
 - A browser reaching a computer through the relay. In the browser test both sides were on one machine and

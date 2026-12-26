@@ -268,7 +268,7 @@ test("the console, from first sign-in to a live session", async ({ page, browser
   await session.getByRole("button", { name: "Office PC" }).click();
   dialog = page.getByRole("dialog", { name: "Session details" });
   // Files were asked for, but the policy does not allow them, so they were never offered.
-  await expect(dialog.locator("dd").filter({ hasText: "File transfer" })).toHaveCount(1);
+  await expect(dialog.locator("dd").filter({ hasText: "Send files" })).toHaveCount(1);
   await expect(dialog.getByText("Admin MacBook")).toBeVisible();
   await dialog.getByRole("button", { name: "Close" }).first().click();
 
