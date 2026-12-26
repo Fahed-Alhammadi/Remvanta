@@ -90,7 +90,7 @@ Who sends them:
 | `sign_in_url` | `url`: open it in the browser |
 | `handover` | `join_line`: give it to the program that takes over (`service-setup`). `server_key`: the signing key of that server as this computer has kept it. Give it along, for `join` |
 | `devices` | `items` |
-| `session_requested` | `session_id`, `user_name`, `controller_name`, `controller_platform`, `capabilities`, `expires_at`: show the question. Sent once for a request, also when the connection to the server is made anew before the answer. `controller_platform` is `browser` when the request comes from the web console, which can only watch; say so. |
+| `session_requested` | `session_id`, `user_name`, `controller_name`, `controller_platform`, `capabilities`, `expires_at`: show the question. Sent once for a request, also when the connection to the server is made anew before the answer. `controller_platform` is `browser` when the request comes from the web page. |
 | `session` | `session_id`, `role`, `state`, `peer_device_id`, `peer_name`, `verification_code`, `trust`, `key_protection`, `capabilities`, `route`, `reason`, `width`, `height`, `unattended` |
 | `file` | `session_id`, `transfer_id`, `direction`, `name`, `size`, `done`, `state`, `error`, `path` | One file transfer changed. `transfer_id` is `out-N` (this device sends) or `in-N` (it receives), empty when a file could not even be offered. `state` is `offered`, `active`, `done`, `failed` or `cancelled`. `path` is where a received file was saved. Progress comes at most four times a second. |
 | `clipboard` | `session_id`, `direction`, `bytes`, `error` | One clipboard transfer finished or failed. `direction` is `sent` or `received` on the controller, `written` or `read` on the host. `error` is empty or one of `not_allowed`, `empty`, `not_text`, `too_large`, `busy`, `failed`. The text itself is never in an event. |
@@ -166,8 +166,8 @@ copied files leave a device that has to enroll again.
   text onto it. The host tells the server about each transfer (direction and size, not the text).
 - Files pass only in a connected session that was granted `files`, on a channel that does not exist
   otherwise. The sender offers a name and a size; a host takes what it was granted to take, a controller
-  takes a file only after `file_accept`. Nobody can ask the other side for a file: each file leaves a
-  computer because the person there chose it. A received file is written under a temporary name in
+  takes a file only after `file_accept`. Without the right `browse` nobody can ask the other side for a file. With it the
+  controller looks through the disk and fetches files, with nobody there: see "Browsing" in `contracts/control.md`. A received file is written under a temporary name in
   `files_dir`, checked against its size and SHA-256, and only then named; a name can never leave that
   folder or replace a file. A session that ends removes what is unfinished.
 - A host goes on with a session it did not approve itself only when its own unattended switch is on and the
@@ -177,7 +177,7 @@ copied files leave a device that has to enroll again.
   here before. The host does not trust the server's `unattended` field for this; that field only tells the
   controller what to show. Whether the person may use this computer at all (its group, the policy) is the
   server's decision: see decision record 0013.
-- A web browser as controller gets what the grant holds (view, control, clipboard), like an app.
+- A web browser as controller gets what the grant holds (view, control, clipboard, files, browse, audio).
 
 ## Files in the state folder
 

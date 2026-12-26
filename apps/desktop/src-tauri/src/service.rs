@@ -162,6 +162,7 @@ pub fn works(version: &str, helper: bool, screen: bool, status: Option<&Status>)
         running: !screen || (helper && status.is_some()),
         online: needs(helper, screen, status).online,
         no_screen: !screen,
+        unattended: status.is_some_and(|status| status.unattended),
         ..Default::default()
     }
 }

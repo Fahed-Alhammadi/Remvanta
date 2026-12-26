@@ -65,7 +65,6 @@ therefore keeps its old version instead of losing its only way in. The words tha
 
 - `/agent/handover`, with which the app gives its computer to the service, needs only the device's token and not a proof with its key. Apps 0.8 to
   0.10 cannot give one. It is to be required when they are no longer supported.
-- The app's window no longer shows the computer's verification code, so a person at the page has nothing at the computer to compare it with.
 - No outside security review has been done. Fresh reviewers read asking and accepting, files, and the service, and what they
   found was fixed.
 

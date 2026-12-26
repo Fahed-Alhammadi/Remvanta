@@ -503,6 +503,24 @@ func TestAResetEndsAnAppThatIsJustBeingSignedIn(t *testing.T) {
 	hn.client().do("POST", "/apps/token", map[string]any{"grant_type": "refresh_token", "client_id": "remvanta-desktop", "refresh_token": tokens["refresh_token"]}, 400)
 }
 
+// Behind a proxy that is not trusted everybody has one address.
+func TestAStrangersTriesDoNotKeepTheOwnerOut(t *testing.T) {
+	hn := newHarness(t)
+	hn.owner()
+	token, err := hn.resetLink("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for n := range hn.s.set().Security.SignInAttempts + 2 {
+		want := 400
+		if n >= hn.s.set().Security.SignInAttempts {
+			want = 429
+		}
+		hn.client().do("POST", "/owner-reset", map[string]any{"token": "not-the-token-of-any-link", "password": "a-new-password-for-the-owner"}, want)
+	}
+	hn.client().do("POST", "/owner-reset", map[string]any{"token": token, "password": "a-new-password-for-the-owner"}, 204)
+}
+
 func TestResetLinkRunsOutAndGuessingIsLimited(t *testing.T) {
 	hn := newHarness(t)
 	hn.owner()
@@ -521,10 +539,7 @@ func TestResetLinkRunsOutAndGuessingIsLimited(t *testing.T) {
 	for range hn.s.set().Security.SignInAttempts - 1 {
 		reset("not-the-token-of-any-link", 400)
 	}
-	if token, err = hn.resetLink(""); err != nil {
-		t.Fatal(err)
-	}
-	reset(token, 429)
+	reset("not-the-token-of-any-link", 429)
 	hn.client().do("POST", "/auth/login", map[string]any{"identifier": "owner", "password": ownerPassword}, 200) // nothing changed
 
 	// Someone who is no owner any more gets nothing from an old link.

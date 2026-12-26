@@ -227,13 +227,41 @@ it("Stop, or a closed page, ends the waiting too", async () => {
   expect(made.length).toBe(count);
 });
 
-it("a server that never answers the goodbye does not stop the new session", async () => {
+it("starts no new session before the server has said how the old one ended", async () => {
+  let answers = false;
+  vi.stubGlobal("fetch", async () => (answers ? new Response(JSON.stringify({ state: "ENDED", end_reason: "ended_by_controller" }), { status: 200 }) : new Response("<html>", { status: 502 })));
+  connect();
+  made[0]!.connect();
+  made[0]!.drop();
+  await pass(12_000);
+  expect(made.length).toBe(1);
+  expect(last()).toMatchObject({ phase: "preparing", again: true });
+  answers = true;
+  await pass(5001);
+  expect(made.length).toBe(2);
+});
+
+it("does not come back to a computer where somebody pressed Stop meanwhile", async () => {
+  for (const reason of ["ended_by_host", "ended_by_admin", "device_revoked"]) {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ state: "ENDED", end_reason: reason }), { status: 200 }));
+    connect();
+    const at = made.length;
+    made.at(-1)!.connect();
+    made.at(-1)!.drop();
+    await pass(130_000);
+    expect(made.length, reason).toBe(at);
+    expect(last()).toMatchObject({ phase: "ended", reason });
+  }
+});
+
+it("gives up when the server says nothing for the whole time", async () => {
   vi.stubGlobal("fetch", () => new Promise(() => {}));
   connect();
   made[0]!.connect();
   made[0]!.drop();
-  await pass(5001);
-  expect(made.length).toBe(2);
+  await pass(150_000);
+  expect(made.length).toBe(1);
+  expect(last()).toMatchObject({ phase: "ended", reason: "connection_lost" });
 });
 
 it("yields to another tab, also while it waits, and to signing out", async () => {

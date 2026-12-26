@@ -331,6 +331,13 @@ func (s *Server) createEnrollment(q *request) error {
 	if len(body.Label) > 128 {
 		return errField("label", "At most 128 characters.")
 	}
+	// The page adds computers by accepting them. This older way does the same, so it asks for no less. The apps up
+	// to 0.10 use it to add the computer they run on, with a sign-in of their own that cannot prove anything.
+	if !q.sess.Native {
+		if err := q.requireRecent(); err != nil {
+			return err
+		}
+	}
 	id, code, expires := uuid.Must(uuid.NewV7()), secure.NewCode(), s.now().Add(enrollmentTTL)
 	err := s.tx(q.ctx(), func(tx pgx.Tx) error {
 		group, err := s.groupExists(q, tx, body.GroupID)

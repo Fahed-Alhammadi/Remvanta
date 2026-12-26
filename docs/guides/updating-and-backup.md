@@ -111,7 +111,9 @@ docker exec remvanta remvanta restore /data/backups/NAME_OF_THE_FILE
 docker restart remvanta
 ```
 
-What happened after that backup is lost: computers added since have to be added again.
+What happened after that backup is lost: computers added since have to be added again. Choose **Remove this computer** in Settings on each of
+them, or close Remvanta there, before you go on: the older server counts their refused tries, and several of them can keep the other
+computers at the same address from signing in.
 
 ## If you lost the password
 

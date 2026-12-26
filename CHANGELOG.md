@@ -2,7 +2,7 @@
 
 Newest first.
 
-## Unreleased
+## 0.11.0 (2026-12-27)
 
 **One server, one web page. The app only connects a computer to it.**
 
@@ -14,6 +14,8 @@ Newest first.
   to the computers. Choose **Allow full control of your computers** there once: servers from before this version do not allow files and sound yet.
 - **Direct connections are gone.** A computer that is on no server and was reached only by its address needs a server now: install this version there and
   add it. Versions 0.8 to 0.10 notice this and keep the version they have. 0.7 does not, and neither does an installation by hand.
+- **A computer on your server that you reached by its address with nobody there** needs "Allow connections when nobody is here" turned on, on that
+  computer. Until then versions 0.8 to 0.10 keep the version they have, because your server would ask somebody there.
 - **RDP and VNC are gone.** Computers you reached that way leave the list and their stored sign-ins are erased; the history stays. To go on using such a
   computer, install the app on it. Backups made before this update, also the one the server makes right before it, still contain those sign-ins: delete
   the ones you no longer need, and change those passwords if a file left your server.

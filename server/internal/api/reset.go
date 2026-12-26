@@ -103,9 +103,6 @@ func (s *Server) ownerReset(q *request) error {
 		return errField("password", "Use at least 12 characters.")
 	}
 	now, key := s.now(), "reset-ip:"+q.ip
-	if wait, blocked := s.limiter.blocked(key, now); blocked {
-		return errRateLimited(wait)
-	}
 	token := secure.HashToken(body.Token)
 	// Looked at before the password is hashed: hashing takes memory and time, and anyone can
 	// send a wrong token.
@@ -114,6 +111,11 @@ func (s *Server) ownerReset(q *request) error {
 		return err
 	}
 	if !known {
+		// Only wrong tokens are limited. Behind a proxy that is not trusted everybody has one address, and a
+		// stranger's tries must not keep the owner out.
+		if wait, blocked := s.limiter.blocked(key, now); blocked {
+			return errRateLimited(wait)
+		}
 		s.limiter.fail(key, now)
 		return errResetInvalid
 	}

@@ -2,7 +2,8 @@
 // by a new one, when nobody at the computer has to be asked for it. See reconnect.ts.
 
 import { api } from "../api";
-import { AGAIN_EVERY, AGAIN_FOR, HELD, LEASE, inTime, interrupted, tryAgain } from "./reconnect";
+import { finalReason } from "../endtext";
+import { AGAIN_EVERY, AGAIN_FOR, HELD, LEASE, inTime, interrupted, serverAway, tryAgain } from "./reconnect";
 import { idle } from "./session";
 import type { Session, SessionState } from "./session";
 
@@ -29,6 +30,8 @@ export class Connection {
   /** When the session of now was connected first. */
   private since = 0;
   private timer?: ReturnType<typeof setTimeout>;
+  /** The session that broke off, until the server has said how it ended. */
+  private broken = "";
   private readonly tabs: BroadcastChannel;
 
   /** `make` gives a new session. `again`: it takes the place of one that broke off. */
@@ -107,8 +110,21 @@ export class Connection {
 
   /** The old session is ended first: a computer has one at a time, and this one may still be open on the server. */
   private async next(old: SessionState, wait: number) {
-    if (old.id) await inTime(api.post(`/sessions/${old.id}/end`)).catch(() => undefined);
-    if (this.over) return;
+    if (old.id) this.broken = old.id;
+    // The server's word about the session that broke off comes first: somebody at the computer may have ended it
+    // while this page heard nothing. Until the server has answered there is no new session.
+    if (this.broken) {
+      const said = await inTime(api.post<{ end_reason?: string; end_detail?: string }>(`/sessions/${this.broken}/end`))
+        .catch((error: unknown) => (serverAway(error) ? undefined : {} as { end_reason?: string; end_detail?: string }));
+      if (this.over) return;
+      if (!said) {
+        this.timer = setTimeout(() => { if (Date.now() < this.until) void this.next(old, 0); else this.stop(old); }, AGAIN_EVERY);
+        return;
+      }
+      this.broken = "";
+      const reason = finalReason(said.end_reason, said.end_detail);
+      if (reason && reason !== "ended_by_controller" && !interrupted(reason)) return this.stop({ ...old, reason });
+    }
     // Looked at again when it is time: this computer may have slept while it waited.
     this.timer = setTimeout(() => { if (Date.now() < this.until) this.open(true); else this.stop(old); }, wait);
   }

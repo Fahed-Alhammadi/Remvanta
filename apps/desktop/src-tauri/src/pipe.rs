@@ -297,8 +297,8 @@ pub fn try_out(app: &AppHandle, folder: PathBuf) -> Result<TriedCore, String> {
 /// The core of a trial runs once it has said how it stands, which it does right after its start and
 /// each time the connection comes or goes. True: that is worth telling.
 fn stands(works: &mut trial::Works, event: &Event) -> bool {
-    let Event::State { online, .. } = event else { return false };
-    (works.running, works.online) = (true, *online);
+    let Event::State { online, unattended, .. } = event else { return false };
+    (works.running, works.online, works.unattended) = (true, *online, *unattended);
     true
 }
 

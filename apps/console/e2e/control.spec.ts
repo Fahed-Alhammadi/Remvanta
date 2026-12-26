@@ -165,7 +165,6 @@ test("app computers are controlled from the browser, with nobody there", async (
   const scroll = JSON.parse(inputOf("asked").find((l) => l.includes('"t":"scroll"'))!) as { dx: number; dy: number };
   expect(scroll.dx).toBe(0);
   expect(scroll.dy).toBeLessThan(0);
-  await shot(remote, "14-control");
 
   // Control, Alt and Shift together give the keyboard back, and every key is let go there.
   const releases = () => inputOf("asked").filter((l) => l.includes('"release_all"')).length;
@@ -225,6 +224,8 @@ test("app computers are controlled from the browser, with nobody there", async (
   await expect.poll(() => inputOf("den").some((l) => l.includes('"code":"Enter"') && l.includes('"down":false'))).toBe(true);
   expect((await liveSessions(page)).map((s) => [s.controller_platform, s.granted_capabilities, s.unattended]))
     .toEqual([["browser", ["view", "control", "clipboard", "files", "browse"], true]]);
+
+  await shot(page, "14-control");
 
   // ---- its files: look, fetch one, send one to a chosen folder
   await page.getByRole("button", { name: "Files", exact: true }).click();

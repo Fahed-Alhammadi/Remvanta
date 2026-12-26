@@ -80,8 +80,8 @@ Not planned: remote shell or scripts, hidden monitoring, keystroke logging, cred
   takes that key only from a system service.
 - In full screen the browser gives keys such as Alt+Tab to the page only in Chromium browsers, such as Chrome and Edge. No browser gives Ctrl+Alt+Del. "Send
   keys" has both.
-- The page offers to mark a computer as verified after you compared its code. The app's window does not show that code any more, so for now there is
-  nothing at the computer to compare it with, and the label stays "Not yet verified".
+- A computer stays "Not yet verified" on the page until you have compared its code once. The code is in Settings in the app on that computer. If you never
+  compare it, you trust your server to connect you to the right one.
 - A Mac that restarted and waits at its login window cannot be reached until someone signs in there.
   Automatic login is the way around it. A Windows or Linux PC can run the service.
 - The Linux service shares X11 screens only, not Wayland, and sends no sound.

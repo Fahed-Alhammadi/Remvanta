@@ -458,7 +458,6 @@ test("the console, from first sign-in to a live session", async ({ page, browser
   await page.goto("/authorize?" + ask.toString());
   await expect(page.getByRole("heading", { name: "Sign in to the Remvanta app?" })).toBeVisible();
   await expect(page.getByRole("main")).toContainText("Test Mac");
-  await shot(page, "12-app-sign-in");
   await page.getByRole("button", { name: "Allow" }).click();
   dialog = page.getByRole("dialog", { name: "Confirm it is you" });
   await dialog.getByLabel("Code from your authenticator app").fill("000000");

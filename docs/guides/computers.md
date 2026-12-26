@@ -82,6 +82,8 @@ allow, and ends open sessions. It cannot turn on a computer's own switch.
 
 Click the screen, then your mouse and keyboard work there. Press Ctrl+Alt+Shift together to get your keyboard back.
 
+- **Is it really that computer?** Settings in the app shows a verification code. The web page shows the code of the computer it reached. Compare them once and
+  choose **The codes match**. From then on the page refuses another computer in its place.
 - **Confirm that it is you.** Before a connection with nobody there the page asks for your passkey or a code, when the last time is more than 10 minutes ago
   (Settings can change that).
 - **Send keys** has the keys your browser or system keeps for itself, such as Alt+Tab. Ctrl+Alt+Del for a Windows PC needs the service there.

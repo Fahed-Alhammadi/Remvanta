@@ -122,6 +122,16 @@ a xdotool key Return
 page "Waiting for you to accept" || fail "the app does not say that it waits"
 page "same code" || fail "the app shows no code"
 shot "$id" 01b-waiting
+if [ -n "${REMVANTA_E2E_SHOTS:-}" ]; then
+    # The same request on the web page, for the README: both pictures show one code.
+    docker cp -q "$A:/work/owner.json" "$WORK/owner.json"
+    cp "$ROOT/scripts/lib/accept-picture.mjs" "$WORK/accept-picture.mjs"
+    PLAYWRIGHT=$(sed -n 's/.*"@playwright\/test": *"\([^"]*\)".*/\1/p' "$ROOT/apps/console/package.json")
+    docker run --rm --network "$NAME" -v "$WORK":/w -e URL="$URL" -e OWNER=/w/owner.json -e PASSWORD="$PASSWORD" -e FILE=/t/22-accept.png \
+        "mcr.microsoft.com/playwright:v$PLAYWRIGHT-noble" sh -c "mkdir /t && cd /t && npm init -y >/dev/null && npm install playwright@$PLAYWRIGHT >/dev/null 2>&1 &&
+            cp /w/accept-picture.mjs . && timeout 100 node accept-picture.mjs >&2 && cat 22-accept.png" >"$WORK/22-accept.png" || fail "no picture of the request on the web page"
+    docker cp -q "$WORK/22-accept.png" "$A:/work/shots/22-accept.png"
+fi
 CODE=$(owner accept) || fail "the app did not ask the server"
 # Without https the person at the app has the last word, with the same code in front of them.
 page "Did you accept" || fail "without https the app does not ask again"

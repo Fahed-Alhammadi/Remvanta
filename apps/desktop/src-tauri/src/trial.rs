@@ -64,13 +64,17 @@ pub struct Works {
     /// Its core runs.
     pub running: bool,
     pub online: bool,
-    /// The same as `online`, set in `to_say` and nowhere else. The versions 0.8 to 0.10 had direct
-    /// connections, and one whose port was open takes no version that does not say this. It stays
-    /// for as long as one of them may still update. `port_taken`, which they also read, is never
+    /// Online, and it lets people in with nobody there. Set in `to_say` and nowhere else. The versions 0.8 to 0.10
+    /// had direct connections, and one whose port was open takes no version that does not say this. A direct
+    /// connection never asked anybody, so without that switch somebody would have to walk to the
+    /// computer: the old version stays until it is on. It is said for as long as one of them may still update. `port_taken`, which they also read, is never
     /// said: they would take it for a yes on a computer that nobody could reach any more.
     pub listening: bool,
     /// Linux service: what is on the screen now cannot be shared, by any version.
     pub no_screen: bool,
+    /// "Connect when nobody is here" is on. Only for `listening`, so it is not written down.
+    #[serde(skip)]
+    pub unattended: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -454,7 +458,8 @@ pub fn stay_marked(trial: &Path) {
 fn to_say(works: &Works, broken: impl FnOnce(&mut Works)) -> Works {
     let mut works = works.clone();
     broken(&mut works);
-    works.listening = works.online;
+    // With nobody there, a computer that is reached by its address needs a way in with nobody there.
+    works.listening = works.online && works.unattended;
     works
 }
 
@@ -603,17 +608,19 @@ mod tests {
     #[test]
     fn the_versions_with_direct_connections_take_this_one_where_it_is_reached() {
         let folder = scratch("old");
-        let said = |online: bool| {
-            tell(&folder, &Works { version: "0.11.0".into(), running: true, online, ..Works::default() });
+        let said = |online: bool, unattended: bool| {
+            tell(&folder, &Works { version: "0.11.0".into(), running: true, online, unattended, ..Works::default() });
             std::fs::read_to_string(folder.join("works.json")).unwrap()
         };
-        let (connected, alone) = (said(true), said(false));
+        let (connected, alone, asks) = (said(true, true), said(false, true), said(true, false));
         std::fs::remove_dir_all(&folder).unwrap();
         assert!(an_old_version_takes(true, true, &connected), "its port was open");
         assert!(an_old_version_takes(true, false, &connected) && an_old_version_takes(false, true, &connected));
         assert!(!an_old_version_takes(true, false, &alone));
         assert!(!an_old_version_takes(false, true, &alone), "it was reached by its address only: nobody would reach it any more");
         assert!(an_old_version_takes(false, false, &alone));
+        assert!(!an_old_version_takes(true, true, &asks), "reached by its address with nobody there, and the server would ask somebody");
+        assert!(an_old_version_takes(true, false, &asks), "it was asked before too");
         for text in [&connected, &alone] {
             let said: serde_json::Value = serde_json::from_str(text).unwrap();
             let mut names: Vec<_> = said.as_object().unwrap().keys().cloned().collect();
@@ -627,9 +634,10 @@ mod tests {
     fn a_version_that_is_broken_on_purpose_is_so_for_the_old_ones_too() {
         let said = to_say(&works(), |works| works.online = false);
         assert!(!said.online && !said.listening);
-        let said = to_say(&Works { listening: true, online: false, ..works() }, |_| {});
+        let said = to_say(&Works { listening: true, online: false, unattended: true, ..works() }, |_| {});
         assert!(!said.listening, "it follows the connection, whatever was set");
-        assert!(to_say(&works(), |_| {}).listening);
+        assert!(to_say(&Works { unattended: true, ..works() }, |_| {}).listening);
+        assert!(!to_say(&works(), |_| {}).listening);
     }
 
     fn tries(tries: u32, last: u64) -> Tries {

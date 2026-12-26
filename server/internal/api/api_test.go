@@ -650,7 +650,7 @@ func TestPoliciesAndGroups(t *testing.T) {
 // The line a person pastes into the app: this server's address as they reach it, and the code.
 func TestEnrollmentGivesAJoinLine(t *testing.T) {
 	hn := newHarness(t)
-	owner, _, _ := hn.owner()
+	owner, secret, _ := hn.owner()
 	group := hn.defaultGroup(owner)
 	made := func() (string, string) {
 		t.Helper()
@@ -669,6 +669,13 @@ func TestEnrollmentGivesAJoinLine(t *testing.T) {
 	if line, code := made(); line != "https://remvanta.example.org#"+code {
 		t.Fatalf("with a public address set: %q", line)
 	}
+	// A code adds a computer with nobody accepting it: a stolen sign-in alone must not make one.
+	hn.advance(11 * time.Minute)
+	if res := owner.do("POST", "/enrollments", map[string]any{"group_id": group}, 403); res.code() != "STEP_UP_REQUIRED" {
+		t.Fatalf("an old proof was enough: %s", res.raw)
+	}
+	hn.stepUp(owner, secret)
+	made()
 }
 
 func TestEnrollmentProof(t *testing.T) {
