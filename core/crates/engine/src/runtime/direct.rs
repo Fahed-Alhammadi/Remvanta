@@ -75,6 +75,8 @@ pub(super) struct Direct {
     shown: Option<Shown>,
     /// It could not be done, which the log already says.
     not_shown: bool,
+    /// What the log said last that others can find.
+    shown_said: Option<Card>,
     search: Option<Search>,
     nearby: List,
 }
@@ -83,8 +85,8 @@ pub(super) struct Direct {
 struct Search {
     task: tokio::task::JoinHandle<()>,
     until: Instant,
-    /// How the last question went, once there was one.
-    problem: Option<&'static str>,
+    /// How the last question went; `looking` before the first one had its time.
+    problem: &'static str,
     told: Option<(Vec<Nearby>, &'static str)>,
 }
 
@@ -194,16 +196,22 @@ impl Core {
                 Card { device_id: door.end.device_id, name: door.end.name.clone(), platform: door.end.platform.clone(), port: book.port };
             book.discoverable.then_some(card)
         });
-        if self.direct.shown.as_ref().is_some_and(|shown| Some(&shown.card) == card.as_ref() && shown.alive()) {
+        if self.direct.shown.as_ref().is_some_and(|shown| Some(&shown.card) == card.as_ref()) {
             return;
         }
         self.direct.shown = None;
-        let Some(card) = card else { return };
-        match Shown::start(card) {
+        let Some(card) = card else {
+            self.direct.shown_said = None;
+            return;
+        };
+        match Shown::start(card.clone()) {
             Ok(shown) => {
                 self.direct.shown = Some(shown);
                 self.direct.not_shown = false;
-                log!("direct: others on this network can find this computer");
+                // It may be started again and again; said once.
+                if self.direct.shown_said.replace(card.clone()) != Some(card) {
+                    log!("direct: others on this network can find this computer");
+                }
             }
             // Tried again; said once.
             Err(error) if !self.direct.not_shown => {
@@ -238,7 +246,9 @@ impl Core {
         }
         let internal = self.internal.clone();
         let tell = Arc::new(move |seen| drop(internal.send(Internal::Seen(seen))));
-        self.direct.search = Some(Search { task: tokio::spawn(nearby::look(tell)), until, problem: None, told: None });
+        self.direct.search = Some(Search { task: tokio::spawn(nearby::look(tell)), until, problem: "looking", told: None });
+        // What a page still shows may be from an hour ago.
+        self.emit_found();
     }
 
     pub(super) fn direct_seen(&mut self, seen: Seen) {
@@ -246,14 +256,13 @@ impl Core {
             Seen::Computer(one) => self.direct.nearby.heard(one, Instant::now()),
             Seen::Asked(problem) => {
                 if let Some(search) = &mut self.direct.search {
-                    search.problem = Some(problem);
+                    search.problem = problem;
                 }
             }
         }
     }
 
-    /// Says who was found, when that changed. Nothing before the first question had its time,
-    /// unless somebody answered.
+    /// Says who was found, when that changed.
     fn emit_found(&mut self) {
         let Some(search) = &mut self.direct.search else { return };
         let known: Vec<Uuid> = self.direct.door.as_ref().map_or_else(Vec::new, |door| {
@@ -263,10 +272,7 @@ impl Core {
         let mut items = self.direct.nearby.each();
         items.retain(|one| !known.contains(&one.device_id));
         items.sort_by_key(|one| (one.name.to_lowercase(), one.device_id));
-        if items.is_empty() && search.problem.is_none() {
-            return;
-        }
-        let now = (items, search.problem.unwrap_or_default());
+        let now = (items, search.problem);
         if search.told.as_ref() == Some(&now) {
             return;
         }
@@ -384,6 +390,11 @@ impl Core {
             self.direct.search = None;
         }
         self.emit_found();
+        // Every second: what others send it is not to pile up for long.
+        if self.direct.shown.as_mut().is_some_and(|shown| !shown.alive()) {
+            self.direct.shown = None;
+            self.direct_show();
+        }
         if !self.direct.ticks.is_multiple_of(LOOK_EVERY) || !self.store.has_direct() {
             return;
         }
@@ -701,7 +712,7 @@ impl Core {
 
     async fn direct_connected(&mut self, channel: Channel<tokio::net::TcpStream>, proven: Proven, address: String) {
         let Some(door) = self.direct.door.clone() else { return };
-        if let Err(refusal) = door.keep(&proven, &address) {
+        if let Err(refusal) = door.keep(&proven, &address, self.direct.nearby.addresses(proven.peer.device_id).contains(&address)) {
             return self.direct_failed(address, Some(proven.peer.device_id), &refusal);
         }
         self.pin_proven();
@@ -831,6 +842,7 @@ fn proven_again(proven: &Proven) -> Proven {
         by_password: proven.by_password,
         round: proven.round,
         on_server: None,
+        at: None,
     }
 }
 

@@ -9,8 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mdns_sd::{DaemonEvent, IfKind, IfPredicate, ServiceDaemon, ServiceInfo};
-use simple_dns::{CLASS, Name, Packet, PacketFlag, QCLASS, QTYPE, Question, TYPE, rdata::RData};
+use mdns_sd::{DaemonEvent, DaemonStatus, IfKind, IfPredicate, Metrics, ServiceDaemon, ServiceInfo};
+use simple_dns::{CLASS, Name, Packet, PacketFlag, QCLASS, QTYPE, Question, ResourceRecord, TYPE, rdata::RData};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
 use uuid::Uuid;
@@ -27,10 +27,21 @@ const KEPT: Duration = Duration::from_secs(15);
 const MOST: usize = 64;
 /// More answers to one question than are read.
 const MOST_ANSWERS: usize = 256;
+/// More records than an answer about one computer has, and more computers than one answer names.
+const MOST_RECORDS: usize = 128;
+const MOST_NAMED: usize = 8;
 
-/// Whether computers are looked for on an interface, and shown there: the own network, no VPN.
+/// More than this an answering program has no reason to remember. It keeps what others on the network send.
+const MOST_KEPT: i64 = 20_000;
+
+/// Whether computers are looked for on an interface, and shown there: the own network, no VPN as far as
+/// its name tells. (`vpn_interface` knows fewer: it also decides which addresses may be called.)
 fn local(name: &str, ip: IpAddr) -> bool {
-    ip.is_ipv4() && !ip.is_loopback() && address::own_network(ip, false) && !address::vpn_interface(name)
+    let lower = name.to_lowercase();
+    let vpn = address::vpn_interface(name)
+        || ["tap", "ppp", "zt", "ipsec", "nordlynx"].iter().any(|start| lower.starts_with(start))
+        || ["vpn", "tap-windows", "wintun", "zerotier"].iter().any(|part| lower.contains(part));
+    ip.is_ipv4() && !ip.is_loopback() && address::own_network(ip, false) && !vpn
 }
 
 /// What this computer tells the network about itself.
@@ -59,6 +70,8 @@ pub struct Shown {
     daemon: ServiceDaemon,
     name: String,
     alive: mdns_sd::Receiver<DaemonEvent>,
+    /// How much it remembers: asked for at one look, read at the next.
+    kept: Option<mdns_sd::Receiver<Metrics>>,
 }
 
 impl Shown {
@@ -69,12 +82,18 @@ impl Shown {
         let begin = || {
             daemon.disable_interface(IfKind::All)?;
             daemon.enable_interface(IfKind::Predicate(IfPredicate::new(|i| local(&i.name, i.ip()))))?;
+            // It also starts with IPv6 alone, where nobody looks.
+            if let Ok(DaemonStatus::Running(state)) = daemon.status()?.recv_timeout(Duration::from_millis(500))
+                && !state.ipv4_socket().is_bound()
+            {
+                return Err(mdns_sd::Error::Msg(state.ipv4_socket().bind_error().unwrap_or("no socket for IPv4").to_owned()));
+            }
             let alive = daemon.monitor()?;
             daemon.register(service)?;
             Ok(alive)
         };
         match begin() {
-            Ok(alive) => Ok(Shown { card, daemon: daemon.clone(), name, alive }),
+            Ok(alive) => Ok(Shown { card, daemon: daemon.clone(), name, alive, kept: None }),
             Err(error) => {
                 let _ = daemon.shutdown();
                 Err(error)
@@ -82,10 +101,13 @@ impl Shown {
         }
     }
 
-    /// Whether it still answers. Also empties what it reports, which nobody else reads.
-    pub fn alive(&self) -> bool {
+    /// Whether it still answers, and has not been stuffed: it never forgets some of what anybody on the
+    /// network sends, so then it is started again. Also empties what it reports, which nobody else reads.
+    pub fn alive(&mut self) -> bool {
         while self.alive.try_recv().is_ok() {}
-        !self.alive.is_disconnected()
+        let kept = self.kept.take().and_then(|kept| kept.try_recv().ok()).map_or(0, |kept| stuffed(&kept));
+        self.kept = self.daemon.get_metrics().ok();
+        !self.alive.is_disconnected() && kept <= MOST_KEPT
     }
 }
 
@@ -95,6 +117,10 @@ impl Drop for Shown {
         let _ = self.daemon.unregister(&self.name);
         let _ = self.daemon.shutdown();
     }
+}
+
+fn stuffed(kept: &Metrics) -> i64 {
+    kept.iter().filter(|(what, _)| what.starts_with("cached-") || *what == "timer").map(|(_, count)| *count).sum()
 }
 
 /// A computer that says it can be reached here.
@@ -122,13 +148,14 @@ fn answer(bytes: &[u8], from: IpAddr, id: Option<u16>, own: &HashSet<IpAddr>) ->
         return Vec::new();
     }
     let records: Vec<_> = packet.answers.iter().chain(&packet.additional_records).collect();
-    let is = |name: &Name, wanted: &str| name.to_string().eq_ignore_ascii_case(wanted);
+    // Each name is looked for in all the others: a packet made to be slow is not read.
+    if records.len() > MOST_RECORDS {
+        return Vec::new();
+    }
+    let named = |r: &&&ResourceRecord| matches!(r.rdata, RData::PTR(_)) && r.name.to_string().eq_ignore_ascii_case(SERVICE);
     let mut found = Vec::new();
-    for record in &records {
+    for record in records.iter().filter(named).take(MOST_NAMED) {
         let RData::PTR(instance) = &record.rdata else { continue };
-        if !is(&record.name, SERVICE) || found.len() >= MOST {
-            continue;
-        }
         let of = |name: &Name| *name == instance.0;
         let service = records.iter().find_map(|r| match &r.rdata {
             RData::SRV(srv) if of(&r.name) => Some(srv),
@@ -256,7 +283,8 @@ pub async fn look(tell: Arc<dyn Fn(Seen) + Send + Sync>) {
         let all = if_addrs::get_if_addrs().unwrap_or_default();
         let own: Arc<HashSet<IpAddr>> = Arc::new(all.iter().map(|i| i.ip()).collect());
         let mut asked = tokio::task::JoinSet::new();
-        for i in all.iter().filter(|i| local(&i.name, i.ip())) {
+        // Windows gives a number also to a card without a cable.
+        for i in all.iter().filter(|i| local(&i.name, i.ip()) && (!i.is_link_local() || i.is_oper_up())) {
             let IpAddr::V4(ip) = i.ip() else { continue };
             let id = remvanta_protocol::random().map(u16::from_be_bytes).unwrap_or(1);
             match asking(ip) {
@@ -288,10 +316,7 @@ pub async fn look(tell: Arc<dyn Fn(Seen) + Send + Sync>) {
 
 #[cfg(test)]
 mod tests {
-    use simple_dns::{
-        ResourceRecord,
-        rdata::{A, PTR, SRV, TXT},
-    };
+    use simple_dns::rdata::{A, PTR, SRV, TXT};
 
     use super::*;
 
@@ -394,11 +419,10 @@ mod tests {
                 let _ = answer(&bad, ip(from), Some(7), &HashSet::new());
             }
         }
-        let many = packet(&OFFICE, |p| {
-            let one = p.answers[0].clone();
-            p.answers.extend(std::iter::repeat_n(one, 500));
-        });
-        assert!(answer(&many, ip(from), Some(7), &HashSet::new()).len() <= MOST);
+        let more = |count| packet(&OFFICE, |p| p.answers.extend(std::iter::repeat_n(p.answers[0].clone(), count)));
+        assert!(answer(&more(500), ip(from), Some(7), &HashSet::new()).is_empty(), "too much to be one answer");
+        let many = more(100);
+        assert!(answer(&many, ip(from), Some(7), &HashSet::new()).len() <= MOST_NAMED);
     }
 
     fn at(id: Uuid, address: &str) -> Nearby {
@@ -432,11 +456,25 @@ mod tests {
     }
 
     #[test]
+    fn what_an_answering_program_remembers_is_counted() {
+        let kept = |list: &[(&str, i64)]| stuffed(&list.iter().map(|(what, count)| ((*what).to_owned(), *count)).collect());
+        assert_eq!(kept(&[("cached-srv", 5), ("cached-nsec", 7), ("timer", 3), ("respond", 90_000)]), 15);
+    }
+
+    #[test]
     fn only_the_own_network_is_asked() {
         assert!(local("en0", ip("192.168.1.5")) && local("Ethernet", ip("10.0.0.5")));
-        for (name, other) in
-            [("utun3", "10.8.0.2"), ("tailscale0", "100.80.1.4"), ("lo", "127.0.0.1"), ("eth0", "8.8.8.8"), ("en0", "fe80::1")]
-        {
+        for (name, other) in [
+            ("utun3", "10.8.0.2"),
+            ("tailscale0", "100.80.1.4"),
+            ("OpenVPN TAP-Windows6", "10.8.0.2"),
+            ("NordLynx", "10.5.0.2"),
+            ("tap0", "10.8.0.2"),
+            ("ztabcdef", "10.147.17.5"),
+            ("lo", "127.0.0.1"),
+            ("eth0", "8.8.8.8"),
+            ("en0", "fe80::1"),
+        ] {
             assert!(!local(name, ip(other)), "{name}");
         }
     }

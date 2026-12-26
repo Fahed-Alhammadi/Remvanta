@@ -71,8 +71,16 @@ Said plainly, because remote control software has to be trusted.
   Windows' own firewall. By hand, the app on that PC was used as either end and the app on one Mac as the near end,
   each with a Linux test program on the other side. A person also used 0.7.2 from a real Mac to a real Windows PC and
   back.
+- Computers that find each other on the network (the same two scripts): a computer is found and used without typing its address, is not found with the
+  switch off, and is found again after it got another address; one that only claims to be a saved computer is not used. On a real
+  network, with the test program, a Mac, a Windows 11 PC and a Linux PC found each other, all pairs. The Windows app found a computer and
+  connected to it, and Windows did not ask about its firewall. The Windows and Linux services can be found too, Linux at its sign-in screen. A Linux firewall that works like `ufw` was tried in a container.
 
 **Not tested:**
+
+- The Mac app's own window with found computers, and macOS' question about the local network answered by a person. The test program on that Mac found
+  the others.
+- Finding computers on a network with several routers, on Wi-Fi that keeps devices apart, on Windows Home, or between two Macs.
 
 - Direct connections on Windows Home, over a VPN, and from Mac to Mac. The
   administrator's question that opens the Windows firewall for the app was not answered by a person yet.

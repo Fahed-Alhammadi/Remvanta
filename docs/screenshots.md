@@ -39,3 +39,4 @@ Direct connections, without a server:
 | | |
 |---|---|
 | ![This computer with direct connections on: the address, the password that is set, and the port](../screenshots/desktop/linux/09-direct-this-computer.png) | ![Computers, with a field for an address and one saved computer](../screenshots/desktop/linux/10-direct-computers.png) |
+| ![Computers, with a computer that was found on the network and its Connect button](../screenshots/desktop/linux/11-direct-found.png) | |

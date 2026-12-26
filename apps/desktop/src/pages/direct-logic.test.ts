@@ -67,6 +67,7 @@ describe("a connection that did not come about", () => {
 describe("computers found on the network", () => {
   it("says why the list is empty, and nothing when it is not", () => {
     expect(foundText(null)).toContain("Looking");
+    expect(foundText({ items: [], problem: "looking" })).toContain("Looking");
     expect(foundText({ items: [], problem: "" })).toContain("Direct connections");
     expect(foundText({ items: [], problem: "no_network" })).toContain("no network");
     expect(foundText({ items: [], problem: "not_allowed" })).toContain("Local Network");

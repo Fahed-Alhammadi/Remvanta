@@ -444,7 +444,7 @@ pub enum Event {
     /// nobody proved anything yet.
     DirectFound {
         items: Vec<Nearby>,
-        /// Empty, or why nobody can be found: `no_network`, or `not_allowed` (macOS).
+        /// Empty, `looking` while the first question is out, or why nobody can be found: `no_network`, or `not_allowed` (macOS).
         problem: String,
     },
     DirectKey {

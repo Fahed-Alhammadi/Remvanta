@@ -1,6 +1,7 @@
 // The app's side of the pipe to the core (src-tauri/src/pipe.rs).
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useSyncExternalStore } from "react";
 import { empty, reduce } from "./core";
 import type { CoreEvent, Snapshot } from "./core";
@@ -119,6 +120,12 @@ export function quit(): void {
 }
 
 /** One change of the service's direct connections, made by an administrator. Gives how they stand after it. */
+/** Whether a person can see this window. The page is not told when it is closed to the tray on Windows. */
+export async function windowSeen(): Promise<boolean> {
+  const win = getCurrentWindow();
+  try { return !document.hidden && (await win.isVisible()) && !(await win.isMinimized()); } catch { return !document.hidden; }
+}
+
 export function serviceDirect(command: { cmd: string; [key: string]: unknown }): Promise<import("./core").Direct> {
   return invoke("service_direct", { command });
 }

@@ -10,7 +10,7 @@ It adds to [0018](0018-direct-connection.md). What is sent is in [`contracts/dir
    it is on unless a person turns it off, also on computers that already took direct connections before this version.
 2. **Being found opens nothing.** What is found is anybody's claim. The password or the stored key decides, as before.
 3. **A saved computer is also called where it is found,** after its saved address failed. It must prove the stored key. The new address is
-   kept only in place of a number in the network this computer is in: a name or a VPN's address stays.
+   kept only in place of a number in the network this computer is in, and only when the computer says that it has it itself: a name or a VPN's address stays.
 4. **Looking does not listen on the mDNS port.** The question leaves from a port of its own and the answer comes straight back. Otherwise Windows would ask
    about its firewall on a PC that only wants to connect, and Cancel there leaves a rule that blocks. On Linux the question is also sent the usual way,
    because `ufw` lets in nothing else.
@@ -22,9 +22,16 @@ It adds to [0018](0018-direct-connection.md). What is sent is in [`contracts/dir
 - **Through the server:** not for computers without one.
 - **The systems' own programs** (Bonjour, Avahi, Windows' DNS client): three interfaces, and Avahi is not on every Linux.
 
+## Reviewed
+
+Three fresh reviewers read it before it was finished, and what they found was fixed with tests: a false computer's "no" was believed without a proof, the
+answering library can be filled with other people's records (it is started again then), a call passed on by somebody could replace a saved address, and
+smaller faults. No outside security review has been done.
+
 ## What is given up
 
 - Everyone on the network sees the computer's name, system, address and an id that stays the same, so a laptop can be recognised on another network.
   Anyone who called its port could learn the id before. The switch is for those who mind.
+- A VPN is known by the name of its interface. One with an unusual name also gets to see the computer.
 - It stays inside one network: not over a VPN, a guest network or between VLANs. IPv4 only.
 - Someone on the network can show false computers, or hide a true one. They get no password out of it, and an address that is typed still works.

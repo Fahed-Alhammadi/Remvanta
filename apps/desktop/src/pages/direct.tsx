@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { firewallOpen, firewallState, send, serviceDirect, useCore } from "../bridge";
+import { firewallOpen, firewallState, send, serviceDirect, useCore, windowSeen } from "../bridge";
 import type { ServiceDirect } from "./thiscomputer-logic";
 import type { Direct, Known, Nearby, Recent } from "../core";
 import { Confirm, Row, Switch } from "../ui";
@@ -161,7 +161,7 @@ function Host({ direct, onServer, act, failed, service, onAllow, onRecent }: {
             <Row title="Address"><code>{address}</code>{direct.addresses[0] && <> <button className="button secondary compact" onClick={copy}>{copied ? "Copied" : "Copy"}</button></>}</Row>
             {direct.addresses.length > 1 && <Row title="Also at"><span className="muted small">{direct.addresses.slice(1).join(", ")}</span></Row>}
             <Row title="Password">Set <button className="button secondary compact" aria-label="Change password" onClick={() => setForm("password")}>Change…</button></Row>
-            <Row title="Let others on this network find it"><Switch label="Let others on this network find it" checked={direct.discoverable} onChange={(on) => void act([{ cmd: "direct_discoverable", enabled: on }])} /></Row>
+            {direct.discoverable != null && <Row title="Let others on this network find it"><Switch label="Let others on this network find it" checked={direct.discoverable} onChange={(on) => void act([{ cmd: "direct_discoverable", enabled: on }])} /></Row>}
             <Row title="Port"><code>{direct.port}</code> <button className="button secondary compact" aria-label="Change port" onClick={() => setForm("port")}>Change…</button></Row>
           </>
         )}
@@ -247,8 +247,11 @@ export function useCalls(): Calls {
 
   // It worked: a window of its own shows the other computer.
   useEffect(() => { setCalling(null); setAsking(null); }, [connected]);
+  // One from before this page was opened asks for nothing.
+  const before = useRef(failed);
   useEffect(() => {
-    if (!failed) return;
+    if (!failed || failed === before.current) return;
+    setFound(!!calling?.name);
     if (failedText(failed).askPassword) setAsking({ address: failed.address, everything: calling?.everything ?? false, name: calling?.name });
     setCalling(null);
     // A call the core made in place of the server's is not known here: never more than to look, then.
@@ -291,11 +294,11 @@ export function FoundNearby({ calls }: { calls: Calls }) {
   const { calling, asking, ask } = calls;
   // The core looks for half a minute each time, so nothing is sent once this page is left.
   useEffect(() => {
-    const look = () => { if (!document.hidden) void send({ cmd: "direct_search" }); };
+    const look = () => void windowSeen().then((seen) => { if (seen) void send({ cmd: "direct_search" }); });
     look();
     const timer = window.setInterval(look, 10000);
-    document.addEventListener("visibilitychange", look);
-    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", look); };
+    window.addEventListener("focus", look);
+    return () => { window.clearInterval(timer); window.removeEventListener("focus", look); };
   }, []);
   const text = foundText(found);
   const connect = (one: Nearby) => ask({ address: one.address, everything: true, name: one.name });

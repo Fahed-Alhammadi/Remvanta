@@ -92,8 +92,8 @@ impl Door {
         self.key_of(proven.peer.device_id).as_ref() == Some(&proven.peer.public_key)
     }
 
-    /// Remembers a computer this one was let in by.
-    pub fn keep(&self, proven: &Proven, address: &str) -> Result<(), Refusal> {
+    /// Remembers a computer this one was let in by. `found`: nobody typed this address, the network named it.
+    pub fn keep(&self, proven: &Proven, address: &str, found: bool) -> Result<(), Refusal> {
         let peer = &proven.peer;
         let known = self.book.lock().expect("book").saved.iter().find(|s| s.device_id == peer.device_id).cloned();
         // Every computer tells its id to whoever calls, so another one can say the same. Its
@@ -106,14 +106,14 @@ impl Door {
                 saved.system = proven.system.clone();
                 // Also when it says nothing: it is on no server any more.
                 saved.on_server = proven.on_server.clone();
-                if proven.by_password {
-                    saved.address = address.to_owned();
-                } else {
+                if !proven.by_password {
                     saved.public_key = peer.public_key.clone();
-                    // It answered elsewhere, and proved that it is the one.
-                    if saved.address != address && address::neighbour(&saved.address) {
-                        saved.address = address.to_owned();
-                    }
+                }
+                // What a person typed is taken. What was found only in place of a number in this network, and when
+                // the computer says that it has that address itself: a proof can be passed on from another one.
+                let its_own = || address::parse(address).and_then(|(host, _)| host.parse().ok()) == proven.at && proven.at.is_some();
+                if (proven.by_password && !found) || (address::neighbour(&saved.address) && its_own()) {
+                    saved.address = address.to_owned();
                 }
             }
             None if proven.by_password => book.saved.push(Saved {
@@ -447,7 +447,8 @@ pub async fn carry(
     tell: Tell,
 ) {
     if let Some(Greeting { end, proven, on_server }) = greet {
-        let said = welcome(&mut channel, &end, &proven, proven.expires_at, on_server);
+        let at = channel.stream.local_addr().ok().map(|local| address::plain(local.ip()));
+        let said = welcome(&mut channel, &end, &proven, proven.expires_at, on_server, at);
         if !matches!(tokio::time::timeout(CALL_TIME, said).await, Ok(Ok(()))) {
             return tell(News::Gone(id));
         }
@@ -541,9 +542,9 @@ mod tests {
         let id = Uuid::new_v4();
         let said = super::super::book::ServerProof { device_id: Uuid::new_v4(), hash: "aa".into(), signature: "bb".into() };
         let on_server = || door.book.lock().unwrap().saved[0].on_server.clone();
-        door.keep(&Proven { on_server: Some(said.clone()), ..proven(id, "key", true) }, "192.168.1.20").unwrap();
+        door.keep(&Proven { on_server: Some(said.clone()), ..proven(id, "key", true) }, "192.168.1.20", false).unwrap();
         assert_eq!(on_server(), Some(said));
-        door.keep(&proven(id, "key", false), "192.168.1.20").unwrap();
+        door.keep(&proven(id, "key", false), "192.168.1.20", false).unwrap();
         assert_eq!(on_server(), None, "it left its server");
     }
 
@@ -631,6 +632,7 @@ mod tests {
             by_password,
             round: 0,
             on_server: None,
+            at: None,
         }
     }
 
@@ -638,21 +640,46 @@ mod tests {
     async fn another_computer_cannot_take_a_saved_ones_place() {
         let (door, ..) = far();
         let id = Uuid::new_v4();
-        assert_eq!(door.keep(&proven(id, "key of the office", true), "192.168.1.20"), Ok(()));
+        assert_eq!(door.keep(&proven(id, "key of the office", true), "192.168.1.20", false), Ok(()));
         // It says it is the same computer, and only its own password was typed.
-        assert_eq!(door.keep(&proven(id, "key of a stranger", true), "192.168.1.66"), Err(Refusal::Changed));
+        assert_eq!(door.keep(&proven(id, "key of a stranger", true), "192.168.1.66", false), Err(Refusal::Changed));
         let saved = door.book.lock().unwrap().saved.clone();
         assert_eq!((saved.len(), saved[0].public_key.as_str(), saved[0].address.as_str()), (1, "key of the office", "192.168.1.20"));
         // The same computer at a new address, by password: found again.
-        assert_eq!(door.keep(&proven(id, "key of the office", true), "192.168.1.30"), Ok(()));
+        assert_eq!(door.keep(&proven(id, "key of the office", true), "192.168.1.30", false), Ok(()));
         assert_eq!(door.book.lock().unwrap().saved[0].address, "192.168.1.30");
         // Opened as a known computer, its key may have been replaced; that was proved before.
-        assert_eq!(door.keep(&proven(id, "its next key", false), "192.168.1.30"), Ok(()));
+        assert_eq!(door.keep(&proven(id, "its next key", false), "192.168.1.30", false), Ok(()));
         assert_eq!(door.book.lock().unwrap().saved[0].public_key, "its next key");
         // Removed from the list while it was being called: it stays removed.
         door.change(|book| book.saved.clear()).unwrap();
-        assert_eq!(door.keep(&proven(id, "its next key", false), "192.168.1.30"), Ok(()));
+        assert_eq!(door.keep(&proven(id, "its next key", false), "192.168.1.30", false), Ok(()));
         assert!(door.book.lock().unwrap().saved.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_address_that_was_found_is_kept_only_when_it_is_the_computers_own() {
+        // Needs a network of this computer to be in; without one there is nothing to show.
+        let Some(here) = address::here().into_iter().find(|ip| ip.is_ipv4() && address::neighbour(&ip.to_string())) else { return };
+        let (door, ..) = far();
+        let (id, here) = (Uuid::new_v4(), here.to_string());
+        let address = || door.book.lock().unwrap().saved[0].address.clone();
+        let at = |ip: &str, by_password| Proven { at: Some(ip.parse().unwrap()), ..proven(id, "key", by_password) };
+        door.keep(&proven(id, "key", true), &here, false).unwrap();
+        door.keep(&at("192.168.250.1", false), "192.168.250.66", true).unwrap();
+        assert_eq!(address(), here, "somebody passed the call on");
+        door.keep(&proven(id, "key", false), "192.168.250.66", true).unwrap();
+        assert_eq!(address(), here, "it did not say where it is");
+        door.keep(&at("192.168.250.1", false), "192.168.250.1:5000", true).unwrap();
+        assert_eq!(address(), "192.168.250.1:5000");
+        // A name and a VPN's address stay, also when the password was typed again.
+        for stays in ["office-pc.local", "100.80.1.4"] {
+            door.keep(&proven(id, "key", true), stays, false).unwrap();
+            for by_password in [true, false] {
+                door.keep(&at("192.168.250.1", by_password), "192.168.250.1", true).unwrap();
+                assert_eq!(address(), stays);
+            }
+        }
     }
 
     #[tokio::test]

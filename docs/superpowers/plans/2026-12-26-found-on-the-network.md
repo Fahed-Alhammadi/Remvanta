@@ -23,13 +23,13 @@ Executed task by task in one session, then read by fresh reviewers.
 
 ## Tasks
 
-- [ ] **1. Core, `direct/nearby.rs`:** `Card { device_id, name, platform, port }`, `Shown::start(Card) -> Result<Shown>`, `Shown::alive()`;
+- [x] **1. Core, `direct/nearby.rs`:** `Card { device_id, name, platform, port }`, `Shown::start(Card) -> Result<Shown>`, `Shown::alive()`;
   `question(id: u16) -> Vec<u8>`, `answer(packet, from: IpAddr, id: Option<u16>) -> Vec<Nearby>`, `look(tell)`; `Nearby { device_id, name, platform, address }`;
   `List` (keeps, forgets after 15 s, once each). `address::neighbour()`.
-- [ ] **2. Core, engine:** commands `direct_search` (looks for the next 30 s; sent again while wanted) and `direct_discoverable { enabled }`; event `direct_found { items, problem }`;
+- [x] **2. Core, engine:** commands `direct_search` (looks for the next 30 s; sent again while wanted) and `direct_discoverable { enabled }`; event `direct_found { items, problem }`;
   `discoverable` in `direct`; other addresses tried in `direct_call`; `Door::keep` takes a new address by the rule in the spec.
-- [ ] **3. Agent `find [NAME]`; `scripts/e2e-direct.sh`:** found, connected by password from what was found, hidden with the switch, found again after an address change, not found with `ufw`-like rules (Linux).
-- [ ] **4. App:** "Found on your network" on Computers, the switch on This computer, `direct_found` in `core.ts`.
-- [ ] **5. Service:** `direct_discoverable` in `wish()`, `discoverable` in `DirectStatus`. `Info.plist`: `NSBonjourServices`, text of the question.
-- [ ] **6. Real machines:** Windows (also: no firewall question when only looking), Mac, Linux, in both directions.
-- [ ] **7. Documents:** ADR 0020, contract, core-interface, features, tested, README, website, changelog, guides. Fresh review, fixes.
+- [x] **3. Agent `find [NAME]`; `scripts/e2e-direct.sh`:** found, connected by password from what was found, hidden with the switch, found again after an address change, not found with `ufw`-like rules (Linux).
+- [x] **4. App:** "Found on your network" on Computers, the switch on This computer, `direct_found` in `core.ts`.
+- [x] **5. Service:** `direct_discoverable` in `wish()`, `discoverable` in `DirectStatus`. `Info.plist`: `NSBonjourServices`, text of the question.
+- [x] **6. Real machines:** Windows (also: no firewall question when only looking), Mac, Linux, in both directions.
+- [x] **7. Documents:** ADR 0020, contract, core-interface, features, tested, README, website, changelog, guides. Fresh review, fixes.

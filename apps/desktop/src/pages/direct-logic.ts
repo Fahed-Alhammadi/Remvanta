@@ -73,8 +73,8 @@ const ERRORS = ["PASSWORD_NEEDED", "NOT_POSSIBLE", "PASSWORD_NOT_SET", "STORAGE"
 
 /** What the list of found computers says when it is empty. `found`: null before the first look is over. */
 export function foundText(found: Found | null): string {
-  if (!found) return "Looking for computers…";
-  if (found.items.length > 0) return "";
+  if (found && found.items.length > 0) return "";
+  if (!found || found.problem === "looking") return "Looking for computers…";
   if (found.problem === "not_allowed") return "macOS does not let Remvanta look at your network. Allow it in System Settings, under Privacy & Security, Local Network.";
   if (found.problem === "no_network") return "This computer is on no network where others could be found.";
   return "No new computer found. One shows up here when Remvanta runs on it and Direct connections is on under This computer. It must be on this same network.";

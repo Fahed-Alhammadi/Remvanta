@@ -32,7 +32,8 @@ futures-util = "0.3.34"
 getrandom = "0.4.4"
 hex = "0.4.3"
 # This computer's own addresses, for direct connections.
-if-addrs = "0.16.0"
+# "link-local": also those of a network without a router (169.254.x.x), which it leaves out on Windows.
+if-addrs = { version = "0.16.0", features = ["link-local"] }
 # Computers that find each other on the network: one answers, the other reads the answer.
 mdns-sd = { version = "0.23.1", default-features = false }
 simple-dns = "0.13.1"

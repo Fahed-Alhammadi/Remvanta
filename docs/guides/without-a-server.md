@@ -15,6 +15,7 @@ From then on the two know each other and **Connect** is enough. The session is t
 control, clipboard text, files, sound, choosing a screen.
 
 <p align="center">
+  <img src="../../screenshots/desktop/linux/11-direct-found.png" width="430" alt="The page Computers with a computer that was found on the network and its Connect button">
   <img src="../../screenshots/desktop/linux/09-direct-this-computer.png" width="430" alt="The page This computer with direct connections on: the address, the password that is set, and the port">
   <img src="../../screenshots/desktop/linux/10-direct-computers.png" width="430" alt="The page Computers with a field for an address and one saved computer with its Connect button">
 </p>
@@ -29,7 +30,7 @@ What to know:
 - **Others can see it.** While direct connections are on, everyone on the same network can see the computer's name, system and address. They
   still need the password. Turn off **Let others on this network find it** if you do not want that; its address still works.
 - **It is not found?** Both must be on the same network: not a guest Wi-Fi, a VPN or another part of a divided network. Some routers
-  keep Wi-Fi devices apart ("client isolation"). A Mac may ask once whether Remvanta may find devices on your local network; you can allow it later
+  keep Wi-Fi devices apart ("client isolation"). On Linux with `firewalld` the computer to be found must also let mDNS in: the page shows the command. A Mac may ask once whether Remvanta may find devices on your local network; you can allow it later
   in System Settings, Privacy & Security, Local Network.
 - **A new address** is no problem for a computer you used before: when it does not answer at the old one, the app looks for it on
   the network and keeps the new address.

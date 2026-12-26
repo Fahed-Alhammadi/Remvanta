@@ -62,6 +62,9 @@ pub enum Message {
         system: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         on_server: Option<OnServer>,
+        /// The host's own address that this connection came in at.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<IpAddr>,
     },
     Refused {
         code: String,
@@ -187,6 +190,9 @@ pub struct Proven {
     pub round: u64,
     /// Caller: which computer of a server the host says it is. Not checked yet.
     pub on_server: Option<ServerProof>,
+    /// Caller: the host's own address that the call came in at, as it says itself. Another one than was
+    /// called means that something in between passes the call on.
+    pub at: Option<IpAddr>,
 }
 
 /// A name as it may stand in a text.
@@ -308,6 +314,7 @@ pub async fn prove_host<S: AsyncRead + AsyncWrite + Unpin>(
         by_password,
         round,
         on_server: None,
+        at: None,
     })
 }
 
@@ -318,6 +325,7 @@ pub async fn welcome<S: AsyncRead + AsyncWrite + Unpin>(
     proven: &Proven,
     expires_at: u64,
     on_server: Option<OnServer>,
+    at: Option<IpAddr>,
 ) -> Result<(), Refusal> {
     let message = Message::Welcome {
         session_id: proven.session_id,
@@ -328,6 +336,7 @@ pub async fn welcome<S: AsyncRead + AsyncWrite + Unpin>(
         expires_at,
         system: end.system.clone(),
         on_server,
+        at,
     };
     channel.say(&message).await
 }
@@ -345,7 +354,8 @@ pub async fn prove_caller<S: AsyncRead + AsyncWrite + Unpin>(
     capabilities: &[String],
 ) -> Result<Proven, Refusal> {
     let hash = channel.hash().to_vec();
-    let Message::HostProof { device_id, public_key, signature, replaced } = channel.message().await? else {
+    // A host proves itself before it says anything else. A no without a proof is anybody's.
+    let Ok(Message::HostProof { device_id, public_key, signature, replaced }) = channel.message().await else {
         return Err(Refusal::Broken);
     };
     let itself = signed_by(&public_key, &direct::host_message(&hash, device_id), &signature);
@@ -394,7 +404,7 @@ pub async fn prove_caller<S: AsyncRead + AsyncWrite + Unpin>(
         capabilities: capabilities.to_vec(),
     };
     channel.say(&proof).await?;
-    let Message::Welcome { session_id, name, platform, key_protection, capabilities: given, expires_at, system, on_server } =
+    let Message::Welcome { session_id, name, platform, key_protection, capabilities: given, expires_at, system, on_server, at } =
         channel.message().await?
     else {
         return Err(Refusal::Broken);
@@ -416,6 +426,7 @@ pub async fn prove_caller<S: AsyncRead + AsyncWrite + Unpin>(
             hash: protocol::encode(&hash),
             signature: s.signature,
         }),
+        at: at.map(super::address::plain),
     })
 }
 
@@ -433,6 +444,7 @@ mod tests {
     use crate::direct::password::make;
 
     const WORD: &str = "correct horse battery";
+    const AT: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 20));
     const FROM: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 1, 9));
 
     fn end(name: &str) -> End {
@@ -525,7 +537,7 @@ mod tests {
                 host.callers.lock().unwrap().push((proven.peer.device_id, proven.peer.public_key.clone()));
             }
             let on_server = host.on_server.as_ref().map(|(id, key)| OnServer::say(far.hash(), host.end.device_id, *id, key).unwrap());
-            welcome(&mut far, host.end(), &proven, 1_900_000_000, on_server).await?;
+            welcome(&mut far, host.end(), &proven, 1_900_000_000, on_server, Some(AT)).await?;
             Ok(proven)
         };
         // Each side leaves when it is done, as a real one closes its connection.
@@ -544,6 +556,7 @@ mod tests {
         assert_eq!((near.session_id, &near.capabilities, near.expires_at), (far.session_id, &wants(), 1_900_000_000));
         assert!(near.by_password && far.by_password);
         assert_eq!(near.system, "Windows 11 (service)");
+        assert_eq!(near.at, Some(AT));
         assert_eq!(*host.wrong.lock().unwrap(), 0);
 
         let (near, far) = meet(&host, &me, Wanted::Known(&host.saved())).await;
@@ -610,7 +623,7 @@ mod tests {
     #[test]
     fn an_older_welcome_and_an_older_entry_are_read() {
         let old = r#"{"t":"welcome","session_id":"00000000-0000-0000-0000-000000000001","name":"a","platform":"linux","key_protection":"software","capabilities":["view"],"expires_at":1}"#;
-        assert!(matches!(serde_json::from_str(old).unwrap(), Message::Welcome { on_server: None, .. }));
+        assert!(matches!(serde_json::from_str(old).unwrap(), Message::Welcome { on_server: None, at: None, .. }));
         let old = r#"{"device_id":"00000000-0000-0000-0000-000000000001","public_key":"k","name":"a","platform":"linux","address":"192.168.1.20"}"#;
         assert!(serde_json::from_str::<Saved>(old).unwrap().on_server.is_none());
     }
@@ -659,6 +672,18 @@ mod tests {
         assert_eq!(near.err(), Some(Refusal::TooMany(321)));
         assert_eq!(*host.wrong.lock().unwrap(), 0, "waiting is not another wrong attempt");
         assert!(meet(&host, &me, Wanted::Known(&host.saved())).await.0.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_no_before_the_proof_is_nobodys_word() {
+        let (host, me) = (Host::new(WORD), end("Laptop"));
+        for code in ["not_known", "busy", "too_many", "wrong_password"] {
+            let (mut near, mut far) = channels().await;
+            far.say(&Message::Refused { code: code.into(), wait: 5 }).await.unwrap();
+            assert_eq!(prove_caller(&mut near, &me, Wanted::Known(&host.saved()), &wants()).await.err(), Some(Refusal::Broken), "{code}");
+        }
+        // After it, it is the computer's own.
+        assert_eq!(meet(&host, &me, Wanted::Known(&host.saved())).await.0.err(), Some(Refusal::NotKnown));
     }
 
     #[tokio::test]

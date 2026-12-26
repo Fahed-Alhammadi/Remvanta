@@ -32,10 +32,10 @@ export interface Known { device_id: string; name: string; platform: string; addr
 export interface Recent { at: number; name: string; address: string; seconds: number; result: string }
 /** A computer that says it is on this network. Its word only, until it is connected to. */
 export interface Nearby { device_id: string; name: string; platform: string; address: string }
-/** `problem`: "", or why nobody can be found: `no_network` or `not_allowed` (macOS). */
+/** `problem`: "", `looking`, or why nobody can be found: `no_network` or `not_allowed` (macOS). */
 export interface Found { items: Nearby[]; problem: string }
 export interface Direct {
-  possible: string; enabled: boolean; has_password: boolean; port: number; discoverable: boolean; listening: boolean; problem: string; addresses: string[];
+  possible: string; enabled: boolean; has_password: boolean; port: number; discoverable?: boolean | null; listening: boolean; problem: string; addresses: string[];
   callers: Known[]; saved: Known[]; recent: Recent[];
 }
 export interface DirectFailed { address: string; device_id: string | null; code: string; wait: number }

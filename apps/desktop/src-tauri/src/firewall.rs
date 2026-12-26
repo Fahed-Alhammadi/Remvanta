@@ -69,7 +69,7 @@ pub fn linux_hint(ufw: Option<&str>, firewalld: bool, port: u16) -> Option<Strin
     if ufw.is_some_and(|conf| conf.lines().any(|line| line.trim().eq_ignore_ascii_case("ENABLED=yes"))) {
         Some(format!("sudo ufw allow {port}/tcp"))
     } else if firewalld {
-        Some(format!("sudo firewall-cmd --permanent --add-port={port}/tcp && sudo firewall-cmd --reload"))
+        Some(format!("sudo firewall-cmd --permanent --add-port={port}/tcp --add-service=mdns && sudo firewall-cmd --reload"))
     } else {
         None
     }
@@ -220,7 +220,7 @@ mod tests {
         assert_eq!(linux_hint(Some("ENABLED=yes\n"), false, 5000).as_deref(), Some("sudo ufw allow 5000/tcp"));
         assert_eq!(
             linux_hint(None, true, 47820).as_deref(),
-            Some("sudo firewall-cmd --permanent --add-port=47820/tcp && sudo firewall-cmd --reload")
+            Some("sudo firewall-cmd --permanent --add-port=47820/tcp --add-service=mdns && sudo firewall-cmd --reload")
         );
     }
 }

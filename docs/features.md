@@ -45,6 +45,7 @@ Not planned: remote shell or scripts, hidden monitoring, keystroke logging, cred
 - This is a first preview. It has not been used between two real computers over the internet.
 - A computer that is on the server and also reached by its address is one entry only after the two met by address once, both
   with 0.9.0 or newer. The app has to be signed in to see it.
+- Computers find each other only inside one network, and only when both have a version that can. Not over a VPN or a guest Wi-Fi.
 - Direct connections were not tried on Windows Home, over a VPN, or from Mac to Mac.
 - On Windows the app was tried on one test machine, and by one person on their own PC. On Linux it has run in containers and on
   one small virtual PC.

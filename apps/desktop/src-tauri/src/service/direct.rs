@@ -186,9 +186,9 @@ pub struct DirectStatus {
     pub enabled: bool,
     pub has_password: bool,
     pub port: u16,
-    /// Others on the network may find it. A helper from before does not say.
+    /// Others on the network may find it. A service from before does not say, and cannot change it.
     #[serde(default)]
-    pub discoverable: bool,
+    pub discoverable: Option<bool>,
     pub listening: bool,
     pub problem: String,
     pub addresses: Vec<String>,
@@ -212,7 +212,7 @@ impl DirectStatus {
             enabled: *enabled,
             has_password: *has_password,
             port: *port,
-            discoverable: *discoverable,
+            discoverable: Some(*discoverable),
             listening: *listening,
             problem: problem.clone(),
             addresses: addresses.clone(),
