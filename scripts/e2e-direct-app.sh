@@ -119,6 +119,22 @@ docker exec -d -e REMVANTA_AGENT_NAME="Office PC" "$B" sh -c "$AGENT --state /wo
 until_b "the other computer does not wait for callers" '"listening":true' /work/far.log
 press "$id" /work/page.txt "Computers" || fail "there is no page for other computers"
 page "Address of a computer that has Remvanta" || fail "the page does not ask for an address"
+# The other computer shows itself: no address is typed.
+page "Connect to Office PC at $B_IP" 30 || fail "the other computer was not found on the network"
+sleep 1
+shot "$id" 12-direct-found
+press "$id" /work/page.txt "Connect to Office PC at $B_IP" || fail "a found computer has no Connect"
+page "Password of Office PC" || fail "no password is asked for a found computer"
+press "$id" /work/page.txt "Cancel" || fail "the question cannot be closed"
+i=0
+while a grep -qF "Password of Office PC" /work/page.txt; do
+    i=$((i + 1))
+    [ "$i" -le 20 ] || fail "the question stays after Cancel"
+    sleep 0.5
+done
+# What is below it has moved up.
+sleep 1
+pass "a computer on the network is found without its address"
 # The field is next to its button.
 field() { a sed -n 's/^control "Connect by address" \([0-9]*\) \([0-9]*\).*$/\1 \2/p' /work/page.txt | head -1; }
 spot=$(field)
@@ -164,6 +180,8 @@ press "$session" /work/page.txt.session "End" || fail "there is no End button"
 until_b "End did not end the session" '"state":"ended"' /work/far.log
 press "$session" /work/page.txt.session "Close" || fail "the ended session's window has no Close"
 page "Office PC" || fail "the computer was not saved"
+page 'control "Connect to Office PC"' || fail "the saved computer has no Connect"
+a grep -q "Connect to Office PC at" /work/page.txt && fail "a saved computer is still among the new ones"
 sleep 1
 shot "$id" 10-direct-computers
 pass "an address and its password open the other computer's screen, and a wrong password is said"

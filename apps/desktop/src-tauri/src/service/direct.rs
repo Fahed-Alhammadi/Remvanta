@@ -63,7 +63,9 @@ pub fn wish(line: &Value) -> Result<Value, String> {
                 .map_err(|e| format!("The password was not set: {e:#}."))?;
             Ok(json!({ "cmd": "direct_password_file", "file": file, "forget": line["forget"] == true }))
         }
-        "direct_host" | "direct_port" | "direct_forget" | "direct_key" | "direct_take" | "state" => Ok(line.clone()),
+        "direct_host" | "direct_discoverable" | "direct_port" | "direct_forget" | "direct_key" | "direct_take" | "state" => {
+            Ok(line.clone())
+        }
         _ => Err("That is not a setting of direct connections.".into()),
     }
 }
@@ -184,6 +186,9 @@ pub struct DirectStatus {
     pub enabled: bool,
     pub has_password: bool,
     pub port: u16,
+    /// Others on the network may find it. A helper from before does not say.
+    #[serde(default)]
+    pub discoverable: bool,
     pub listening: bool,
     pub problem: String,
     pub addresses: Vec<String>,
@@ -200,11 +205,14 @@ pub struct Used {
 
 impl DirectStatus {
     pub fn from(event: &Event) -> Option<DirectStatus> {
-        let Event::Direct { enabled, has_password, port, listening, problem, addresses, callers, .. } = event else { return None };
+        let Event::Direct { enabled, has_password, port, discoverable, listening, problem, addresses, callers, .. } = event else {
+            return None;
+        };
         Some(DirectStatus {
             enabled: *enabled,
             has_password: *has_password,
             port: *port,
+            discoverable: *discoverable,
             listening: *listening,
             problem: problem.clone(),
             addresses: addresses.clone(),
@@ -249,6 +257,8 @@ mod tests {
         for other in ["set_unattended", "join", "unenroll", "direct_give", "direct_connect", "shutdown", ""] {
             assert!(wish(&json!({ "cmd": other })).is_err(), "{other}");
         }
+        assert!(wish(&json!({"cmd": "direct_discoverable", "enabled": false})).is_ok());
+        assert!(wish(&json!({"cmd": "direct_search"})).is_err(), "the service only shows itself");
         assert_eq!(wish(&json!({"cmd": "direct_port", "port": 5000})).unwrap()["port"], 5000);
     }
 
@@ -258,6 +268,7 @@ mod tests {
             enabled,
             has_password: true,
             port: 47820,
+            discoverable: true,
             listening: enabled,
             problem: String::new(),
             addresses: Vec::new(),
@@ -327,6 +338,7 @@ mod tests {
             enabled: true,
             has_password: true,
             port: 47820,
+            discoverable: true,
             listening: true,
             problem: String::new(),
             addresses: vec!["192.168.1.20".into()],

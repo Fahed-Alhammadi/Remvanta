@@ -47,7 +47,9 @@
 //! Without a server: `host --direct [--direct-password-file FILE] [--direct-port N]` lets
 //! others in by its address, `connect --direct ADDRESS --direct-password-file FILE` uses it the
 //! first time and `connect --direct ADDRESS` after that. `host --commands FILE` carries out
-//! the commands it finds in FILE while it runs, and `tell JSON` gives one command.
+//! the commands it finds in FILE while it runs, and `tell JSON` gives one command. `find [NAME]`
+//! waits until a computer (or that one) is found on the network, and `connect --direct --look` looks
+//! around first, for a saved computer that has a new address.
 //!
 //! Every event is printed as one line of JSON. `host` runs until it is stopped. `connect`
 //! ends the session after N frames and exits 0, or exits 1 if the session fails.
@@ -103,9 +105,11 @@ fn main() -> Result<()> {
         (flag("--approve"), flag("--control"), flag("--test-pattern"), flag("--system-input"), flag("--unattended"));
     let (clipboard_send, clipboard_fetch, receive_file) = (flag("--clipboard-send"), flag("--clipboard-fetch"), flag("--receive-file"));
     let (audio, audio_tone, hear) = (flag("--audio"), flag("--audio-tone"), flag("--hear"));
-    let (fail_capture, ask, direct) = (flag("--fail-capture"), flag("--ask"), flag("--direct"));
-    let action =
-        args.first().cloned().context("an action is required: server, enroll, join, sign-in, devices, host, connect or capture-check")?;
+    let (fail_capture, ask, direct, look) = (flag("--fail-capture"), flag("--ask"), flag("--direct"), flag("--look"));
+    let action = args
+        .first()
+        .cloned()
+        .context("an action is required: server, enroll, join, sign-in, devices, find, host, connect or capture-check")?;
     if action == "capture-check" {
         // Says what screen capture gives on this computer, without any server.
         let pick = args.get(1).and_then(|n| n.parse::<usize>().ok());
@@ -321,6 +325,20 @@ fn main() -> Result<()> {
             engine.send(Command::Devices);
             wait("the device list", 30, Box::new(|e| matches!(e, Event::Devices { .. }).then_some(Ok(()))))
         }
+        "find" => {
+            // Looks for computers on the network, or for one with this name.
+            engine.send(Command::DirectSearch);
+            let name = args.get(1).cloned();
+            let wanted = move |items: &[remvanta_engine::Nearby]| match &name {
+                Some(name) => items.iter().any(|one| one.name == *name),
+                None => !items.is_empty(),
+            };
+            wait(
+                "a computer on this network",
+                15,
+                Box::new(move |e| matches!(e, Event::DirectFound { items, .. } if wanted(items)).then_some(Ok(()))),
+            )
+        }
         "host" => {
             // Runs until it is stopped from outside. With --approve it says yes to
             // everything, which only a test may do.
@@ -399,6 +417,11 @@ fn main() -> Result<()> {
                         _ => None,
                     }),
                 )?;
+                if look {
+                    // As with the app's page open: a saved computer may have a new address.
+                    engine.send(Command::DirectSearch);
+                    std::thread::sleep(Duration::from_secs(3));
+                }
                 let device_id = saved.lock().expect("saved").context("no computer is saved under this address")?;
                 engine.send(Command::DirectOpen { device_id, capabilities });
             }

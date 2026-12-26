@@ -7,8 +7,8 @@ Everything Remvanta does today, and what it does not do or has not proved yet.
 - **Web console:** devices, groups, users and roles, policies, sessions, the audit log with CSV export,
   settings, light and dark appearance, a phone-sized layout.
 - **Desktop app for macOS, Windows and Linux.** Each one can be a host and a controller.
-- **Without a server.** Type another computer's address and its password into the app. The next time one click is
-  enough. macOS, Windows (Home too) and Linux.
+- **Without a server.** Computers on one network find each other in the app. Type the password once; the next time one click is
+  enough. Over a VPN you type the address. macOS, Windows (Home too) and Linux.
 - **No open port unless you want one.** With a server, computers with the app connect outward only, and there is
   no reusable remote-access password.
 - **RDP and VNC from the browser.** Add a computer by its address and use it in the console: screen,

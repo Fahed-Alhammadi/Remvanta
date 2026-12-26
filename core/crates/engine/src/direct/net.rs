@@ -110,6 +110,10 @@ impl Door {
                     saved.address = address.to_owned();
                 } else {
                     saved.public_key = peer.public_key.clone();
+                    // It answered elsewhere, and proved that it is the one.
+                    if saved.address != address && address::neighbour(&saved.address) {
+                        saved.address = address.to_owned();
+                    }
                 }
             }
             None if proven.by_password => book.saved.push(Saved {

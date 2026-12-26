@@ -25,3 +25,4 @@ the reason. Where a record and the kit disagree, the record wins.
 | [0017](0017-system-service-on-linux.md) | A system service makes a Linux PC reachable at its sign-in screen (proposed); a Mac at its login window is not built |
 | [0018](0018-direct-connection.md) | Two apps reach each other by address and password, on the own network, with no server |
 | [0019](0019-try-before-install.md) | A new version is tried on the computer before it is installed |
+| [0020](0020-found-on-the-network.md) | Computers that take direct connections find each other on one network |

@@ -176,6 +176,7 @@ PC=$(echo "$SAID" | sed -n 's/^address=//p')
 [ -n "$PC" ] || fail "the PC gave no address: $SAID"
 near() { ssh "$LINUX" "docker exec $NAME-b sh -c 'timeout 60 /target/debug/remvanta-agent --state /work/direct connect --direct $PC $1 --frames 5 > /work/direct.log 2>&1'"; }
 ssh "$LINUX" "docker exec $NAME-b sh -c 'echo $WORD > /work/word; echo not-$WORD > /work/wrong'"
+ssh "$LINUX" "docker exec $NAME-b timeout 30 /target/debug/remvanta-agent --state /work/finder find" 2>/dev/null | grep -q "\"address\":\"$PC\"" || fail "the PC is not found on the network"
 if near "--direct-password-file /work/wrong"; then fail "a wrong password let the other computer in"; fi
 near "--direct-password-file /work/word" || fail "the PC cannot be reached by its address: $(ssh "$LINUX" "docker exec $NAME-b sh -c 'grep -v OpenH264 /work/direct.log | tail -2'" | cut -c1-300)"
 near "" || fail "the second time a password is needed"

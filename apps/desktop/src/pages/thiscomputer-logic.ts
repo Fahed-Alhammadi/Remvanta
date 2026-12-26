@@ -32,7 +32,7 @@ export interface ServiceStatus {
 }
 
 export interface ServiceDirect {
-  enabled: boolean; has_password: boolean; port: number; listening: boolean; problem: string; addresses: string[];
+  enabled: boolean; has_password: boolean; port: number; discoverable: boolean; listening: boolean; problem: string; addresses: string[];
   callers: { device_id: string; name: string; platform: string; last_used: number }[];
 }
 

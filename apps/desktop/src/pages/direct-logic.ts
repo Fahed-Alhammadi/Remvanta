@@ -1,6 +1,6 @@
 // What the pages say and send about direct connections: one computer uses another by its
 // address and password, with no server (contracts/direct.md). No drawing here.
-import type { CoreError, Direct, DirectFailed, Known, Recent } from "../core";
+import type { CoreError, Direct, DirectFailed, Found, Known, Recent } from "../core";
 import { EXTRAS } from "./devices-logic";
 
 export const PORT = 47820;
@@ -70,6 +70,15 @@ export function failedText(failed: DirectFailed): { text: string; askPassword: b
 }
 
 const ERRORS = ["PASSWORD_NEEDED", "NOT_POSSIBLE", "PASSWORD_NOT_SET", "STORAGE", "NO_KEY", "NOT_GIVEN", "NOT_TAKEN", "SERVICE_SETUP"];
+
+/** What the list of found computers says when it is empty. `found`: null before the first look is over. */
+export function foundText(found: Found | null): string {
+  if (!found) return "Looking for computers…";
+  if (found.items.length > 0) return "";
+  if (found.problem === "not_allowed") return "macOS does not let Remvanta look at your network. Allow it in System Settings, under Privacy & Security, Local Network.";
+  if (found.problem === "no_network") return "This computer is on no network where others could be found.";
+  return "No new computer found. One shows up here when Remvanta runs on it and Direct connections is on under This computer. It must be on this same network.";
+}
 
 /** What the core said went wrong here. Errors about other things (a server, a session) have their own place. */
 export function directError(error: CoreError | null): string {

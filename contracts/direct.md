@@ -4,6 +4,23 @@ How one Remvanta app reaches another by its address. The design is in
 `docs/superpowers/specs/2026-12-22-direct-connection-design.md`. The far computer is the **host**, the near one
 the **caller**. The code is `core/crates/engine/src/direct/`.
 
+## Being found
+
+While a host listens, has a password and its owner did not turn it off, it answers mDNS questions (RFC 6762, 6763) for
+`_remvanta._tcp.local.` on the private and link-local IPv4 networks it is on, and not over a VPN interface. The instance is its device id, the port is in
+the SRV record, and the TXT record holds:
+
+| Key | Holds |
+|---|---|
+| `v` | `1` |
+| `id` | the host's device id, as in `host_proof` |
+| `name` | the computer's name |
+| `platform` | `macos`, `windows` or `linux` |
+
+- All of it is a claim by anybody on the network. A caller cleans the name, takes only addresses of its own network, and trusts nothing before the proof below.
+- A caller asks from a port of its own (RFC 6762, 5.1), so that the answer comes straight back to it.
+- A caller with a stored key may call a host where it is found when its stored address fails. The proof with that key is the same.
+
 ## The connection
 
 TCP, port 47820 unless the host's owner chose another. Both ends refuse addresses that are not on their own

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Known } from "../core";
-import { directCommand, directError, failedText, openFor, passwordProblem, reachText, recentText, suggestPassword, usedText } from "./direct-logic";
+import { directCommand, directError, failedText, foundText, openFor, passwordProblem, reachText, recentText, suggestPassword, usedText } from "./direct-logic";
 
 const saved = (address: string, device_id = "a"): Known => ({ device_id, name: "Office PC", platform: "windows", address, last_used: 0 });
 const failed = (code: string, wait = 0) => failedText({ address: "192.168.1.20", device_id: null, code, wait });
@@ -61,6 +61,16 @@ describe("a connection that did not come about", () => {
     expect(failed("older").text).toContain("on the other computer");
     expect(failed("newer").text).toContain("on this computer");
     expect(failed("something_new").text).not.toBe("");
+  });
+});
+
+describe("computers found on the network", () => {
+  it("says why the list is empty, and nothing when it is not", () => {
+    expect(foundText(null)).toContain("Looking");
+    expect(foundText({ items: [], problem: "" })).toContain("Direct connections");
+    expect(foundText({ items: [], problem: "no_network" })).toContain("no network");
+    expect(foundText({ items: [], problem: "not_allowed" })).toContain("Local Network");
+    expect(foundText({ items: [{ device_id: "a", name: "Office PC", platform: "windows", address: "192.168.1.20" }], problem: "no_network" })).toBe("");
   });
 });
 

@@ -33,6 +33,9 @@ getrandom = "0.4.4"
 hex = "0.4.3"
 # This computer's own addresses, for direct connections.
 if-addrs = "0.16.0"
+# Computers that find each other on the network: one answers, the other reads the answer.
+mdns-sd = { version = "0.23.1", default-features = false }
+simple-dns = "0.13.1"
 libwebrtc = "0.5.1"
 # Direct connections (contracts/direct.md): the encrypted channel, and the password proof
 # that never sends the password. opaque-ke is built on older versions of rand and sha2.

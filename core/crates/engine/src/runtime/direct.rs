@@ -6,6 +6,7 @@ use crate::direct::{
     address,
     book::{Book, Caller, HandOver, Recent, Saved},
     channel::Channel,
+    nearby::{self, Card, List, Seen, Shown},
     net::{self, Call, Door, Greeting, News, Tell},
     password,
     prove::{Desk, End, OnServer, Proven, Refusal},
@@ -19,6 +20,10 @@ const SIGN_OF_LIFE: Duration = Duration::from_secs(5);
 const GRANT_LIFE: u64 = 24 * 60 * 60;
 /// Ticks (seconds) between two looks at this computer's addresses and a taken port.
 const LOOK_EVERY: u64 = 10;
+/// How long computers on the network are looked for after a page asked. It asks again before.
+const SEARCH_FOR: Duration = Duration::from_secs(30);
+/// At how many other addresses a saved computer is called.
+const MOST_ELSEWHERE: usize = 4;
 
 /// How a session's messages leave this computer.
 pub(super) enum Way {
@@ -66,11 +71,33 @@ pub(super) struct Direct {
     problem: &'static str,
     ticks: u64,
     told: String,
+    /// Kept while others on the network can find this computer.
+    shown: Option<Shown>,
+    /// It could not be done, which the log already says.
+    not_shown: bool,
+    search: Option<Search>,
+    nearby: List,
+}
+
+/// Looking for computers on the network. Ends with this.
+struct Search {
+    task: tokio::task::JoinHandle<()>,
+    until: Instant,
+    /// How the last question went, once there was one.
+    problem: Option<&'static str>,
+    told: Option<(Vec<Nearby>, &'static str)>,
+}
+
+impl Drop for Search {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 impl Direct {
     /// Closes the port, and waits until it is closed: it may be opened again right after.
     async fn stop(&mut self) {
+        self.shown = None;
         for listener in self.listeners.drain(..) {
             listener.abort();
             let _ = listener.await;
@@ -153,8 +180,101 @@ impl Core {
         Arc::new(move |news| drop(internal.send(Internal::Direct(news))))
     }
 
-    /// Opens or closes the port, as the switch says.
+    /// Opens or closes the port, as the switch says, and lets others find this computer or not.
     async fn direct_listen(&mut self) {
+        self.direct_open_port().await;
+        self.direct_show();
+    }
+
+    /// Lets others on the network find this computer while they can connect to it, and only then.
+    fn direct_show(&mut self) {
+        let card = self.direct.door.as_ref().filter(|_| !self.config.trial && !self.direct.listeners.is_empty()).and_then(|door| {
+            let book = door.book.lock().expect("book");
+            let card =
+                Card { device_id: door.end.device_id, name: door.end.name.clone(), platform: door.end.platform.clone(), port: book.port };
+            book.discoverable.then_some(card)
+        });
+        if self.direct.shown.as_ref().is_some_and(|shown| Some(&shown.card) == card.as_ref() && shown.alive()) {
+            return;
+        }
+        self.direct.shown = None;
+        let Some(card) = card else { return };
+        match Shown::start(card) {
+            Ok(shown) => {
+                self.direct.shown = Some(shown);
+                self.direct.not_shown = false;
+                log!("direct: others on this network can find this computer");
+            }
+            // Tried again; said once.
+            Err(error) if !self.direct.not_shown => {
+                self.direct.not_shown = true;
+                log!("direct: others cannot find this computer: {error}");
+            }
+            Err(_) => {}
+        }
+    }
+
+    pub(super) fn direct_discoverable(&mut self, enabled: bool) {
+        if enabled {
+            self.direct_change(|book| book.discoverable = true);
+        } else {
+            self.direct_take_away(|book| book.discoverable = false);
+        }
+        self.direct_show();
+        self.emit_direct();
+    }
+
+    /// Looks for computers for a while. Asked again, it goes on.
+    pub(super) fn direct_search(&mut self) {
+        if self.config.trial {
+            return;
+        }
+        let until = Instant::now() + SEARCH_FOR;
+        if let Some(search) = self.direct.search.as_mut().filter(|search| !search.task.is_finished()) {
+            search.until = until;
+            // Whoever asks may be new, and has heard nothing yet.
+            search.told = None;
+            return self.emit_found();
+        }
+        let internal = self.internal.clone();
+        let tell = Arc::new(move |seen| drop(internal.send(Internal::Seen(seen))));
+        self.direct.search = Some(Search { task: tokio::spawn(nearby::look(tell)), until, problem: None, told: None });
+    }
+
+    pub(super) fn direct_seen(&mut self, seen: Seen) {
+        match seen {
+            Seen::Computer(one) => self.direct.nearby.heard(one, Instant::now()),
+            Seen::Asked(problem) => {
+                if let Some(search) = &mut self.direct.search {
+                    search.problem = Some(problem);
+                }
+            }
+        }
+    }
+
+    /// Says who was found, when that changed. Nothing before the first question had its time,
+    /// unless somebody answered.
+    fn emit_found(&mut self) {
+        let Some(search) = &mut self.direct.search else { return };
+        let known: Vec<Uuid> = self.direct.door.as_ref().map_or_else(Vec::new, |door| {
+            let book = door.book.lock().expect("book");
+            book.saved.iter().map(|s| s.device_id).chain([book.device_id]).collect()
+        });
+        let mut items = self.direct.nearby.each();
+        items.retain(|one| !known.contains(&one.device_id));
+        items.sort_by_key(|one| (one.name.to_lowercase(), one.device_id));
+        if items.is_empty() && search.problem.is_none() {
+            return;
+        }
+        let now = (items, search.problem.unwrap_or_default());
+        if search.told.as_ref() == Some(&now) {
+            return;
+        }
+        search.told = Some(now.clone());
+        self.emit(Event::DirectFound { items: now.0, problem: now.1.to_owned() });
+    }
+
+    async fn direct_open_port(&mut self) {
         self.direct.stop().await;
         self.direct.problem = "";
         let Some(door) = self.direct.door.clone() else { return };
@@ -203,6 +323,7 @@ impl Core {
                 enabled: false,
                 has_password: false,
                 port: address::PORT,
+                discoverable: true,
                 listening: false,
                 problem: String::new(),
                 addresses: Vec::new(),
@@ -217,6 +338,7 @@ impl Core {
                     enabled: book.enabled,
                     has_password: door.has_password(),
                     port: book.port,
+                    discoverable: book.discoverable,
                     listening: !self.direct.listeners.is_empty(),
                     problem: self.direct.problem.to_owned(),
                     addresses: address::here().iter().map(ToString::to_string).collect(),
@@ -257,6 +379,11 @@ impl Core {
     /// Once a second: a port that was taken is tried again, and new addresses are told.
     pub(super) async fn direct_tick(&mut self) {
         self.direct.ticks += 1;
+        self.direct.nearby.forget(Instant::now());
+        if self.direct.search.as_ref().is_some_and(|search| Instant::now() > search.until) {
+            self.direct.search = None;
+        }
+        self.emit_found();
         if !self.direct.ticks.is_multiple_of(LOOK_EVERY) || !self.store.has_direct() {
             return;
         }
@@ -273,6 +400,7 @@ impl Core {
         if !self.direct.problem.is_empty() {
             self.direct_listen().await;
         }
+        self.direct_show();
         let addresses: Vec<String> = address::here().iter().map(ToString::to_string).collect();
         let list = serde_json::to_string(&addresses).unwrap_or_default();
         if !self.direct.told.contains(&format!("\"addresses\":{list}")) {
@@ -378,6 +506,7 @@ impl Core {
                 device_id: book.device_id,
                 port: book.port,
                 enabled: book.enabled,
+                discoverable: book.discoverable,
                 password,
                 callers: book.callers,
                 old_public_key: protocol::encode(&door.end.key.public_key()),
@@ -466,11 +595,32 @@ impl Core {
             }
         };
         let tell = self.direct_tell();
+        // A saved computer may have a new address. Where one with its id was found is only a claim,
+        // so the saved address comes first, and whoever answers elsewhere must have the saved key.
+        let mut elsewhere = device_id.map_or_else(Vec::new, |id| self.direct.nearby.addresses(id));
+        elsewhere.retain(|other| *other != address);
+        elsewhere.truncate(MOST_ELSEWHERE);
+        let again = match &call {
+            Call::Known(saved) => Some(saved.clone()),
+            Call::Password { .. } => None,
+        };
         tokio::spawn(async move {
-            tell(match net::call(me, call, capabilities).await {
-                Ok((channel, proven)) => News::Connected { channel: Box::new(channel), proven: Box::new(proven), address },
-                Err(refusal) => News::Failed { address, device_id, refusal },
-            });
+            let connected = |(channel, proven), address| News::Connected { channel: Box::new(channel), proven: Box::new(proven), address };
+            let mut failed = match net::call(me.clone(), call, capabilities.clone()).await {
+                Ok(both) => return tell(connected(both, address)),
+                Err(refusal) => (address, refusal),
+            };
+            for other in elsewhere {
+                let Some(saved) = again.as_ref().filter(|_| !its_own_word(&failed.1)) else { break };
+                log!("direct: {} is called at {other}, where it was found", failed.0);
+                match net::call(me.clone(), Call::Known(Saved { address: other.clone(), ..saved.clone() }), capabilities.clone()).await {
+                    Ok(both) => return tell(connected(both, other)),
+                    Err(refusal) if its_own_word(&refusal) => failed = (other, refusal),
+                    // What is wrong at the saved address says more than what a stranger did.
+                    Err(_) => {}
+                }
+            }
+            tell(News::Failed { address: failed.0, device_id, refusal: failed.1 });
         });
     }
 
@@ -663,6 +813,11 @@ fn newly_proven(saved: &[Saved], listed: &HashMap<Uuid, String>, pins: &HashMap<
     let proven = saved.iter().filter_map(|s| Some((s.on_server(listed)?, s)));
     let new = proven.filter(|(id, _)| !pins.contains_key(id));
     new.map(|(id, s)| (id, Pin { public_key: listed[&id].clone(), name: s.name.clone(), verified: false, hosted: false })).collect()
+}
+
+/// Whether the called computer itself said no: calling it elsewhere would not change that.
+fn its_own_word(refusal: &Refusal) -> bool {
+    matches!(refusal, Refusal::Busy | Refusal::NotKnown | Refusal::TooMany(_))
 }
 
 /// What the greeting needs of a proven caller; the rest stays with the session.

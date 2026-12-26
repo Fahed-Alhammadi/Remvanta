@@ -88,7 +88,7 @@ describe("handing this PC over to the service", () => {
   });
 
   it("says that the service shares the PC by its address when there is no server", () => {
-    const direct = { enabled: true, has_password: true, port: 47820, listening: true, problem: "", addresses: ["192.168.1.20"], callers: [] };
+    const direct = { enabled: true, has_password: true, port: 47820, discoverable: true, listening: true, problem: "", addresses: ["192.168.1.20"], callers: [] };
     const status = { version: "0.7.0", enrolled: false, name: "", server: "", organization: "", online: false, unattended: false, verification_code: "", key_protection: "", connected: ["Laptop"], direct };
     expect(serviceView(status).lead).toContain("by its address");
     expect(serviceView(status).connected).toBe("Connected now: Laptop.");

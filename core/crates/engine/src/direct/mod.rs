@@ -4,6 +4,7 @@ pub mod address;
 pub mod book;
 pub mod channel;
 pub mod limits;
+pub mod nearby;
 pub mod net;
 pub mod password;
 pub mod prove;

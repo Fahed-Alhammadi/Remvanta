@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { send, useCore } from "../bridge";
 import type { Known } from "../core";
-import { ByAddress, SavedForm, useCalls } from "./direct";
+import { ByAddress, FoundNearby, SavedForm, useCalls } from "./direct";
 import type { Calls } from "./direct";
 import { asked, connectCommand, entries, EXTRAS, others, statusText, way } from "./devices-logic";
 import type { Entry } from "./devices-logic";
@@ -83,6 +83,7 @@ export function Devices() {
         </div>
       )}
       {signedIn && <p className="muted small">A computer reached by RDP or VNC opens from the web console, not from this app.</p>}
+      {direct && <FoundNearby calls={calls} />}
       {direct && <ByAddress direct={direct} calls={calls} />}
     </section>
   );

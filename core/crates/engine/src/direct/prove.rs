@@ -190,7 +190,7 @@ pub struct Proven {
 }
 
 /// A name as it may stand in a text.
-fn clean(name: &str) -> String {
+pub fn clean(name: &str) -> String {
     let name = shown(name);
     if name.is_empty() { "Computer".into() } else { name }
 }
@@ -201,6 +201,11 @@ fn shown(name: &str) -> String {
         |c: char| c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
     let name: String = name.chars().filter(|c| !hidden(*c)).take(LONGEST_NAME).collect();
     name.trim().to_owned()
+}
+
+/// A kind of computer this app knows, or nothing.
+pub fn platform(text: &str) -> String {
+    word(text, &["macos", "windows", "linux"])
 }
 
 fn word(text: &str, allowed: &[&str]) -> String {
@@ -216,7 +221,7 @@ fn peer(device_id: Uuid, public_key: String, name: &str, platform: &str, key_pro
         verification_code: protocol::verification_code(&raw),
         public_key,
         key_protection: word(key_protection, &["hardware", "software"]),
-        platform: word(platform, &["macos", "windows", "linux"]),
+        platform: self::platform(platform),
     })
 }
 

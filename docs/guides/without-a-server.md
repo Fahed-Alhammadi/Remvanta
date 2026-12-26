@@ -7,8 +7,9 @@ your own network or over a VPN such as WireGuard or Tailscale.
 2. On the computer you want to reach, open **This computer** and turn on **Direct connections**. Set its password:
    the app suggests one. It is shown only now, so write it down. On Windows an administrator is asked
    once, to let other computers through the firewall.
-3. On the other computer, open **Computers**, type the address that the first one shows (for example
-   `192.168.1.20`), and then its password.
+3. On the other computer, open **Computers**. The first one shows up under **Found on your network**: choose
+   **Connect** and type its password. Over a VPN, or when it is not found, type the address that it shows (for example
+   `192.168.1.20`).
 
 From then on the two know each other and **Connect** is enough. The session is the same as with a server: view and
 control, clipboard text, files, sound, choosing a screen.
@@ -25,6 +26,13 @@ What to know:
 - **It listens on every network the computer joins**, also a hotel's or a cafe's. Addresses on the internet are refused.
   After 5 wrong passwords an address waits 15 minutes. Turn the switch off on a laptop you travel with, if you do not
   need it. Never forward the port (47820, TCP) from your router; use a VPN.
+- **Others can see it.** While direct connections are on, everyone on the same network can see the computer's name, system and address. They
+  still need the password. Turn off **Let others on this network find it** if you do not want that; its address still works.
+- **It is not found?** Both must be on the same network: not a guest Wi-Fi, a VPN or another part of a divided network. Some routers
+  keep Wi-Fi devices apart ("client isolation"). A Mac may ask once whether Remvanta may find devices on your local network; you can allow it later
+  in System Settings, Privacy & Security, Local Network.
+- **A new address** is no problem for a computer you used before: when it does not answer at the old one, the app looks for it on
+  the network and keeps the new address.
 - **Take access back** on the computer itself: remove one computer from its list, or change the password, which also
   removes all of them. A lost laptop has to be removed on each computer it connected to.
 - **A server does not see these connections.** A computer can be on a server and take direct connections as
@@ -37,4 +45,5 @@ What to know:
   later, turn direct connections on again in the app.
 - **Linux** can be reached only with an X11 desktop. With Wayland the switch is not offered. Any Linux desktop can
   connect to others.
-- How it works and what was turned down: [`docs/adr/0018-direct-connection.md`](../adr/0018-direct-connection.md).
+- How it works and what was turned down: [`docs/adr/0018-direct-connection.md`](../adr/0018-direct-connection.md)
+  and [`docs/adr/0020-found-on-the-network.md`](../adr/0020-found-on-the-network.md).

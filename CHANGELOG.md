@@ -4,6 +4,16 @@ Newest first.
 
 ## Unreleased
 
+**Computers on your network find each other.**
+
+**Before you update:** a computer with direct connections on now shows its name to its network, so that others can find it. They still need its
+password. To turn that off: **This computer**, **Let others on this network find it**.
+
+- New: **Found on your network**, on the page Computers. Computers on the same network that have direct connections on show up
+  there. Choose Connect and type the password; no address is needed. Both computers need this version. Over a VPN you still type
+  the address.
+- A computer you connected to before is found again when your router gave it a new address.
+
 ## 0.9.0 (2026-12-25)
 
 **Each computer is on the list once.**

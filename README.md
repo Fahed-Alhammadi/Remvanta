@@ -54,7 +54,7 @@ that you are there.
   from end to end, also when it has to pass through your relay.
 - **It never hides.** On a computer with the app, a banner stays on the screen for the whole session, and one click there
   ends it. A computer reached by RDP or VNC shows no banner, because nothing of Remvanta runs there.
-- **It also works with no server.** Two computers with the app reach each other by address and password on your own network.
+- **It also works with no server.** Two computers with the app find each other on your own network. A password is all you type.
 
 ## Quick start
 
@@ -94,8 +94,8 @@ server. [Ports](docs/guides/install.md#ports) explains it.
 ### Without a server
 
 [Download the app](https://github.com/Fahed-Alhammadi/Remvanta/releases/latest) on both computers and choose **Use without a
-server**. On the computer you want to reach, turn on **Direct connections** and set a password. On the other one, type its
-address and that password. [The guide](docs/guides/without-a-server.md) has the details.
+server**. On the computer you want to reach, turn on **Direct connections** and set a password. The other one finds
+it on your network: choose **Connect** and type that password. [The guide](docs/guides/without-a-server.md) has the details.
 
 ## Features
 

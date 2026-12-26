@@ -62,6 +62,22 @@ pub fn reached_over_vpn(ip: IpAddr) -> bool {
     UdpSocket::bind(any).and_then(|s| s.connect((ip, PORT)).and_then(|()| s.local_addr())).is_ok_and(|local| is_vpn_address(local.ip()))
 }
 
+/// Whether a saved address is a number in a network this computer is in now. Only then does another
+/// one there take its place: a name, or an address of a VPN or another network, is still good.
+pub fn neighbour(typed: &str) -> bool {
+    let own = if_addrs::get_if_addrs().unwrap_or_default();
+    let nets = own.iter().filter(|i| !i.is_loopback() && !vpn_interface(&i.name)).filter_map(|i| match &i.addr {
+        if_addrs::IfAddr::V4(v4) => Some((v4.ip, v4.netmask)),
+        if_addrs::IfAddr::V6(_) => None,
+    });
+    in_one_of(typed, nets)
+}
+
+fn in_one_of(typed: &str, mut nets: impl Iterator<Item = (Ipv4Addr, Ipv4Addr)>) -> bool {
+    let Some(ip) = parse(typed).and_then(|(host, _)| host.parse::<Ipv4Addr>().ok()) else { return false };
+    nets.any(|(own, mask)| u32::from(mask) != 0 && u32::from(own) & u32::from(mask) == u32::from(ip) & u32::from(mask))
+}
+
 /// Of the addresses a name has, those that may be used.
 pub fn usable(found: &[IpAddr], over_vpn: impl Fn(IpAddr) -> bool) -> Vec<IpAddr> {
     found.iter().copied().filter(|ip| own_network(*ip, false) || own_network(*ip, over_vpn(*ip))).collect()
@@ -180,6 +196,16 @@ mod tests {
         for other in ["en0", "eth0", "Ethernet", "Wi-Fi", "wlan0", "wwan0", "rmnet0"] {
             assert!(!vpn_interface(other), "{other}");
         }
+    }
+
+    #[test]
+    fn only_a_number_in_this_network_gives_way_to_a_new_address() {
+        let home = || [(Ipv4Addr::new(192, 168, 1, 5), Ipv4Addr::new(255, 255, 255, 0))].into_iter();
+        assert!(in_one_of("192.168.1.20", home()) && in_one_of("192.168.1.20:5000", home()));
+        for stays in ["office-pc.local", "100.80.1.4", "10.8.0.2", "192.168.2.20", "fd00::1", ""] {
+            assert!(!in_one_of(stays, home()), "{stays}");
+        }
+        assert!(!in_one_of("10.8.0.2", [(Ipv4Addr::new(192, 168, 1, 5), Ipv4Addr::UNSPECIFIED)].into_iter()));
     }
 
     #[test]

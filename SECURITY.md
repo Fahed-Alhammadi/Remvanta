@@ -72,6 +72,7 @@ Remvanta is a first preview. No independent security audit has been done.
   computer's own switch is on. Put a computer in a group with only the people who should reach it.
 - Direct connections are off until you turn them on. Use the password the app suggests, never forward port 47820 from
   the internet, and turn them off on a laptop that you take to other people's networks when you do not need them.
+  While they are on, everyone on the same network can see the computer's name and address, unless you turn off **Let others on this network find it**.
 - With nobody there, a computer trusts your server about who is asking. Someone who takes over the server
   can use every computer whose switch is on. Protect the server as you would the computers themselves.
 - On a computer that other people use, keep its switch off, so that someone there is asked each time.

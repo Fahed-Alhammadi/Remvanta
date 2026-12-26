@@ -93,13 +93,21 @@ describe("what the pages know, from the core's events", () => {
     expect(next.clipboard).toEqual({});
   });
 
+  it("keeps the computers found on the network, and that there are none any more", () => {
+    const one = { device_id: "a", name: "Office PC", platform: "windows", address: "192.168.1.20" };
+    const known = reduce(empty, { event: "direct_found", items: [one], problem: "" });
+    expect(known.found).toEqual({ items: [one], problem: "" });
+    expect(reduce(known, { event: "direct_found", items: [], problem: "no_network" }).found).toEqual({ items: [], problem: "no_network" });
+  });
+
   it("keeps what the core says about direct connections, and the last failure until the next command", () => {
-    const direct = { possible: "", enabled: true, has_password: true, port: 47820, listening: true, problem: "", addresses: ["192.168.1.20"], callers: [], saved: [], recent: [] };
+    const direct = { possible: "", enabled: true, has_password: true, port: 47820, discoverable: true, listening: true, problem: "", addresses: ["192.168.1.20"], callers: [], saved: [], recent: [] };
     const known = reduce(empty, { event: "direct", ...direct });
     expect(known.direct).toEqual(direct);
     const failed = reduce(known, { event: "direct_failed", address: "192.168.1.30", device_id: null, code: "no_answer", wait: 0 });
     expect(failed.directFailed?.code).toBe("no_answer");
     expect(reduce(failed, { event: "sent", cmd: "direct_open" }).directFailed).toBeNull();
+    expect(reduce(failed, { event: "sent", cmd: "direct_search" })).toBe(failed);
     expect(reduce(failed, { event: "sent", cmd: "devices" }).directFailed?.code).toBe("no_answer");
     expect(reduce(failed, { event: "sent", cmd: "direct_open" }).direct).toEqual(direct);
   });

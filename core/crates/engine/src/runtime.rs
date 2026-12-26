@@ -31,6 +31,7 @@ use crate::{
     direct::{
         Secret,
         book::{HandOver, Recent},
+        nearby::Nearby,
         password::PasswordFile,
     },
     files::{self, Transfers},
@@ -277,6 +278,13 @@ pub enum Command {
     DirectPort {
         port: u16,
     },
+    /// Whether other computers on the network find this one while `direct_host` is on.
+    DirectDiscoverable {
+        enabled: bool,
+    },
+    /// Look for computers on the network for the next half minute. Answered with `direct_found`
+    /// events. Sent again for as long as a person looks at the list.
+    DirectSearch,
     /// The same as `direct_password` with the password's record (`make_password`) in its
     /// place. The system service gets it so, from the administrator's program.
     DirectPasswordFile {
@@ -418,6 +426,8 @@ pub enum Event {
         enabled: bool,
         has_password: bool,
         port: u16,
+        /// Others on the network may find it.
+        discoverable: bool,
         listening: bool,
         /// Empty, or `port_taken`.
         problem: String,
@@ -429,6 +439,13 @@ pub enum Event {
         saved: Vec<Known>,
         /// Oldest first.
         recent: Vec<Recent>,
+    },
+    /// The computers found on the network that are not saved, after each change. Their word only:
+    /// nobody proved anything yet.
+    DirectFound {
+        items: Vec<Nearby>,
+        /// Empty, or why nobody can be found: `no_network`, or `not_allowed` (macOS).
+        problem: String,
     },
     DirectKey {
         public_key: String,
@@ -576,6 +593,8 @@ enum Internal {
     SignedIn(Result<Value, ApiError>),
     /// News from a direct connection.
     Direct(crate::direct::net::News),
+    /// News from looking for computers on the network.
+    Seen(crate::direct::nearby::Seen),
     Tick,
 }
 
@@ -1079,6 +1098,8 @@ impl Core {
             Command::DirectGive { public_key } => self.direct_give(&public_key),
             Command::DirectTake { given } => self.direct_take(*given).await,
             Command::DirectPort { port } => self.direct_port(port).await,
+            Command::DirectDiscoverable { enabled } => self.direct_discoverable(enabled),
+            Command::DirectSearch => self.direct_search(),
             Command::DirectConnect { address, password, capabilities } => self.direct_connect(address, password, capabilities),
             Command::DirectOpen { device_id, capabilities } => self.direct_open(device_id, capabilities),
             Command::DirectSaved { device_id, name, address } => self.direct_saved(device_id, &name, &address),
@@ -1601,6 +1622,7 @@ impl Core {
                 }
             }
             Internal::Direct(news) => self.direct_news(news).await,
+            Internal::Seen(seen) => self.direct_seen(seen),
             Internal::Rtc(id, event) => self.rtc(id, event).await,
             Internal::File(id, progress) => {
                 if let Some(update) = self.sessions.get_mut(&id).and_then(|s| s.files.as_mut()).and_then(|t| t.progress(progress)) {

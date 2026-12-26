@@ -30,8 +30,12 @@ export interface Known { device_id: string; name: string; platform: string; addr
   /** The computer of this person's server that it has proven to be. */
   on_server?: string | null }
 export interface Recent { at: number; name: string; address: string; seconds: number; result: string }
+/** A computer that says it is on this network. Its word only, until it is connected to. */
+export interface Nearby { device_id: string; name: string; platform: string; address: string }
+/** `problem`: "", or why nobody can be found: `no_network` or `not_allowed` (macOS). */
+export interface Found { items: Nearby[]; problem: string }
 export interface Direct {
-  possible: string; enabled: boolean; has_password: boolean; port: number; listening: boolean; problem: string; addresses: string[];
+  possible: string; enabled: boolean; has_password: boolean; port: number; discoverable: boolean; listening: boolean; problem: string; addresses: string[];
   callers: Known[]; saved: Known[]; recent: Recent[];
 }
 export interface DirectFailed { address: string; device_id: string | null; code: string; wait: number }
@@ -49,6 +53,7 @@ export type CoreEvent =
   | ({ event: "clipboard"; session_id: string } & Clip)
   | ({ event: "file"; session_id: string } & Transfer)
   | ({ event: "direct" } & Direct)
+  | ({ event: "direct_found" } & Found)
   | ({ event: "direct_failed" } & DirectFailed)
   | ({ event: "error" } & CoreError)
   // Made by the pages themselves: a command was sent, so an older error no longer applies.
@@ -59,12 +64,12 @@ export type CoreEvent =
 export interface Snapshot {
   loaded: boolean; state: State | null; devices: Device[]; devicesLoaded: boolean; requests: Request[];
   sessions: Record<string, Session>; update: Update | null; signInUrl: string; error: CoreError | null;
-  direct: Direct | null; directFailed: DirectFailed | null;
+  direct: Direct | null; directFailed: DirectFailed | null; found: Found | null;
   // By session id: the other computer's screens, the last word on the clipboard, and the files in the order they began.
   screens: Record<string, Screens>; clipboard: Record<string, Clip>; files: Record<string, Transfer[]>;
 }
 
-export const empty: Snapshot = { loaded: false, state: null, devices: [], devicesLoaded: false, requests: [], sessions: {}, update: null, signInUrl: "", error: null, direct: null, directFailed: null, screens: {}, clipboard: {}, files: {} };
+export const empty: Snapshot = { loaded: false, state: null, devices: [], devicesLoaded: false, requests: [], sessions: {}, update: null, signInUrl: "", error: null, direct: null, directFailed: null, found: null, screens: {}, clipboard: {}, files: {} };
 
 /** The next snapshot after one event. Never changes the one it is given. */
 export function reduce(snapshot: Snapshot, incoming: CoreEvent): Snapshot {
@@ -106,6 +111,10 @@ export function reduce(snapshot: Snapshot, incoming: CoreEvent): Snapshot {
       const { event: _, ...direct } = incoming;
       return { ...snapshot, direct };
     }
+    case "direct_found": {
+      const { event: _, ...found } = incoming;
+      return { ...snapshot, found };
+    }
     case "direct_failed": {
       const { event: _, ...directFailed } = incoming;
       return { ...snapshot, directFailed };
@@ -115,6 +124,8 @@ export function reduce(snapshot: Snapshot, incoming: CoreEvent): Snapshot {
       return { ...snapshot, error };
     }
     case "sent":
+      // The page looks for computers by itself, again and again: no person did anything.
+      if (incoming.cmd === "direct_search") return snapshot;
       // The list of computers is asked for again and again; that does not answer why a direct
       // connection failed.
       return { ...snapshot, error: null, directFailed: incoming.cmd.startsWith("direct_") ? null : snapshot.directFailed };

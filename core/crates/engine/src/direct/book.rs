@@ -73,9 +73,17 @@ pub struct Replaced {
     pub signature: String,
 }
 
+/// For what was written before there was this choice.
+fn yes() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Book {
     pub enabled: bool,
+    /// Others on the network may find this computer while the switch above is on.
+    #[serde(default = "yes")]
+    pub discoverable: bool,
     pub port: u16,
     /// This installation's id in direct connections. Not the one a server gave it.
     pub device_id: Uuid,
@@ -95,6 +103,7 @@ impl Book {
         }
         let book = Book {
             enabled: false,
+            discoverable: true,
             port: super::address::PORT,
             device_id: Uuid::new_v4(),
             callers: Vec::new(),
@@ -117,6 +126,8 @@ pub struct HandOver {
     pub device_id: Uuid,
     pub port: u16,
     pub enabled: bool,
+    #[serde(default = "yes")]
+    pub discoverable: bool,
     pub password: PasswordFile,
     pub callers: Vec<Caller>,
     pub old_public_key: String,
@@ -135,6 +146,7 @@ impl HandOver {
         book.device_id = self.device_id;
         book.port = self.port;
         book.enabled = self.enabled;
+        book.discoverable = self.discoverable;
         book.callers.retain(|c| !self.callers.iter().any(|taken| taken.device_id == c.device_id));
         book.callers.extend(self.callers);
         book.replaced = Some(Replaced { old_public_key: self.old_public_key, signature: self.signature });
@@ -220,6 +232,13 @@ mod tests {
     }
 
     #[test]
+    fn a_book_from_before_there_was_the_choice_lets_itself_be_found() {
+        let old = format!(r#"{{"enabled":true,"port":47820,"device_id":"{}","callers":[],"saved":[],"replaced":null}}"#, Uuid::new_v4());
+        let book: Book = serde_json::from_str(&old).unwrap();
+        assert!(book.enabled && book.discoverable);
+    }
+
+    #[test]
     fn leaving_a_server_does_not_touch_it() {
         let dir = scratch();
         let store = Store::open(&dir).unwrap();
@@ -254,6 +273,7 @@ mod tests {
             device_id: id,
             port: 5000,
             enabled: true,
+            discoverable: false,
             password: crate::direct::password::make("meadow-lamp-river").unwrap(),
             callers: vec![caller("Laptop")],
             old_public_key: encode(&old.public_key()),
@@ -269,6 +289,7 @@ mod tests {
         given(old.sign(&message)).take(&store, &new.public_key()).unwrap();
         let taken = Book::open(&store).unwrap();
         assert_eq!((taken.device_id, taken.enabled, taken.port, taken.callers[0].name.as_str()), (id, true, 5000, "Laptop"));
+        assert!(!taken.discoverable, "what a person turned off stays off");
         assert_eq!(taken.replaced.unwrap().old_public_key, encode(&old.public_key()));
         assert!(!format!("{:?}", given(String::new())).contains("setup"), "the record cannot be printed");
         std::fs::remove_dir_all(dir).unwrap();

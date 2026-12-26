@@ -31,7 +31,7 @@
     <li>The software sends nothing to the developer. There is no telemetry.</li>
     <li>Screen content, keystrokes, clipboard text and files go between the two computers, encrypted. The server does not see or record them. A computer reached by RDP or VNC is different: that session goes through the server, which sees it and does not record it.</li>
     <li>The server keeps accounts, enrolled devices, and an audit log of who connected to which device, when, for how long, and with which permissions.</li>
-    <li>Two apps can also connect to each other with no server at all, by address and password. The password is not stored, on either computer. The computer that is reached keeps a list of the last 200 connections and refused attempts, with the name and address of the other computer, on itself only.</li>
+    <li>Two apps can also connect to each other with no server at all, by address and password. The password is not stored, on either computer. While this is on, the computer tells its own network its name, its system, its address and an id, so that the other one can find it. A switch in the app turns that off. The computer that is reached keeps a list of the last 200 connections and refused attempts, with the name and address of the other computer, on itself only.</li>
     <li>The desktop app looks for a new version once a day and downloads it from GitHub, which sees the IP address of the computer that asks. Nothing else is sent. Settings in the app can turn this off.</li>
   </ul>
   <p>If you use a Remvanta server that someone else runs, that person or organization decides what is kept and for how long. Ask them.</p>

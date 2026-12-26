@@ -60,7 +60,8 @@ until_true() { # seconds, what, command...
     done
 }
 
-docker network create "$NAME" >/dev/null
+# A range of its own: a computer gets another address below.
+docker network create --subnet 10.213.77.0/24 "$NAME" >/dev/null
 for box in "$FAR" "$NEAR" "$OTHER" "$CUT"; do
     docker run -d --name "$box" --network "$NAME" -v remvanta-linux-target:/target:ro remvanta-linux-build sleep 900 >/dev/null
     docker exec "$box" mkdir -p /work/files
@@ -100,6 +101,10 @@ refused() { # code, then as connect
     shift
     if connect "$@"; then fail "a connection that should be refused as $code was let in"; fi
     grep -q "DIRECT_$code" "$WORK/$state.log" || fail "expected $code, got: $(tail -1 "$WORK/$state.log")"
+}
+# Each look takes up to 15 seconds by itself: `until_true 1` with it looks five times.
+found() { # box, name: whether the box finds a computer with this name
+    docker exec "$1" timeout 30 "$AGENT" --state /work/finder find "$2" >"$WORK/find.log" 2>&1
 }
 tell_host() { # box, state, json
     printf '%s\n' "$3" | docker exec -i "$1" sh -c "cat > /work/$2.new && mv /work/$2.new /work/$2.do"
@@ -190,6 +195,38 @@ if [ -n "$IMAGE" ]; then
     connect "$NEAR" near "$IP:5000" || fail "the far computer forgot who may connect when it left its server"
     pass "joining and leaving a server leaves a direct session and the known computers alone"
 fi
+
+found "$OTHER" "Far far" || fail "the far computer was not found: $(tail -2 "$WORK/find.log")"
+grep '"event":"direct_found"' "$WORK/find.log" | tail -1 | grep -q "\"address\":\"$IP:5000\"" || fail "it was found at a wrong address: $(tail -1 "$WORK/find.log")"
+tell_host "$FAR" far '{"cmd":"direct_discoverable","enabled":false}'
+if found "$OTHER" "Far far"; then fail "it was found with the switch off"; fi
+tell_host "$FAR" far '{"cmd":"direct_discoverable","enabled":true}'
+pass "a computer on the network is found with its address, and not when its owner does not want that"
+
+docker network disconnect "$NAME" "$FAR"
+docker network connect --ip 10.213.77.99 "$NAME" "$FAR"
+until_true 1 "it is not found at its new address" sh -c "docker exec $OTHER timeout 20 $AGENT --state /work/finder find 'Far far' | grep -q '10.213.77.99:5000'"
+connect "$NEAR" near "$IP:5000" --look || fail "a saved computer with a new address was not reached: $(tail -1 "$WORK/near.log")"
+docker exec "$NEAR" grep -q '"address": "10.213.77.99:5000"' /work/near/direct/book.json || fail "the new address was not kept"
+IP=10.213.77.99
+connect "$NEAR" near "$IP:5000" || fail "the new address does not work: $(tail -1 "$WORK/near.log")"
+pass "a saved computer that got another address is reached, and the new address is kept"
+
+# Another computer says it is the far one, with a password of its own.
+host "$OTHER" liar "--direct-password-file /work/wrong"
+stop_host "$OTHER" liar
+docker exec "$OTHER" sed -i "s/^  \"device_id\": \".*\"/  \"device_id\": \"$FAR_ID\"/" /work/liar/direct/book.json
+host "$OTHER" liar
+until_true 1 "the false computer does not show itself" sh -c "docker exec $NEAR timeout 20 $AGENT --state /work/finder find 'Far liar' | grep -q '\"address\":\"$(address "$OTHER")\"'"
+connect "$NEAR" near "$IP:5000" --look || fail "a false computer kept the near one from the true one: $(tail -1 "$WORK/near.log")"
+stop_host "$FAR" far
+refused NO_ANSWER "$NEAR" near "$IP:5000" --look
+docker exec "$OTHER" grep -q "a caller from" /work/liar.log || fail "the false computer was not even called: this shows nothing"
+docker exec "$NEAR" grep -q '"address": "10.213.77.99:5000"' /work/near/direct/book.json || fail "a false computer's address was kept"
+stop_host "$OTHER" liar
+host "$FAR" far
+opened "$FAR" far 2
+pass "a computer that only says it is a saved one is not used, and its address is not kept"
 
 refused NOT_OWN_NETWORK "$NEAR" near 8.8.8.8 --direct-password-file /work/word
 tell_host "$FAR" far '{"cmd":"direct_host","enabled":false}'

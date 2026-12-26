@@ -2,9 +2,9 @@ import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { firewallOpen, firewallState, send, serviceDirect, useCore } from "../bridge";
 import type { ServiceDirect } from "./thiscomputer-logic";
-import type { Direct, Known, Recent } from "../core";
+import type { Direct, Known, Nearby, Recent } from "../core";
 import { Confirm, Row, Switch } from "../ui";
-import { directCommand, directError, failedText, openFor, passwordProblem, reachText, recentText, suggestPassword, usedText } from "./direct-logic";
+import { directCommand, directError, failedText, foundText, openFor, passwordProblem, reachText, recentText, suggestPassword, usedText } from "./direct-logic";
 
 const random = (n: number) => crypto.getRandomValues(new Uint8Array(n));
 
@@ -161,6 +161,7 @@ function Host({ direct, onServer, act, failed, service, onAllow, onRecent }: {
             <Row title="Address"><code>{address}</code>{direct.addresses[0] && <> <button className="button secondary compact" onClick={copy}>{copied ? "Copied" : "Copy"}</button></>}</Row>
             {direct.addresses.length > 1 && <Row title="Also at"><span className="muted small">{direct.addresses.slice(1).join(", ")}</span></Row>}
             <Row title="Password">Set <button className="button secondary compact" aria-label="Change password" onClick={() => setForm("password")}>Change…</button></Row>
+            <Row title="Let others on this network find it"><Switch label="Let others on this network find it" checked={direct.discoverable} onChange={(on) => void act([{ cmd: "direct_discoverable", enabled: on }])} /></Row>
             <Row title="Port"><code>{direct.port}</code> <button className="button secondary compact" aria-label="Change port" onClick={() => setForm("port")}>Change…</button></Row>
           </>
         )}
@@ -171,7 +172,7 @@ function Host({ direct, onServer, act, failed, service, onAllow, onRecent }: {
       {!direct.possible && (
         <p className="muted small">
           {direct.enabled
-            ? "On, on every network this computer joins. Nobody here is asked; the banner shows while someone is connected."
+            ? `On, on every network this computer joins. Nobody here is asked; the banner shows while someone is connected.${direct.discoverable ? " Everyone on such a network can see its name and address." : ""}`
             : "Off. Turn it on to use this computer from another one that has Remvanta, by its address, on your network or over a VPN. No server is needed."}
           {direct.enabled && onServer && " Your server does not see these connections."}
         </p>
@@ -222,19 +223,25 @@ export function SavedForm({ computer, all, onClose }: { computer: Known; all: Kn
   );
 }
 
+/** `name`: of a computer that was found on the network, not typed. */
+interface Wanted { address: string; everything: boolean; name?: string }
+
 export interface Calls {
   /** What is being called now: the buttons wait, and an answer belongs to it. */
   calling: boolean;
-  asking: { address: string; everything: boolean } | null;
-  ask: (asking: { address: string; everything: boolean } | null) => void;
-  call: (to: string, saved: Known | null, everything: boolean, word: string) => void;
+  asking: Wanted | null;
+  /** The last call went to a found computer: what came of it is said there. */
+  found: boolean;
+  ask: (asking: Wanted | null) => void;
+  call: (to: string, saved: Known | null, everything: boolean, word: string, name?: string) => void;
 }
 
 /** Calling computers by their address, for the list and for the form. */
 export function useCalls(): Calls {
   const core = useCore();
-  const [asking, setAsking] = useState<{ address: string; everything: boolean } | null>(null);
-  const [calling, setCalling] = useState<{ address: string; everything: boolean } | null>(null);
+  const [asking, setAsking] = useState<Wanted | null>(null);
+  const [calling, setCalling] = useState<Wanted | null>(null);
+  const [found, setFound] = useState(false);
   const failed = core.directFailed;
   const connected = Object.values(core.sessions).filter((s) => s.via === "direct" && s.role === "controller").length;
 
@@ -242,7 +249,7 @@ export function useCalls(): Calls {
   useEffect(() => { setCalling(null); setAsking(null); }, [connected]);
   useEffect(() => {
     if (!failed) return;
-    if (failedText(failed).askPassword) setAsking({ address: failed.address, everything: calling?.everything ?? false });
+    if (failedText(failed).askPassword) setAsking({ address: failed.address, everything: calling?.everything ?? false, name: calling?.name });
     setCalling(null);
     // A call the core made in place of the server's is not known here: never more than to look, then.
     // Only a new failure counts, not a change of what is being called.
@@ -250,21 +257,73 @@ export function useCalls(): Calls {
   }, [failed]);
 
   return {
-    calling: !!calling, asking, ask: setAsking,
-    call: (to, saved, everything, word) => {
-      setCalling({ address: to, everything });
+    calling: !!calling, asking, ask: setAsking, found,
+    call: (to, saved, everything, word, name) => {
+      setCalling({ address: to, everything, name });
+      setFound(!!name);
       void send(directCommand(to, saved, word, everything));
     },
   };
 }
 
+/** Asks for the password of the computer that is to be used for the first time. */
+function AskPassword({ asking, calls }: { asking: Wanted; calls: Calls }) {
+  const { calling, ask, call } = calls;
+  const [password, setPassword] = useState("");
+  return (
+    <form className="panel card" aria-label="Password of the other computer" onSubmit={(event) => { event.preventDefault(); call(asking.address, null, asking.everything, password, asking.name); }}>
+      <label className="field"><span className="label">Password of {asking.name ? `${asking.name} (${asking.address})` : asking.address}</span>
+        <input className="input mono" type="password" autoFocus value={password} autoComplete="off" onChange={(e) => setPassword(e.target.value)} /></label>
+      <p className="muted small">The password set on that computer. It is needed once and is not saved here.</p>
+      <div className="row end">
+        <button className="button secondary" type="button" onClick={() => ask(null)}>Cancel</button>
+        <button className="button primary" type="submit" aria-label="Connect with password" disabled={!password || calling}>{calling ? "Connecting" : "Connect"}</button>
+      </div>
+    </form>
+  );
+}
+
+const SYSTEMS: Record<string, string> = { windows: "Windows", macos: "Mac", linux: "Linux" };
+
+/** The computers on this network that let themselves be found and were not used yet. */
+export function FoundNearby({ calls }: { calls: Calls }) {
+  const { found, directFailed: failed } = useCore();
+  const { calling, asking, ask } = calls;
+  // The core looks for half a minute each time, so nothing is sent once this page is left.
+  useEffect(() => {
+    const look = () => { if (!document.hidden) void send({ cmd: "direct_search" }); };
+    look();
+    const timer = window.setInterval(look, 10000);
+    document.addEventListener("visibilitychange", look);
+    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", look); };
+  }, []);
+  const text = foundText(found);
+  const connect = (one: Nearby) => ask({ address: one.address, everything: true, name: one.name });
+  return (
+    <>
+      <h2>Found on your network</h2>
+      {failed && calls.found && <p className="banner danger" role="alert">{failedText(failed).text}</p>}
+      {text ? <p className="muted small">{text}</p> : (
+        <ul className="panel devices" aria-label="Found on your network">
+          {found?.items.map((one) => (
+            <li className="device" key={one.device_id}>
+              <span className="device-main"><strong>{one.name}</strong><span className="muted small">{[SYSTEMS[one.platform], one.address].filter(Boolean).join(" · ")}</span></span>
+              <span />
+              <button className="button primary compact" disabled={calling} aria-label={`Connect to ${one.name} at ${one.address}`} onClick={() => connect(one)}>Connect</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {asking?.name && <AskPassword key={asking.address} asking={asking} calls={calls} />}
+    </>
+  );
+}
+
 /** The way in to a computer by its address. */
 export function ByAddress({ direct, calls }: { direct: Direct; calls: Calls }) {
   const [address, setAddress] = useState("");
-  const [password, setPassword] = useState("");
   const { calling, asking, ask, call } = calls;
   const failed = useCore().directFailed;
-  useEffect(() => { if (!asking) setPassword(""); }, [asking]);
 
   const start = (event: FormEvent) => {
     event.preventDefault();
@@ -275,7 +334,7 @@ export function ByAddress({ direct, calls }: { direct: Direct; calls: Calls }) {
   return (
     <>
       <h2>Connect by address</h2>
-      {failed && <p className="banner danger" role="alert">{failedText(failed).text}</p>}
+      {failed && !calls.found && <p className="banner danger" role="alert">{failedText(failed).text}</p>}
       <form className="panel card" onSubmit={start} aria-label="Connect by address">
         <label className="field"><span className="label">Address of a computer that has Remvanta</span>
           <span className="row">
@@ -284,17 +343,7 @@ export function ByAddress({ direct, calls }: { direct: Direct; calls: Calls }) {
           </span></label>
         <p className="muted small">On that computer, turn on Direct connections under This computer. Both must be on one network or VPN. No server is needed.</p>
       </form>
-      {asking && (
-        <form className="panel card" aria-label="Password of the other computer" onSubmit={(event) => { event.preventDefault(); call(asking.address, null, asking.everything, password); }}>
-          <label className="field"><span className="label">Password of {asking.address}</span>
-            <input className="input mono" type="password" autoFocus value={password} autoComplete="off" onChange={(e) => setPassword(e.target.value)} /></label>
-          <p className="muted small">The password set on that computer. It is needed once and is not saved here.</p>
-          <div className="row end">
-            <button className="button secondary" type="button" onClick={() => ask(null)}>Cancel</button>
-            <button className="button primary" type="submit" aria-label="Connect with password" disabled={!password || calling}>{calling ? "Connecting" : "Connect"}</button>
-          </div>
-        </form>
-      )}
+      {asking && !asking.name && <AskPassword key={asking.address} asking={asking} calls={calls} />}
     </>
   );
 }

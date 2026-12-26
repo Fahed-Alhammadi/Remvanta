@@ -40,6 +40,7 @@ pub use devkey::{Hardware, KeyStore};
 pub use direct::{
     Secret,
     book::{HandOver, Recent},
+    nearby::Nearby,
     password::{PasswordFile, make as make_password},
 };
 pub use input::{InputEvent, InputMode};

@@ -311,6 +311,7 @@ echo "$SAID" | tail -1 | grep -q '"ok":false' || fail "another setting could be 
 within 10 a grep -q '"listening":true' "$STATUS" || fail "the status does not say that the PC can be reached directly"
 desk greeter no
 b sh -c 'echo meadow-lamp-river > /work/word'
+b timeout 30 "$AGENT" --state /work/finder find 2>/dev/null | grep -q "\"address\":\"$IP\"" || fail "the PC is not found on the network at its sign-in screen"
 b sh -c "timeout 60 $AGENT --state /work/visitor connect --direct $IP --direct-password-file /work/word --frames 5 > /work/direct.log 2>&1" ||
     fail "the PC cannot be reached directly at its sign-in screen: $(b sh -c 'grep -v OpenH264 /work/direct.log | tail -2' | cut -c1-300)"
 b sh -c "timeout 60 $AGENT --state /work/visitor connect --direct $IP --frames 5 > /work/direct.log 2>&1" || fail "the second time a password is needed"
