@@ -6,6 +6,8 @@
 
 use std::io::{Read, Write};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use remvanta_engine::{FilesWorker, Front, Running};
 
@@ -35,6 +37,19 @@ fn serve(from: impl Read + Send + 'static, to: impl Write + Send + 'static) {
     remvanta_engine::serve_files(from, to);
 }
 
+/// Workers that were ended and are still there.
+fn stuck() -> MutexGuard<'static, Vec<Child>> {
+    static STUCK: Mutex<Vec<Child>> = Mutex::new(Vec::new());
+    STUCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Whether another worker may be started: not beside many that cannot be ended.
+pub fn room() -> Result<(), String> {
+    let mut stuck = stuck();
+    stuck.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+    if stuck.len() < 4 { Ok(()) } else { Err("too many workers hang in a disk that does not answer".into()) }
+}
+
 /// The two ends and the end of a worker that was started as a child of this program.
 pub fn running(mut child: Child) -> Result<Running, String> {
     let (Some(to), Some(from)) = (child.stdin.take(), child.stdout.take()) else {
@@ -44,7 +59,15 @@ pub fn running(mut child: Child) -> Result<Running, String> {
     let end = move || {
         // It ended by itself, unless a disk does not answer it.
         let _ = child.kill();
-        let _ = child.wait();
+        let until = Instant::now() + Duration::from_secs(2);
+        while matches!(child.try_wait(), Ok(None)) {
+            if Instant::now() > until {
+                // It hangs in a disk that does not answer, and nothing can end it before that does.
+                stuck().push(child);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     };
     Ok(Running { to: Box::new(to), from: Box::new(from), end: Box::new(end) })
 }
@@ -68,6 +91,7 @@ impl FilesWorker for Own {
     }
 
     fn start(&self, _person: &str) -> Result<Running, String> {
+        room()?;
         let program = std::env::current_exe().map_err(|e| e.to_string())?;
         let mut command = Command::new(program);
         command.arg(WORD).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());

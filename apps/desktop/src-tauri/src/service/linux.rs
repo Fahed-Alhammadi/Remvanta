@@ -851,9 +851,10 @@ impl remvanta_engine::FilesWorker for AtTheScreen {
 
     fn start(&self, person: &str) -> Result<remvanta_engine::Running, String> {
         // Asked once more: between the two somebody else may have come to the screen.
-        if front() != Front::Person(person.to_owned()) {
+        if front_now(Duration::ZERO) != Front::Person(person.to_owned()) {
             return Err("somebody else has the screen now".into());
         }
+        crate::files::room()?;
         let person = account(person.parse().map_err(|_| "no user".to_owned())?)?;
         let program = std::env::current_exe().map_err(|e| e.to_string())?;
         crate::files::running(worker_as(&person, &program, crate::files::WORD)?)
@@ -863,22 +864,27 @@ impl remvanta_engine::FilesWorker for AtTheScreen {
 /// Who has the screen: the number of the user whose own desktop is in front, unlocked. Never root: nobody signs in
 /// as root by accident, and a wrong answer here would open everything.
 pub fn front() -> Front {
+    front_now(Duration::from_secs(2))
+}
+
+/// The same, with an answer about the keyboard that is at most this old.
+fn front_now(old: Duration) -> Front {
     let Some(session) = session_in_front() else { return Front::Nobody };
     match session.user.filter(|id| *id != 0 && seat::own_desk(Some(&session))) {
         None => Front::Nobody,
         // A lock screen that tells the login service nothing still takes the keyboard. So does an open menu.
-        Some(_) if keyboard_was_taken() => Front::Unsure,
+        Some(_) if keyboard_was_taken(old) => Front::Unsure,
         Some(id) => Front::Person(id.to_string()),
     }
 }
 
-/// Asked of the screen every few seconds at most: the question itself takes the keyboard for a moment, which the
+/// Not asked of the screen each time: the question itself takes the keyboard for a moment, which the
 /// program that has it can notice. Once it was taken, it is asked each time until it is free again.
-fn keyboard_was_taken() -> bool {
+fn keyboard_was_taken(old: Duration) -> bool {
     static LAST: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     match *last {
-        Some((at, false)) if at.elapsed() < Duration::from_secs(5) => false,
+        Some((at, false)) if at.elapsed() < old => false,
         _ => {
             let taken = x11::keyboard_taken();
             *last = Some((Instant::now(), taken));

@@ -109,6 +109,8 @@ Known and accepted for now, each the owner's to change:
 A second review of the state file, the switch, the question, files, the clipboard and the hand-over found
 no critical point. Fixed, each with a test:
 
+- **Windows is asked whether the session is locked,** not only which desktop is in front: the picture of a lock screen may lie over
+  the person's own desktop. Files, the clipboard and the question to a person all need the person's desktop in front and the session unlocked.
 - **The clipboard is shut at the lock and sign-in screens.** It belongs to the person who is signed in, and
   someone who connects then has not shown that they are that person. Seen on Windows at the Ctrl+Alt+Del screen.
 - **The hand-over keeps the PC's own choice.** A PC whose person is asked for each connection is added by

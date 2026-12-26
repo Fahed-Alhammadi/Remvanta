@@ -6,7 +6,8 @@
 # of a computer that was added before (the hand-over the app uses); another
 # computer then controls the PC with nobody asked, sends Ctrl+Alt+Del, leaves Windows'
 # protected screen again with Escape, and a click on the banner ends the session; clipboard
-# text and a file arrive; the app can read the service's state; an administrator's switch
+# text and a file arrive; a browser opens the files of the person signed in, and only what that
+# person may open; the app can read the service's state; an administrator's switch
 # turns nobody-is-here off, and the person signed in is then asked; versions that are broken
 # are tried and not installed, a good one is, for the service and for the app; and
 # uninstalling removes all of it. It uses the DEVELOPMENT build, an app of its own, unless
@@ -50,7 +51,7 @@ SHOT_NAME=${REMVANTA_E2E_SHOT_NAME:-}
 cleanup() {
     windows remove >/dev/null 2>&1 || true
     [ -z "$SHOT_NAME" ] || windows known >/dev/null 2>&1 || echo "WARNING: the test's line may still be in the Windows PC's hosts file" >&2
-    ssh "$LINUX" "docker rm -fv $NAME $NAME-b >/dev/null 2>&1; docker network rm $NAME >/dev/null 2>&1; rm -rf ~/Remvanta/_vm/winsvc" || true
+    ssh "$LINUX" "docker rm -fv $NAME $NAME-b $NAME-browser >/dev/null 2>&1; docker network rm $NAME >/dev/null 2>&1; rm -rf ~/Remvanta/_vm/winsvc" || true
 }
 trap cleanup EXIT INT TERM
 
@@ -68,8 +69,10 @@ docker network rm "$NAME" >/dev/null 2>&1 || true
 gobuild "$WORK/testowner" ./cmd/remvanta-testowner linux amd64
 PASSWORD="e2e-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
 URL="http://$ADDRESS:$PORT"
+echo "$PASSWORD" >"$WORK/password"
 docker network create "$NAME" >/dev/null
-docker run -d --name "$NAME" --network "$NAME" -p "$ADDRESS:$PORT:8080" --security-opt no-new-privileges:true \
+docker run -d --name "$NAME" --network "$NAME" -p "$ADDRESS:$PORT:8080" -p "127.0.0.1:$PORT:8080" \
+    -p "$ADDRESS:3478:3478/udp" -p "$ADDRESS:3478:3478/tcp" --security-opt no-new-privileges:true \
     --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
     -e REMVANTA_RELAY_HOST="$ADDRESS" -e REMVANTA_ADMIN_USERNAME=admin -e REMVANTA_ADMIN_PASSWORD="$PASSWORD" "$IMAGE" >/dev/null
 # On the machine's own network: a bridged container gets no direct route to the Windows PC.
@@ -85,7 +88,7 @@ done
 owner() { docker exec "$NAME-b" /work/testowner -state /work/owner.json "$@"; }
 agent() { docker exec "$NAME-b" /target/debug/remvanta-agent --state /work/controller "$@"; }
 owner -server "$URL" -password "$PASSWORD" setup >/dev/null
-owner allow view control clipboard files >/dev/null
+owner allow view control clipboard files browse >/dev/null
 owner unattended on >/dev/null
 agent server "$URL" >/dev/null 2>&1
 agent enroll "$(owner code)" "Test controller" >/dev/null 2>&1
@@ -138,6 +141,25 @@ ssh "$LINUX" "docker exec $NAME-b sh -c 'printf %s \"$TEXT\" > /work/clip; echo 
     timeout 60 /target/debug/remvanta-agent --state /work/controller connect $DEVICE --unattended --frames 5 --files-dir /work/files --send-file /work/$FILE > /work/file.log 2>&1'" ||
     fail "the clipboard or the file was not sent: $(ssh "$LINUX" "docker exec $NAME-b sh -c 'grep -v OpenH264 /work/clip.log | tail -2; grep -v OpenH264 /work/file.log 2>/dev/null | tail -2'" | cut -c1-300)"
 windows transfer "'$TEXT'" "$FILE" || fail "the clipboard or the file did not arrive"
+
+# The PC's files from a real browser. Its page is on localhost: a browser needs that or https.
+SEEN=$(ssh "$LINUX" "NAME='$NAME' PORT='$PORT' sh -s" <<'REMOTE'
+set -eu
+cd ~/Remvanta
+WORK=$PWD/_vm/winsvc
+cp scripts/lib/files-in-browser.mjs "$WORK/"
+docker cp -q "$NAME-b:/work/owner.json" "$WORK/owner.json"
+PLAYWRIGHT=$(sed -n 's/.*"@playwright\/test": *"\([^"]*\)".*/\1/p' apps/console/package.json)
+docker run --rm --name "$NAME-browser" --network host -v "$WORK":/w:ro -e URL="http://localhost:$PORT" -e OWNER=/w/owner.json \
+    -e PASSWORD="$(cat "$WORK/password")" -e PC="PC in the study" -e INTO='C:\Windows' \
+    -e DENIED='C:\Windows\System32\config' "mcr.microsoft.com/playwright:v$PLAYWRIGHT-noble" \
+    sh -c "mkdir /t && cd /t && npm init -y >/dev/null && npm install playwright@$PLAYWRIGHT >/dev/null 2>&1 && cp /w/files-in-browser.mjs . && timeout 150 node files-in-browser.mjs" 2>&1
+REMOTE
+) || fail "the browser could not use the PC's files: $(echo "$SEEN" | tail -4)"
+for line in 'back hello from far' 'denied C:\Windows\System32\config' 'denied into C:\Windows'; do
+    printf '%s\n' "$SEEN" | grep -qxF "$line" || fail "in the browser: no \"$line\" in: $SEEN"
+done
+windows browsed "'$(printf '%s\n' "$SEEN" | sed -n 's/^home //p')'" || fail "what the browser left on the PC"
 
 # At Windows' protected screen (here the Ctrl+Alt+Del screen; the lock and sign-in screens
 # are the same desktop) the clipboard stays shut: it belongs to the person who is signed in,

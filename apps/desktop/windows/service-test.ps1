@@ -8,6 +8,7 @@
 #   pwsh apps\desktop\windows\service-test.ps1 name <name>   the name the PC has on the server
 #   pwsh apps\desktop\windows\service-test.ps1 transfer <text> <file name>   the clipboard and the file that were sent
 #   pwsh apps\desktop\windows\service-test.ps1 status on|off  what the service tells the app
+#   pwsh apps\desktop\windows\service-test.ps1 browsed <home folder>  what a browser that used the files left
 #   pwsh apps\desktop\windows\service-test.ps1 switch on|off  the administrator's switch
 #   pwsh apps\desktop\windows\service-test.ps1 question       waits for the question on the desktop
 #   pwsh apps\desktop\windows\service-test.ps1 again          waits until the server passed the open request on again
@@ -22,7 +23,7 @@
 # The steps that look at the desktop use the GUI helper of the test PC (C:\tools\gui-helper)
 # and hold C:\work\_gui.lock from install to remove.
 param(
-    [Parameter(Mandatory, Position = 0)][ValidateSet('install', 'device', 'session', 'name', 'shot', 'known', 'transfer', 'status', 'switch', 'question', 'again', 'yes', 'asked', 'direct', 'directdone', 'updates', 'appupdates', 'remove')][string]$Step,
+    [Parameter(Mandatory, Position = 0)][ValidateSet('install', 'device', 'session', 'name', 'shot', 'known', 'transfer', 'browsed', 'status', 'switch', 'question', 'again', 'yes', 'asked', 'direct', 'directdone', 'updates', 'appupdates', 'remove')][string]$Step,
     [Parameter(Position = 1)][string]$Line = '',
     [Parameter(Position = 2)][string]$Name = ''
 )
@@ -174,6 +175,24 @@ switch ($Step) {
         if (-not (Test-Path $file)) { Fail "the file that was sent is not in $($env:PUBLIC)\Downloads" }
         Remove-Item $file
         Ok 'a file sent from far is in the Downloads folder every user shares'
+    }
+    'browsed' {
+        $who = Gui '$env:USERPROFILE + [char]124 + (whoami)'
+        $folder, $person = $who.Split('|')
+        if ($Line -ne $folder) { Fail "the browser started in $Line, not in the folder of the person signed in, $folder" }
+        $file = Join-Path $folder 'from-browser.txt'
+        if (-not (Test-Path $file)) { Fail "the file from the browser is not in $folder" }
+        $owner = (Get-Acl $file).Owner
+        Remove-Item $file
+        if ($owner -ne $person) { Fail "the file from the browser belongs to $owner, not to $person" }
+        if (Test-Path 'C:\Windows\should-not-be-here.txt') { Fail 'the browser wrote into C:\Windows' }
+        for ($i = 0; $i -lt 20; $i++) {
+            $left = @(Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'remvanta.exe' -and $_.CommandLine -match 'files-worker' })
+            if (-not $left) { break }
+            Start-Sleep -Milliseconds 500
+        }
+        if ($left) { Fail 'a worker for files stays after the session' }
+        Ok 'a browser used the files as the person signed in here, and got nowhere that person may not go'
     }
     'status' {
         $want = $Line -eq 'on'

@@ -1193,11 +1193,18 @@ fn person_of(session: u32) -> Option<String> {
 pub fn front() -> Front {
     let session = own_session();
     let Some(person) = person_of(session) else { return Front::Nobody };
-    if super::may_ask(&banner::desktop_on_screen()) {
-        return Front::Person(person);
+    let own = super::may_ask(&banner::desktop_on_screen());
+    if locked(session) {
+        return Front::Nobody;
     }
-    // Windows' protected screen: the lock screen, or a question for an administrator, Ctrl+Alt+Del.
-    if locked(session) { Front::Nobody } else { Front::Unsure }
+    // Not locked and another desktop: a question for an administrator, or Ctrl+Alt+Del.
+    if own { Front::Person(person) } else { Front::Unsure }
+}
+
+/// Whether the desktop of the person signed in is in front, unlocked. The desktop's name alone does not say it:
+/// the picture of a lock screen may lie over the person's own desktop.
+fn own_desk_in_front() -> bool {
+    super::may_ask(&banner::desktop_on_screen()) && !locked(own_session())
 }
 
 /// Whether Windows says that the session is locked. Not known counts as locked.
@@ -1210,9 +1217,12 @@ fn locked(session: u32) -> bool {
         if WTSQuerySessionInformationW(null_mut(), session, WTSSessionInfoEx, &mut about, &mut bytes) == 0 || about.is_null() {
             return true;
         }
-        let known = bytes as usize >= size_of::<WTSINFOEXW>();
-        let info = &*about.cast::<WTSINFOEXW>();
-        let locked = !known || info.Level != 1 || info.Data.WTSInfoExLevel1.SessionFlags != UNLOCKED;
+        let locked = if bytes as usize >= size_of::<WTSINFOEXW>() {
+            let info = about.cast::<WTSINFOEXW>().read_unaligned();
+            info.Level != 1 || info.Data.WTSInfoExLevel1.SessionFlags != UNLOCKED
+        } else {
+            true
+        };
         WTSFreeMemory(about.cast());
         locked
     }
@@ -1440,7 +1450,7 @@ impl host::Seat for Desk {
     }
 
     fn own_desk(&self) -> bool {
-        super::may_ask(&banner::desktop_on_screen())
+        own_desk_in_front()
     }
 
     fn ask(&self, session_id: Uuid, text: String, answers: mpsc::Sender<(Uuid, bool)>) {
@@ -1459,7 +1469,7 @@ fn helper() -> i32 {
     remvanta_engine::on_secure_attention(ask_for_sas);
     // The clipboard is the signed-in person's. At the lock and sign-in screens it stays shut:
     // whoever connects then has not shown that they are that person.
-    remvanta_engine::set_clipboard_gate(|| super::may_ask(&banner::desktop_on_screen()));
+    remvanta_engine::set_clipboard_gate(own_desk_in_front);
     let places = host::Places { folder: folder.clone(), busy: busy_note(), status: status_file(), version: VERSION };
     host::run(config(folder), places, &Desk { banner: Banner::start() })
 }

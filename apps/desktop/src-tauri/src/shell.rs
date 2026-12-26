@@ -65,12 +65,14 @@ impl Shell {
         &self.state_dir
     }
 
-    /// Whether people connect to this computer with nobody here, as the core last said.
+    /// Whether whoever connects can use this person's files, as the core last said.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub fn has_files(&self) -> bool {
         !self.known().no_files
     }
 
+    /// Whether people connect to this computer with nobody here, as the core last said.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn is_unattended(&self) -> bool {
         self.known().unattended
     }

@@ -4,7 +4,7 @@
 //   URL=http://localhost:8080 OWNER=/w/owner.json PASSWORD=... PC="PC in the den" DENIED="/root|/etc/ssl/private" INTO=/etc node files-in-browser.mjs
 //
 // OWNER is the state file of remvanta-testowner. DENIED: folders the person there may not open. INTO: a folder
-// they may not write to. Needs the package `playwright` next to it.
+// they may not write to. A Windows PC: "C:\\Windows\\System32\\config" and so on. Needs the package `playwright` next to it.
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { chromium } from "playwright";
@@ -50,8 +50,11 @@ if (await banner.count()) {
   console.log(`back ${readFileSync(await (await coming).path(), "utf8")}`);
   /** Goes down to a folder from the top, one click at a time, as a person does. */
   const go = async (folder) => {
-    await files.locator(".filters").getByRole("button", { name: "/", exact: true }).click();
-    for (const name of folder.split("/").filter(Boolean)) {
+    const windows = /^[A-Z]:\\/.test(folder);
+    const [top, rest] = windows ? [folder.slice(0, 3), folder.slice(3)] : ["/", folder];
+    await files.locator(".filters").getByRole("button", { name: top, exact: true }).click();
+    await page.waitForTimeout(700);
+    for (const name of rest.split(windows ? "\\" : "/").filter(Boolean)) {
       await files.locator(".files-list").getByRole("button", { name, exact: true }).click();
       await page.waitForTimeout(700);
     }

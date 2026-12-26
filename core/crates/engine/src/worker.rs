@@ -182,6 +182,9 @@ pub fn serve(mut from: impl Read + Send + 'static, to: impl Write + Send + 'stat
     let out = Arc::new(Out(Mutex::new(Box::new(to)), AtomicBool::new(false)));
     // Few places: a disk that is slower than the network makes the other end wait.
     let (tell, next) = mpsc::sync_channel(32);
+    // Set as soon as the other end closed: what still stands in the queue then is not carried out.
+    let closed = Arc::new(AtomicBool::new(false));
+    let closes = closed.clone();
     let news = tell.clone();
     let notify: files::Notify = Arc::new(move |progress| drop(news.send(Next::News(progress))));
     std::thread::spawn(move || {
@@ -190,6 +193,7 @@ pub fn serve(mut from: impl Read + Send + 'static, to: impl Write + Send + 'stat
                 return;
             }
         }
+        closes.store(true, Ordering::SeqCst);
         let _ = tell.send(Next::End);
     });
     // Only for a file without a chosen folder, which a page with `browse` never sends.
@@ -205,6 +209,7 @@ pub fn serve(mut from: impl Read + Send + 'static, to: impl Write + Send + 'stat
                 continue;
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Ok(_) if closed.load(Ordering::SeqCst) => break,
             Ok(next) => match next {
                 Next::Message(BINARY, data) => transfers.binary(&data),
                 Next::Message(_, data) => transfers.text(&data),
@@ -291,7 +296,7 @@ pub type FirstPerson = Arc<Mutex<Option<String>>>;
 impl Relay {
     pub fn start(worker: Worker, first: FirstPerson, wire: Arc<dyn Wire>, updates: impl Fn(Update) + Send + 'static) -> Relay {
         let (messages, next) = mpsc::channel::<(u8, Vec<u8>)>();
-        let shared = Arc::new(Shared { state: AtomicU8::new(OPEN), waiting: AtomicUsize::new(0), asked: Mutex::new(Instant::now()) });
+        let shared = Arc::new(Shared { state: AtomicU8::new(PAUSED), waiting: AtomicUsize::new(0), asked: Mutex::new(Instant::now()) });
         let ours = shared.clone();
         let spawned = std::thread::Builder::new().name("remvanta-relay".into()).spawn(move || {
             if let Err(code) = relay(&worker, &first, next, &ours, &wire, updates)
@@ -347,9 +352,6 @@ fn relay(
         log!("files: no worker could be started: {error}");
         "failed"
     })?;
-    if let Ok(mut asked) = shared.asked.lock() {
-        *asked = Instant::now();
-    }
     let (tidy, tidied) = mpsc::channel::<()>();
     let (reads, sends) = (shared.clone(), wire.clone());
     let reader = std::thread::Builder::new().name("remvanta-relay-in".into()).spawn(move || {
@@ -390,16 +392,19 @@ fn relay(
 }
 
 /// Files stop when the person's own desktop is certainly no longer in front, and wait while that is not certain.
+/// Asked first right away: starting the worker took time, and nothing passes before the answer.
 fn watch(worker: &Worker, person: &str, shared: &Shared) -> Result<(), &'static str> {
     let mut unsure: Option<Instant> = None;
-    let mut asked = Instant::now();
+    let mut last_asked: Option<Instant> = None;
     while !shared.over() {
-        if asked.elapsed() < ASKED_EVERY {
+        if last_asked.is_some_and(|asked| asked.elapsed() < ASKED_EVERY) {
             std::thread::sleep(Duration::from_millis(100));
             continue;
         }
+        // The answer is as old as the question.
+        let asked = Instant::now();
         let front = worker.0.front();
-        asked = Instant::now();
+        last_asked = Some(Instant::now());
         let state = match front {
             Front::Person(now) if now == person => {
                 unsure = None;
@@ -419,7 +424,8 @@ fn watch(worker: &Worker, person: &str, shared: &Shared) -> Result<(), &'static 
 
 /// What the worker says goes to the other computer, no faster than that takes it.
 fn pass_on(mut from: Box<dyn Read + Send>, wire: &dyn Wire, shared: &Shared, updates: impl Fn(Update)) {
-    let (mut second, mut told) = (Instant::now(), 0);
+    // Counted apart for "active", "done" and the rest: many of one kind must not hide another.
+    let (mut second, mut told) = (Instant::now(), [0; 3]);
     // The files that are under way: only one of those can be done, and once.
     let mut under_way = std::collections::HashSet::new();
     while let Ok((kind, data)) = read_frame(&mut *from) {
@@ -429,16 +435,21 @@ fn pass_on(mut from: Box<dyn Read + Send>, wire: &dyn Wire, shared: &Shared, upd
         }
         if kind == UPDATE {
             if second.elapsed() >= Duration::from_secs(1) {
-                (second, told) = (Instant::now(), 0);
+                (second, told) = (Instant::now(), [0; 3]);
             }
-            told += 1;
-            let update = (data.len() <= LONGEST_UPDATE && told <= UPDATES_A_SECOND).then(|| serde_json::from_slice::<Told>(&data).ok());
+            let update = (data.len() <= LONGEST_UPDATE).then(|| serde_json::from_slice::<Told>(&data).ok());
             if let Some(update) = update.flatten().and_then(Told::update) {
+                let kind = match update.state {
+                    "offered" | "active" => 0,
+                    "done" => 1,
+                    _ => 2,
+                };
+                told[kind] += 1;
                 let known = match update.state {
                     "offered" | "active" => under_way.len() < 16 && (under_way.insert(update.id.clone()) || true),
                     _ => under_way.remove(&update.id) || update.state != "done",
                 };
-                if known {
+                if known && told[kind] <= UPDATES_A_SECOND {
                     updates(update);
                 }
             }
@@ -612,6 +623,31 @@ mod tests {
     }
 
     #[test]
+    fn nothing_passes_when_the_screen_is_locked_while_the_worker_starts() {
+        struct Slow(Mutex<Front>);
+        impl FilesWorker for Slow {
+            fn front(&self) -> Front {
+                self.0.lock().unwrap().clone()
+            }
+            fn start(&self, person: &str) -> Result<Running, String> {
+                *self.0.lock().unwrap() = Front::Nobody;
+                Inside.start(person)
+            }
+        }
+        let dir = std::env::temp_dir().join(format!("remvanta-locked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let page = Arc::new(Page::default());
+        let relay =
+            Relay::start(Worker(Arc::new(Slow(Mutex::new(Front::Person("me".into()))))), FirstPerson::default(), page.clone(), |_| {});
+        text(&relay, serde_json::json!({"t": "offer", "id": 1, "name": "a.txt", "size": 9, "to": dir.to_str()}));
+        assert_eq!(page.hears("gone")["code"], "nobody");
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(page.0.lock().unwrap().len(), 1, "nothing but the end was said");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn what_waits_when_it_is_over_is_not_carried_out() {
         let screen = Arc::new(Screen(Mutex::new(Front::Person("me".into()))));
         let page = Arc::new(Page::default());
@@ -651,12 +687,14 @@ mod tests {
         for _ in 0..500 {
             write_frame(&mut said, UPDATE, &frame("in-4", "active", 5)).unwrap();
         }
+        // Many words about one thing do not hide that it is done.
+        write_frame(&mut said, UPDATE, &frame("in-4", "done", 5)).unwrap();
         let heard = Mutex::new(Vec::new());
         let shared = Shared { state: AtomicU8::new(OPEN), waiting: AtomicUsize::new(0), asked: Mutex::new(Instant::now()) };
         pass_on(Box::new(std::io::Cursor::new(said)), &Page::default(), &shared, |u| heard.lock().unwrap().push((u.id, u.state)));
         let heard = heard.into_inner().unwrap();
-        assert_eq!(heard.iter().filter(|(_, state)| *state == "done").count(), 1);
-        assert!(heard.len() as u32 <= UPDATES_A_SECOND);
+        assert_eq!(heard.iter().filter(|(_, state)| *state == "done").count(), 2);
+        assert!(heard.len() as u32 <= UPDATES_A_SECOND + 2);
     }
 
     #[test]
