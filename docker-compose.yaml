@@ -5,7 +5,7 @@ services:
     restart: unless-stopped
     ports:
       - "8080:8080"                      # behind a reverse proxy on this host: "127.0.0.1:8080:8080"
-      - "3478:3478/udp"                  # relay, for sessions that cannot connect directly
+      - "3478:3478/udp"                  # helps the browser and a computer find each other, and relays
       - "3478:3478/tcp"
       - "49160-49179:49160-49179/udp"    # relay traffic: one port per relayed connection
       # - "5349:5349/tcp"                # relay over TLS, for networks that only let TLS out (needs the /certs line below)

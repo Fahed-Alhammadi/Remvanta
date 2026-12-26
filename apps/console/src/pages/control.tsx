@@ -343,7 +343,7 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
               <>
                 <p className="muted">
                   The connection is encrypted and this browser will refuse a different key from now on. To be sure it is the right computer,
-                  compare this code once with the one Remvanta shows on that computer.
+                  compare this code once with the verification code in the Settings of Remvanta on that computer.
                 </p>
                 <div><Button onClick={() => void connection.current?.session?.markVerified()}>The codes match</Button></div>
               </>

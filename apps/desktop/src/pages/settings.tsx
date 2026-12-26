@@ -133,6 +133,13 @@ export function Settings({ about, onBack }: { about?: boolean; onBack: () => voi
       </div>
       <p className="muted small">{updateHint(info.name, info.automatic_updates, info.install_updates_alone)}{byService && standing.kind !== "service_stopped" && standing.service_version && ` The service on ${thisComputer} runs version ${standing.service_version} and updates itself.`}</p>
 
+      {standing?.verification_code && <>
+        <div className="panel rows">
+          <div className="row-plain"><Tile icon="shield" tone="blue" /><span className="row-title">Verification code</span><code>{standing.verification_code}</code></div>
+        </div>
+        <p className="muted small">Your server's web page shows the same code for {thisComputer}. If it shows another one, it is not {thisComputer}.</p>
+      </>}
+
       <div className="panel rows">
         <button className="row-button" onClick={showLog}><Tile icon="clipboard" tone="grey" /><span className="row-title">Show log file</span><span className="row-end" aria-hidden="true">↗</span></button>
       </div>

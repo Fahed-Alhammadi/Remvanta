@@ -411,6 +411,7 @@ fn hear(said: &mut Option<App>, event: &Event) {
         files,
         asking,
         refused,
+        verification_code,
         app_only,
         ..
     } = event
@@ -429,6 +430,7 @@ fn hear(said: &mut Option<App>, event: &Event) {
         unattended: *enrolled && *unattended,
         files: *files,
         refused: refused.clone(),
+        verification_code: verification_code.clone(),
         asking: asking.clone(),
         signed_in: *signed_in,
         user_known: !user.is_null(),

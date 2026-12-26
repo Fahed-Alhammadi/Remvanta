@@ -219,6 +219,10 @@ func (s *Server) updateDevice(q *request) error {
 			if err != nil {
 				return errField("group_id", "No such group.")
 			}
+			// As for a policy: another group can let more people in, with looser rules.
+			if err := q.requireRecent(); err != nil {
+				return err
+			}
 			meta["moved_to"] = name
 			// Another group means other people and another policy: what runs now ends.
 			if err := s.revokeSessions(q.ctx(), tx, out, "policy_changed", `s.host_device_id=$2`, id); err != nil {

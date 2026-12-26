@@ -20,7 +20,9 @@ export interface Standing {
   asking: Asking | null; problem: string;
   /** Who is connected right now. */
   connected: string[];
-  service_version: string; can_have_service: boolean; no_service_why: "" | "mac" | "wayland" | "no_systemd" | "no_pkexec";
+  service_version: string;
+  /** To compare with the web page. Empty while this computer is on no server. */
+  verification_code: string; can_have_service: boolean; no_service_why: "" | "mac" | "wayland" | "no_systemd" | "no_pkexec";
   /** `setup`: the service is being set up. `asked`: an administrator is being asked for something else. */
   busy: "" | "setup" | "asked";
 }

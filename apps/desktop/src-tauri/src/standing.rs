@@ -70,6 +70,8 @@ pub struct Standing {
     pub connected: Vec<String>,
     /// Empty when there is no service, or when it has said nothing yet.
     pub service_version: String,
+    /// The code a person compares with the web page, to be sure that it shows this computer. Of what really shares it.
+    pub verification_code: String,
     pub can_have_service: bool,
     /// Why not: `mac`, `wayland`, `no_systemd` or `no_pkexec`.
     pub no_service_why: &'static str,
@@ -100,6 +102,7 @@ pub struct App {
     pub unattended: bool,
     pub files: bool,
     pub refused: String,
+    pub verification_code: String,
     pub asking: Option<Asking>,
     /// An older version kept the sign-in of a person.
     pub signed_in: bool,
@@ -168,6 +171,12 @@ pub fn stand(facts: &Facts) -> Standing {
     let runs = facts.service.as_ref().is_some_and(|service| service.life == Life::Runs);
     let base = Standing {
         service_version: said.map(|status| status.version.clone()).unwrap_or_default(),
+        verification_code: if facts.shares {
+            facts.app.as_ref().filter(|app| app.enrolled).map(|app| app.verification_code.clone())
+        } else {
+            said.filter(|status| status.enrolled).map(|status| status.verification_code.clone())
+        }
+        .unwrap_or_default(),
         can_have_service: facts.lacks.is_empty() && facts.shares,
         no_service_why: if facts.shares { facts.lacks } else { "" },
         ..Standing::default()
@@ -852,7 +861,7 @@ mod tests {
         let text = serde_json::to_value(&now).unwrap();
         let mut names: Vec<_> = text.as_object().unwrap().keys().cloned().collect();
         names.sort();
-        let expected = "access after_restart asking busy by_service can_have_service connected files kind name no_service_why online problem server service_version";
+        let expected = "access after_restart asking busy by_service can_have_service connected files kind name no_service_why online problem server service_version verification_code";
         assert_eq!(names.join(" "), expected);
         assert_eq!((text["kind"].as_str(), text["after_restart"].as_str()), (Some("connected"), Some("signed_in")));
         for (kind, word) in [

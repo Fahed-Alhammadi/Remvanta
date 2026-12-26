@@ -4,7 +4,7 @@ import { addService, failure, hostOf, view } from "./main-logic";
 
 const standing = (over: Partial<Standing> = {}): Standing => ({
   kind: "connected", name: "Den PC", server: "https://remote.example.com", by_service: false, online: true, access: true, files: true, after_restart: "signed_in",
-  asking: null, problem: "", connected: [], service_version: "", can_have_service: false, no_service_why: "", busy: "", ...over,
+  asking: null, problem: "", connected: [], service_version: "", verification_code: "", can_have_service: false, no_service_why: "", busy: "", ...over,
 });
 const byService = (over: Partial<Standing> = {}) => standing({ by_service: true, after_restart: "yes", service_version: "0.11.0", ...over });
 const windows: Permissions = { system: "windows", screen: "granted", control: "granted" };

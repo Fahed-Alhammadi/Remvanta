@@ -73,6 +73,9 @@ else
         REMVANTA_ORGANIZATION="Home Lab" REMVANTA_ADMIN_USERNAME=admin REMVANTA_ADMIN_PASSWORD="$E2E_PASSWORD" \
         "$WORK/remvanta" serve >"$WORK/server.log" 2>&1 &
     SERVER_PID=$!
+    # The test loses its password on purpose at the end. In the image the command finds these by itself.
+    REMVANTA_E2E_RESET="REMVANTA_DATABASE_URL='$BASE_DB/remvanta_e2e' REMVANTA_DATA_DIR='$WORK/data' '$WORK/remvanta' reset-owner"
+    export REMVANTA_E2E_RESET
 fi
 
 i=0
