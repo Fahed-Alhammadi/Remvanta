@@ -1,7 +1,7 @@
 // The console's only way to the server. Types follow contracts/openapi.yaml.
 
 export type Role = "owner" | "admin" | "technician" | "viewer" | "auditor";
-export type Capability = "view" | "control" | "clipboard" | "files" | "audio" | "restart";
+export type Capability = "view" | "control" | "clipboard" | "files" | "browse" | "audio" | "restart";
 export type DeviceStatus = "ONLINE" | "OFFLINE" | "BUSY" | "NEEDS_PERMISSION" | "UPDATE_REQUIRED" | "GATEWAY";
 export type SessionState =
   | "REQUESTED" | "AWAITING_APPROVAL" | "AUTHORIZED" | "NEGOTIATING" | "CONNECTED" | "RECONNECTING"

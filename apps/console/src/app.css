@@ -252,6 +252,12 @@ dialog[open] { display: flex; flex-direction: column; }
 .input.narrow { max-width: 420px; }
 .join-code { display: grid; justify-items: end; }
 .join-code strong { font-size: 22px; line-height: 30px; font-variant-numeric: tabular-nums; }
+.files.over { outline: 2px dashed var(--info); outline-offset: -4px; }
+.files-list { max-height: 420px; overflow: auto; border-top: 1px solid var(--line); }
+.files-path { padding-top: 0; padding-bottom: 12px; }
+.files-list td .icon { vertical-align: -3px; }
+.transfer progress { width: 120px; }
+.transfer .bad { color: var(--danger); }
 .break { overflow-wrap: anywhere; }
 .lacks { display: grid; gap: 10px; }
 .lacks li { display: grid; gap: 2px; }

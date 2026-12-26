@@ -54,6 +54,14 @@ fn take_wish(folder: &Path, engine: &Engine) {
         });
         engine.send(Command::SetUnattended { enabled });
     }
+    if let Some(enabled) = value["files"].as_bool() {
+        remvanta_engine::note(if enabled {
+            "helper: an administrator turned on files"
+        } else {
+            "helper: an administrator turned off files"
+        });
+        engine.send(Command::SetFiles { enabled });
+    }
     let _ = std::fs::remove_file(&wish);
 }
 
@@ -204,20 +212,22 @@ pub fn join(
     Err("The service did not answer. Is someone's session, or the sign-in screen, on this PC's screen?".into())
 }
 
-/// The administrator's switch for "connect when nobody is here". The helper holds the
-/// PC's identity, so the wish is left for it, as with adding the PC.
-pub fn set_unattended(folder: &Path, on: bool) -> Result<String, String> {
+/// One of the administrator's switches: `unattended` ("connect when nobody is here") or `files`. The
+/// helper holds the PC's identity, so the wish is left for it, as with adding the PC.
+pub fn set(folder: &Path, what: &str, on: bool) -> Result<String, String> {
     let wish = folder.join("set.json");
-    std::fs::write(&wish, serde_json::json!({ "unattended": on }).to_string())
+    std::fs::write(&wish, serde_json::json!({ what: on }).to_string())
         .map_err(|e| format!("{}: {e} (run this as an administrator)", wish.display()))?;
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(15) {
         if !wish.exists() {
-            return Ok(if on {
-                "People in this PC's group can connect when nobody is here.".into()
-            } else {
-                "Nobody connects to this PC without a yes from a person signed in here.".into()
-            });
+            return Ok(match (what, on) {
+                ("files", true) => "Whoever connects can use the files of the person signed in here.",
+                ("files", false) => "Nobody who connects can use files on this PC.",
+                (_, true) => "People in this PC's group can connect when nobody is here.",
+                (_, false) => "Nobody connects to this PC without a yes from a person signed in here.",
+            }
+            .into());
         }
         std::thread::sleep(Duration::from_millis(200));
     }
@@ -328,6 +338,7 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
                 verification_code,
                 online,
                 unattended,
+                files,
                 key_protection,
                 asking,
                 ..
@@ -385,6 +396,7 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
                     organization,
                     online,
                     unattended,
+                    files: Some(files),
                     verification_code,
                     key_protection,
                     ..status

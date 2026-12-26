@@ -116,7 +116,8 @@ fn carry(word: Word) -> Result<String, String> {
         Word::Install => install(),
         Word::Uninstall => uninstall(),
         Word::Join { server, name } => join(&server, name.as_deref(), asks()),
-        Word::Unattended(on) => set_unattended(on),
+        Word::Unattended(on) => set("unattended", on),
+        Word::Files(on) => set("files", on),
         Word::Setup { server, name } => install().and_then(|installed| match server {
             Some(server) => join(&server, name.as_deref(), asks()).map(|added| format!("{installed}\n{added}")),
             None => Ok(installed),
@@ -402,11 +403,11 @@ fn join(server: &str, name: Option<&str>, ask: bool) -> Result<String, String> {
     host::join(&state_dir(), server, name, ask, !std::env::args().any(|word| word == super::NO_WAIT), host::same_code_typed)
 }
 
-fn set_unattended(on: bool) -> Result<String, String> {
+fn set(what: &str, on: bool) -> Result<String, String> {
     if !serving() {
         return Err("Install the service first: sudo remvanta service-install".into());
     }
-    host::set_unattended(&state_dir(), on)
+    host::set(&state_dir(), what, on)
 }
 
 // ---------------------------------------------------------------- the screen in front
@@ -802,7 +803,7 @@ fn session_in_front() -> Option<seat::Session> {
         return Some(seat::session(&text));
     }
     let id = seat::active_session(&tool("loginctl", &["show-seat", "seat0", "-p", "ActiveSession"]).ok()?)?;
-    Some(seat::session(&tool("loginctl", &["show-session", &id, "-p", "Class", "-p", "LockedHint"]).ok()?))
+    Some(seat::session(&tool("loginctl", &["show-session", &id, "-p", "Class", "-p", "LockedHint", "-p", "User"]).ok()?))
 }
 
 /// What the helper needs from the screen it runs on.
@@ -836,6 +837,58 @@ impl host::Seat for Desk {
     }
 }
 
+/// The person signed in at the screen, whose files a session may see. The helper is root: a thread that
+/// touches the disk for somebody far away becomes this person first.
+struct AtTheScreen;
+
+impl remvanta_engine::AsPerson for AtTheScreen {
+    fn here(&self) -> bool {
+        own_desk()
+    }
+
+    fn become_person(&self) -> Result<PathBuf, &'static str> {
+        // Asked anew: the answer of a second ago may be about somebody else.
+        let session = session_in_front().filter(|session| seat::own_desk(Some(session))).ok_or("nobody")?;
+        let id = session.user.filter(|id| *id != 0).ok_or("nobody")?;
+        become_user(id)
+    }
+}
+
+/// Gives this one thread the rights of a user, for good: their groups, then their group, then
+/// their name. The C library's own calls would change every thread of the program, so the system is
+/// asked directly. From root to somebody else the kernel also takes the thread's capabilities.
+fn become_user(id: u32) -> Result<PathBuf, &'static str> {
+    use std::os::unix::ffi::OsStringExt;
+    // SAFETY: a zeroed passwd is only read after the call filled it; the buffer it points into lives as long.
+    let mut user: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut text = vec![0; 16 * 1024];
+    let mut found = std::ptr::null_mut();
+    // SAFETY: every pointer is valid for the length given.
+    let failed = unsafe { libc::getpwuid_r(id, &mut user, text.as_mut_ptr(), text.len(), &mut found) };
+    if failed != 0 || found.is_null() {
+        return Err("nobody");
+    }
+    let mut groups = vec![0 as libc::gid_t; 1024];
+    let mut count = groups.len() as libc::c_int;
+    // SAFETY: the name comes from the entry above, and `count` is the room there is.
+    if unsafe { libc::getgrouplist(user.pw_name, user.pw_gid, groups.as_mut_ptr(), &mut count) } < 0 {
+        return Err("failed");
+    }
+    // SAFETY: the pointer in the entry ends with a zero and points into `text`.
+    let home = unsafe { std::ffi::CStr::from_ptr(user.pw_dir) }.to_bytes().to_vec();
+    let gid = user.pw_gid;
+    // SAFETY: plain numbers and a list with its length. Each one must work, or nothing goes on.
+    let became = unsafe {
+        libc::syscall(libc::SYS_setgroups, count as libc::size_t, groups.as_ptr()) == 0
+            && libc::syscall(libc::SYS_setresgid, gid, gid, gid) == 0
+            && libc::syscall(libc::SYS_setresuid, id, id, id) == 0
+            // Looked at once more: root must not be left, nor a way back to it.
+            && libc::syscall(libc::SYS_geteuid) == libc::c_long::from(id)
+            && libc::syscall(libc::SYS_setresuid, 0, 0, 0) != 0
+    };
+    if became { Ok(PathBuf::from(std::ffi::OsString::from_vec(home))) } else { Err("failed") }
+}
+
 /// Where received files go, when the folder is root's own. No folder, no files.
 fn received_files() -> Option<PathBuf> {
     if TRIAL.get().is_some() {
@@ -865,6 +918,7 @@ fn config(state_dir: PathBuf) -> Config {
         // the folder every user of the PC can read.
         clipboard: ClipboardMode::System,
         files_dir: received_files(),
+        person: Some(remvanta_engine::Person(std::sync::Arc::new(AtTheScreen))),
         test_pattern: false,
         fail_capture: false,
         // Sound belongs to a person's own session; root has none to pass on.
@@ -891,4 +945,47 @@ fn helper() -> i32 {
     let places = host::Places { folder: folder.clone(), busy: busy_note(), status: status_file(), version: VERSION };
     let desk = Desk { strip: x11::Strip::start(), service: std::os::unix::process::parent_id() };
     host::run(config(folder), places, &desk)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs only as root, as the tests in the container do.
+    #[test]
+    fn a_thread_that_became_a_user_has_no_rights_of_root_left_and_the_others_keep_theirs() {
+        if !is_root() {
+            return;
+        }
+        let folder = std::env::temp_dir().join(format!("remvanta-person-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let secret = folder.join("secret");
+        std::fs::write(&secret, "root's").unwrap();
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+        // The person's own link to it is no way in.
+        let link = folder.join("link");
+        std::os::unix::fs::symlink(&secret, &link).unwrap();
+        // "daemon": every Debian has it.
+        let (at, tried) = (folder.clone(), [secret.clone(), link, PathBuf::from("/etc/shadow")]);
+        std::thread::spawn(move || {
+            assert!(become_user(1).is_ok());
+            for file in tried {
+                assert_eq!(std::fs::read(&file).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied, "{}", file.display());
+            }
+            std::fs::write(at.join("mine"), "daemon's").unwrap();
+            assert_eq!(std::fs::metadata(at.join("mine")).unwrap().uid(), 1);
+            let status = std::fs::read_to_string("/proc/thread-self/status").unwrap();
+            for line in ["Uid:\t1\t1\t1\t1", "CapEff:\t0000000000000000", "CapPrm:\t0000000000000000"] {
+                assert!(status.contains(line), "{line} in {status}");
+            }
+            let groups = status.lines().find(|line| line.starts_with("Groups:")).unwrap();
+            assert_eq!(groups.split_whitespace().skip(1).collect::<Vec<_>>(), ["1"], "root's groups are gone");
+        })
+        .join()
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&secret).unwrap(), "root's", "this thread is still root");
+        assert!(std::thread::spawn(|| become_user(4_000_000_000)).join().unwrap().is_err(), "nobody of that number");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 }

@@ -25,6 +25,8 @@ export interface ServiceStatus {
   unattended: boolean; verification_code: string; key_protection: string; connected: string[];
   /** Linux: what the screen shows now cannot be shared. */
   no_screen?: boolean;
+  /** The switch for files. Not said by an older service. */
+  files?: boolean;
   /** Set while the PC asks a server to add it. */
   asking?: { server: string; code: string };
   /** Why the PC was not added the last time an administrator tried. */

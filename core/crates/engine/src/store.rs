@@ -33,6 +33,9 @@ pub struct Identity {
     /// The local switch for unattended access. Only a person at this computer turns it on.
     #[serde(default)]
     pub unattended: bool,
+    /// The local switch for files, turned off by a person at this computer.
+    #[serde(default)]
+    pub no_files: bool,
 }
 
 /// A key this device has seen for another device.

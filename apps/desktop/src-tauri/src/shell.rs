@@ -153,17 +153,24 @@ pub fn service_status() -> Option<crate::service::Status> {
     None
 }
 
-/// Asks an administrator (the system's own question) to turn the service's "connect when
-/// nobody is here" on or off.
+/// Asks an administrator (the system's own question) to turn one of the service's switches on or off:
+/// "connect when nobody is here" (`unattended`) or `files`.
 #[tauri::command]
-pub fn service_switch(on: bool) -> Result<(), String> {
+pub fn service_switch(what: String, on: bool) -> Result<(), String> {
     #[cfg(any(windows, target_os = "linux"))]
     {
-        crate::service::system::elevate(if on { "service-unattended on" } else { "service-unattended off" })
+        // One of these words and nothing a page made up: an administrator runs it.
+        crate::service::system::elevate(match (what.as_str(), on) {
+            ("unattended", true) => "service-unattended on",
+            ("unattended", false) => "service-unattended off",
+            ("files", true) => "service-files on",
+            ("files", false) => "service-files off",
+            _ => return Err("There is no such switch.".into()),
+        })
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
-        let _ = on;
+        let _ = (what, on);
         Err("This computer has no Remvanta service.".into())
     }
 }

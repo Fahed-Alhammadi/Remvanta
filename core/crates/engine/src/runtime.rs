@@ -113,6 +113,8 @@ pub struct Config {
     pub clipboard: ClipboardMode,
     /// The folder received files go to. Without one this device passes no files.
     pub files_dir: Option<PathBuf>,
+    /// Whose files a session with `browse` sees. None: this program runs as that person.
+    pub person: Option<crate::disk::Person>,
     /// Send a drawn picture instead of the real screen. For tests and screenshots.
     pub test_pattern: bool,
     /// Host: report a failed capture a second after the picture would start. For tests; a
@@ -285,6 +287,11 @@ pub enum Command {
     SetUnattended {
         enabled: bool,
     },
+    /// Whether sessions may pass files and look at the disk at all. On until a person at this
+    /// computer turns it off. Turning it off stops what is under way.
+    SetFiles {
+        enabled: bool,
+    },
     /// Whether other computers may connect to this one by its address, with its password and
     /// without a server. Refused until a password is set. Off ends such sessions.
     DirectHost {
@@ -394,6 +401,8 @@ pub enum Event {
         online: bool,
         hosting: bool,
         unattended: bool,
+        /// The local switch for files.
+        files: bool,
         /// Where this device's key is kept: `hardware`, `software`, or empty when not enrolled.
         key_protection: String,
         /// The log file, for "Show log file". Empty when none is being written.
@@ -755,6 +764,8 @@ struct Core {
     hosting: bool,
     /// The local switch for unattended access, as the heartbeat reports it.
     unattended: Arc<std::sync::atomic::AtomicBool>,
+    /// The local switch for files, for the heartbeat.
+    files_on: Arc<std::sync::atomic::AtomicBool>,
     factory: PeerConnectionFactory,
     direct: direct::Direct,
     asked: Option<asking::Asked>,
@@ -790,7 +801,28 @@ fn tells_unattended(on: bool, hosting: bool, trial: bool) -> bool {
     on && (hosting || trial)
 }
 
-fn status_report(config: &Config, unattended: bool) -> Value {
+/// Tells the server how this computer stands. A server before 0.11 does not know the word `browse` and
+/// refuses all of it, so it is told without. `plain` remembers that.
+async fn heartbeat(
+    api: &Api,
+    config: &Config,
+    (unattended, files): (bool, bool),
+    plain: &std::sync::atomic::AtomicBool,
+    auth: &Auth,
+) -> Result<Value, ApiError> {
+    use std::sync::atomic::Ordering::Relaxed;
+    if !plain.load(Relaxed) {
+        let report = status_report(config, unattended, files, true);
+        let has_word = report["capabilities"].as_array().is_some_and(|all| all.iter().any(|c| c == "browse"));
+        match api.post("/agent/heartbeat", report, auth).await {
+            Err(error) if error.status == 400 && has_word => plain.store(true, Relaxed),
+            answer => return answer,
+        }
+    }
+    api.post("/agent/heartbeat", status_report(config, unattended, files, false), auth).await
+}
+
+fn status_report(config: &Config, unattended: bool, files: bool, browse: bool) -> Value {
     let system = crate::permissions::current();
     let control = match &config.input {
         InputMode::Off => "unknown",
@@ -816,8 +848,11 @@ fn status_report(config: &Config, unattended: bool) -> Value {
         if !matches!(config.clipboard, ClipboardMode::Off) {
             capabilities.push("clipboard");
         }
-        if config.files_dir.is_some() {
+        if config.files_dir.is_some() && files {
             capabilities.push("files");
+            if browse {
+                capabilities.push("browse");
+            }
         }
         if sound == "granted" {
             capabilities.push("audio");
@@ -863,6 +898,7 @@ impl Core {
             unattended: Arc::new(std::sync::atomic::AtomicBool::new(
                 config.can_host && identity.unattended && identity.device_id.is_some(),
             )),
+            files_on: Arc::new(std::sync::atomic::AtomicBool::new(!identity.no_files)),
             approved: Default::default(),
             closed: Default::default(),
             config,
@@ -919,6 +955,7 @@ impl Core {
             online: self.device_token.is_some(),
             hosting: self.hosting,
             unattended: self.unattended_on(),
+            files: !self.identity.no_files,
             key_protection: self.key.as_ref().filter(|_| self.enrolled()).map(|k| k.protection().to_owned()).unwrap_or_default(),
             log_file: crate::log::path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
             asking: self.asking(),
@@ -1046,12 +1083,14 @@ impl Core {
             (self.identity.server.clone(), self.internal.clone(), self.outbox.clone(), self.config.clone());
         let unattended = self.unattended.clone();
         self.unattended_on();
+        let files_on = self.files_on.clone();
+        files_on.store(!self.identity.no_files, std::sync::atomic::Ordering::Relaxed);
         self.connector = Some(tokio::spawn(async move {
             let mut wait = Duration::from_secs(1);
             let mut refusals = 0u32;
             loop {
                 let started = Instant::now();
-                let ended = connect_once(&api, &server, &key, device_id, &config, &unattended, &internal, &outbox).await;
+                let ended = connect_once(&api, &server, &key, device_id, &config, &unattended, &files_on, &internal, &outbox).await;
                 match &ended {
                     Ok(Over::Token) => log!("the device token ran out; signing in to the server again"),
                     Ok(Over::Closed) => log!("the server closed the connection; signing in to it again"),
@@ -1467,6 +1506,21 @@ impl Core {
                 if !self.hosting {
                     // Not hosting any more: a yes given earlier is withdrawn with it.
                     self.approved.clear();
+                }
+                self.emit_state();
+            }
+            Command::SetFiles { enabled } => {
+                self.identity.no_files = !enabled;
+                if let Err(error) = self.store.save_identity(&self.identity) {
+                    // Not kept: off now, and said so. A stored yes is never made up.
+                    self.error("STORAGE", &format!("Could not save the setting: {error}"), None);
+                }
+                self.files_on.store(enabled, std::sync::atomic::Ordering::Relaxed);
+                if !enabled {
+                    // Dropping them stops every file and removes what is not complete.
+                    for s in self.sessions.values_mut().filter(|s| s.role == "host") {
+                        s.files = None;
+                    }
                 }
                 self.emit_state();
             }
@@ -2014,7 +2068,7 @@ impl Core {
         // The channel exists only if this session was granted the clipboard and this
         // computer passes one at all.
         let clipboard = s.grant.capabilities.iter().any(|c| c == "clipboard") && !matches!(self.config.clipboard, ClipboardMode::Off);
-        let files = s.grant.capabilities.iter().any(|c| c == "files") && self.config.files_dir.is_some();
+        let files = s.grant.capabilities.iter().any(|c| c == "files") && self.config.files_dir.is_some() && !self.identity.no_files;
         let audio = s.grant.capabilities.iter().any(|c| c == "audio") && self.config.audio != AudioMode::Off;
         let peer = Peer::host(&self.factory, &s.ice_servers, &emit, clipboard, files, audio)?;
         let sdp = peer.offer().await?;
@@ -2295,8 +2349,9 @@ impl Core {
     fn transfers(&mut self, id: Uuid, arrived: bool) -> Option<&mut Transfers> {
         let dir = self.config.files_dir.clone()?;
         let internal = self.internal.clone();
+        let (person, off) = (self.config.person.clone(), self.identity.no_files);
         let s = self.sessions.get_mut(&id)?;
-        if !files_pass(s.state, arrived) || !s.grant.capabilities.iter().any(|c| c == "files") {
+        if off && s.role == "host" || !files_pass(s.state, arrived) || !s.grant.capabilities.iter().any(|c| c == "files") {
             return None;
         }
         if s.files.is_none() {
@@ -2305,7 +2360,9 @@ impl Core {
                 let _ = internal.send(Internal::File(id, progress));
             });
             // A host takes what it was granted to take. A controller is asked for each file.
-            s.files = Some(Transfers::new(dir, s.role == "host", wire, notify));
+            // Looking at the disk is a right of its own. Only a host has something to show.
+            let browse = (s.role == "host" && s.grant.capabilities.iter().any(|c| c == "browse")).then_some(files::Browse { person });
+            s.files = Some(Transfers::new(dir, s.role == "host", browse, wire, notify));
         }
         s.files.as_mut()
     }
@@ -2521,6 +2578,7 @@ async fn connect_once(
     device_id: Uuid,
     config: &Config,
     unattended: &Arc<std::sync::atomic::AtomicBool>,
+    files_on: &Arc<std::sync::atomic::AtomicBool>,
     internal: &mpsc::UnboundedSender<Internal>,
     outbox: &Outbox,
 ) -> Result<Over> {
@@ -2535,9 +2593,10 @@ async fn connect_once(
     // turning it off must not leave a window in which the server still believes it is on.
     // `said` is always the value the server was last told, so a change between two lines
     // here cannot be missed.
-    let switch = || unattended.load(std::sync::atomic::Ordering::Relaxed);
+    let switch = || (unattended.load(std::sync::atomic::Ordering::Relaxed), files_on.load(std::sync::atomic::Ordering::Relaxed));
+    let plain = std::sync::atomic::AtomicBool::new(false);
     let mut said = switch();
-    api.post("/agent/heartbeat", status_report(config, said), &auth).await?;
+    heartbeat(api, config, said, &plain, &auth).await?;
 
     // "HTTPS://..." is a valid way to write it too.
     let rest = server.get(..4).filter(|start| start.eq_ignore_ascii_case("http")).and_then(|_| server.get(4..));
@@ -2569,12 +2628,12 @@ async fn connect_once(
             _ = &mut deadline => return Ok(Over::Token),
             _ = beat.tick() => {
                 said = switch();
-                api.post("/agent/heartbeat", status_report(config, said), &auth).await?;
+                heartbeat(api, config, said, &plain, &auth).await?;
             }
             _ = watch.tick() => {
                 if switch() != said {
                     said = switch();
-                    api.post("/agent/heartbeat", status_report(config, said), &auth).await?;
+                    heartbeat(api, config, said, &plain, &auth).await?;
                 }
             }
             Some(dated) = outgoing.recv() => {

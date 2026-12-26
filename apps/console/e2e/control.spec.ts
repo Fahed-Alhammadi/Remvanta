@@ -8,7 +8,7 @@
 //   Old laptop:    runs a version from before browsers could control.
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -224,14 +224,66 @@ test("app computers are controlled from the browser, with nobody there", async (
   await page.keyboard.press("Enter");
   await expect.poll(() => inputOf("den").some((l) => l.includes('"code":"Enter"') && l.includes('"down":false'))).toBe(true);
   expect((await liveSessions(page)).map((s) => [s.controller_platform, s.granted_capabilities, s.unattended]))
-    .toEqual([["browser", ["view", "control", "clipboard"], true]]);
+    .toEqual([["browser", ["view", "control", "clipboard", "files", "browse"], true]]);
+
+  // ---- its files: look, fetch one, send one to a chosen folder
+  await page.getByRole("button", { name: "Files", exact: true }).click();
+  const files = page.getByRole("region", { name: "Files" });
+  await files.getByRole("button", { name: "Home", exact: true }).click();
+  await files.getByRole("button", { name: "den-disk" }).click();
+  await files.getByRole("button", { name: "A folder" }).click();
+  await expect(files.getByRole("row").filter({ hasText: "photo.bin" })).toContainText("5.0 MB");
+  // What only root may read is seen as a link to it at most, and is no file to fetch.
+  await expect(files.getByRole("row").filter({ hasText: "not yours" })).toBeVisible();
+  const folder = join(work, "den-disk", "A folder");
+  const digest = (data: Buffer) => createHash("sha256").update(data).digest("hex");
+  const coming = page.waitForEvent("download");
+  await files.getByRole("button", { name: "Download photo.bin" }).click();
+  const got = await coming;
+  expect(got.suggestedFilename()).toBe("photo.bin");
+  expect(digest(readFileSync(await got.path()))).toBe(digest(readFileSync(join(folder, "photo.bin"))));
+  await expect(files.getByText("Saved by this browser")).toBeVisible();
+  const sent = randomBytes(3_000_000);
+  await files.locator("input[type=file]").setInputFiles([{ name: "note 1.txt", mimeType: "text/plain", buffer: Buffer.from("from the browser") }, { name: "sent.bin", mimeType: "", buffer: sent }]);
+  await expect(files.getByText("On that computer", { exact: true })).toHaveCount(2, { timeout: 20_000 });
+  expect(digest(readFileSync(join(folder, "sent.bin")))).toBe(digest(sent));
+  // Nothing is replaced: the same name gets a number.
+  expect(readFileSync(join(folder, "note 1.txt"), "utf8")).toBe("hello\n");
+  expect(readFileSync(join(folder, "note 1 (2).txt"), "utf8")).toBe("from the browser");
+  await expect(files.getByRole("row").filter({ hasText: "sent.bin" })).toBeVisible();
+  await shot(page, "21-files");
+  await files.getByRole("button", { name: "Up one folder" }).click();
+  await expect(files.getByRole("button", { name: "A folder" })).toBeVisible();
+  await files.getByRole("button", { name: "Close files" }).click();
+  await expect.poll(async () => ((await (await page.request.get("/api/v1/audit?event=session.file")).json()) as { items: unknown[] }).items.length).toBe(3);
+
+  // ---- its sound: off until asked for, then a new session brings it. The computer plays a tone of 440 Hz.
+  expect(await page.locator("video").evaluate((v: HTMLVideoElement) => [v.muted, (v.srcObject as MediaStream).getAudioTracks().length])).toEqual([true, 0]);
+  await page.getByRole("button", { name: "Sound on" }).click();
+  await expect(page.getByRole("button", { name: "Sound off" })).toBeVisible({ timeout: 60_000 });
+  await picture(page, "Den PC");
+  await expect.poll(() => page.locator("video").evaluate(async (v: HTMLVideoElement) => {
+    const context = new AudioContext();
+    const analyser = context.createAnalyser();
+    analyser.fftSize = 8192;
+    context.createMediaStreamSource(v.srcObject as MediaStream).connect(analyser);
+    await new Promise((r) => setTimeout(r, 700));
+    const levels = new Float32Array(analyser.frequencyBinCount);
+    analyser.getFloatFrequencyData(levels);
+    const loudest = levels.indexOf(Math.max(...levels));
+    const hertz = (loudest * context.sampleRate) / analyser.fftSize;
+    await context.close();
+    return v.muted || levels[loudest]! < -60 ? 0 : Math.round(hertz / 20) * 20;
+  }), { timeout: 30_000 }).toBe(440);
+  await page.getByRole("button", { name: "Sound off" }).click();
+  expect(await page.locator("video").evaluate((v: HTMLVideoElement) => v.muted)).toBe(true);
   // The session list and the audit log both say that nobody answered.
   const list = await page.context().newPage();
   watch(list);
   await list.goto("/sessions");
   await expect(list.getByRole("row").filter({ hasText: "Den PC" }).first().getByText("Unattended")).toBeVisible();
   const audit = (await (await list.request.get("/api/v1/audit?event=session.unattended")).json()) as { items: unknown[] };
-  expect(audit.items.length).toBe(1);
+  expect(audit.items.length).toBe(2); // the second one brought the sound
   await list.close();
   await page.getByRole("button", { name: "Disconnect" }).click();
   await expect(page.getByRole("heading", { name: "You disconnected" })).toBeVisible();

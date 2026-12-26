@@ -7,6 +7,7 @@ import { displayLabel } from "../viewer/displays";
 import { chord, keyMessage, keysToSend, pictureBox, pointerMessage, wheelMessage } from "../viewer/input";
 import { Session, idle } from "../viewer/session";
 import type { SessionState } from "../viewer/session";
+import { FilesPanel, saveHere } from "./files";
 import { SendText } from "./sendtext";
 
 /** Why a session is over, in the words of the person at the browser. */
@@ -47,6 +48,8 @@ const clipboardErrors: Record<string, string> = {
   busy: "That computer is busy. Try again in a moment.",
 };
 
+const SOUND = "remvanta.sound";
+
 /** Shows and controls a computer that runs the Remvanta app. */
 export function ControlDevice({ id, device }: { id: string; device: Device }) {
   const { user } = useSession();
@@ -55,6 +58,10 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
   const [typing, setTyping] = useState(false);
   const [pasting, setPasting] = useState(false);
   const [remoteText, setRemoteText] = useState("");
+  const [showFiles, setShowFiles] = useState(false);
+  // Sound is asked for only when the person wants it: a computer starts recording what it plays for it.
+  const [sound, setSound] = useState(() => localStorage.getItem(SOUND) === "on");
+  const [withSound, setWithSound] = useState(sound);
   const session = useRef<Session | undefined>(undefined);
   const video = useRef<HTMLVideoElement>(null);
   const stage = useRef<HTMLDivElement>(null);
@@ -69,18 +76,30 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
   useEffect(() => {
     setState(idle);
     setRemoteText("");
-    const s = new Session(user.id, id, mayControl ? ["view", "control", "clipboard"] : ["view"], setState);
+    const s = new Session(user.id, id, ["view", ...(mayControl ? ["control", "clipboard", "files", "browse"] : []), ...(withSound ? ["audio"] : [])], setState, saveHere);
     session.current = s;
     void s.start();
     // Leaving the page ends the session: a screen is never left streaming to a closed page.
     const leave = () => s.end();
     window.addEventListener("pagehide", leave);
     return () => { window.removeEventListener("pagehide", leave); s.end(); };
-  }, [user.id, id, attempt, mayControl]);
+  }, [user.id, id, attempt, mayControl, withSound]);
 
   useEffect(() => {
     if (video.current && video.current.srcObject !== (state.stream ?? null)) video.current.srcObject = state.stream ?? null;
   }, [state.stream]);
+
+  useEffect(() => {
+    // Not an attribute: React sets `muted` only when the element is made.
+    if (video.current) video.current.muted = !sound;
+  }, [sound, state.stream]);
+  const switchSound = () => {
+    const on = !sound;
+    localStorage.setItem(SOUND, on ? "on" : "off");
+    setSound(on);
+    // This session has no sound: a new one asks for it.
+    if (on && !state.sound) setWithSound(true);
+  };
 
   const live = state.phase === "connected" || state.phase === "reconnecting";
   const controlling = live && state.control && !!state.stream;
@@ -220,6 +239,8 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
           )}
           {live && state.clipboard && <Button compact icon="clipboard" onClick={() => setPasting(true)}>Send text</Button>}
           {live && state.clipboard && <Button compact onClick={() => void fetchText()}>Get its clipboard</Button>}
+          {live && state.files && <Button compact icon="folder" aria-pressed={showFiles} onClick={() => setShowFiles(!showFiles)}>Files</Button>}
+          {live && device.capabilities.includes("audio") && <Button compact aria-pressed={sound && state.sound} onClick={switchSound}>{sound && state.sound ? "Sound off" : "Sound on"}</Button>}
           {live && <Button compact onClick={() => void stage.current?.requestFullscreen?.().catch(() => {})}>Full screen</Button>}
         </div>
         {live && remoteText && (
@@ -252,6 +273,10 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
           </p>
         )}
       </section>
+
+      {live && state.files && showFiles && session.current?.files && (
+        <FilesPanel key={attempt} files={session.current.files} transfers={state.transfers} browse={state.browse} onClose={() => setShowFiles(false)} />
+      )}
 
       {state.trust !== "" && state.phase !== "ended" && (
         <section className="panel" aria-labelledby="identity">

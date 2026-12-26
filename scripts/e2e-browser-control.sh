@@ -150,7 +150,7 @@ done
 
 owner() { "$WORK/testowner" -state "$WORK/owner.json" "$@"; }
 owner -server "$URL" -password "$PASSWORD" setup
-owner allow view control clipboard
+owner allow view control clipboard files browse audio
 
 # The line a computer is added with: the address and a fresh code.
 line() { echo "$URL#$(owner code)"; }
@@ -207,9 +207,13 @@ until grep -q '"device_id": *"' "$WORK/kept/identity.json" 2>/dev/null; do i=$((
 docker exec "$HOSTS" pkill -f '[s]tate /work/kept'
 echo "ok: a program that ended while it waited went on with the same code and was added"
 printf 'from the front desk' >"$WORK/asked-clipboard.txt"
+mkdir -p "$WORK/den-disk/A folder"
+head -c 5000000 /dev/urandom >"$WORK/den-disk/A folder/photo.bin"
+echo hello >"$WORK/den-disk/A folder/note 1.txt"
+ln -s /etc/shadow "$WORK/den-disk/A folder/not yours"
 # The test agent's `host` sets the switch each time it starts: on only with --unattended.
 docker exec -d "$HOSTS" sh -c "exec $AGENT --state /work/asked host --approve --test-pattern --input-log /work/asked-input.log --clipboard-file /work/asked-clipboard.txt >>/work/asked.log 2>&1"
-docker exec -d "$HOSTS" sh -c "exec $AGENT --state /work/den host --unattended --test-pattern --input-log /work/den-input.log --clipboard-file /work/den-clipboard.txt >>/work/den.log 2>&1"
+docker exec -d "$HOSTS" sh -c "exec $AGENT --state /work/den host --unattended --test-pattern --audio-tone --files-dir /work/den-received --input-log /work/den-input.log --clipboard-file /work/den-clipboard.txt >>/work/den.log 2>&1"
 docker exec -d "$HOSTS" sh -c "exec $AGENT --state /work/old --update-version 0.2.0 host --approve --test-pattern --input-log /work/old-input.log >>/work/old.log 2>&1"
 
 # The test reads these. localhost, not 127.0.0.1, as for the console's own test.

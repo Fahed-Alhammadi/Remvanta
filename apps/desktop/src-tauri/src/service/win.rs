@@ -18,8 +18,8 @@ use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_ATTRIBUTES, SecurityImpersonation, SetTokenInformation, TokenPrimary, TokenSessionId,
+    CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx, ImpersonateLoggedOnUser, OWNER_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, SecurityImpersonation, SetTokenInformation, TokenPrimary, TokenSessionId,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateDirectoryW, FILE_FLAG_FIRST_PIPE_INSTANCE, GetFileVersionInfoSizeW, GetFileVersionInfoW, PIPE_ACCESS_DUPLEX, VS_FIXEDFILEINFO,
@@ -30,7 +30,7 @@ use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEA
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, PIPE_NOWAIT, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT, SetNamedPipeHandleState,
 };
-use windows_sys::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSGetActiveConsoleSessionId, WTSSendMessageW};
+use windows_sys::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSGetActiveConsoleSessionId, WTSQueryUserToken, WTSSendMessageW};
 use windows_sys::Win32::System::Services::{
     RegisterServiceCtrlHandlerExW, SERVICE_ACCEPT_SESSIONCHANGE, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_CONTROL_INTERROGATE,
     SERVICE_CONTROL_SESSIONCHANGE, SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_RUNNING, SERVICE_START_PENDING, SERVICE_STATUS,
@@ -42,7 +42,7 @@ use windows_sys::Win32::System::Threading::{
     OpenProcessToken, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
     QueryFullProcessImageNameW, STARTUPINFOW, SetEvent, TerminateProcess, WaitForSingleObject,
 };
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::Shell::{GetUserProfileDirectoryW, ShellExecuteW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW,
 };
@@ -154,7 +154,8 @@ fn carry(word: Word) -> Result<String, String> {
         Word::Install => install(),
         Word::Uninstall => uninstall(),
         Word::Join { server, name } => join(&server, name.as_deref(), asks()),
-        Word::Unattended(on) => set_unattended(on),
+        Word::Unattended(on) => set("unattended", on),
+        Word::Files(on) => set("files", on),
         Word::Setup { server, name } => install().and_then(|installed| match server {
             Some(server) => join(&server, name.as_deref(), asks()).map(|added| format!("{installed}\n{added}")),
             None => Ok(installed),
@@ -439,13 +440,13 @@ pub fn as_administrator(program: &Path, arguments: &str) -> Result<(), String> {
     if result as usize > 32 { Ok(()) } else { Err("Windows did not start it. An administrator must agree.".into()) }
 }
 
-/// The administrator's switch for "connect when nobody is here". The helper holds the
+/// One of the administrator's switches. The helper holds the
 /// PC's identity, so the wish is left for it, as with adding the PC.
-fn set_unattended(on: bool) -> Result<String, String> {
+fn set(what: &str, on: bool) -> Result<String, String> {
     if !service_exists() {
         return Err("Install the service first: remvanta service-install".into());
     }
-    host::set_unattended(&state_dir(), on)
+    host::set(&state_dir(), what, on)
 }
 
 const POLICIES: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System";
@@ -1097,6 +1098,7 @@ fn config(state_dir: PathBuf) -> Config {
         // Both only when the group's rules grant them, as for the app.
         clipboard: ClipboardMode::System,
         files_dir: received_files(),
+        person: Some(remvanta_engine::Person(std::sync::Arc::new(AtTheScreen))),
         test_pattern: false,
         fail_capture: false,
         audio: AudioMode::System,
@@ -1135,6 +1137,42 @@ fn ask_person(session_id: Uuid, text: String, answers: mpsc::Sender<(Uuid, bool)
         };
         let _ = answers.send((session_id, asked != 0 && answer == YES));
     });
+}
+
+/// The person signed in to the session the helper runs in, whose files a session may see. The helper is
+/// the system: a thread that touches the disk for somebody far away becomes this person first.
+struct AtTheScreen;
+
+impl remvanta_engine::AsPerson for AtTheScreen {
+    fn here(&self) -> bool {
+        super::may_ask(&banner::desktop_on_screen())
+    }
+
+    fn become_person(&self) -> Result<PathBuf, &'static str> {
+        if !self.here() {
+            return Err("nobody");
+        }
+        let mut session = 0u32;
+        let mut token: HANDLE = null_mut();
+        // SAFETY: both results are read only after the call that fills them worked. The token is the
+        // everyday one of the person: for an administrator the one without their special rights.
+        if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) == 0 || WTSQueryUserToken(session, &mut token) == 0 } {
+            return Err("nobody");
+        }
+        let mut folder = vec![0u16; 1024];
+        let mut length = folder.len() as u32;
+        // SAFETY: the token is open, and `length` is the room in `folder`.
+        let known = unsafe { GetUserProfileDirectoryW(token, folder.as_mut_ptr(), &mut length) } != 0;
+        // SAFETY: the thread keeps the person's rights until it ends; the token itself is not needed after.
+        let became = unsafe { ImpersonateLoggedOnUser(token) } != 0;
+        // SAFETY: opened above, and closed once.
+        unsafe { CloseHandle(token) };
+        if !became || !known {
+            return Err("failed");
+        }
+        let end = folder.iter().position(|c| *c == 0).unwrap_or(folder.len());
+        Ok(PathBuf::from(String::from_utf16_lossy(&folder[..end])))
+    }
 }
 
 /// Where received files go, when the folder is Windows' own: a folder an ordinary user

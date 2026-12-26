@@ -1,0 +1,153 @@
+import { createHash } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import { CHUNK, Files, MAX_FILE, join, localName, sorted } from "./files";
+import type { Channel, Folder, Transfer } from "./files";
+
+/** A channel that keeps what was sent. `full`: it has more waiting than it wants. */
+function setup() {
+  const said: Record<string, unknown>[] = [];
+  const bytes: ArrayBuffer[] = [];
+  const channel: Channel = {
+    readyState: "open", bufferedAmount: 0, bufferedAmountLowThreshold: 0, addEventListener: () => {},
+    send: (data) => { if (typeof data === "string") said.push(JSON.parse(data) as Record<string, unknown>); else bytes.push(data); },
+  };
+  let list: Transfer[] = [];
+  const saved: { name: string; data: Blob }[] = [];
+  const files = new Files(channel, (t) => { list = t; }, (name, data) => saved.push({ name, data }));
+  const hear = (m: object) => files.message(JSON.stringify(m));
+  return { files, channel, said, bytes, saved, hear, now: () => list };
+}
+const chunk = (id: number, seq: number, text: string) => {
+  const data = new TextEncoder().encode(text);
+  const out = new Uint8Array(8 + data.length);
+  new DataView(out.buffer).setUint32(0, id);
+  new DataView(out.buffer).setUint32(4, seq);
+  out.set(data, 8);
+  return out.buffer;
+};
+const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+const settle = () => new Promise((r) => setTimeout(r, 20));
+
+describe("files from the computer", () => {
+  it("puts a folder together from its messages", async () => {
+    const { files, said, hear } = setup();
+    const answer = files.list("");
+    const id = said[0]!.id;
+    hear({ t: "listing", id, path: "/home/me", parent: "/home", places: [{ n: "Home", p: "/home/me" }], entries: [{ n: "file10", k: "f", s: 3 }, { n: "x", k: "o" }], cut: false, last: false });
+    hear({ t: "listing", id, path: "/home/me", parent: "/home", entries: [{ n: "file2", k: "f", s: 1, m: 5 }, { n: "zoo", k: "d" }, { bad: 1 }], cut: true, last: true });
+    const folder = (await answer) as Folder;
+    expect(folder.entries.map((e) => e.name)).toEqual(["zoo", "file2", "file10", "x"]);
+    expect(folder).toMatchObject({ path: "/home/me", parent: "/home", cut: true, places: [{ name: "Home", path: "/home/me" }] });
+  });
+
+  it("says why a folder is not shown", async () => {
+    const { files, said, hear } = setup();
+    const answer = files.list("/root");
+    hear({ t: "refused", id: said[0]!.id, code: "not_allowed" });
+    expect(await answer).toEqual({ error: "not_allowed" });
+  });
+
+  it("fetches a file, checks it and saves it once", async () => {
+    const { files, said, saved, hear, now } = setup();
+    files.fetch("/home/me/a.txt", "a.txt", 5);
+    hear({ t: "offer", id: 40, name: "a.txt", size: 5, for: said[0]!.id });
+    expect(said[1]).toEqual({ t: "accept", id: 40 });
+    files.message(chunk(40, 0, "hel"));
+    files.message(chunk(40, 1, "lo"));
+    hear({ t: "done", id: 40, sha256: hash("hello") });
+    expect(said[2]).toEqual({ t: "saved", id: 40 });
+    expect(await saved[0]!.data.text()).toBe("hello");
+    hear({ t: "done", id: 40, sha256: hash("hello") });
+    expect(saved).toHaveLength(1);
+    expect(now()[0]!.state).toBe("done");
+  });
+
+  it("saves nothing that was changed, came out of order or is too long", () => {
+    for (const wrong of ["hash", "order", "long"]) {
+      const { files, said, saved, hear, now } = setup();
+      files.fetch("/a", "a", 5);
+      hear({ t: "offer", id: 1, name: "a", size: 5, for: said[0]!.id });
+      files.message(chunk(1, wrong === "order" ? 1 : 0, wrong === "long" ? "hello!" : "hello"));
+      hear({ t: "done", id: 1, sha256: hash("other") });
+      expect(saved).toHaveLength(0);
+      expect(now()[0]!.state, wrong).toBe("failed");
+    }
+  });
+
+  it("takes no file it did not ask for", () => {
+    const { said, hear, now } = setup();
+    hear({ t: "offer", id: 9, name: "virus.exe", size: 5 });
+    hear({ t: "offer", id: 10, name: "virus.exe", size: 5, for: 77 });
+    expect(said).toEqual([{ t: "reject", id: 9, code: "cancelled" }, { t: "reject", id: 10, code: "cancelled" }]);
+    expect(now()).toEqual([]);
+  });
+
+  it("asks for two at a time and goes on when one ends", () => {
+    const { files, said, hear, now } = setup();
+    for (const name of ["a", "b", "c"]) files.fetch(`/${name}`, name, 1);
+    expect(said.map((m) => m.path)).toEqual(["/a", "/b"]);
+    hear({ t: "refused", id: said[0]!.id, code: "not_found" });
+    expect(said.map((m) => m.path)).toEqual(["/a", "/b", "/c"]);
+    expect(now()[0]).toMatchObject({ state: "failed", error: "not_found" });
+  });
+});
+
+describe("files to the computer", () => {
+  it("offers, sends in pieces once accepted, and is done when it was saved", async () => {
+    const { files, said, bytes, hear, now } = setup();
+    const text = "x".repeat(CHUNK + 10);
+    files.send(new File([text], "big.txt"), "/home/me");
+    expect(said[0]).toMatchObject({ t: "offer", name: "big.txt", size: text.length, to: "/home/me" });
+    await settle();
+    expect(bytes).toHaveLength(0);
+    hear({ t: "accept", id: said[0]!.id });
+    await settle();
+    expect(bytes.map((b) => b.byteLength)).toEqual([CHUNK + 8, 18]);
+    expect(said[1]).toEqual({ t: "done", id: said[0]!.id, sha256: hash(text) });
+    expect(now()[0]!.state).toBe("active");
+    hear({ t: "saved", id: said[0]!.id });
+    expect(now()[0]!.state).toBe("done");
+  });
+
+  it("stops when the computer says no or the person cancels", async () => {
+    const { files, said, bytes, hear, now } = setup();
+    files.send(new File(["a"], "a"));
+    hear({ t: "reject", id: said[0]!.id, code: "no_space" });
+    expect(now()[0]).toMatchObject({ state: "failed", error: "no_space" });
+    files.send(new File(["b"], "b"));
+    files.cancel(now()[1]!.key);
+    expect(said.at(-1)).toMatchObject({ t: "cancel" });
+    await settle();
+    expect(bytes).toHaveLength(0);
+  });
+
+  it("refuses here what the computer would refuse, and ends everything with the session", () => {
+    const { files, said, now } = setup();
+    files.fetch("/huge", "huge", MAX_FILE + 1);
+    expect(said).toHaveLength(0);
+    expect(now()[0]).toMatchObject({ state: "failed", error: "too_large" });
+    files.fetch("/a", "a", 1);
+    files.close();
+    expect(now()[1]).toMatchObject({ state: "failed", error: "closed" });
+  });
+});
+
+describe("names and paths", () => {
+  it("uses the computer's own separator", () => {
+    expect(join("C:\\", "a")).toBe("C:\\a");
+    expect(join("C:\\Users\\me", "a")).toBe("C:\\Users\\me\\a");
+    expect(join("/", "a")).toBe("/a");
+    expect(join("/home/me", "a\\b")).toBe("/home/me/a\\b");
+  });
+  it("saves under a name that hides nothing", () => {
+    expect(localName("report.pdf")).toBe("report.pdf");
+    expect(localName("gpj.\u202eexe")).toBe("gpj._exe");
+    expect(localName("../../x")).toBe("__.._x");
+    expect(localName(".bashrc")).toBe("_bashrc");
+    expect(localName("...")).toBe("_");
+  });
+  it("counts like people do", () => {
+    const of = (name: string) => ({ name, kind: "file" as const, size: 0, modified: 0 });
+    expect(sorted([of("b"), of("a10"), of("A2")]).map((e) => e.name)).toEqual(["A2", "a10", "b"]);
+  });
+});

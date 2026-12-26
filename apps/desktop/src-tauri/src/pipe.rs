@@ -128,6 +128,7 @@ fn config(app: &AppHandle, state_dir: PathBuf) -> Config {
             None => ClipboardMode::System,
         },
         files_dir,
+        person: None,
         test_pattern: false,
         fail_capture: false,
         audio: AudioMode::System,

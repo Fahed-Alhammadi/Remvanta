@@ -432,7 +432,7 @@ func TestGatewayWhoMayConnect(t *testing.T) {
 	// A fresh server's own group lets its owner control a first computer at once.
 	for _, item := range g.owner.do("GET", "/policies", nil, 200).body["items"].([]any) {
 		if p := item.(map[string]any); p["id"] != g.policy {
-			if p["unattended_allowed"] != true || fmt.Sprint(p["allowed_capabilities"]) != "[view control clipboard]" {
+			if p["unattended_allowed"] != true || fmt.Sprint(p["allowed_capabilities"]) != "[view control clipboard files browse audio]" {
 				t.Fatalf("the first policy: %v", p)
 			}
 		}

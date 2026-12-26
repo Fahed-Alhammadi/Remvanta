@@ -30,6 +30,7 @@ windows-sys = { version = "0.101.0", features = [
 ed25519-dalek = "3.0.0"
 futures-util = "0.3.34"
 getrandom = "0.4.4"
+libc = "0.2.192"
 hex = "0.4.3"
 # This computer's own addresses, for direct connections.
 # "link-local": also those of a network without a router (169.254.x.x), which it leaves out on Windows.

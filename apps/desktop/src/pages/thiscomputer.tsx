@@ -53,7 +53,7 @@ export function ServicePanel() {
     return () => window.clearInterval(timer);
   }, []);
   const view = serviceView(status);
-  const change = (on: boolean) => { setFailed(""); void serviceSwitch(on).catch((error) => setFailed(String(error))); };
+  const change = (what: "unattended" | "files", on: boolean) => { setFailed(""); void serviceSwitch(what, on).catch((error) => setFailed(String(error))); };
   return (
     <>
       <p className="muted">{view.lead}</p>
@@ -65,7 +65,13 @@ export function ServicePanel() {
           {view.unattended !== null && (
             <Row title="People in this PC's group connect when nobody is here">
               <span className={`status ${view.unattended ? "good" : "off"}`}>{view.unattended ? "On" : "Off"}</span>{" "}
-              <button className="button secondary compact" onClick={() => change(!view.unattended)}>{view.unattended ? "Turn off…" : "Turn on…"}</button>
+              <button className="button secondary compact" onClick={() => change("unattended", !view.unattended)}>{view.unattended ? "Turn off…" : "Turn on…"}</button>
+            </Row>
+          )}
+          {view.unattended !== null && status?.files !== undefined && (
+            <Row title="Whoever connects can use the files here">
+              <span className={`status ${status.files ? "good" : "off"}`}>{status.files ? "On" : "Off"}</span>{" "}
+              <button className="button secondary compact" onClick={() => change("files", !status.files)}>{status.files ? "Turn files off…" : "Turn files on…"}</button>
             </Row>
           )}
         </div>
@@ -197,6 +203,11 @@ export function ThisComputer({ onAddServer }: { onAddServer: () => void }) {
           <Row title="Allow connections when nobody is here">
             {/* Turning it on is asked once more; turning it off is immediate. */}
             <Switch label="Allow connections when nobody is here" checked={state.unattended} onChange={(on) => (on ? setAsking("unattended") : void send({ cmd: "set_unattended", enabled: false }))} />
+          </Row>
+        )}
+        {state.hosting && (
+          <Row title="Whoever connects can use my files">
+            <Switch label="Whoever connects can use my files" checked={state.files !== false} onChange={(on) => void send({ cmd: "set_files", enabled: on })} />
           </Row>
         )}
       </div>

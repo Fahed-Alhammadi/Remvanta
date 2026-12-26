@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-var capabilityOrder = []string{"view", "control", "clipboard", "files", "audio", "restart"}
+var capabilityOrder = []string{"view", "control", "clipboard", "files", "browse", "audio", "restart"}
 
 // cleanCapabilities checks a list against the known names and returns it in a fixed order.
 // Unknown names and repeats are refused, as the contract says.

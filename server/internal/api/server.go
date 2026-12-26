@@ -326,7 +326,7 @@ func (s *Server) bootstrap(ctx context.Context) error {
 			// copy text, and reach computers nobody sits at. An app still needs its own switch
 			// for that last one, and every such connection needs two-step sign-in.
 			if _, err := tx.Exec(ctx, `INSERT INTO policies (id, tenant_id, name, allowed_capabilities, unattended_allowed, max_session_seconds, approval_timeout_seconds)
-				VALUES ($1, $2, 'Standard', '{view,control,clipboard}', true, 28800, 60)`, policyID, s.tenantID); err != nil {
+				VALUES ($1, $2, 'Standard', '{view,control,clipboard,files,browse,audio}', true, 28800, 60)`, policyID, s.tenantID); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO groups (id, tenant_id, name, description, policy_id)

@@ -932,7 +932,10 @@ components:
     Timestamp: { type: string, format: date-time }
     Role: { type: string, enum: [owner, admin, technician, viewer, auditor] }
     Outcome: { type: string, enum: [success, failure, denied] }
-    Capability: { type: string, enum: [view, control, clipboard, files, audio, restart] }
+    Capability:
+      type: string
+      enum: [view, control, clipboard, files, browse, audio, restart]
+      description: "`files`: send files to the computer. `browse`, only with `files`: look at the disk as the person signed in there, fetch files, and choose where one is saved. It needs a recent step-up."
     Capabilities:
       type: array
       uniqueItems: true

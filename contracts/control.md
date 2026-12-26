@@ -99,8 +99,8 @@ from the host is dropped.
 A fourth data channel, `files`, reliable and ordered. The host creates it only when the
 session was granted the `files` capability and the host has a folder for received files.
 
-Either side may offer a file. There is no message that asks the other side for one, so a
-file only leaves a computer because the person there chose it. The host takes what it was
+Either side may offer a file. Without the right `browse` (below) there is no message that asks the
+other side for one, so a file only leaves a computer because the person there chose it. The host takes what it was
 granted to take. The controller answers each offer by hand.
 
 Text messages (JSON, at most 2,048 bytes):
@@ -130,6 +130,24 @@ After each saved file the host sends the server `session.activity` with the dire
 the size, which becomes the audit event `session.file`. Names and contents never go to
 the server.
 
+### Browsing
+
+A session that was granted `browse` as well may look at the host's disk and ask for files. The host sees it with
+the rights of the person signed in at its screen, never with those of the service that shares the computer. While
+the lock screen or the sign-in screen is in front it answers `nobody`. Nothing is deleted, renamed or replaced.
+
+| From | Message | Meaning |
+| --- | --- | --- |
+| controller | `{"t":"list","id":N,"path":"..."}` | What is in this folder? An empty path: where to begin. |
+| host | `{"t":"listing","id":N,"path":"...","parent":"...","places":[{"n","p"}],"entries":[{"n","k","s","m"}],"cut":false,"last":true}` | Up to 200 entries a message; `last` ends it. `k` is `d` (folder), `f` (file) or `o` (other); `s` the size, `m` when it changed (Unix seconds), both left out when 0. `parent` is left out at the top. `places` (name and path) come with an empty path. `cut`: the folder holds more than the 10,000 that are listed. |
+| controller | `{"t":"fetch","id":N,"path":"..."}` | Offer me this file. The host answers with an `offer` that has `"for":N`. |
+| host | `{"t":"refused","id":N,"code":"..."}` | `not_allowed`, `not_found`, `not_a_file`, `bad_path`, `nobody`, `busy`, `too_large`, `session_limit`, `failed`. |
+| controller | `offer` with `"to":"..."` | Save it in this folder instead of the one for received files. |
+
+A path is absolute, at most 4,096 bytes, without `..`, on a disk of the host: no network path and no device. The
+name in an `offer` with `for` is the file's own and can hold anything the host's system allows: the receiver makes it
+safe. Names and paths never go to the server. The host tells it about each file as before.
+
 ## Sound
 
 Sound is not a data channel. In a session whose grant has `audio`, the host adds one audio
@@ -140,7 +158,7 @@ grant has no audio track, and a controller opens its speakers only for a session
 grant has `audio`.
 
 The controller plays the track on its own speakers and can stop playing it at any time.
-Stopping is local: nothing is sent to the host. A browser never asks for `audio`.
+Stopping is local: nothing is sent to the host. A browser plays it once the person turned it on.
 
 If the host cannot record its sound, the session continues without it and the host shows
 `AUDIO_UNAVAILABLE`.

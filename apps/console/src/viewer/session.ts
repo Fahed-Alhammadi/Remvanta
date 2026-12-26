@@ -9,6 +9,8 @@ import { GET_CLIPBOARD, clipboardAnswer, setClipboard } from "./clipboard";
 import type { ClipboardAnswer } from "./clipboard";
 import { ASK_DISPLAYS, chooseDisplay, parseDisplays } from "./displays";
 import type { RemoteDisplay } from "./displays";
+import { Files } from "./files";
+import type { Transfer } from "./files";
 import { RELEASE } from "./input";
 import {
   bindingMessage, deviceAuthMessage, fromBase64Url, grantMessage, newDeviceKey, publicKeyBytes, randomBytes, sameBytes, sdpFingerprint, sign,
@@ -46,12 +48,18 @@ export interface SessionState {
   control: boolean;
   /** True once the computer opened the clipboard channel, which it does only when that was granted. */
   clipboard: boolean;
+  /** The computer opened the files channel. `browse`: its disk may be looked at too. */
+  files: boolean;
+  browse: boolean;
+  transfers: Transfer[];
+  /** The computer sends its sound along. */
+  sound: boolean;
 }
 
 /** What the page starts from, and what a new try goes back to. */
 export const idle: SessionState = {
   phase: "preparing", peerName: "", trust: "", code: "", keyProtection: "", route: "", reason: "", message: "", refusal: "", displays: [], currentDisplay: "",
-  unattended: false, control: false, clipboard: false,
+  unattended: false, control: false, clipboard: false, files: false, browse: false, transfers: [], sound: false,
 };
 
 interface Envelope { v: number; type: string; session_id?: string; payload?: Record<string, unknown> }
@@ -85,6 +93,8 @@ export class Session {
   private control?: RTCDataChannel;
   private pointer?: RTCDataChannel;
   private clipboard?: RTCDataChannel;
+  /** The files of this session, once the computer opened their channel. */
+  files?: Files;
   /** The one clipboard request that waits for its answer. */
   private asked?: { kind: "set" | "get"; done: (answer: ClipboardAnswer | null) => void; timer: ReturnType<typeof setTimeout> };
   private pc?: RTCPeerConnection;
@@ -103,7 +113,10 @@ export class Session {
   private early: Envelope[] = [];
 
   /** `want` is what to ask for. The server gives what the policy, the role and the computer allow. */
-  constructor(private readonly userId: string, private readonly hostId: string, private readonly want: string[], private readonly onChange: (state: SessionState) => void) {}
+  constructor(
+    private readonly userId: string, private readonly hostId: string, private readonly want: string[], private readonly onChange: (state: SessionState) => void,
+    private readonly save: (name: string, data: Blob) => void = () => {},
+  ) {}
 
   private set(change: Partial<SessionState>) {
     this.state = { ...this.state, ...change };
@@ -286,6 +299,7 @@ export class Session {
     };
     pc.ontrack = (event) => {
       if (event.track.kind === "video") this.set({ stream: event.streams[0] ?? new MediaStream([event.track]) });
+      else if (event.track.kind === "audio" && grant.capabilities.includes("audio")) this.set({ sound: true });
     };
     // The computer opens the channels. `control` also carries the questions about its
     // screens, which every session may ask. `pointer` is used only by a session that may
@@ -306,6 +320,13 @@ export class Session {
         channel.onopen = () => { if (this.pc === pc) this.set({ clipboard: true }); };
         channel.onclose = () => { if (this.pc === pc && !this.over) this.set({ clipboard: false }); };
         channel.onmessage = (message) => this.answered(typeof message.data === "string" ? clipboardAnswer(message.data) : null);
+      } else if (channel.label === "files" && !this.files && grant.capabilities.includes("files")) {
+        channel.binaryType = "arraybuffer";
+        const files = new Files(channel, (transfers) => { if (this.pc === pc) this.set({ transfers }); }, this.save);
+        this.files = files;
+        channel.onopen = () => { if (this.pc === pc) this.set({ files: true, browse: grant.capabilities.includes("browse") }); };
+        channel.onclose = () => { files.close(); if (this.pc === pc && !this.over) this.set({ files: false }); };
+        channel.onmessage = (message) => files.message(message.data);
       } else {
         channel.close();
       }
@@ -447,12 +468,13 @@ export class Session {
     if (this.over) return;
     this.over = true;
     this.asked?.done(null);
+    this.files?.close();
     if (tell) this.send("session.end", {});
     if (this.renew) clearInterval(this.renew);
     this.pc?.close();
     const ws = this.ws;
     // Give the last message a moment to leave before the connection closes.
     if (ws) setTimeout(() => ws.close(), 200);
-    this.set({ phase: "ended", reason, message, refusal, stream: undefined, clipboard: false });
+    this.set({ phase: "ended", reason, message, refusal, stream: undefined, clipboard: false, files: false, sound: false });
   }
 }

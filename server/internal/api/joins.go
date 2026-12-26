@@ -84,7 +84,7 @@ type joins struct {
 	mu        sync.Mutex
 	all       map[uuid.UUID]*joinRequest
 	openUntil time.Time
-	openFrom  string // the address group of the person who has the window open
+	openFrom  string    // the address group of the person who has the window open
 	since     time.Time // when the counts below began
 	asks      int
 	home      int
@@ -378,7 +378,8 @@ func (s *Server) listJoins(q *request) error {
 		}
 	}
 	s.joins.mu.Unlock()
-	slices.SortFunc(items, func(a, b joinRequest) int { return strings.Compare(a.ID.String(), b.ID.String()) } /* in the order they came */)
+	// In the order they came: the ids grow with time.
+	slices.SortFunc(items, func(a, b joinRequest) int { return strings.Compare(a.ID.String(), b.ID.String()) })
 	return q.json(http.StatusOK, map[string]any{"items": items, "allowed": s.set().Devices.AllowRequests, "address": s.ownAddress(q)})
 }
 

@@ -14,6 +14,7 @@ pub mod capture;
 pub mod clipboard;
 mod devkey;
 mod direct;
+mod disk;
 mod ending;
 pub mod files;
 mod grant;
@@ -43,6 +44,7 @@ pub use direct::{
     nearby::Nearby,
     password::{PasswordFile, make as make_password},
 };
+pub use disk::{AsPerson, Person};
 pub use input::{InputEvent, InputMode};
 pub use runtime::{Asking, Command, Config, Engine, Event, Frame, FrameSink, Known};
 pub use store::copy_identity;

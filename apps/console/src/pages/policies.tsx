@@ -9,7 +9,8 @@ const capabilityHelp: Record<Capability, string> = {
   view: "See the screen. Every session includes this.",
   control: "Use the keyboard and mouse.",
   clipboard: "Copy and paste text between the two computers.",
-  files: "Send and receive files.",
+  files: "Send files to the computer.",
+  browse: "Look at its disk, fetch files and choose where one is saved: everything the person signed in there may open. Needs sending files as well.",
   audio: "Hear the computer's sound.",
   restart: "Restart the computer and reconnect.",
 };

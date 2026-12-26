@@ -71,9 +71,9 @@ export const connectionNames: Record<string, string> = { app: "Remvanta app", rd
 
 export const capabilityNames: Record<string, string> = {
   view: "View screen", control: "Control keyboard and mouse", clipboard: "Clipboard text",
-  files: "File transfer", audio: "System audio", restart: "Restart",
+  files: "Send files", browse: "See and fetch files", audio: "System audio", restart: "Restart",
 };
-export const capabilityOrder = ["view", "control", "clipboard", "files", "audio", "restart"] as const;
+export const capabilityOrder = ["view", "control", "clipboard", "files", "browse", "audio", "restart"] as const;
 
 /** The start of a time range, counted back from now, as an ISO string. */
 export function rangeStart(range: string, now: Date = new Date()): string | undefined {

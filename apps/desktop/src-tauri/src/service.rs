@@ -38,6 +38,8 @@ pub enum Word {
     },
     /// An administrator turns "connect when nobody is here" on or off for the service.
     Unattended(bool),
+    /// The same for files: whether sessions may pass them and look at the disk.
+    Files(bool),
     /// An administrator changes direct connections of the service: one command a line.
     Direct,
     /// Windows: an administrator lets other computers reach the app, or takes that back.
@@ -189,6 +191,11 @@ pub fn word(arguments: &[String]) -> Word {
             [choice] if choice == "on" => Word::Unattended(true),
             [choice] if choice == "off" => Word::Unattended(false),
             _ => Word::Wrong("usage: remvanta service-unattended on|off"),
+        },
+        Some("service-files") => match rest {
+            [choice] if choice == "on" => Word::Files(true),
+            [choice] if choice == "off" => Word::Files(false),
+            _ => Word::Wrong("usage: remvanta service-files on|off"),
         },
         Some("service-direct") => Word::Direct,
         Some("direct-firewall") => match rest {
@@ -392,6 +399,9 @@ pub struct Status {
     pub organization: String,
     pub online: bool,
     pub unattended: bool,
+    /// Whether sessions may pass files. None: said by a version that has no such switch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<bool>,
     pub verification_code: String,
     pub key_protection: String,
     /// The people connected now.
@@ -448,6 +458,7 @@ fn wish(capability: &str) -> Option<&'static str> {
         "control" => Some("use the mouse and keyboard"),
         "clipboard" => Some("pass clipboard text"),
         "files" => Some("send files to this PC"),
+        "browse" => Some("open and copy your files"),
         "audio" => Some("hear this PC's sound"),
         _ => None,
     }
@@ -765,6 +776,8 @@ mod tests {
     fn an_administrator_turns_nobody_is_here_on_and_off() {
         assert_eq!(word(&arguments(&["service-unattended", "on"])), Word::Unattended(true));
         assert_eq!(word(&arguments(&["service-unattended", "off"])), Word::Unattended(false));
+        assert_eq!(word(&arguments(&["service-files", "off"])), Word::Files(false));
+        assert!(matches!(word(&arguments(&["service-files"])), Word::Wrong(_)));
         assert!(matches!(word(&arguments(&["service-unattended"])), Word::Wrong(_)));
         assert!(matches!(word(&arguments(&["service-unattended", "maybe"])), Word::Wrong(_)));
     }

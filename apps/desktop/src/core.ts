@@ -7,6 +7,8 @@ export interface State {
   unattended: boolean; key_protection: string; log_file: string;
   /** Set while this computer asks a server to add it. The code is empty until the server took the request. */
   asking?: Asking | null;
+  /** The switch for files. */
+  files?: boolean;
 }
 /** confirm: the server says yes, but its address has no https, so the person here has the last word. */
 export interface Asking { server: string; code: string; confirm?: boolean }

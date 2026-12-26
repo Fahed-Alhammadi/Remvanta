@@ -141,6 +141,7 @@ fn main() -> Result<()> {
         input: if system_input { InputMode::System } else { input_log.map(|p| InputMode::Log(p.into())).unwrap_or_default() },
         clipboard: clipboard_file.as_ref().map(|p| remvanta_engine::ClipboardMode::File(p.into())).unwrap_or_default(),
         files_dir: files_dir.as_ref().map(Into::into),
+        person: None,
         test_pattern,
         audio: if audio_tone {
             remvanta_engine::AudioMode::Tone

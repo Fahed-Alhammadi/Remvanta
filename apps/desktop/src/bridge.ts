@@ -156,6 +156,6 @@ export function serviceStatus(): Promise<import("./pages/thiscomputer-logic").Se
 }
 
 /** Asks an administrator to turn the service's "connect when nobody is here" on or off. */
-export function serviceSwitch(on: boolean): Promise<void> {
-  return invoke("service_switch", { on });
+export function serviceSwitch(what: "unattended" | "files", on: boolean): Promise<void> {
+  return invoke("service_switch", { what, on });
 }

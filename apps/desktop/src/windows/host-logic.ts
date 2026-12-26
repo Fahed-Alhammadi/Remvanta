@@ -6,6 +6,7 @@ const EXTRAS: { capability: string; label: string }[] = [
   { capability: "control", label: "Also let them use the mouse and keyboard" },
   { capability: "clipboard", label: "Also let them use the clipboard" },
   { capability: "files", label: "Also let them send files to this computer" },
+  { capability: "browse", label: "Also let them open and copy your files" },
   { capability: "audio", label: "Also let them hear this computer's sound" },
 ];
 

@@ -291,13 +291,13 @@ func versionAtLeast(have, want string) bool {
 	return true
 }
 
-// browserMay lists what a browser may be offered on a host of that version: the page
-// has no file transfer and no sound, and an app before 0.3.0 only lets a browser watch.
+// browserMay lists what a browser may be offered on a host of that version: an app before
+// 0.3.0 only lets a browser watch. `browse` is said by an app that has it, from 0.11.0 on.
 func browserMay(hostVersion string) []string {
 	if !versionAtLeast(hostVersion, browserControlSince) {
 		return []string{"view"}
 	}
-	return []string{"view", "control", "clipboard"}
+	return []string{"view", "control", "clipboard", "files", "browse", "audio"}
 }
 
 // authorizedPayload is session.authorized for one endpoint: the grant, who the peer is and
@@ -391,7 +391,7 @@ func (s *Server) requestSession(q *request) error {
 	}
 	requested, ok := cleanCapabilities(body.Capabilities)
 	if !ok || !slices.Contains(requested, "view") {
-		return errField("capabilities", "Ask for view, plus any of control, clipboard, files, audio, restart.")
+		return errField("capabilities", "Ask for view, plus any of control, clipboard, files, browse, audio, restart.")
 	}
 	// A computer reached by RDP or VNC is connected to from the browser itself, through this
 	// server: no app, and so no device token.
@@ -481,6 +481,14 @@ func (s *Server) requestSession(q *request) error {
 				continue
 			}
 			offered = append(offered, name)
+		}
+		// The disk is more than a folder for files: it needs that right too, and a fresh proof of who asks.
+		if slices.Contains(offered, "browse") {
+			if !slices.Contains(offered, "files") {
+				offered = slices.DeleteFunc(offered, func(name string) bool { return name == "browse" })
+			} else if err := q.requireRecent(); err != nil {
+				return err
+			}
 		}
 		if me.Role == "auditor" || !slices.Contains(offered, "view") {
 			return deny("ACCESS_DENIED", "You do not have access to this device.")

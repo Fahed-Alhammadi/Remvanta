@@ -195,6 +195,8 @@ pub struct Session {
     /// "user" for a person's own session, "greeter" for the sign-in screen.
     pub class: String,
     pub locked: bool,
+    /// The person's number on this system.
+    pub user: Option<u32>,
 }
 
 /// The id of the session in front, from `loginctl show-seat seat0 -p ActiveSession`.
@@ -203,10 +205,10 @@ pub fn active_session(text: &str) -> Option<String> {
     (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).then(|| id.to_string())
 }
 
-/// Reads `loginctl show-session <id> -p Class -p LockedHint`.
+/// Reads `loginctl show-session <id> -p Class -p LockedHint -p User`.
 pub fn session(text: &str) -> Session {
     let value = |key: &str| text.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix('=')).unwrap_or_default().trim();
-    Session { class: value("Class").to_string(), locked: value("LockedHint") == "yes" }
+    Session { class: value("Class").to_string(), locked: value("LockedHint") == "yes", user: value("User").parse().ok() }
 }
 
 /// Whether a signed-in person's own desktop is in front, unlocked. Only there a person can
@@ -593,15 +595,17 @@ mod tests {
         assert_eq!(active_session("ActiveSession=\n"), None);
         assert_eq!(active_session("ActiveSession=3; rm -rf /\n"), None);
         assert_eq!(active_session(""), None);
-        assert_eq!(session("Class=user\nLockedHint=no\n"), Session { class: "user".into(), locked: false });
-        assert_eq!(session("LockedHint=yes\nClass=user\n"), Session { class: "user".into(), locked: true });
-        assert_eq!(session("Class=greeter\nLockedHint=no\n"), Session { class: "greeter".into(), locked: false });
+        assert_eq!(session("Class=user\nLockedHint=no\n"), Session { class: "user".into(), locked: false, user: None });
+        assert_eq!(session("Class=user\nLockedHint=no\nUser=1000\n").user, Some(1000));
+        assert_eq!(session("Class=user\nLockedHint=no\nUser=me\n").user, None);
+        assert_eq!(session("LockedHint=yes\nClass=user\n"), Session { class: "user".into(), locked: true, user: None });
+        assert_eq!(session("Class=greeter\nLockedHint=no\n"), Session { class: "greeter".into(), locked: false, user: None });
         assert_eq!(session(""), Session::default());
     }
 
     #[test]
     fn only_a_persons_own_unlocked_desktop_is_one_where_they_can_be_asked() {
-        let at = |class: &str, locked| Session { class: class.into(), locked };
+        let at = |class: &str, locked| Session { class: class.into(), locked, user: None };
         assert!(own_desk(Some(&at("user", false))));
         assert!(!own_desk(Some(&at("user", true))));
         assert!(!own_desk(Some(&at("greeter", false))));

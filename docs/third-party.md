@@ -7,7 +7,7 @@ uses pgx (MIT), google/uuid (BSD 3-Clause), golang.org/x/crypto (BSD 3-Clause), 
 go-webauthn (BSD 3-Clause).
 The image also contains guacd from Apache Guacamole (Apache 2.0), which uses FreeRDP (Apache 2.0) and
 LibVNCClient (GPL 2.0 or later), from Debian's packages. guacd runs as a separate program next to the server.
-The web console uses React (MIT), qrcode-generator (MIT), guacamole-common-js (Apache 2.0) and the Inter
+The web console uses React (MIT), qrcode-generator (MIT), guacamole-common-js (Apache 2.0), @noble/hashes (MIT) and the Inter
 typeface (SIL Open Font License).
 
 It builds on libwebrtc (BSD 3-Clause) through the LiveKit `libwebrtc` crate (Apache 2.0). The desktop app is
