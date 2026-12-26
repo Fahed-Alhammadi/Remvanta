@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aboutSections, changelog, updateView, updateHint } from "./settings-logic";
+import { aboutSections, changelog, quitText, updateView, updateHint } from "./settings-logic";
 
 describe("what Settings says about updates", () => {
   it("offers to look when nothing is known", () => {
@@ -73,5 +73,15 @@ describe("the line under the update switches", () => {
   });
   it("promises nothing automatic when updates are off", () => {
     expect(updateHint("Remvanta", false, true)).toBe("Remvanta looks for a new version only when you ask.");
+  });
+});
+
+describe("the question before quitting", () => {
+  it("says that nobody can connect, and when that ends", () => {
+    expect(quitText("Remvanta", "this PC", false, true)).toBe("Until Remvanta is started again, nobody can connect to this PC. It starts by itself the next time you sign in.");
+    expect(quitText("Remvanta", "this PC", false, false)).not.toContain("by itself");
+  });
+  it("does not say so where the service shares the PC", () => {
+    expect(quitText("Remvanta", "this PC", true, true)).toContain("goes on sharing");
   });
 });

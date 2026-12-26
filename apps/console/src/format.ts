@@ -121,8 +121,8 @@ export function downloads(serverVersion: string): Download[] {
  * The browser's own key needs WebCrypto, which browsers give only to https pages and localhost.
  */
 export function browserReach(secure: boolean, webrtc: boolean): string {
-  if (!webrtc) return "This browser cannot show another computer's screen. Use a current Chrome, Edge, Firefox or Safari, or the Remvanta app.";
-  if (!secure) return "Connecting from a browser needs an https address (or localhost): the browser keeps its key only there. Open the console by its https address, or use the Remvanta app.";
+  if (!webrtc) return "This browser cannot show another computer's screen. Use a current Chrome, Edge, Firefox or Safari.";
+  if (!secure) return "Connecting from a browser needs an https address (or localhost): the browser keeps its key only there. Open the console by its https address.";
   return "";
 }
 
@@ -131,8 +131,8 @@ export function browserReach(secure: boolean, webrtc: boolean): string {
  * there, or the PC itself after the service took the app's place. Nothing for any other.
  */
 export function serviceNote(d: { app_only?: boolean; handover_from?: string }): string {
-  if (d.app_only) return "The app on a PC that the Remvanta service shares. It connects to other computers; nobody connects to it. Connect to the PC itself.";
-  if (d.handover_from) return "Shared by the Remvanta service, which took the place of the app on this PC. The app there has its own entry, for connecting to other computers.";
+  if (d.app_only) return "The app on a PC that the Remvanta service shares. Nobody connects to this entry. Connect to the PC itself.";
+  if (d.handover_from) return "Shared by the Remvanta service, which took the place of the app on this PC.";
   return "";
 }
 

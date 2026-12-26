@@ -52,7 +52,6 @@ unreachable; that and four other faults are fixed. No outside security review ha
 - `core/crates/engine/src/direct/`: a lying host, a lying caller, someone in the middle, replays, limits with a
   clock of their own. The signed messages have vectors that a second implementation in Go checks.
 - `scripts/e2e-direct.sh`: computers in containers with no server at all.
-- `scripts/e2e-direct-app.sh`: the app, used with the mouse and keyboard, as both ends.
 - By hand on 2026-12-22, with development builds: the app on one Windows 11 test PC as both ends, driven through its window, and on one Mac as
   the near end with its key in the Secure Enclave, each with a Linux test program at the other end. A firewall rule that blocks, as Windows'
   own question leaves one, was found and removed.

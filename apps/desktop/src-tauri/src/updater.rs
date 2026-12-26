@@ -178,8 +178,8 @@ pub async fn check(app: AppHandle) {
 }
 
 /// Installs the version that waits, with nobody asked, when the rules allow it right now.
-/// Called when a version becomes ready, when the last session ends and when the person
-/// turns the switch on.
+/// Called when a version becomes ready, when the last session ends, when the person turns the
+/// switch on and when the service on this computer became another version.
 pub fn install_if_alone(app: &AppHandle) {
     let shell = app.state::<Shell>();
     let Some(offered) = app.state::<Updater>().0.lock().ok().and_then(|slot| slot.ready.as_ref().map(|(update, _)| update.version.clone()))
@@ -188,7 +188,7 @@ pub fn install_if_alone(app: &AppHandle) {
     };
     let alone = Alone {
         automatic: shell.settings().automatic_updates,
-        wanted: shell.installs_alone(),
+        wanted: shell.installs_alone(&offered),
         busy: app.state::<Pipe>().busy(),
         may_try: trial::may_try(trial::remembered(shell.state_dir()).as_ref(), &offered, trial::now()),
     };
@@ -298,6 +298,8 @@ fn try_out(app: &AppHandle, version: &str, bytes: &[u8], alone: bool) -> Tried {
         Ok(program) => program,
         Err(error) => return unable(error),
     };
+    // What works here is looked at now and must not change until the trial is over.
+    let held = pipe.hold();
     let since = std::time::Instant::now();
     while !(alone && pipe.busy()) && !trial::settled(pipe.added(), pipe.needs().online, since.elapsed()) {
         std::thread::sleep(Duration::from_millis(500));
@@ -310,7 +312,9 @@ fn try_out(app: &AppHandle, version: &str, bytes: &[u8], alone: bool) -> Tried {
         return unable(error);
     }
     let needs = pipe.needs();
+    // From here on the app ends or starts again, whatever comes of the trial.
     pipe.shutdown();
+    drop(held);
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(tray) = handle.try_state::<Tray>() {

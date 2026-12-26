@@ -1081,6 +1081,126 @@ func TestTheAppIsAComputerAgainOnceTheServicesEntryIsRemoved(t *testing.T) {
 	agent.do("POST", "/agent/handover", nil, 201)
 }
 
+// authBody is a device sign-in signed with this key, which need not be the device's own.
+func (hn *harness) authBody(id string, key *ecdsa.PrivateKey) map[string]any {
+	challenge, nonce := hn.challenge()
+	return map[string]any{"challenge_id": challenge, "device_id": id, "signature": hn.sign(key, secure.DeviceAuthMessage(uuid.MustParse(id), nonce))}
+}
+
+// A computer that was removed keeps asking with its old key. It is told so, and its tries do
+// not lock out the other computers behind the same address.
+func TestARemovedDeviceIsToldAndLocksNobodyOut(t *testing.T) {
+	hn := newHarness(t)
+	owner, secret, _ := hn.owner()
+	group := hn.defaultGroup(owner)
+	gone, other := hn.enroll(owner, group), hn.enroll(owner, group)
+	hn.stepUp(owner, secret)
+	owner.do("DELETE", "/devices/"+gone.id, nil, 204)
+	for range 12 {
+		if code := hn.client().do("POST", "/agent/auth", hn.authBody(gone.id, gone.key), 401).code(); code != "DEVICE_REMOVED" {
+			t.Fatalf("a removed device gets %s", code)
+		}
+	}
+	hn.deviceToken(other)
+	// Each try needs a nonce of its own, like any sign-in.
+	body := hn.authBody(gone.id, gone.key)
+	hn.client().do("POST", "/agent/auth", body, 401)
+	if code := hn.client().do("POST", "/agent/auth", body, 401).code(); code != "UNAUTHENTICATED" {
+		t.Fatalf("a used challenge gets %s", code)
+	}
+}
+
+// Whoever cannot prove the removed device's key learns nothing, and is counted.
+func TestOnlyTheKeyOfARemovedDeviceIsTold(t *testing.T) {
+	for _, known := range []bool{true, false} {
+		hn := newHarness(t)
+		owner, secret, _ := hn.owner()
+		group := hn.defaultGroup(owner)
+		gone, other := hn.enroll(owner, group), hn.enroll(owner, group)
+		hn.stepUp(owner, secret)
+		owner.do("DELETE", "/devices/"+gone.id, nil, 204)
+		id, key := uuid.NewString(), gone.key
+		if known {
+			id = gone.id
+			key, _ = newKey(t)
+		}
+		for range 10 {
+			if code := hn.client().do("POST", "/agent/auth", hn.authBody(id, key), 401).code(); code != "UNAUTHENTICATED" {
+				t.Fatalf("removed device %v: %s", known, code)
+			}
+		}
+		hn.client().do("POST", "/agent/auth", hn.authBody(other.id, other.key), 429)
+	}
+}
+
+// The app's own entry on a PC that the service shares is not a computer anyone looks for:
+// lists and counts leave it out, unless someone asks for it.
+func TestAppOnlyEntriesAreLeftOutOfListsAndCounts(t *testing.T) {
+	hn := newHarness(t)
+	owner, secret, _ := hn.owner()
+	group := hn.defaultGroup(owner)
+	windows := func(d *testDevice, code string) map[string]any {
+		body := hn.enrollBody(d, code, code)
+		body["platform"] = "windows"
+		return body
+	}
+	app, pc := &testDevice{}, &testDevice{}
+	app.key, app.pub = newKey(t)
+	pc.key, pc.pub = newKey(t)
+	first := owner.do("POST", "/enrollments", map[string]any{"group_id": group}, 201).body["code"].(string)
+	app.id = hn.client().do("POST", "/agent/enroll", windows(app, first), 201).body["device"].(map[string]any)["id"].(string)
+	agent := hn.client()
+	agent.bearer = hn.deviceToken(app)
+	code := agent.do("POST", "/agent/handover", nil, 201).body["code"].(string)
+	pc.id = hn.client().do("POST", "/agent/enroll", windows(pc, code), 201).body["device"].(map[string]any)["id"].(string)
+	// The app goes on reporting, so its entry is online and would be counted as such.
+	agent.do("POST", "/agent/heartbeat", heartbeat, 200)
+
+	ids := func(c *client, query string) string {
+		found := []string{}
+		for _, item := range c.do("GET", "/devices"+query, nil, 200).body["items"].([]any) {
+			found = append(found, item.(map[string]any)["id"].(string))
+		}
+		return strings.Join(found, " ")
+	}
+	counted := func() string {
+		g := owner.do("GET", "/groups", nil, 200).body["items"].([]any)[0].(map[string]any)
+		return fmt.Sprint(owner.do("GET", "/overview", nil, 200).body["devices"], g["device_count"])
+	}
+	both := app.id + " " + pc.id
+	for query, want := range map[string]string{
+		"": pc.id, "?app_only=false": pc.id, "?app_only=true": both, "?group_id=" + group: pc.id, "?q=mac": pc.id,
+		"?status=ONLINE": "", "?status=ONLINE&app_only=true": app.id, "?limit=1": pc.id,
+	} {
+		if got := ids(owner, query); got != want {
+			t.Fatalf("GET /devices%s gave %q, want %q", query, got, want)
+		}
+	}
+	owner.do("GET", "/devices?app_only=maybe", nil, 400)
+	if got := counted(); got != "map[busy:0 gateway:0 needs_permission:0 offline:1 online:0] 1" {
+		t.Fatalf("counts: %s", got)
+	}
+	// It is hidden, not refused: its page answers and it stays signed in.
+	owner.do("GET", "/devices/"+app.id, nil, 200)
+	hn.deviceToken(app)
+	// Asking for it shows nobody more than they may see.
+	tech, _ := hn.member(owner, "tech", "technician")
+	if got := ids(tech, "?app_only=true"); got != "" {
+		t.Fatalf("a technician in no group sees %s", got)
+	}
+
+	// Once the service's entry is removed, the app's is an ordinary computer again.
+	hn.stepUp(owner, secret)
+	owner.do("DELETE", "/devices/"+pc.id, nil, 204)
+	agent.do("POST", "/agent/heartbeat", heartbeat, 200)
+	if got := ids(owner, ""); got != app.id {
+		t.Fatalf("after the service's entry was removed the list has %q", got)
+	}
+	if got := counted(); got != "map[busy:0 gateway:0 needs_permission:0 offline:0 online:1] 1" {
+		t.Fatalf("counts afterwards: %s", got)
+	}
+}
+
 // A Linux PC has a system service too (for a PC at its sign-in screen), so its app can
 // hand the PC over just as on Windows. A Mac has none.
 func TestALinuxPCHandsOverToItsServiceToo(t *testing.T) {

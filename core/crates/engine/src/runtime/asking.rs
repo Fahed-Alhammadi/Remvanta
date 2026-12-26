@@ -2,8 +2,10 @@
 //! or admin accepts on the server's web page, where the same code is shown as here.
 //!
 //! Nothing of this computer changes before the yes: the server and the id are taken over when it
-//! comes. The request itself is kept in the state folder, so that a program that is started
-//! again in between (the service's helper is, when someone signs in) goes on with the same code.
+//! comes. A computer that is added already may ask again while its server refuses it, there or at
+//! another server, and it too stays what it is until the yes. The request itself is kept in the
+//! state folder, so that a program that is started again in between (the service's helper is, when
+//! someone signs in) goes on with the same code.
 //!
 //! The code protects both sides, but only if a person compares it. The server's side does before it
 //! accepts. Over https the certificate says who the server is, and that is enough for this side.
@@ -20,7 +22,7 @@ use tokio::{sync::oneshot, time::Instant};
 use uuid::Uuid;
 
 use super::{Core, Internal, now_unix};
-use crate::api::{Api, ApiError, Auth};
+use crate::api::{Api, ApiError, Auth, SERVER_TOO_OLD};
 use crate::devkey::Key;
 
 /// How often the server is asked for the answer.
@@ -56,6 +58,9 @@ pub(crate) struct Kept {
     since: u64,
     key: (String, String),
     request: String,
+    /// Asked by a computer that was added already and is refused by its server.
+    #[serde(default)]
+    again: bool,
 }
 
 /// A request that is out.
@@ -89,6 +94,7 @@ struct Request {
     about: Value,
     unattended: bool,
     request: String,
+    again: bool,
     hardware: Option<crate::devkey::Hardware>,
 }
 
@@ -102,7 +108,7 @@ fn passing(error: &ApiError) -> bool {
 }
 
 /// Whether the person here must say that the codes are the same. This computer itself is no network.
-fn needs_confirming(server: &str) -> bool {
+pub(crate) fn needs_confirming(server: &str) -> bool {
     let Ok(url) = url::Url::parse(server) else { return true };
     let here = match url.host() {
         Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
@@ -134,7 +140,7 @@ async fn ask(request: Request, news: &impl Fn(News)) -> Result<Kept, ApiError> {
     body["commitment"] = protocol::encode(&protocol::join_commitment(&public, &secret)).into();
     let taken = api.post("/agent/join", body, &none).await.map_err(|error| match error.status {
         // A server from before this way of adding a computer.
-        404 => ApiError::new("SERVER_TOO_OLD", "This server is too old for this app. Update the server first, then try again."),
+        404 => ApiError::new(SERVER_TOO_OLD.0, SERVER_TOO_OLD.1),
         _ => error,
     })?;
     let id = taken["id"].as_str().and_then(|id| Uuid::parse_str(id).ok()).ok_or_else(unreadable)?;
@@ -152,6 +158,7 @@ async fn ask(request: Request, news: &impl Fn(News)) -> Result<Kept, ApiError> {
         since: now_unix(),
         key: key.kept(),
         request: request.request,
+        again: request.again,
     })
 }
 
@@ -236,7 +243,7 @@ impl Core {
         self.stop_asking();
         let refused = if !self.config.can_host || self.config.trial {
             Some(("CANNOT_HOST", "This computer is not shared by this app."))
-        } else if self.enrolled() {
+        } else if self.enrolled() && self.refused.is_empty() {
             Some(("ALREADY_ADDED", "This computer is already added to a server. Remove it there first."))
         } else {
             None
@@ -250,7 +257,14 @@ impl Core {
         };
         let name = if name.trim().is_empty() { self.config.computer_name.trim() } else { name.trim() };
         let about = json!({"name": name, "platform": self.config.platform, "os_version": self.config.os_version, "agent_version": self.config.app_version});
-        let request = Request { server: server.clone(), about, unattended, request: mark.clone(), hardware: self.config.hardware.clone() };
+        let request = Request {
+            server: server.clone(),
+            about,
+            unattended,
+            request: mark.clone(),
+            again: self.enrolled(),
+            hardware: self.config.hardware.clone(),
+        };
         let (number, stopped, tell) =
             self.start_asking(Asking { server, code: String::new(), confirm: false, request: mark }, unattended, None);
         log!("this computer asks to be added (request {number})");
@@ -279,7 +293,7 @@ impl Core {
         let age = now_unix().saturating_sub(kept.since);
         let key = Key::from_kept(&kept.key, self.config.hardware.as_ref()).map(Arc::new);
         let Some(key) = key else { return self.store.forget_asking() };
-        if !self.config.can_host || self.enrolled() || age >= AT_MOST {
+        if !self.config.can_host || (self.enrolled() && !kept.again) || age >= AT_MOST {
             key.destroy();
             return self.store.forget_asking();
         }
@@ -337,6 +351,14 @@ impl Core {
             }
         };
         self.store.forget_asking();
+        if self.enrolled()
+            && let Err(error) = self.make_room(&shown.server, &accepted.info)
+        {
+            key.destroy();
+            leave();
+            self.error("STORE", &format!("The sign-in for the old server could not be removed: {error}"), None);
+            return self.emit_state();
+        }
         self.take_server(&shown.server, &accepted.info);
         if self.identity.server != shown.server {
             // It said why itself.
@@ -352,6 +374,21 @@ impl Core {
             }
         }
         self.emit_state();
+    }
+
+    /// The old enrollment of a computer that asked again goes, now that there is a new one. A server
+    /// that was set up anew may have another signing key: it is a new server, whatever its address.
+    fn make_room(&mut self, server: &str, info: &Value) -> Result<()> {
+        if self.identity.server != server || info["signing_key"].as_str() != Some(&self.identity.signing_key) {
+            // First, because it is the one step whose failure must stop the rest.
+            self.store.save_refresh_token(None)?;
+            self.tokens = None;
+            self.user = Value::Null;
+        }
+        if let Err(error) = self.forget_enrollment() {
+            log!("the old enrollment could not be removed completely: {error:#}");
+        }
+        Ok(())
     }
 
     pub(super) fn asking_news(&mut self, number: u64, news: News) {

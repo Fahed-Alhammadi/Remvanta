@@ -6,7 +6,7 @@
 //!   helper alive in the session that owns the screen and keyboard.
 //! - `helper`: started by the service, as the system, inside that session. It is the host:
 //!   it runs the core with the computer's own identity.
-//! - `service-install`, `service-uninstall`, `service-join <line> [name]`: run once by an
+//! - `service-install`, `service-uninstall`, `service-join <server> [name]`: run once by an
 //!   administrator.
 //!
 //! This file holds what can be decided without Windows, so it is tested everywhere.
@@ -16,6 +16,9 @@
 
 use remvanta_engine::Command;
 use std::path::{Path, PathBuf};
+
+/// The version this program says it is (a test build may say another one).
+pub const VERSION: &str = env!("REMVANTA_VERSION_SAID");
 
 /// The role this start of the program has.
 #[derive(Debug, PartialEq, Eq)]
@@ -216,9 +219,20 @@ pub fn word(arguments: &[String]) -> Word {
     }
 }
 
-/// The installer's option: the setup step is done once the PC has asked. The app shows the
-/// code and that it waits, so the installer need not.
+/// An option of the app and the installer: the step is done once the PC has asked. The app's
+/// window shows the code and that it waits.
 pub const NO_WAIT: &str = "--no-wait";
+
+/// Said where nobody can be asked for the last word on a server without https.
+pub const NO_HTTPS: &str = "Without https this PC is added by an administrator in a terminal, who compares the code: remvanta service-join and the server's address.";
+
+/// Whether a server can be asked with these options, looked at before anything is changed: a
+/// service that was set up for nothing would only be in the way. `wait`: whoever runs the command
+/// waits for the answer, and can be asked for the last word.
+pub fn can_be_asked(server: &str, wait: bool) -> Result<(), String> {
+    let plain = !server.contains('#') && server.trim_start().to_ascii_lowercase().starts_with("http://");
+    if plain && !wait { Err(NO_HTTPS.into()) } else { Ok(()) }
+}
 
 /// The PC is added with files turned off, as the app that hands it over had them.
 pub const NO_FILES: &str = "--no-files";
@@ -358,6 +372,58 @@ pub fn installed() -> bool {
     false
 }
 
+/// The service as everybody on this computer may see it.
+pub struct Seen {
+    pub runs: bool,
+    /// It starts with the computer.
+    pub starts: bool,
+    /// Its last word. It stays when the service stops.
+    pub status: Option<Status>,
+}
+
+/// None where no service is set up.
+pub fn seen() -> Option<Seen> {
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        installed().then(|| {
+            let (runs, starts) = system::alive();
+            // Read once more when it is not there: its helper may be putting a new one in its place.
+            let status = system::read_status().or_else(|| {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                system::read_status()
+            });
+            Seen { runs, starts, status }
+        })
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    None
+}
+
+/// Why this computer cannot have the service, or empty: `mac`, `wayland`, `no_systemd` or `no_pkexec`.
+pub fn lacks() -> &'static str {
+    #[cfg(target_os = "linux")]
+    {
+        linux::lacks()
+    }
+    #[cfg(not(target_os = "linux"))]
+    if cfg!(windows) { "" } else { "mac" }
+}
+
+/// Whether the service's program that is in place stays there: it updates itself, and the app that
+/// sets it up may be older. `there`: what its file says.
+pub fn keeps_program(there: Option<&str>, own: &str) -> bool {
+    there.is_some_and(|there| crate::trial::at_least(there, own) && !crate::trial::at_least(own, there))
+}
+
+/// The first service that can ask a server, and ask again after it was removed there.
+const FIRST_THAT_ASKS: &str = "0.11.0";
+
+/// Whether a service of this version takes an address without a code. One of this program's own
+/// version does, also while that still carries the number of the last release.
+pub fn knows_asking(version: &str, own: &str) -> bool {
+    version == own || crate::trial::at_least(version, FIRST_THAT_ASKS)
+}
+
 /// Where a file sent to this PC through the service is put. The service is nobody's own
 /// account, so it has no Downloads folder of a person: the one every user of the PC shares.
 pub fn received_files_dir(public: &Path) -> PathBuf {
@@ -397,6 +463,9 @@ pub fn question_text(user: &str, controller: &str, capabilities: &[String]) -> S
 pub struct Status {
     pub version: String,
     pub enrolled: bool,
+    /// Which computer it is for its server. A service that is added again is another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<remvanta_engine::Uuid>,
     pub name: String,
     pub server: String,
     pub organization: String,
@@ -419,6 +488,9 @@ pub struct Status {
     /// Why the PC was not added the last time an administrator tried.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub problem: String,
+    /// Why its server does not accept it any more: `removed`, `unknown`, or empty.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub removed: String,
     /// A newer version that was tried on this PC and did not work.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub refused: String,
@@ -427,24 +499,26 @@ pub struct Status {
     pub direct: Option<direct::DirectStatus>,
 }
 
-/// What the app starts as an administrator to let the service take the PC over: the
-/// setup step with the line the server gave. None for a line that is not one word, which
-/// could smuggle another option in.
 /// True when an administrator's command carries `--ask`: the PC is added with "connect
 /// when nobody is here" off.
 pub fn asks(arguments: &[String]) -> bool {
     arguments.iter().any(|argument| argument == "--ask")
 }
 
-/// Whether the service has taken over the PC this app had added: it was not added through
-/// the service before, and now is, to the app's own server.
+/// Whether the service has taken over the PC this app had added: it is on the app's own server
+/// now, as another computer than it was before, if it was one. A service from before 0.11 does not
+/// say which computer it is; where that one was added already, nothing is taken for a success.
 pub fn taken_over(before: Option<&Status>, now: Option<&Status>, server: &str) -> bool {
     let same = |a: &str, b: &str| a.trim_end_matches('/').eq_ignore_ascii_case(b.trim_end_matches('/'));
-    !before.is_some_and(|status| status.enrolled) && now.is_some_and(|status| status.enrolled && same(&status.server, server))
+    let anew = |now: &Status| match before.filter(|before| before.enrolled) {
+        None => true,
+        Some(before) => before.device_id.is_some() && now.device_id.is_some() && now.device_id != before.device_id,
+    };
+    now.is_some_and(|now| now.enrolled && same(&now.server, server) && anew(now))
 }
 
 /// What the app tells its core once the service has taken the PC over: stop sharing it.
-/// The app stays added, as the way to connect to other computers from this PC.
+/// The app stays added: its entry is the way back when the service's is removed.
 pub fn stand_back() -> [Command; 2] {
     [Command::SetUnattended { enabled: false }, Command::SetHosting { enabled: false }]
 }
@@ -467,12 +541,35 @@ fn wish(capability: &str) -> Option<&'static str> {
     }
 }
 
+/// What the app starts as an administrator to let the service take the PC over: the
+/// setup step with the line the server gave. None for a line that is not one word, which
+/// could smuggle another option in.
 pub fn take_over_arguments(line: &str, unattended: bool, files: bool) -> Option<String> {
     let (address, code) = line.split_once('#')?;
     let plain = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_ascii_graphic() && c != '"' && c != '#');
     let web = address.starts_with("https://") || address.starts_with("http://");
     (web && plain(address) && plain(code))
         .then(|| format!("service-setup {line}{}{}", if unattended { "" } else { " --ask" }, if files { "" } else { " --no-files" }))
+}
+
+/// What the app starts as an administrator to set the service up and let it ask this server to add
+/// the PC. None for an address that is not one plain word with https.
+pub fn ask_arguments(address: &str, unattended: bool, files: bool) -> Option<String> {
+    asking("service-setup", address, unattended, files)
+}
+
+/// The same for a service that is there and runs: only the asking.
+pub fn ask_again_arguments(address: &str, unattended: bool, files: bool) -> Option<String> {
+    asking("service-join", address, unattended, files)
+}
+
+/// The address becomes part of an administrator's command line, on Windows as one text. A `#`
+/// would make it a line with a code, with which nobody is asked.
+fn asking(word: &str, address: &str, unattended: bool, files: bool) -> Option<String> {
+    let host = address.strip_prefix("https://")?;
+    let plain = |c: char| c.is_ascii_graphic() && !matches!(c, '"' | '\'' | '`' | '#' | '\\' | '<' | '>' | '|');
+    (host.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '[') && host.chars().all(plain))
+        .then(|| format!("{word} {address} {NO_WAIT}{}{}", if unattended { "" } else { " --ask" }, if files { "" } else { " --no-files" }))
 }
 
 /// How the PC names its system to the server when the service hosts it. The console shows
@@ -835,6 +932,71 @@ mod tests {
     }
 
     #[test]
+    fn the_app_lets_the_service_ask_a_plain_https_address_and_nothing_else() {
+        assert_eq!(ask_arguments("https://r.example", true, true).as_deref(), Some("service-setup https://r.example --no-wait"));
+        assert_eq!(
+            ask_arguments("https://192.168.1.20:8443/rv", false, false).as_deref(),
+            Some("service-setup https://192.168.1.20:8443/rv --no-wait --ask --no-files")
+        );
+        let again = ask_again_arguments("https://[fd00::1]", true, true).unwrap();
+        assert_eq!(again, "service-join https://[fd00::1] --no-wait");
+        let words: Vec<String> = again.split_whitespace().map(str::to_owned).collect();
+        assert_eq!(word(&words), Word::Join { server: "https://[fd00::1]".into(), name: None });
+        for bad in [
+            "",
+            "https://",
+            "r.example",
+            "http://r.example",
+            "https://r.example#ABCD",
+            "https://r.example --ask",
+            "https://r.example\t/SERVICE",
+            "https://r.example\"",
+            "https://r.example\\",
+            "https://--ask",
+            "https://\u{440}.example",
+            "service-uninstall",
+        ] {
+            assert_eq!(ask_arguments(bad, true, true), None, "{bad:?}");
+            assert_eq!(ask_again_arguments(bad, true, true), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_server_without_https_is_refused_before_anything_is_set_up() {
+        assert_eq!(can_be_asked("http://192.168.1.20:8080", false), Err(NO_HTTPS.into()));
+        assert_eq!(can_be_asked(" HTTP://nas", false), Err(NO_HTTPS.into()));
+        assert!(can_be_asked("http://192.168.1.20:8080", true).is_ok(), "somebody at a terminal compares the code");
+        assert!(can_be_asked("http://192.168.1.20:8080#CODE", false).is_ok(), "a hand-over needs no yes");
+        assert!(can_be_asked("https://r.example", false).is_ok() && can_be_asked("r.example", false).is_ok());
+    }
+
+    #[test]
+    fn an_older_app_never_replaces_a_newer_service() {
+        assert!(keeps_program(Some("0.12.0"), "0.11.0"));
+        assert!(keeps_program(Some("0.12.0.0"), "0.11.0"), "as Windows says it");
+        assert!(!keeps_program(Some("0.11.0.0"), "0.11.0"), "the same one is put in place anew: its file may be broken");
+        assert!(!keeps_program(Some("0.10.0"), "0.11.0"));
+        assert!(!keeps_program(None, "0.11.0") && !keeps_program(Some("nonsense"), "0.11.0"));
+    }
+
+    #[test]
+    fn only_a_service_that_can_ask_is_asked_to() {
+        assert!(knows_asking("0.11.0", "0.12.0") && knows_asking("0.12.0", "0.11.0"));
+        assert!(!knows_asking("0.10.0", "0.11.0") && !knows_asking("", "0.11.0"));
+        assert!(knows_asking("0.10.0", "0.10.0"), "a build of this version before its release");
+    }
+
+    #[test]
+    fn a_status_of_an_older_service_is_read_and_its_new_words_are_only_added() {
+        let old = r#"{"version":"0.8.0","enrolled":true,"name":"Den","server":"https://r.example","organization":"","online":true,
+            "unattended":true,"verification_code":"","key_protection":"","connected":[]}"#;
+        let old: Status = serde_json::from_str(old).unwrap();
+        assert!(old.device_id.is_none() && old.removed.is_empty() && old.files.is_none());
+        let said = serde_json::to_string(&old).unwrap();
+        assert!(!said.contains("removed") && !said.contains("device_id"), "{said}");
+    }
+
+    #[test]
     fn a_pc_whose_person_is_asked_stays_that_way_when_the_service_takes_over() {
         assert_eq!(
             take_over_arguments("https://r.example#AB", false, false).as_deref(),
@@ -861,6 +1023,15 @@ mod tests {
         assert!(!taken_over(None, Some(&added("https://other.example")), "https://r.example"));
         assert!(!taken_over(None, Some(&not_added), "https://r.example"));
         assert!(!taken_over(None, None, "https://r.example"));
+        // It was added before, as another computer: with the first look its old id still stands there.
+        let as_computer = |id: u128| Status { device_id: Some(remvanta_engine::Uuid::from_u128(id)), ..added("https://r.example") };
+        assert!(!taken_over(Some(&as_computer(1)), Some(&as_computer(1)), "https://r.example"));
+        assert!(taken_over(Some(&as_computer(1)), Some(&as_computer(2)), "https://r.example"));
+        assert!(
+            !taken_over(Some(&added("https://r.example")), Some(&as_computer(1)), "https://r.example"),
+            "which one it was is not known"
+        );
+        assert!(taken_over(Some(&not_added), Some(&as_computer(1)), "https://r.example/"));
     }
 
     #[test]

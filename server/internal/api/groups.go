@@ -205,7 +205,7 @@ type group struct {
 }
 
 const groupColumns = `g.id, g.name, g.description, g.policy_id,
-	(SELECT count(*) FROM devices d WHERE d.group_id = g.id AND d.revoked_at IS NULL),
+	(SELECT count(*) FROM devices d WHERE d.group_id = g.id AND d.revoked_at IS NULL AND NOT d.app_only),
 	(SELECT count(*) FROM group_members m WHERE m.group_id = g.id)`
 
 func scanGroup(row pgx.Row) (group, error) {

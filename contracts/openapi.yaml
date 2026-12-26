@@ -438,6 +438,7 @@ paths:
         - { name: group_id, in: query, schema: { $ref: "#/components/schemas/Uuid" } }
         - { name: q, in: query, schema: { type: string, maxLength: 128 } }
         - { name: status, in: query, schema: { type: string, enum: [ONLINE, OFFLINE, BUSY, NEEDS_PERMISSION, GATEWAY] } }
+        - { name: app_only, in: query, description: "true: the `app_only` entries are in the list too. Without it they are left out.", schema: { type: boolean, default: false } }
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceList" } } } }
         default: { $ref: "#/components/responses/Error" }
@@ -637,6 +638,11 @@ paths:
       tags: [agent]
       operationId: authenticateDevice
       summary: Exchange a signed challenge for a short-lived device token.
+      description: >
+        Every refused sign-in is a 401 with UNAUTHENTICATED and counts against the address (RATE_LIMITED after
+        too many). One is told apart: a device that was removed and signed the challenge with its own
+        key gets a 401 with DEVICE_REMOVED, which is not counted. It may then ask to be added again. Servers before
+        0.11 answer UNAUTHENTICATED there too.
       security: []
       requestBody:
         required: true
@@ -847,7 +853,7 @@ paths:
     get:
       tags: [server]
       operationId: getOverview
-      summary: Counts of the devices and live sessions the caller may see. Health for owners and admins.
+      summary: Counts of the devices (without `app_only` entries) and live sessions the caller may see. Health for owners and admins.
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Overview" } } } }
         default: { $ref: "#/components/responses/Error" }
@@ -1369,7 +1375,7 @@ components:
         name: { type: string }
         description: { type: string }
         policy_id: { $ref: "#/components/schemas/Uuid" }
-        device_count: { type: integer, minimum: 0 }
+        device_count: { type: integer, minimum: 0, description: "Without `app_only` entries." }
         member_count: { type: integer, minimum: 0 }
     GroupList:
       type: object
@@ -1428,7 +1434,7 @@ components:
         unattended_enabled: { type: boolean, description: "The host's own local opt-in." }
         unattended_allowed: { type: boolean, description: "The policy of the device's group allows sessions that nobody there answers." }
         control_from_browser: { type: boolean, description: "The app there is 0.3.0 or newer: a browser can control it, not only watch." }
-        app_only: { type: boolean, description: "The app on a PC that the system service shares. It connects to other computers; nobody connects to it (DEVICE_APP_ONLY)." }
+        app_only: { type: boolean, description: "The app on a PC that the system service shares. Nobody connects to it (DEVICE_APP_ONLY), and GET /devices leaves it out unless asked with app_only=true." }
         handover_from: { allOf: [{ $ref: "#/components/schemas/Uuid" }], description: "On the service's device: the app's entry on the same PC, whose place it took." }
         capabilities: { $ref: "#/components/schemas/Capabilities" }
         readiness: { $ref: "#/components/schemas/Readiness" }

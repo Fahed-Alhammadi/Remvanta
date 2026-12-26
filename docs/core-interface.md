@@ -19,9 +19,14 @@ The desktop app (`apps/desktop`, decision record 0014) links `crates/engine` as 
   files go, sound, and the key store for secure hardware (see below).
 - The pages send a command with the Tauri command `core_send` and get every event as the Tauri event
   `core`. Both are the JSON described below, unchanged. A window that opens late asks `core_ready` for
-  what it missed.
-- The remote screen arrives in `on_frame` and goes to the session window through a Tauri channel as raw
-  I420, one picture on its way at a time (`frames.rs`); the page draws it with WebGL.
+  what it missed. `core_send` takes only the commands a page needs, see below.
+- The app only shares its computer. It gives no `on_frame`, which is where the test agent gets the pictures
+  of another computer's screen.
+- Before the app asks a server to add this computer it calls `look_at_server(address)`. That needs no running
+  core, waits for the answer (20 seconds at most) and changes nothing. It gives the cleaned address, whether
+  it is https, and whether the person here has to compare the codes too, or a code and a sentence: `BAD_ADDRESS`,
+  `INSECURE_ADDRESS`, `UNREACHABLE`, `REDIRECTED`, `NOT_REMVANTA`, `SERVER_TOO_OLD` (before 0.11), or the
+  server's own.
 - The core's own updater (`Config.update`) is off in the app, which uses Tauri's updater. Only the test
   agent uses the core's.
 
@@ -31,13 +36,24 @@ Until 0.3.0 three separate apps linked the core as a C library (`crates/ffi`). T
 
 `{"cmd": "<name>", ...}`
 
+Who sends them:
+
+- The app's pages: `state`, `set_server`, `forget_server`, `ask_to_join`, `confirm_asking`, `stop_asking`,
+  `unenroll`, `handover`, `decide`, `end`, `set_unattended`, `set_files`, `sign_out`.
+- The app's Rust code and the system service also: `join`, `set_hosting`, `direct_host`, `direct_password_file`,
+  `direct_port`, `direct_discoverable`, `direct_forget`, `direct_key`, `direct_mark`, `direct_give`, `direct_take`.
+- Only the test agent, which also plays the controller: `enroll`, `add_this_device`, `sign_in`, `devices`,
+  `connect`, `input`, `verify_peer`, `file_send`, `file_accept`, `file_cancel`, `clipboard_send`,
+  `clipboard_fetch`, `audio_mute`, `display_select`, `update_check`, `update_install`, `update_automatic`,
+  `direct_password`, `direct_search`, `direct_connect`, `direct_open`, `direct_saved`, `direct_remove`.
+
 | Command | Fields | What it does |
 |---|---|---|
 | `set_server` | `url` | Checks the address and remembers the server and its signing key. |
 | `forget_server` | | Ends sessions, signs out, forgets the enrollment and the server. |
 | `enroll` | `code`, `name` | Adds this installation with a one-time code. Makes the device key. |
 | `join` | `line`, `name`, `unattended` | Adds this computer with an address and a code in one line (`<server address>#<one-time code>`), as the server gives for a hand-over: does what `set_server` and `enroll` do, then turns the unattended switch on unless `unattended` is `false`. `name` may be empty (the computer's own name). Errors: `BAD_LINE`, and those of `set_server` and `enroll`. |
-| `ask_to_join` | `server`, `name`, `unattended`, `request` (comes back in `asking`) | Asks that server to add this computer; an owner or admin accepts it in the console. `https://` may be left out. While it waits, `state` has `asking`. It ends with a `state` that says `enrolled`, or an `error` (`ALREADY_ADDED`, `CANNOT_HOST`, `SERVER_TOO_OLD`, `JOIN_OFF`, `JOIN_FULL`, `JOIN_REJECTED`, `JOIN_GONE`, `JOIN_TIMEOUT`, `REDIRECTED`, and those of `set_server`) and a `state` without `asking`. The request is kept: a core that is started again goes on with it. |
+| `ask_to_join` | `server`, `name`, `unattended`, `request` (comes back in `asking`) | Asks that server to add this computer; an owner or admin accepts it in the console. `https://` may be left out. While it waits, `state` has `asking`. It ends with a `state` that says `enrolled`, or an `error` (`ALREADY_ADDED`, `CANNOT_HOST`, `SERVER_TOO_OLD`, `JOIN_OFF`, `JOIN_FULL`, `JOIN_REJECTED`, `JOIN_GONE`, `JOIN_TIMEOUT`, `REDIRECTED`, and those of `set_server`) and a `state` without `asking`. The request is kept: a core that is started again goes on with it. A computer that is added already may ask only while `refused` in `state` is not empty, else `ALREADY_ADDED`. Until the yes it keeps its id, key and server; the yes replaces them, also at another server. |
 | `confirm_asking` | `code` | The person here compared the codes. Only when `asking.confirm` is true. |
 | `stop_asking` | | Takes the request back. |
 | `add_this_device` | `name` | The same, as the signed-in person, without typing a code. Needs a role that may add devices. |
@@ -63,6 +79,7 @@ Until 0.3.0 three separate apps linked the core as a C library (`crates/ffi`). T
 | `audio_mute` | `session_id`, `muted` | Controller: stops or resumes playing the other computer's sound here. Nothing is sent to the host. |
 | `display_select` | `session_id`, `display_id` | Controller: shares another of the host's screens (an `id` from the `displays` event). Answered with a `displays` event. |
 | `set_unattended` | `enabled` | Whether this computer may be reached while nobody answers. Off by default, stored on this computer. Turning it off ends unattended sessions. |
+| `set_files` | `enabled` | Whether sessions may pass files and look at the disk at all. On by default, stored on this computer. Turning it off stops what is under way. |
 | `state` | | Asks for a `state` and a `direct` event. |
 | `direct_host` | `enabled` | Whether other computers may use this one by its address and password, with no server (`contracts/direct.md`). Off by default. Turning it off ends such sessions. Errors: `PASSWORD_NEEDED`, `NOT_POSSIBLE`. |
 | `direct_password` | `password`, `forget` | Sets that password, ten characters or more and not one that is tried first. It is not kept and cannot be asked for. `forget` also removes the computers that connect without it. Error `PASSWORD_NOT_SET`. |
@@ -86,7 +103,7 @@ Until 0.3.0 three separate apps linked the core as a C library (`crates/ffi`). T
 
 | Event | Fields |
 |---|---|
-| `state` | `server`, `organization`, `enrolled`, `device_id`, `device_name`, `verification_code`, `signed_in`, `user`, `online`, `hosting`, `unattended`, `key_protection`, `log_file`, `asking` (null, or `server`, `code` to compare, and `confirm`: the server says yes over plain http and the person here has the last word) |
+| `state` | `server`, `organization`, `enrolled`, `device_id`, `device_name`, `verification_code`, `signed_in`, `user`, `online`, `hosting`, `unattended`, `files` (the switch of `set_files`), `key_protection`, `log_file`, `refused` (see below), `asking` (null, or `server`, `code` to compare, and `confirm`: the server says yes over plain http and the person here has the last word) |
 | `sign_in_url` | `url`: open it in the browser |
 | `handover` | `join_line`: give it to the program that takes over (`service-setup` on Windows) |
 | `devices` | `items` |
@@ -106,6 +123,15 @@ Until 0.3.0 three separate apps linked the core as a C library (`crates/ffi`). T
 | `error` | `code`, `message`, `session_id` |
 
 `state` of a session: `requested`, `connecting`, `connected`, `reconnecting`, `ended`.
+
+`refused` in `state` says that the server does not let this computer sign in. `removed`: the server says that it
+was removed there (its code `DEVICE_REMOVED`). `unknown`: refused three times in a row, and the server does not say
+why; it may have been restored from an older backup. Empty otherwise, and again after a sign-in that works or a new
+enrollment. The core forgets nothing because of it. It goes on trying, but more and more rarely: after 2 seconds, 30
+seconds, 5 minutes, 15 minutes, and then every 30 minutes, each up to a fifth longer. The server counts refused
+sign-ins by address, so one refused computer could keep out the others behind the same address. When the server says
+"too many tries" (429), the core waits as long as it asks for (`Retry-After`, else a minute), and that is no refusal.
+A server that cannot be reached is tried again after 30 seconds at most.
 
 `log_file` in `state` is the path of the core's log (`logs/remvanta.log` in the state folder, with the two files
 before it kept as `.1` and `.2`, each at most about 1 MiB). Offer "Show log file" when it is not empty. The log
@@ -170,7 +196,7 @@ copied files leave a device that has to enroll again.
 
 ## Files in the state folder
 
-`identity.json` (server, device id, name, the unattended switch), `device.key` (or `device.hwkey`, the handle of a key in secure hardware), `pins.json` (other devices' keys), `refresh.token`.
+`identity.json` (server, device id, name, the switches for unattended access and for files), `asking.json` (a request to be added that is out), `device.key` (or `device.hwkey`, the handle of a key in secure hardware), `pins.json` (other devices' keys), `refresh.token`.
 `direct/` holds what belongs to direct connections and stays when a server is left: `book.json` (the two switches, the port,
 this computer's own id, the two lists), `device.key` or `device.hwkey` (a key of its own), `password.json` (the password's
 record, not the password), `limits.json` (wrong passwords), `recent.json`.
@@ -201,7 +227,8 @@ The folder is mode 0700 and the files 0600.
 
 ## Tests
 
-- `cargo test` in `core/`: the signed messages against the shared vectors, replays and wrong keys.
+- `cargo test` in `core/`: the signed messages against the shared vectors, replays and wrong keys, and a computer
+  that its server refuses (against a server the test plays).
 - `scripts/e2e-core.sh <image>`: two real cores and a real server in the image. Enrollment, sign-in, a real
   WebRTC session with pictures, peer verification, input, a changed key. `REMVANTA_E2E_RELAY=<LAN address>`
   forces everything through the relay. `REMVANTA_E2E_PATTERN=1` sends a drawn picture instead of the screen,
@@ -209,6 +236,7 @@ The folder is mode 0700 and the files 0600.
 - `remvanta-agent --state DIR capture-check` says what screen capture gives on this computer.
 - `scripts/e2e-linux.sh <image> <LAN address>`: this computer controls a Linux container with a virtual X11
   screen. The pointer position, a click and a key are read back from the Linux X server.
-- `scripts/e2e-desktop.sh <image>`: the desktop app on a virtual screen, as controller and as host.
+- `scripts/e2e-desktop.sh <image>`: the desktop app on a virtual screen, as the computer that is used. The test agent is
+  the controller.
 - `scripts/e2e-core.sh` with `REMVANTA_E2E_MAC_APP=<the built app>`: the desktop app on a Mac with its
   Secure Enclave key.

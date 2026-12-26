@@ -4,7 +4,6 @@
 mod autostart;
 mod files;
 mod firewall;
-mod frames;
 mod hooks;
 mod links;
 #[cfg(target_os = "macos")]
@@ -14,6 +13,7 @@ mod pipe;
 mod service;
 mod settings;
 mod shell;
+mod standing;
 mod tpm;
 mod track;
 mod tray;
@@ -54,33 +54,25 @@ fn main() {
             let _ = windows::main(app);
         }))
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .manage(pipe::Pipe::new())
-        .manage(frames::Frames::default())
+        .manage(pipe::Pipe::default())
         .manage(updater::Updater::default())
         .invoke_handler(tauri::generate_handler![
             pipe::core_send,
             pipe::core_ready,
-            pipe::pick_file,
             shell::app_info,
             shell::app_set,
-            shell::service_status,
+            shell::standing,
+            shell::add_here,
+            shell::service_repair,
             shell::service_switch,
-            shell::service_direct,
-            shell::service_set_up,
             shell::open_link,
             shell::show_log,
             shell::permissions,
             shell::permission_ask,
             shell::app_quit,
-            firewall::firewall_state,
-            firewall::firewall_open,
             updater::update_check,
             updater::update_install,
-            frames::frames_open,
-            frames::frames_drawn,
-            frames::frames_close,
             hooks::dev_option_of,
             hooks::window_dump
         ])
@@ -94,6 +86,7 @@ fn main() {
             app.manage(shell::Shell::new(state_dir));
             tray::start(&handle);
             pipe::start(&handle)?;
+            standing::start(&handle);
             updater::start(&handle);
             if !background {
                 windows::main(&handle)?;
@@ -135,7 +128,6 @@ fn tried(context: tauri::Context, folder: std::path::PathBuf) {
     #[allow(unused_mut)]
     let mut app = builder
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
             app.manage(pipe::try_out(app.handle(), folder)?);

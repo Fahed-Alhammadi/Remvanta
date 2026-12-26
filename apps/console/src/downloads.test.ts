@@ -36,20 +36,20 @@ describe("whether this browser can connect to a computer that runs the app", () 
   });
 
   it("says that plain http is the reason, so the button is not just missing", () => {
-    expect(browserReach(false, true)).toBe("Connecting from a browser needs an https address (or localhost): the browser keeps its key only there. Open the console by its https address, or use the Remvanta app.");
+    expect(browserReach(false, true)).toBe("Connecting from a browser needs an https address (or localhost): the browser keeps its key only there. Open the console by its https address.");
   });
 
   it("says when the browser has no WebRTC", () => {
-    expect(browserReach(true, false)).toBe("This browser cannot show another computer's screen. Use a current Chrome, Edge, Firefox or Safari, or the Remvanta app.");
+    expect(browserReach(true, false)).toBe("This browser cannot show another computer's screen. Use a current Chrome, Edge, Firefox or Safari.");
   });
 });
 
-describe("what the console says about a PC the Windows service shares", () => {
+describe("what the console says about a PC the system service shares", () => {
   it("says of the app's own entry that nobody connects to it", () => {
-    expect(serviceNote({ app_only: true })).toBe("The app on a PC that the Remvanta service shares. It connects to other computers; nobody connects to it. Connect to the PC itself.");
+    expect(serviceNote({ app_only: true })).toBe("The app on a PC that the Remvanta service shares. Nobody connects to this entry. Connect to the PC itself.");
   });
   it("says of the PC itself that the service took the app's place", () => {
-    expect(serviceNote({ handover_from: "0199" })).toBe("Shared by the Remvanta service, which took the place of the app on this PC. The app there has its own entry, for connecting to other computers.");
+    expect(serviceNote({ handover_from: "0199" })).toBe("Shared by the Remvanta service, which took the place of the app on this PC.");
   });
   it("says nothing about any other computer", () => {
     expect(serviceNote({})).toBe("");

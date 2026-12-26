@@ -4,12 +4,15 @@
 #
 #   sh scripts/e2e-linux-pc.sh remvanta:test
 #
-#   1. The packaged app, run once as an administrator with the console's line, installs the
-#      service (a systemd unit) and adds the PC.
+#   1. The packaged app, run once as an administrator with the server's address, installs
+#      the service (a systemd unit) and adds the PC once it is accepted.
 #   2. Another computer sees the sign-in screen with nobody asked, and the clipboard stays
 #      shut there.
 #   3. It types the name and the password from far: the person's desktop appears in the
 #      same connection, and the clipboard opens.
+#      A browser opens that person's files. The app's window there shows what the service says,
+#      offers a repair while the service does not run, and a PC that was removed on the web page
+#      asks again.
 #   4. The PC is restarted: with nobody signed in, it is back and can be reached again.
 #   5. The service finds a newer version on a feed made for this run, checks it, puts it in
 #      place and starts again as it; the PC is still the same computer.
@@ -249,6 +252,37 @@ done
 [ "$(pc "stat -c '%U %a' /home/tester/from-browser.txt")" = "tester 600" ] || fail "the sent file is not the person's own: $(pc "ls -la /home/tester")"
 within 10 pc "! pgrep -f '[f]iles-worker'" || fail "a worker for files stays after the session"
 pass "a browser opens the files of the person signed in, sends one, and gets nowhere that person may not go"
+
+# 3c. The app's window on that PC, as the person signed in there sees it: it shows what the service
+# says, offers no second way to add the PC, and says so when the service does not run.
+on_page() { pc "grep -qF '$1' /tmp/page.txt"; }
+docker exec -d "$VM" pc-ssh "export DISPLAY=:0 XAUTHORITY=/home/tester/.Xauthority XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+    WEBKIT_DISABLE_COMPOSITING_MODE=1 REMVANTA_WINDOW_DUMP=/tmp/page.txt; exec ./Remvanta.AppImage >/tmp/app.log 2>&1"
+within 60 on_page "PC in the den is connected to $NAME" || fail "the window does not show the PC the service shares: $(pc 'cat /tmp/page.txt; tail -3 /tmp/app.log' | head -20)"
+on_page "Works after a restart and when locked" && on_page "Yes" || fail "the window does not say that the PC works after a restart: $(pc 'cat /tmp/page.txt' | head -20)"
+if on_page "server's address"; then fail "the window asks for a server although the service shares the PC"; fi
+if on_page 'control "Set up the service"'; then fail "the window offers a service that is there"; fi
+reach window --frames 30 --snapshot /work/shots/04-window.png || fail "the PC cannot be reached while its window is open: $(said window)"
+pc "sudo systemctl stop $UNIT"
+within 30 on_page 'control "Repair the service"' || fail "the window does not notice that the service stopped: $(pc 'cat /tmp/page.txt' | head -20)"
+if on_page "is connected to"; then fail "the window says connected although the service does not run"; fi
+pc "sudo systemctl start $UNIT"
+within 60 on_page "PC in the den is connected to $NAME" || fail "the window does not notice that the service is back"
+pass "the app's window shows what the service says, and offers the repair while the service does not run"
+
+# Removed on the web page: the PC notices, and asks again without forgetting itself first.
+owner revoke "$DEVICE" >/dev/null || fail "the owner could not remove the PC"
+within 60 on_page 'control "Add this PC again"' || fail "the window does not say that the PC was removed: $(pc 'cat /tmp/page.txt' | head -20)"
+pc "echo yes | sudo /opt/remvanta-dev-service/AppRun service-join '$URL' 'PC in the den' 2>&1" >"$WORK/again.log" &
+owner accept 'PC in the den' >/dev/null || fail "the removed PC did not ask again: $(cat "$WORK/again.log")"
+wait $! || fail "the removed PC was not added again: $(cat "$WORK/again.log")"
+WAS=$DEVICE
+DEVICE=$(pc "sudo sed -n 's/.*\"device_id\" *: *\"\\([^\"]*\\)\".*/\\1/p' $STATE/identity.json")
+[ -n "$DEVICE" ] && [ "$DEVICE" != "$WAS" ] || fail "the PC has no new id after it was added again"
+within 60 on_page "PC in the den is connected to $NAME" || fail "the window does not show the PC that was added again"
+reach again --frames 10 || fail "the PC cannot be reached after it was added again: $(said again)"
+pc "pkill -u tester -x 'remvanta|AppRun.wrapped'" || true
+pass "a PC that was removed on the web page says so, asks again and is reached again"
 
 # 4. A restart. Nobody signs in; the PC must be back by itself.
 pc "sudo systemctl reboot" || true

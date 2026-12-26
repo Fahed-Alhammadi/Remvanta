@@ -377,6 +377,32 @@ pub fn version_in(program: &[u8]) -> Option<String> {
     })
 }
 
+/// Whether the words a process was started with are the service's: the program, and `service`.
+pub fn is_service(line: &[u8]) -> bool {
+    line.split(|byte| *byte == 0).nth(1) == Some(b"service")
+}
+
+/// Why the app cannot offer the service here, or empty. A Wayland screen could not be shared by it,
+/// and without `pkexec` nobody can be asked for an administrator.
+pub fn lacks(systemd: bool, wayland: bool, pkexec: bool) -> &'static str {
+    match (systemd, wayland, pkexec) {
+        (false, ..) => "no_systemd",
+        (_, true, _) => "wayland",
+        (.., false) => "no_pkexec",
+        _ => "",
+    }
+}
+
+/// What `pkexec` says with its own exit code when it did not start the program. Only believed when
+/// the program itself said nothing: it could end with the same number.
+pub fn refusal(code: Option<i32>) -> Option<&'static str> {
+    match code {
+        Some(126) => Some("The question for an administrator was closed. Nothing was changed."),
+        Some(127) => Some("The system got no administrator's yes. Nothing was changed."),
+        _ => None,
+    }
+}
+
 /// What the app starts to run one of the administrator's commands: the system's own
 /// question for an administrator (`pkexec`), then the program and the command's words.
 pub fn as_administrator(program: &Path, words: &str) -> Vec<String> {
@@ -391,6 +417,32 @@ mod tests {
 
     fn words(text: &str) -> Vec<String> {
         text.split(' ').map(str::to_string).collect()
+    }
+
+    #[test]
+    fn a_refused_question_is_told_from_a_program_that_failed() {
+        assert!(refusal(Some(126)).is_some_and(|why| why.contains("closed")));
+        assert!(refusal(Some(127)).is_some());
+        assert_ne!(refusal(Some(126)), refusal(Some(127)));
+        for other in [None, Some(0), Some(1), Some(101)] {
+            assert_eq!(refusal(other), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn the_service_is_known_by_its_word() {
+        assert!(is_service(b"/opt/remvanta-service/usr/bin/remvanta\0service\0"));
+        for other in [&b"/opt/remvanta-service/usr/bin/remvanta\0helper\0"[..], b"/usr/bin/service\0", b"sh\0-c\0service\0", b""] {
+            assert!(!is_service(other));
+        }
+    }
+
+    #[test]
+    fn the_app_says_why_it_cannot_offer_the_service() {
+        assert_eq!(lacks(true, false, true), "");
+        assert_eq!(lacks(false, true, false), "no_systemd");
+        assert_eq!(lacks(true, true, false), "wayland", "installing pkexec would not help");
+        assert_eq!(lacks(true, false, false), "no_pkexec");
     }
 
     #[test]

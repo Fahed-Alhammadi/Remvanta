@@ -37,10 +37,11 @@ use windows_sys::Win32::System::RemoteDesktop::{
     WTSQueryUserToken, WTSSendMessageW, WTSSessionInfoEx, WTSUserName,
 };
 use windows_sys::Win32::System::Services::{
-    RegisterServiceCtrlHandlerExW, SERVICE_ACCEPT_SESSIONCHANGE, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_CONTROL_INTERROGATE,
-    SERVICE_CONTROL_SESSIONCHANGE, SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP, SERVICE_RUNNING, SERVICE_START_PENDING, SERVICE_STATUS,
-    SERVICE_STATUS_HANDLE, SERVICE_STOP_PENDING, SERVICE_STOPPED, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS, SetServiceStatus,
-    StartServiceCtrlDispatcherW,
+    CloseServiceHandle, OpenSCManagerW, OpenServiceW, QUERY_SERVICE_CONFIGW, QueryServiceConfigW, QueryServiceStatus,
+    RegisterServiceCtrlHandlerExW, SC_MANAGER_CONNECT, SERVICE_ACCEPT_SESSIONCHANGE, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP,
+    SERVICE_AUTO_START, SERVICE_CONTROL_INTERROGATE, SERVICE_CONTROL_SESSIONCHANGE, SERVICE_CONTROL_SHUTDOWN, SERVICE_CONTROL_STOP,
+    SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START_PENDING, SERVICE_STATUS, SERVICE_STATUS_HANDLE,
+    SERVICE_STOP_PENDING, SERVICE_STOPPED, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS, SetServiceStatus, StartServiceCtrlDispatcherW,
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessAsUserW, GetCurrentProcess, GetCurrentProcessId, OpenEventW,
@@ -54,13 +55,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::banner::{self, Banner};
 use super::direct;
-use super::{Step, Word, host};
+use super::{Step, VERSION, Word, host};
 use crate::firewall;
 use crate::paths::DEV;
 use crate::trial::{self, Verdict};
-
-/// The version this program says it is (a test build may say another one).
-const VERSION: &str = env!("REMVANTA_VERSION_SAID");
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
@@ -161,10 +159,13 @@ fn carry(word: Word) -> Result<String, String> {
         Word::Join { server, name } => join(&server, name.as_deref(), asks()),
         Word::Unattended(on) => set("unattended", on),
         Word::Files(on) => set("files", on),
-        Word::Setup { server, name } => install().and_then(|installed| match server {
-            Some(server) => join(&server, name.as_deref(), asks()).map(|added| format!("{installed}\n{added}")),
-            None => Ok(installed),
-        }),
+        // An address that cannot work is refused before anything is set up.
+        Word::Setup { server: Some(server), name } => {
+            super::can_be_asked(&server, waits())?;
+            let installed = install()?;
+            join(&server, name.as_deref(), asks()).map(|added| format!("{installed}\n{added}"))
+        }
+        Word::Setup { server: None, .. } => install(),
         Word::Direct if !service_exists() => Err("Install the service first: remvanta service-install".into()),
         _ => Ok(String::new()),
     }
@@ -437,6 +438,35 @@ fn make_status_dir() -> Result<(), String> {
     .map(|_| ())
 }
 
+/// Whether the service runs, and whether it starts with Windows. Any user may ask Windows this.
+pub fn alive() -> (bool, bool) {
+    let name = wide(super::service_name(DEV));
+    // SAFETY: the name ends in zero and every handle is closed once. The settings are written into
+    // a buffer of eight-byte words, whose size is given in bytes.
+    unsafe {
+        let manager = OpenSCManagerW(null(), null(), SC_MANAGER_CONNECT);
+        if manager.is_null() {
+            return (false, false);
+        }
+        let service = OpenServiceW(manager, name.as_ptr(), SERVICE_QUERY_STATUS | SERVICE_QUERY_CONFIG);
+        CloseServiceHandle(manager);
+        if service.is_null() {
+            return (false, false);
+        }
+        let mut status: SERVICE_STATUS = std::mem::zeroed();
+        let runs =
+            QueryServiceStatus(service, &mut status) != 0 && matches!(status.dwCurrentState, SERVICE_RUNNING | SERVICE_START_PENDING);
+        // Windows gives no more than this for a service.
+        let mut settings = [0u64; 1024];
+        let mut needed = 0u32;
+        let about = settings.as_mut_ptr().cast::<QUERY_SERVICE_CONFIGW>();
+        let starts = QueryServiceConfigW(service, about, size_of_val(&settings) as u32, &mut needed) != 0
+            && (*about).dwStartType == SERVICE_AUTO_START;
+        CloseServiceHandle(service);
+        (runs, starts)
+    }
+}
+
 /// What the service says about itself, for the app. None when it has not said anything.
 pub fn read_status() -> Option<super::Status> {
     serde_json::from_slice(&std::fs::read(status_file()).ok()?).ok()
@@ -512,6 +542,13 @@ fn install() -> Result<String, String> {
     let name = super::service_name(DEV);
     let own = std::env::current_exe().map_err(|e| e.to_string())?;
     let target = installed_exe();
+    if service_exists() && own != target && super::keeps_program(file_version(&target).as_deref(), VERSION) {
+        tool("sc.exe", &["config", name, "start=", "auto"])?;
+        if !tool("sc.exe", &["query", name])?.contains("RUNNING") {
+            tool("sc.exe", &["start", name])?;
+        }
+        return Ok(format!("{} is running. Its program is newer than this one and stays.", super::display_name(DEV)));
+    }
     if service_exists() {
         stop_service();
     }
@@ -574,11 +611,16 @@ fn asks() -> bool {
     super::asks(&std::env::args().collect::<Vec<_>>())
 }
 
+/// Whether this command waits until the PC is added, and can ask whoever started it.
+fn waits() -> bool {
+    !std::env::args().any(|word| word == super::NO_WAIT)
+}
+
 fn join(server: &str, name: Option<&str>, ask: bool) -> Result<String, String> {
     if !service_exists() {
         return Err("Install the service first: remvanta service-install".into());
     }
-    host::join(&state_dir(), server, name, ask, !std::env::args().any(|word| word == super::NO_WAIT), same_code)
+    host::join(&state_dir(), server, name, ask, waits(), same_code)
 }
 
 // ---------------------------------------------------------------- Ctrl+Alt+Delete

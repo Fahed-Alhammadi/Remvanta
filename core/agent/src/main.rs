@@ -295,6 +295,15 @@ fn main() -> Result<()> {
         }
         "ask" => {
             // Only the server's address. Prints the code and waits until someone accepts it on the web page.
+            // A computer that is added already may ask only when its server refuses it, which takes a moment to know.
+            wait(
+                "the server to refuse this computer",
+                90,
+                Box::new(|e| match e {
+                    Event::State { enrolled, online, refused, .. } => (!enrolled || *online || !refused.is_empty()).then_some(Ok(())),
+                    _ => None,
+                }),
+            )?;
             engine.send(Command::AskToJoin {
                 server: args.get(1).context("ask URL")?.clone(),
                 name: args.get(2).cloned().unwrap_or_default(),
@@ -313,7 +322,7 @@ fn main() -> Result<()> {
                         None
                     }
                     Event::State { asking: Some(asking), .. } if asking.confirm => Some(Ok(())),
-                    Event::State { enrolled: true, .. } => Some(Ok(())),
+                    Event::State { enrolled: true, asking: None, .. } if !seen.lock().expect("code").is_empty() => Some(Ok(())),
                     _ => None,
                 }),
             )?;
@@ -323,7 +332,9 @@ fn main() -> Result<()> {
             wait(
                 "this computer to be added",
                 30,
-                Box::new(move |e| matches!(e, Event::State { enrolled: true, unattended, .. } if *unattended != ask).then_some(Ok(()))),
+                Box::new(move |e| {
+                    matches!(e, Event::State { enrolled: true, asking: None, unattended, .. } if *unattended != ask).then_some(Ok(()))
+                }),
             )
         }
         "join" => {

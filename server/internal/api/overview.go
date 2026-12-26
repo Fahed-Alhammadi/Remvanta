@@ -49,12 +49,12 @@ type health struct {
 }
 
 // getOverview counts what the caller may see. Auditors get the device counts too: they are
-// numbers, not devices.
+// numbers, not devices. The app's own entry on a PC that the service shares is not counted.
 func (s *Server) getOverview(q *request) error {
 	var o overview
 	role := q.sess.User.Role
 	now := s.now()
-	rows, err := s.db.Query(q.ctx(), `SELECT `+deviceStatusSQL("$4")+`, count(*) FROM devices d WHERE true`+deviceVisible+` GROUP BY 1`,
+	rows, err := s.db.Query(q.ctx(), `SELECT `+deviceStatusSQL("$4")+`, count(*) FROM devices d WHERE NOT d.app_only`+deviceVisible+` GROUP BY 1`,
 		s.tenantID, seesAllDevices(role) || role == "auditor", q.sess.User.ID, now.Add(-offlineAfter))
 	if err != nil {
 		return err

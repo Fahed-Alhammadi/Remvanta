@@ -5,17 +5,22 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager};
 
+use crate::standing::{Kind, Standing};
 use crate::{paths, windows};
 
 /// The first line of the tray's menu: whether this computer can be reached right now.
-pub fn status(enrolled: bool, online: bool, hosting: bool, direct: bool, shared: usize) -> &'static str {
-    match (enrolled, online, hosting, shared) {
-        (_, _, _, 1..) => "Someone is connected to this computer",
-        (true, true, true, _) => "This computer can be reached",
-        _ if direct => "This computer can be reached by its address",
-        (false, ..) => "This computer is not added yet",
-        (true, false, ..) => "Not connected to your server",
-        (true, true, false, _) => "Requests to connect are turned off",
+pub fn status(now: &Standing) -> &'static str {
+    match now.kind {
+        _ if !now.connected.is_empty() => "Someone is connected to this computer",
+        Kind::Connected => "This computer can be reached",
+        _ if now.by_address => "This computer can be reached by its address",
+        Kind::Starting => "Starting",
+        Kind::NotAdded => "This computer is not added yet",
+        Kind::Asking => "Waiting for you to accept this computer",
+        Kind::NotConnected => "Not connected to your server",
+        Kind::Removed => "This computer was removed from your server",
+        Kind::ServiceStopped => "The Remvanta service is not running",
+        Kind::NoScreen => "This screen cannot be shared",
     }
 }
 
@@ -48,7 +53,7 @@ pub fn start(app: &AppHandle) {
 
 fn build(app: &AppHandle) -> tauri::Result<Tray> {
     let name = paths::app_name(paths::DEV);
-    let status = MenuItem::with_id(app, STATUS, status(false, false, true, false, 0), false, None::<&str>)?;
+    let status = MenuItem::with_id(app, STATUS, status(&Standing::default()), false, None::<&str>)?;
     let open = MenuItem::with_id(app, OPEN, format!("Open {name}"), true, None::<&str>)?;
     let quit = MenuItem::with_id(app, QUIT, format!("Quit {name}"), true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&status, &PredefinedMenuItem::separator(app)?, &open, &quit])?;
@@ -74,14 +79,19 @@ mod tests {
 
     #[test]
     fn the_menu_says_whether_this_computer_can_be_reached() {
-        assert_eq!(status(false, true, true, false, 0), "This computer is not added yet");
-        assert_eq!(status(false, false, true, true, 0), "This computer can be reached by its address");
-        assert_eq!(status(true, false, true, true, 0), "This computer can be reached by its address");
-        assert_eq!(status(false, false, true, true, 1), "Someone is connected to this computer");
-        assert_eq!(status(true, false, true, false, 0), "Not connected to your server");
-        assert_eq!(status(true, true, false, false, 0), "Requests to connect are turned off");
-        assert_eq!(status(true, true, true, false, 0), "This computer can be reached");
-        assert_eq!(status(true, true, true, false, 1), "Someone is connected to this computer");
-        assert_eq!(status(true, false, true, false, 1), "Someone is connected to this computer");
+        let line = |kind| status(&Standing { kind, ..Standing::default() });
+        assert_eq!(line(Kind::Starting), "Starting");
+        assert_eq!(line(Kind::NotAdded), "This computer is not added yet");
+        assert_eq!(line(Kind::NotConnected), "Not connected to your server");
+        assert_eq!(line(Kind::Connected), "This computer can be reached");
+        assert_eq!(line(Kind::ServiceStopped), "The Remvanta service is not running");
+        let by_address = |kind| status(&Standing { kind, by_address: true, ..Standing::default() });
+        assert_eq!(by_address(Kind::NotAdded), "This computer can be reached by its address");
+        assert_eq!(by_address(Kind::NotConnected), "This computer can be reached by its address");
+        assert_eq!(by_address(Kind::Connected), "This computer can be reached");
+        for kind in [Kind::Connected, Kind::NotConnected, Kind::NotAdded] {
+            let now = Standing { kind, by_address: true, connected: vec!["Chrome".into()], ..Standing::default() };
+            assert_eq!(status(&now), "Someone is connected to this computer");
+        }
     }
 }

@@ -12,8 +12,6 @@ pub enum Action {
     CloseQuestion(String),
     ShowBanner,
     HideBanner,
-    /// A session this computer controls began: its window, titled with the other computer's name.
-    OpenSession(String, String),
 }
 
 #[derive(Default)]
@@ -27,10 +25,6 @@ pub struct Track {
     sessions: BTreeMap<String, String>,
     /// Sessions in which this computer is the one being seen.
     hosting: Vec<String>,
-    /// Sessions this computer controls whose window was opened and is not closed yet.
-    controlling: Vec<String>,
-    /// The other computer's screens of each running session, as the core last sent them.
-    screens: BTreeMap<String, String>,
     /// Requests the person here said yes to, until the core says how their session goes.
     answered: Vec<String>,
 }
@@ -55,15 +49,8 @@ impl Track {
                 }
                 self.answered.retain(|held| held != &id);
                 let state = field(&event, "state");
-                // A session first heard of when it is over gets no window: the person closed
-                // its window, or it ended before one could open.
-                if field(&event, "role") == "controller" && state != "ended" && !self.controlling.contains(&id) {
-                    self.controlling.push(id.clone());
-                    actions.push(Action::OpenSession(id.clone(), field(&event, "peer_name").to_owned()));
-                }
                 if state == "ended" {
                     self.sessions.remove(&id);
-                    self.screens.remove(&id);
                 } else {
                     self.sessions.insert(id.clone(), json.to_owned());
                 }
@@ -79,17 +66,9 @@ impl Track {
                     _ => {}
                 }
             }
-            "displays" if self.sessions.contains_key(&id) => {
-                self.screens.insert(id, json.to_owned());
-            }
             _ => {}
         }
         actions
-    }
-
-    /// The window of a session this computer controls was closed.
-    pub fn closed(&mut self, session_id: &str) {
-        self.controlling.retain(|held| held != session_id);
     }
 
     /// Whether anyone is asking for this computer or connected, either way round. The app
@@ -103,9 +82,13 @@ impl Track {
         if self.hosting.is_empty() { Vec::new() } else { vec![Action::ShowBanner] }
     }
 
-    /// How many sessions show this computer's screen to someone right now.
-    pub fn shared(&self) -> usize {
-        self.hosting.len()
+    /// The names of the computers that see this one right now.
+    pub fn guests(&self) -> Vec<String> {
+        let name = |id: &String| {
+            let session: Value = serde_json::from_str(self.sessions.get(id)?).ok()?;
+            Some(field(&session, "peer_name").to_owned())
+        };
+        self.hosting.iter().filter_map(name).map(|name| if name.trim().is_empty() { "Someone".into() } else { name }).collect()
     }
 
     /// The person answered a request here. Its question window goes at once.
@@ -124,14 +107,7 @@ impl Track {
 
     /// The events that bring a newly opened window up to date, oldest kind first.
     pub fn replay(&self) -> Vec<String> {
-        self.state
-            .iter()
-            .chain(&self.direct)
-            .chain(self.requests.values())
-            .chain(self.sessions.values())
-            .chain(self.screens.values())
-            .cloned()
-            .collect()
+        self.state.iter().chain(&self.direct).chain(self.requests.values()).chain(self.sessions.values()).cloned().collect()
     }
 }
 
@@ -183,7 +159,23 @@ mod tests {
     #[test]
     fn controlling_another_computer_shows_no_banner() {
         let mut track = Track::default();
-        assert!(!track.apply(&session("s1", "controller", "connected")).contains(&Action::ShowBanner));
+        assert_eq!(track.apply(&session("s1", "controller", "connected")), []);
+        assert!(track.guests().is_empty() && track.busy());
+    }
+
+    #[test]
+    fn the_guests_are_the_ones_who_see_this_computer_now() {
+        let mut track = Track::default();
+        let guest = |id: &str, name: &str, state: &str| {
+            json!({"event": "session", "session_id": id, "role": "host", "state": state, "peer_name": name}).to_string()
+        };
+        track.apply(&guest("s1", "Chrome", "requested"));
+        assert!(track.guests().is_empty());
+        track.apply(&guest("s1", "Chrome", "connected"));
+        track.apply(&guest("s2", " ", "connecting"));
+        assert_eq!(track.guests(), ["Chrome", "Someone"]);
+        track.apply(&guest("s1", "Chrome", "ended"));
+        assert_eq!(track.guests(), ["Someone"]);
     }
 
     #[test]
@@ -209,28 +201,6 @@ mod tests {
         let mut track = Track::default();
         assert_eq!(track.apply("not json"), []);
         assert_eq!(track.replay(), Vec::<String>::new());
-    }
-
-    fn controlling(id: &str, state: &str) -> String {
-        json!({"event": "session", "session_id": id, "role": "controller", "state": state, "peer_name": "Den PC"}).to_string()
-    }
-
-    #[test]
-    fn a_session_this_computer_controls_gets_one_window_and_no_banner() {
-        let mut track = Track::default();
-        assert_eq!(track.apply(&controlling("c1", "requested")), [Action::OpenSession("c1".into(), "Den PC".into())]);
-        assert_eq!(track.apply(&controlling("c1", "connecting")), []);
-        assert_eq!(track.apply(&controlling("c1", "connected")), []);
-        assert_eq!(track.apply(&controlling("c1", "ended")), [], "the window stays and says why it ended");
-    }
-
-    #[test]
-    fn closing_the_window_of_a_running_session_opens_no_new_window_when_the_end_arrives() {
-        let mut track = Track::default();
-        track.apply(&controlling("c1", "connected"));
-        track.closed("c1");
-        assert_eq!(track.apply(&controlling("c1", "ended")), [], "the person closed it: nothing comes back");
-        assert!(!track.busy());
     }
 
     #[test]
@@ -264,17 +234,6 @@ mod tests {
         let last = json!({"event": "direct", "enabled": true}).to_string();
         assert!(track.apply(&last).is_empty());
         assert_eq!(track.replay(), [last]);
-    }
-
-    #[test]
-    fn a_session_window_that_opens_late_learns_the_screens_of_its_session() {
-        let mut track = Track::default();
-        track.apply(&controlling("c1", "connected"));
-        let screens = json!({"event": "displays", "session_id": "c1", "displays": [{"id": "1", "name": ""}], "current": "1"}).to_string();
-        assert_eq!(track.apply(&screens), []);
-        assert_eq!(track.replay().last(), Some(&screens));
-        track.apply(&controlling("c1", "ended"));
-        assert!(!track.replay().contains(&screens), "an ended session's screens are forgotten");
     }
 
     #[test]

@@ -80,6 +80,9 @@ fn tell_status(file: &Path, status: &Status, told: &mut Option<Status>) {
 /// An administrator's `service-join` that waits for its answer.
 struct Joining {
     since: Instant,
+    /// Which computer it was for its server, if it was one. Only another one is a success: the PC may
+    /// be added already, and stays the old computer until the yes.
+    was: Option<Uuid>,
     /// How "connect when nobody is here" was asked to be.
     unattended: bool,
     /// It waits for a person who accepts the PC on the server's web page.
@@ -94,12 +97,22 @@ struct Joining {
     problem: String,
 }
 
+/// Whether the PC was added with this request. `is`: which computer it is now for its server. A PC
+/// that was added before says so until the yes, and then it is another one.
+fn added(joining: &Joining, is: Option<Uuid>, unattended: bool) -> bool {
+    is.is_some() && is != joining.was && if joining.asks { joining.told } else { unattended == joining.unattended }
+}
+
 /// Longer than a server keeps a request: the core's own answer comes first.
 const ASKING_AT_MOST: Duration = Duration::from_secs(17 * 60);
 
-fn start_join(engine: &Engine, value: &serde_json::Value) -> Option<Joining> {
-    // Before the pasted line went, the word for it was "line". An older command may still say so.
-    let server = value["server"].as_str().or_else(|| value["line"].as_str())?.to_owned();
+/// Before the pasted line went, the word for it was "line". An older command may still say so.
+fn asked_server(wish: &serde_json::Value) -> Option<&str> {
+    wish["server"].as_str().or_else(|| wish["line"].as_str())
+}
+
+fn start_join(engine: &Engine, value: &serde_json::Value, was: Option<Uuid>) -> Option<Joining> {
+    let server = asked_server(value)?.to_owned();
     let name = value["name"].as_str().unwrap_or_default().to_owned();
     let unattended = value["unattended"].as_bool().unwrap_or(true);
     let asks = !server.contains('#');
@@ -113,14 +126,45 @@ fn start_join(engine: &Engine, value: &serde_json::Value) -> Option<Joining> {
     } else {
         engine.send(Command::Join { line: server, name, unattended });
     }
-    Some(Joining { since: Instant::now(), unattended, asks, request, told: false, confirming: false, problem: String::new() })
+    Some(Joining { since: Instant::now(), was, unattended, asks, request, told: false, confirming: false, problem: String::new() })
 }
 
-fn take_join(folder: &Path, engine: &Engine, waiting: &mut Option<Joining>) {
+/// A PC that is added may ask again only once its server has refused it, and a helper that has
+/// just started does not know that yet. The request waits for it.
+#[derive(Default)]
+struct Before {
+    since: Option<Instant>,
+}
+
+impl Before {
+    /// A server that knows no reason is believed after its third no, which takes about 40 seconds.
+    const AT_MOST: Duration = Duration::from_secs(45);
+
+    /// `asks`: with an address. A line with a code is taken whatever the old server says.
+    fn waits(&mut self, asks: bool, status: &Status, now: Instant) -> bool {
+        let known = !status.version.is_empty() && (!asks || !status.enrolled || status.online || !status.removed.is_empty());
+        if known || now.duration_since(*self.since.get_or_insert(now)) >= Self::AT_MOST {
+            self.since = None;
+            return false;
+        }
+        true
+    }
+}
+
+fn take_join(folder: &Path, engine: &Engine, waiting: &mut Option<Joining>, before: &mut Before, status: &mut Status) {
     let request = folder.join("join.json");
-    let Ok(text) = std::fs::read_to_string(&request) else { return };
+    let Ok(text) = std::fs::read_to_string(&request) else {
+        *before = Before::default();
+        return;
+    };
+    // What came of the last try counts no more.
+    status.problem = String::new();
+    let wish: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    if before.waits(asked_server(&wish).is_some_and(|server| !server.contains('#')), status, Instant::now()) {
+        return;
+    }
     let _ = std::fs::remove_file(&request);
-    if let Some(joining) = start_join(engine, &serde_json::from_str(&text).unwrap_or_default()) {
+    if let Some(joining) = start_join(engine, &wish, status.device_id) {
         *waiting = Some(joining);
     }
 }
@@ -156,8 +200,6 @@ fn answer_join(folder: &Path, value: serde_json::Value) {
     let _ = std::fs::write(&draft, value.to_string()).and_then(|()| std::fs::rename(&draft, &answer));
 }
 
-const NO_HTTPS: &str = "Without https this PC is added by an administrator in a terminal, who compares the code: remvanta service-join and the server's address.";
-
 /// Adds the computer to a server. The helper does it, not the administrator's command:
 /// the computer's key belongs to the service's account. `ask`: the PC is added with
 /// "connect when nobody is here" off. Without `wait` it is done once the PC has asked. `same` puts the
@@ -170,10 +212,7 @@ pub fn join(
     wait: bool,
     same: impl Fn(&str) -> Result<bool, String>,
 ) -> Result<String, String> {
-    // Nobody could be asked for the last word there: say so before anything is sent.
-    if !wait && !server.contains('#') && server.trim_start().to_ascii_lowercase().starts_with("http://") {
-        return Err(NO_HTTPS.into());
-    }
+    super::can_be_asked(server, wait)?;
     let (request, answer) = (folder.join("join.json"), folder.join("join-result.json"));
     let _ = std::fs::remove_file(&answer);
     let _ = std::fs::remove_file(folder.join("confirm.json"));
@@ -182,7 +221,8 @@ pub fn join(
         "files": !std::env::args().any(|word| word == super::NO_FILES) })
     .to_string();
     std::fs::write(&request, text).map_err(|e| format!("{}: {e} (run this as an administrator)", request.display()))?;
-    let mut until = Instant::now() + Duration::from_secs(60);
+    // The helper may first have to hear whether the server still knows this PC (`Before`).
+    let mut until = Instant::now() + Before::AT_MOST + Duration::from_secs(45);
     while Instant::now() < until {
         if let Ok(text) = std::fs::read_to_string(&answer) {
             let _ = std::fs::remove_file(&answer);
@@ -198,7 +238,7 @@ pub fn join(
             }
             if let Some(code) = value["confirm"].as_str() {
                 if !wait {
-                    return Err(NO_HTTPS.into());
+                    return Err(super::NO_HTTPS.into());
                 }
                 let word = same(code);
                 let said = serde_json::json!({ "same": matches!(word, Ok(true)), "code": code }).to_string();
@@ -253,6 +293,7 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
     remvanta_engine::note("helper: started");
     // Set while an administrator's `service-join` waits for its answer.
     let mut joining: Option<Joining> = None;
+    let mut before = Before::default();
     // The same for an administrator's change of direct connections.
     let mut wishes = super::direct::Wishes::default();
     // Who is connected now, in the order they came: the banner names them.
@@ -271,10 +312,7 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
             remvanta_engine::note("helper: the service is gone, ending");
             return 0;
         }
-        if folder.join("join.json").exists() {
-            status.problem = String::new();
-        }
-        take_join(&folder, &engine, &mut joining);
+        take_join(&folder, &engine, &mut joining, &mut before, &mut status);
         take_confirm(&folder, &engine);
         take_wish(&folder, &engine);
         wishes.take(&folder, &engine);
@@ -340,6 +378,7 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
                 server,
                 organization,
                 enrolled,
+                device_id,
                 device_name,
                 verification_code,
                 online,
@@ -347,12 +386,14 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
                 files,
                 key_protection,
                 asking,
+                refused,
                 ..
             }) => {
                 // The core goes on with a request that another helper had out: whoever waits for it hears on.
                 if let (None, Some(asking)) = (&joining, &asking) {
                     joining = Some(Joining {
                         since: Instant::now(),
+                        was: device_id,
                         unattended,
                         asks: true,
                         request: asking.request.clone(),
@@ -374,7 +415,7 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
                             false
                         }
                         // Added, and the switch is as asked: only then a connection right after works.
-                        None if enrolled && if now.asks { now.told } else { unattended == now.unattended } => {
+                        None if added(now, device_id.filter(|_| enrolled), unattended) => {
                             answer_join(&folder, serde_json::json!({ "ok": true, "name": device_name }));
                             true
                         }
@@ -397,6 +438,8 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
                 status = Status {
                     asking,
                     enrolled,
+                    device_id: device_id.filter(|_| enrolled),
+                    removed: refused,
                     name: device_name,
                     server,
                     organization,
@@ -428,5 +471,53 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
             joining = None;
             answer_join(&folder, serde_json::json!({ "ok": false, "error": "The server did not answer in time." }));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn joining(was: Option<Uuid>, asks: bool, told: bool) -> Joining {
+        Joining {
+            since: Instant::now(),
+            was,
+            unattended: true,
+            asks,
+            request: String::new(),
+            told,
+            confirming: false,
+            problem: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_pc_that_was_added_before_is_added_only_as_another_computer() {
+        let (old, new) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        assert!(added(&joining(None, true, true), Some(new), true));
+        assert!(!added(&joining(None, true, true), None, true));
+        assert!(!added(&joining(Some(old), true, true), Some(old), true), "it asks again and is the old one until the yes");
+        assert!(added(&joining(Some(old), true, true), Some(new), true));
+        // A line with a code: the core first says once more how it stood.
+        assert!(!added(&joining(Some(old), false, false), Some(old), true));
+        assert!(added(&joining(Some(old), false, false), Some(new), true));
+        assert!(!added(&joining(None, false, false), Some(new), false), "the switch is not as asked yet");
+    }
+
+    #[test]
+    fn a_request_waits_until_it_is_known_whether_the_server_still_knows_the_pc() {
+        let start = Instant::now();
+        let said = Status { version: "0.11.0".into(), enrolled: true, ..Status::default() };
+        let waits = |status: &Status| Before::default().waits(true, status, start);
+        assert!(waits(&Status::default()), "the core has said nothing yet");
+        assert!(waits(&said));
+        assert!(!waits(&Status { online: true, ..said.clone() }), "it is told that it is added already");
+        assert!(!waits(&Status { removed: "removed".into(), ..said.clone() }));
+        assert!(!waits(&Status { enrolled: false, ..said.clone() }));
+        assert!(!Before::default().waits(false, &said, start), "a line with a code");
+        let mut before = Before::default();
+        assert!(before.waits(true, &said, start));
+        assert!(before.waits(true, &said, start + Duration::from_secs(40)));
+        assert!(!before.waits(true, &said, start + Before::AT_MOST), "and not for ever");
     }
 }

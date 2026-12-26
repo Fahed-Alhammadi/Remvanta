@@ -64,9 +64,8 @@ Said plainly, because remote control software has to be trusted.
   TigerVNC): adding them, connecting, typing there, sending clipboard text, a browser without `ImageDecoder`,
   a computer that does not answer and a wrong password ([`scripts/e2e-gateway.sh`](../scripts/e2e-gateway.sh)).
 
-- Direct connections with no server ([`scripts/e2e-direct.sh`](../scripts/e2e-direct.sh),
-  [`scripts/e2e-direct-app.sh`](../scripts/e2e-direct-app.sh)): between Linux computers in containers, with the test agent and
-  with the app used by mouse and keyboard as either end; wrong passwords, a removed computer, another computer at
+- Direct connections with no server ([`scripts/e2e-direct.sh`](../scripts/e2e-direct.sh)):
+  between Linux computers in containers, with the test agent; wrong passwords, a removed computer, another computer at
   the same address, a network that is cut. The Windows service was reached this way from another machine through
   Windows' own firewall. By hand, the app on that PC was used as either end and the app on one Mac as the near end,
   each with a Linux test program on the other side. A person also used 0.7.2 from a real Mac to a real Windows PC and

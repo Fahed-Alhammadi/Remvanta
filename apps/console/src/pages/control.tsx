@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Device } from "../api";
+import { allowAccess } from "../readiness";
 import { navigate, useTitle } from "../router";
 import { useSession } from "../session";
 import { Badge, Button, CopyButton, Link, PageHead, RouteBadge, useToast } from "../ui";
@@ -15,7 +16,7 @@ const endings: Record<string, [string, string]> = {
   ended_by_controller: ["You disconnected", "The session is over. Nothing of the screen was kept."],
   ended_by_host: ["The session was ended at that computer", "Someone there stopped it."],
   declined_by_host: ["The request was declined", "The person at that computer said no."],
-  approval_timeout: ["Nobody answered at that computer", "The request waits for a short time and then gives up. To connect when nobody is there, turn on unattended access in Remvanta on that computer."],
+  approval_timeout: ["Nobody answered at that computer", "The request waits for a short time and then gives up. To connect when nobody is there, someone has to allow it on that computer."],
   peer_unverified: ["That computer could not be verified", "Its identity did not pass the checks, so nothing was shown. If it was set up again, an owner can tell you. Otherwise treat this as a warning."],
   device_revoked: ["Access was removed", "This browser or that computer was removed while the session was open."],
   max_duration: ["The session reached its time limit", "Your organization limits how long one session may last."],
@@ -37,7 +38,7 @@ const refusals: Record<string, [string, string]> = {
   BUSY: ["Someone is already connected", "One person at a time can use a computer."],
   MFA_REQUIRED: ["Turn on two-step sign-in first", "Connecting when nobody is there needs it. You set it up on your Account page."],
   STEP_UP_REQUIRED: ["Confirm that it is you", "Sign out and in again with your second step, then connect."],
-  UNATTENDED_OFF: ["Unattended access is off on that computer", "Someone there has to turn it on in Remvanta."],
+  UNATTENDED_OFF: ["Unattended access is off on that computer", "Someone there has to turn it on."],
   UNATTENDED_NOT_ALLOWED: ["The policy does not allow this", "The policy of that computer's group does not let anyone connect when nobody is there."],
   UPDATE_REQUIRED: ["Update Remvanta on that computer", "Its version is too old to be used from a browser when nobody is there."],
 };
@@ -177,6 +178,8 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
 
   const refusal = state.refusal ? refusals[state.refusal] : undefined;
   const ending = refusal ?? endings[state.reason] ?? ["The session ended", state.message || "It ended before the screen could be shown."];
+  // Where the switch for that is depends on the version of the app there.
+  const where = state.refusal === "UNATTENDED_OFF" || (!refusal && state.reason === "approval_timeout") ? ` ${allowAccess(device)}` : "";
   const waiting: Record<string, [string, string]> = {
     preparing: ["Getting this browser ready", "It proves to your server which browser this is."],
     waiting: state.unattended
@@ -254,7 +257,7 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
           {state.phase === "ended" ? (
             <div className="stage-note" role="status">
               <h2>{ending[0]}</h2>
-              <p>{ending[1]}</p>
+              <p>{ending[1]}{where}</p>
               {state.refusal && !refusal && state.message && <p className="small">The server said: {state.message}</p>}
               {state.refusal === "MFA_REQUIRED"
                 ? <Link to="/account" className="button secondary">Open your Account page</Link>

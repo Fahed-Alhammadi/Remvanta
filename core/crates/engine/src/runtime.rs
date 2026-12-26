@@ -44,9 +44,12 @@ use crate::{
 
 mod asking;
 mod direct;
+mod knock;
+#[cfg(test)]
+mod refused_tests;
 
 pub use asking::Asking;
-pub(crate) use asking::Kept;
+pub(crate) use asking::{Kept, needs_confirming};
 use direct::Way;
 
 const APP_CLIENT_ID: &str = "remvanta-desktop";
@@ -68,6 +71,8 @@ const NO_SOUND: &[u8] = br#"{"t":"nosound"}"#;
 const DEVICE_PAGES: usize = 100;
 /// How long a person's yes to a request stays good while the server's grant is awaited.
 const APPROVAL_LIFE: Duration = Duration::from_secs(120);
+/// How much shorter the waits between two sign-ins are. Tests do not wait for minutes.
+const HASTE: u32 = if cfg!(test) { 50 } else { 1 };
 /// How long the server is heard out when a connection is closed.
 const GOODBYE: Duration = Duration::from_secs(2);
 const TOKEN_LIFE: Duration = Duration::from_secs(8 * 60);
@@ -174,6 +179,8 @@ pub enum Command {
     /// Ask a server to add this computer: only its address is needed, and an owner or admin
     /// accepts on its web page. `state` holds the code to compare while it waits. The
     /// switch for unattended access is set as asked for once it is added.
+    /// A computer that is added already may ask only while its server refuses it (`refused` in
+    /// `state`). Until the yes it stays what it is.
     AskToJoin {
         server: String,
         #[serde(default)]
@@ -412,6 +419,9 @@ pub enum Event {
         log_file: String,
         /// Set while this computer asks a server to add it.
         asking: Option<Asking>,
+        /// Empty, or why the server does not let this computer sign in: `removed` (it was removed
+        /// there) or `unknown` (refused again and again, and the server does not say why).
+        refused: String,
     },
     SignInUrl {
         url: String,
@@ -620,8 +630,11 @@ impl Drop for Engine {
 // ------------------------------------------------------------------ inside
 
 enum Internal {
-    /// The signaling connection came up (with the device token) or went down.
-    Online(Option<String>),
+    /// The signaling connection came up (with the device token) or went down. The number is the
+    /// connector's: news of an earlier one says nothing about this computer as it is now.
+    Online(u64, Option<String>),
+    /// What `refused` in `state` is from now on. Empty: a sign-in worked.
+    Refused(u64, &'static str),
     Signal(wire::Envelope),
     Rtc(Uuid, RtcEvent),
     /// News from a thread that sends a file.
@@ -760,6 +773,10 @@ struct Core {
     /// Messages to the server. While it is not reached they wait there for a short time.
     outbox: Outbox,
     connector: Option<tokio::task::JoinHandle<()>>,
+    /// How many connectors there were.
+    connectors: u64,
+    /// Why the server refuses this computer, as `state` says it.
+    refused: &'static str,
     internal: mpsc::UnboundedSender<Internal>,
     internal_rx: Option<mpsc::UnboundedReceiver<Internal>>,
     sessions: HashMap<Uuid, Live>,
@@ -921,6 +938,8 @@ impl Core {
             device_token: None,
             outbox: Outbox::default(),
             connector: None,
+            connectors: 0,
+            refused: "",
             internal,
             internal_rx: Some(internal_rx),
             sessions: HashMap::new(),
@@ -969,14 +988,29 @@ impl Core {
             key_protection: self.key.as_ref().filter(|_| self.enrolled()).map(|k| k.protection().to_owned()).unwrap_or_default(),
             log_file: crate::log::path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
             asking: self.asking(),
+            refused: self.refused.to_owned(),
         });
     }
 
     /// Drops the device key, and removes it from the secure hardware when it lives there.
     fn forget_key(&mut self) {
+        self.refused = "";
         if let Some(key) = self.key.take() {
             key.destroy();
         }
+    }
+
+    /// Makes this a computer that is on no server. The server's address and the person's sign-in stay.
+    fn forget_enrollment(&mut self) -> Result<()> {
+        for id in self.server_sessions() {
+            self.end(id, "unenrolled");
+        }
+        let forgotten = self.store.forget_device();
+        self.identity = self.store.identity();
+        self.forget_key();
+        self.pins.clear();
+        self.direct_listed(&[]);
+        forgotten
     }
 
     /// The local switch, which only counts on an enrolled computer that can host.
@@ -1086,6 +1120,8 @@ impl Core {
         }
         self.outbox.clear();
         self.device_token = None;
+        self.connectors += 1;
+        let number = self.connectors;
         let (Some(api), Some(key), Some(device_id)) = (self.api.clone(), self.key.clone(), self.identity.device_id) else {
             return;
         };
@@ -1100,20 +1136,35 @@ impl Core {
             let mut refusals = 0u32;
             loop {
                 let started = Instant::now();
-                let ended = connect_once(&api, &server, &key, device_id, &config, &unattended, &files_on, &internal, &outbox).await;
+                let ended = connect_once(
+                    &api,
+                    &server,
+                    &key,
+                    device_id,
+                    &config,
+                    &unattended,
+                    &files_on,
+                    (number, &internal),
+                    &outbox,
+                    &mut refusals,
+                )
+                .await;
                 match &ended {
                     Ok(Over::Token) => log!("the device token ran out; signing in to the server again"),
                     Ok(Over::Closed) => log!("the server closed the connection; signing in to it again"),
                     Err(error) => log!("the connection to the server ended after {} s: {error:#}", started.elapsed().as_secs()),
                 }
-                if internal.send(Internal::Online(None)).is_err() {
+                if internal.send(Internal::Online(number, None)).is_err() {
                     return;
+                }
+                if let Some(refused) = ended.as_ref().err().and_then(|error| error.downcast_ref::<knock::Refused>()) {
+                    refusals = refusals.saturating_add(1);
+                    if let Some(word) = knock::refused_as(&refused.0.code, refusals) {
+                        let _ = internal.send(Internal::Refused(number, word));
+                    }
                 }
                 // The server counts refused sign-ins by address: a version that is being tried
                 // and is refused must not shut the door for the other computers here.
-                let refused =
-                    ended.as_ref().err().and_then(|error| error.downcast_ref::<ApiError>()).is_some_and(|error| error.status == 401);
-                refusals += u32::from(refused);
                 if config.trial && refusals >= 2 {
                     log!("the server refuses this version; it does not ask again");
                     return;
@@ -1125,12 +1176,9 @@ impl Core {
                 }
                 // A connection that lasted, or that the server closed, is not a failure: come
                 // straight back.
-                wait = if ended.is_ok() || started.elapsed() > Duration::from_secs(60) {
-                    Duration::from_secs(1)
-                } else {
-                    (wait * 2).min(Duration::from_secs(30))
-                };
-                tokio::time::sleep(wait).await;
+                let how = knock::Ended::of(&ended, started.elapsed());
+                wait = knock::next_wait(wait, how, refusals);
+                tokio::time::sleep(knock::spread(wait, how) / HASTE).await;
             }
         }));
     }
@@ -1272,16 +1320,9 @@ impl Core {
                 self.emit_state();
             }
             Command::Unenroll => {
-                for id in self.server_sessions() {
-                    self.end(id, "unenrolled");
-                }
-                if let Err(error) = self.store.forget_device() {
+                if let Err(error) = self.forget_enrollment() {
                     self.error("STORE", &format!("This computer could not be removed completely: {error}"), None);
                 }
-                self.identity = self.store.identity();
-                self.forget_key();
-                self.pins.clear();
-                self.direct_listed(&[]);
                 self.start_connector();
                 self.emit_state();
             }
@@ -1627,6 +1668,7 @@ impl Core {
         self.identity.unattended = unattended && self.config.can_host;
         self.store.save_identity(&self.identity).map_err(save)?;
         self.key = Some(key);
+        self.refused = "";
         self.start_connector();
         Ok(())
     }
@@ -1725,7 +1767,16 @@ impl Core {
 
     async fn internal(&mut self, event: Internal) {
         match event {
-            Internal::Online(token) => {
+            Internal::Online(number, _) | Internal::Refused(number, _) if number != self.connectors => {}
+            Internal::Refused(_, word) => {
+                // Once the server said that this computer was removed, a refusal without a reason is no news.
+                if word != self.refused && !(word == "unknown" && self.refused == "removed") {
+                    log!("{}", if word.is_empty() { "the server accepts this computer again" } else { "the server refuses this computer" });
+                    self.refused = word;
+                    self.emit_state();
+                }
+            }
+            Internal::Online(_, token) => {
                 let was = self.device_token.is_some();
                 self.device_token = token;
                 if was != self.device_token.is_some() {
@@ -2641,15 +2692,20 @@ async fn connect_once(
     config: &Config,
     unattended: &Arc<std::sync::atomic::AtomicBool>,
     files_on: &Arc<std::sync::atomic::AtomicBool>,
-    internal: &mpsc::UnboundedSender<Internal>,
+    (number, internal): (u64, &mpsc::UnboundedSender<Internal>),
     outbox: &Outbox,
+    refusals: &mut u32,
 ) -> Result<Over> {
     let challenge = api.post("/agent/challenge", json!({}), &Auth::default()).await?;
     let nonce = protocol::decode(challenge["nonce"].as_str().unwrap_or_default())?;
     let token = api
         .post("/agent/auth", json!({"challenge_id": challenge["challenge_id"], "device_id": device_id, "signature": key.sign(&protocol::device_auth_message(device_id, &nonce))?}), &Auth::default())
-        .await?;
+        .await
+        .map_err(|error| if error.status == 401 { anyhow::Error::from(knock::Refused(error)) } else { error.into() })?;
     let token = token["token"].as_str().ok_or_else(|| anyhow!("no token"))?.to_owned();
+    // Whatever becomes of the connection: the server takes this computer.
+    *refusals = 0;
+    let _ = internal.send(Internal::Refused(number, ""));
     let auth = Auth { device_token: Some(token.clone()), access_token: None };
     // The unattended switch is said at once when it changes, not at the next heartbeat:
     // turning it off must not leave a window in which the server still believes it is on.
@@ -2672,7 +2728,7 @@ async fn connect_once(
     let (mut write, mut read) = socket.split();
     let mut outgoing = outbox.open();
     let mut unsent = None;
-    let _ = internal.send(Internal::Online(Some(token)));
+    let _ = internal.send(Internal::Online(number, Some(token)));
     let heard = |text: &str| {
         if let Ok(envelope) = serde_json::from_str::<wire::Envelope>(text) {
             let _ = internal.send(Internal::Signal(envelope));

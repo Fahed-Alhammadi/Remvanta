@@ -12,6 +12,8 @@ pub struct ApiError {
     pub message: String,
     /// No connection to the server came about, so it cannot have done anything.
     pub not_sent: bool,
+    /// Seconds the server asks to wait (`Retry-After`), when it says so.
+    pub retry_after: Option<u64>,
 }
 
 impl std::fmt::Display for ApiError {
@@ -24,7 +26,7 @@ impl std::error::Error for ApiError {}
 
 impl ApiError {
     pub fn new(code: &str, message: &str) -> Self {
-        ApiError { status: 0, code: code.to_owned(), message: message.to_owned(), not_sent: false }
+        ApiError { status: 0, code: code.to_owned(), message: message.to_owned(), not_sent: false, retry_after: None }
     }
 }
 
@@ -99,6 +101,7 @@ impl Api {
                 )
             });
         }
+        let retry_after = response.headers().get("retry-after").and_then(|wait| wait.to_str().ok()?.trim().parse().ok());
         let bytes = response.bytes().await.map_err(|_| ApiError::new("UNREACHABLE", "The connection to your server was lost."))?;
         let value: Value = if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).unwrap_or(Value::Null) };
         if (200..300).contains(&status) {
@@ -110,6 +113,7 @@ impl Api {
             code: error["code"].as_str().unwrap_or("ERROR").to_owned(),
             message: error["message"].as_str().unwrap_or("Something went wrong.").to_owned(),
             not_sent: false,
+            retry_after,
         })
     }
 
@@ -147,6 +151,9 @@ pub fn is_own_network(host: &url::Host<&str>) -> bool {
 
 /// A refusal a person can act on: a code for the app and a sentence for the person.
 pub type Refusal = (&'static str, &'static str);
+
+/// A server from before computers could ask to be added.
+pub const SERVER_TOO_OLD: Refusal = ("SERVER_TOO_OLD", "This server is too old for this app. Update the server first, then try again.");
 
 /// A server address as a person types it, cleaned (no spaces, no slash at the end) and
 /// checked: http or https, nothing after the path, and plain http only on the own network.
@@ -192,7 +199,22 @@ pub fn parse_join_line(line: &str) -> Result<(String, String), Refusal> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_own_network, parse_join_line, server_address, typed_address};
+    use super::{Api, Auth, is_own_network, parse_join_line, server_address, typed_address};
+    use crate::testserver::{Answer, TestServer};
+
+    #[test]
+    fn the_server_says_how_long_to_wait() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        for (said, understood) in [(Some("42"), Some(42)), (Some("Wed, 21 Oct 2026 07:28:00 GMT"), None), (None, None)] {
+            let server = TestServer::start(move |_, _| {
+                let answer = Answer::error(429, "RATE_LIMITED");
+                if let Some(said) = said { answer.with("Retry-After", said) } else { answer }
+            });
+            let error = runtime.block_on(Api::new(&server.address).get("/me", &Auth::default())).unwrap_err();
+            assert_eq!((error.status, error.retry_after), (429, understood), "{said:?}");
+        }
+    }
 
     #[test]
     fn a_pasted_line_gives_the_server_and_the_code() {

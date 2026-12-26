@@ -236,6 +236,11 @@ fn numbers(version: &str) -> Option<[u64; 3]> {
     Some([parts.next()??, parts.next()??, parts.next()??])
 }
 
+/// Whether one version is the other or a newer one. What is no version is neither.
+pub fn at_least(version: &str, other: &str) -> bool {
+    numbers(version).zip(numbers(other)).is_some_and(|(version, other)| version >= other)
+}
+
 /// At the start of a version that is installed: it got in, so its tries and those of older
 /// ones are forgotten. Until then they count, also when it worked and could not be put in
 /// place afterwards. What a
@@ -473,6 +478,13 @@ mod tests {
 
     fn watching(needs: Needs) -> Watch<'static> {
         Watch { version: "0.8.0", needs, limits: LIMITS, ran: None, good: None, dark: None }
+    }
+
+    #[test]
+    fn versions_are_compared_as_numbers() {
+        assert!(at_least("0.10.0", "0.9.3") && at_least("0.11.0", "0.11.0") && at_least("0.11.0.0", "0.11.0"));
+        assert!(!at_least("0.10.0", "0.11.0"));
+        assert!(!at_least("", "0.11.0") && !at_least("0.11.0", "") && !at_least("dev", "dev"));
     }
 
     fn works() -> Works {

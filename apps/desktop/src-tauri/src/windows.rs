@@ -1,10 +1,8 @@
 //! The app's windows: the main one, one question window for each request, and the banner
 //! that stays on screen while this computer is shared.
 
-use remvanta_engine::Command;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
-use crate::frames::Frames;
 use crate::paths;
 use crate::pipe::Pipe;
 use crate::track::Action;
@@ -15,12 +13,12 @@ pub fn question_label(session_id: &str) -> String {
     format!("allow-{session_id}")
 }
 
-/// Whether the Mac's Dock shows the app's icon: only while a window a person works in is
-/// on screen (the main one, or another computer's screen). Closed to the menu bar, the app
+/// Whether the Mac's Dock shows the app's icon: only while the main window is
+/// on screen. Closed to the menu bar, the app
 /// leaves the Dock. With no menu bar icon the Dock icon is the only sign of the app, so it stays.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn dock_wanted(windows: &[(String, bool)], tray: bool) -> bool {
-    !tray || windows.iter().any(|(label, visible)| *visible && (label == "main" || label.starts_with("session-")))
+    !tray || windows.iter().any(|(label, visible)| *visible && label == "main")
 }
 
 /// Puts the Mac's Dock icon as `dock_wanted` says. `gone` is a window that is closing and
@@ -48,8 +46,8 @@ pub fn main(app: &AppHandle) -> tauri::Result<()> {
     }
     let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title(paths::app_name(paths::DEV))
-        .inner_size(980.0, 680.0)
-        .min_inner_size(720.0, 520.0)
+        .inner_size(560.0, 640.0)
+        .min_inner_size(460.0, 480.0)
         .build()?;
     // Closing the window does not stop the app: this computer stays reachable. The tray's
     // menu, or starting the app again, brings the window back.
@@ -73,7 +71,6 @@ pub fn perform(app: &AppHandle, actions: Vec<Action>) {
             Action::CloseQuestion(id) => close(app, &question_label(&id)),
             Action::ShowBanner => banner(app),
             Action::HideBanner => close(app, BANNER),
-            Action::OpenSession(id, peer) => session(app, &id, &peer),
         };
         if let Err(error) = done {
             remvanta_engine::note(&format!("a window could not be changed: {error}"));
@@ -145,38 +142,6 @@ fn banner(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-pub fn session_label(session_id: &str) -> String {
-    format!("session-{session_id}")
-}
-
-/// The other computer's screen, in a window of its own. Closing the window ends the session.
-fn session(app: &AppHandle, session_id: &str, peer: &str) -> tauri::Result<()> {
-    let label = session_label(session_id);
-    if app.get_webview_window(&label).is_some() {
-        return Ok(());
-    }
-    let window = WebviewWindowBuilder::new(app, &label, WebviewUrl::App("index.html".into()))
-        .title(if peer.is_empty() { "Remote computer" } else { peer })
-        .inner_size(1100.0, 720.0)
-        .min_inner_size(520.0, 360.0)
-        .build()?;
-    let (handle, id) = (app.clone(), session_id.to_owned());
-    window.on_window_event(move |event| {
-        if let WindowEvent::Destroyed = event {
-            handle.state::<Frames>().close(&id);
-            let pipe = handle.state::<Pipe>();
-            pipe.closed(&id);
-            if let Ok(session_id) = id.parse() {
-                // Ending a session that has already ended does nothing.
-                pipe.send(Command::End { session_id });
-            }
-            dock(&handle, Some(&session_label(&id)));
-        }
-    });
-    dock(app, None);
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,11 +155,6 @@ mod tests {
         assert!(dock_wanted(&windows(&[("main", true)]), true));
         assert!(!dock_wanted(&windows(&[("main", false)]), true));
         assert!(!dock_wanted(&[], true));
-    }
-
-    #[test]
-    fn another_computers_screen_keeps_the_dock_icon() {
-        assert!(dock_wanted(&windows(&[("main", false), ("session-1", true)]), true));
     }
 
     #[test]

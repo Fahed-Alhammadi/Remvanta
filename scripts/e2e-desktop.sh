@@ -4,28 +4,24 @@
 #   sh scripts/e2e-desktop.sh remvanta:test
 #
 # So far:
-#   1. A first start shows the page that asks for the console's line.
-#   2. The line is typed into that page with the keyboard and Enter is pressed: this
-#      computer is added, with its switch for connecting when nobody is here turned on.
+#   1. A first start shows the page that asks for the server's address.
+#   2. The address is typed with the keyboard and Enter is pressed: the app shows the code
+#      the server shows, and once accepted this computer is added, with access turned on.
 #   3. Started again, the app still knows the computer and no longer asks.
 #   4. Another computer asks to connect: the app asks in a window of its own, nothing is
 #      shared before the answer, Allow is given with the keyboard, the banner shows, the
 #      other computer receives this screen (view only), and the banner goes when it ends.
 #   5. With the switch for connecting when nobody is here, the same happens with no
 #      question, and the banner's Stop button ends the session.
-#   6. The app signs in through the server's page and lists the other computer. Connect
-#      opens a window with that computer's screen. The pointer, a click and a key arrive
-#      there, its second screen can be chosen, clipboard text goes both ways, a file is
-#      sent, End ends it, and when the other computer stops, the window says so. Reached by
-#      its address too, that computer stays one entry, whose Connect uses the address while
-#      the server is away.
+#   6. Used from far, the pointer, a click and a key arrive on this computer's screen and
+#      clipboard text goes both ways. The switch in the window turns access off and on. A
+#      person's sign-in that an older version kept is ended, here and on the server.
 #   7. Once added, the app registers itself to start when its user signs in (a
 #      development build only when the test asks, under its own name). Started with
 #      --background it shows no window and still serves. Started a second time, the
 #      second copy leaves and the first one shows its window.
 #   8. Settings and About: the switch for starting with the computer removes the entry and
-#      is remembered; About shows the version, the license and what is new; Account signs
-#      out. Updates, against a feed and a key made for this run: a new version is found,
+#      is remembered; About shows the version, the license and what is new. Updates, against a feed and a key made for this run: a new version is found,
 #      downloaded in the background and put in place only after "Restart to update"; with
 #      the switch off nothing is looked for until asked; a changed download and a release
 #      this app's own key did not sign are refused. A computer its group may use when nobody
@@ -33,7 +29,6 @@
 #
 # Needs: apps/desktop/build.sh, core/build.sh (the test agent), the server
 # image, Go and openssl. It never reads Keys/.
-# image, Go.
 # Starts the containers remvanta-e2e-desk, remvanta-e2e-desk-a and -b and the network
 # remvanta-e2e-desk, publishes no ports, and removes all of it afterwards.
 # REMVANTA_E2E_SHOTS=<folder> keeps the screenshots.
@@ -58,8 +53,6 @@ cleanup() {
         docker exec "$A" sh -c 'grep -v "Gtk-\|dbind\|OpenH264" /work/app.log | tail -12 | cut -c1-400' >&2 2>/dev/null || true
         echo "---- the page" >&2
         docker exec "$A" sh -c 'cat /work/page.txt' >&2 2>/dev/null || true
-        echo "---- the window of the session" >&2
-        docker exec "$A" sh -c 'cat /work/page.txt.session' >&2 2>/dev/null || true
         echo "---- the other computer" >&2
         docker exec "$B" sh -c 'grep -v OpenH264 /work/controller.log | tail -6 | cut -c1-400' >&2 2>/dev/null || true
     fi
@@ -80,7 +73,6 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "ok: $*"; }
 a() { docker exec -e DISPLAY=:7 "$A" "$@"; }
 b() { docker exec "$B" "$@"; }
-bx() { docker exec -e DISPLAY=:7 "$B" "$@"; } # on the other computer's screen
 
 gobuild "$WORK/testowner" ./cmd/remvanta-testowner linux "$(docker version --format '{{.Server.Arch}}')"
 PASSWORD="e2e-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
@@ -98,6 +90,7 @@ docker cp -q "$WORK/testowner" "$A:/work/testowner"
 docker run -d --name "$B" --network "$NAME" -v remvanta-linux-target:/target:ro remvanta-linux-build sh -c 'mkdir -p /work && sleep infinity' >/dev/null
 docker cp -q "$WORK/testowner" "$B:/work/testowner"
 b test -x "$AGENT" || fail "the test agent is missing: run core/build.sh"
+docker cp -q "$B:$AGENT" "$WORK/agent" && docker cp -q "$WORK/agent" "$A:/work/agent"
 a test -x "$APP" || fail "the desktop app is missing: run apps/desktop/build.sh"
 i=0
 until a curl -fsS "$URL/readyz" >/dev/null 2>&1; do
@@ -148,11 +141,7 @@ until a grep -q '"unattended": *true' /work/joined/identity.json || [ "$i" -ge 2
     sleep 0.5
 done
 a grep -q '"unattended": *true' /work/joined/identity.json || fail "being accepted did not turn on the switch for connecting when nobody is here"
-# Once added, the app turns to its list of computers by itself. Wait for that, or the
-# press below can land just before it.
-page 'control "Computers"' || fail "the app does not show the list of computers after this one was added"
-this_computer || fail "the app does not open its page about this computer"
-page "This computer is added" || fail "the page does not say that this computer is added"
+page "study-pc is connected to remvanta.home" || fail "the window does not say that this computer is connected"
 shot "$id" 02-added
 app_stop
 pass "the app asks, shows the code the server shows, is added once it is accepted, and turns its switch on"
@@ -160,8 +149,7 @@ pass "the app asks, shows the code the server shows, is added once it is accepte
 # ---------------------------------------------------------------- started again
 app_start
 window "Remvanta Dev" >/dev/null || fail "the app did not open its window again"
-this_computer || fail "the app does not open its page about this computer"
-page "This computer is added" || fail "after a restart the app no longer knows this computer"
+page "study-pc is connected to remvanta.home" || fail "after a restart the app no longer knows this computer"
 a grep -q "Your server's address" /work/page.txt && fail "after a restart the app asks for the server again"
 app_stop
 pass "started again, the app still knows this computer"
@@ -186,8 +174,7 @@ sleep 2
 # the page does), a connection is asked.
 app_start -e REMVANTA_UNATTENDED=0
 id=$(window "Remvanta Dev") || fail "the app did not open its window"
-this_computer || fail "the app does not open its page about this computer"
-page "This computer is added" || fail "the page does not show this computer"
+page "is connected to" || fail "the window does not show this computer"
 # The server learns of the switch with the app's next report. Until then it still starts
 # the session as one where nobody is asked, and the app refuses that: try again.
 tries=0 # window() uses i
@@ -229,8 +216,7 @@ app_stop
 a rm -f /work/quit
 app_start -e REMVANTA_UNATTENDED=1 -e REMVANTA_QUIT_FILE=/work/quit
 window "Remvanta Dev" >/dev/null || fail "the app did not open its window"
-this_computer || fail "the app does not open its page about this computer"
-page "On. The people in this computer" || fail "the page does not say that the switch is on"
+page "is connected to" || fail "the window does not show this computer"
 # Asked for by name, so that the server refuses until it has learned of the switch.
 tries=0
 while :; do
@@ -288,210 +274,97 @@ done
 app_stop
 pass "Quit while someone is connected stops the app, and the other computer is told"
 
-# ---------------------------------------------------------------- 6. the app controls
-# The other computer now has two screens, 1280x800 and to its right 1024x768, black, with
-# a white clock near the top left of the first. The test agent shares them and answers
-# requests by itself; its clipboard is a file, and so is the app's in this test.
-owner allow view control clipboard files
-docker cp -q "$ROOT/scripts/lib/two-screens.sh" "$B:/two-screens.sh"
-docker exec -d "$B" sh /two-screens.sh black
-i=0
-until b test -f /work/ready 2>/dev/null; do
-    i=$((i + 1))
-    [ "$i" -le 60 ] || fail "the other computer's two screens did not start"
-    sleep 0.5
-done
-host_start() {
-    docker exec -d -e DISPLAY=:7 "$B" sh -c "echo \$\$ > /work/host.pid; exec $AGENT --state /work/controller host --approve --system-input --clipboard-file /work/host.clip --files-dir /work/host-files > /work/host.log 2>&1"
+# ---------------------------------------------------------------- 6. used from far
+# Control, with nobody asked: the pointer, a click and a key arrive on this app's screen, and clipboard
+# text goes both ways. The clipboard is a file in this test.
+owner allow view control clipboard
+docker exec -d -e DISPLAY=:7 "$A" sh -c 'xev -root -event keyboard -event button > /work/xev.log 2>&1'
+a sh -c 'printf "from this computer" > /work/app.clip'
+b sh -c 'printf "from far" > /work/far.clip'
+app_start -e REMVANTA_UNATTENDED=1 -e REMVANTA_CLIPBOARD_FILE=/work/app.clip
+window "Remvanta Dev" >/dev/null || fail "the app did not open its window"
+page "is connected to" || fail "the app is not connected"
+from_far() { # log, options
+    log=$1
+    shift
+    tries=0
+    until b timeout 60 "$AGENT" --state /work/controller connect "$APP_ID" --unattended "$@" >"$WORK/$log" 2>&1; do
+        tries=$((tries + 1))
+        [ "$tries" -le 5 ] || fail "the computer could not be used from far: $(grep -v '"event":"state"' "$WORK/$log" | tail -2 | cut -c1-300)"
+        sleep 2
+    done
 }
-host_start
-a sh -c 'mkdir -p /work/outbox && printf "a note from the app\n" > /work/outbox/note.txt'
+from_far use.log --control --keys "click:0.25:0.5,wait:500,KeyA,wait:1000" --frames 5
+after=$(a xdotool getmouselocation --shell | tr '\n' ' ')
+echo "    pointer on this app's screen: $after"
+x=$(echo "$after" | sed -n 's/.*X=\([0-9]*\).*/\1/p')
+y=$(echo "$after" | sed -n 's/.*Y=\([0-9]*\).*/\1/p')
+[ "$x" -ge 314 ] && [ "$x" -le 326 ] && [ "$y" -ge 394 ] && [ "$y" -le 406 ] || fail "the pointer is not where it was sent"
+a cat /work/xev.log >"$WORK/xev.log"
+grep -A3 'KeyPress' "$WORK/xev.log" | grep -q 'keycode 38 ' || fail "the key did not arrive as the A key"
+[ "$(grep -c 'KeyPress' "$WORK/xev.log" || true)" = "$(grep -c 'KeyRelease' "$WORK/xev.log" || true)" ] || fail "a key was left held down"
+pass "used from far, the pointer and the A key arrive on this computer, and nothing is left held down"
+from_far fetch.log --frames 5 --clipboard-file /work/far.clip --clipboard-fetch
+[ "$(b cat /work/far.clip)" = "from this computer" ] || fail "this computer's clipboard text did not arrive"
+sleep 1.5
+b sh -c 'printf "from far" > /work/far.clip'
+from_far send.log --frames 5 --clipboard-file /work/far.clip --clipboard-send
+[ "$(a cat /work/app.clip)" = "from far" ] || fail "the clipboard text from far did not arrive"
+app_stop
+pass "clipboard text goes both ways"
 
-# Signing in: the button asks the core, the core hands the app the server's page (a test
-# option writes its address to a file instead of opening a browser), the owner approves.
-app_start -e REMVANTA_SIGN_IN_FILE=/work/signin.url -e REMVANTA_CLIPBOARD_FILE=/work/app.clip -e REMVANTA_SEND_FILE=/work/outbox/note.txt
+# The switch in the window: off, and nobody gets in without a yes from here.
+app_start
 id=$(window "Remvanta Dev") || fail "the app did not open its window"
-page "Sign in to Remvanta" || fail "the app does not ask to sign in"
-press "$id" /work/page.txt "Sign in" || fail "there is no Sign in button"
+page 'control "Allow access to this computer"' || fail "the window has no switch for access"
+press "$id" /work/page.txt "Allow access to this computer" || fail "the switch cannot be pressed"
 i=0
-until a test -s /work/signin.url 2>/dev/null; do
+until a grep -q '"unattended": *false' /work/joined/identity.json; do
     i=$((i + 1))
-    [ "$i" -le 40 ] || fail "the app did not hand over the server's sign-in page"
-    sleep 0.5
-done
-owner approve "$(a cat /work/signin.url)"
-page "Office PC" 60 || fail "the list does not show the other computer after signing in"
-page "Someone there is asked" || fail "the list does not say that someone there is asked"
-a grep -q "^Joined\|$(a hostname)" /work/page.txt && fail "the list shows this computer itself"
-sleep 1
-shot "$id" 05-computers
-pass "the app signs in through the server's page and lists the other computer"
-
-# Connect.
-press "$id" /work/page.txt "Connect to Office PC" || fail "there is no Connect button"
-session=$(window "Office PC" 40) || fail "the window of the session did not open"
-session_page "You control it" 60 || fail "the session did not connect with control"
-i=0
-until a grep -q '^picture [0-9]' /work/page.txt.session 2>/dev/null; do
-    i=$((i + 1))
-    [ "$i" -le 40 ] || fail "the window shows no picture"
+    [ "$i" -le 20 ] || fail "the switch did not turn access off"
     sleep 0.5
 done
 sleep 2
-# Where the picture is inside the window: left, top, width, height, and its own size.
-box() { a sed -n 's/^picture \([0-9 ]*\) of \([0-9]*\) \([0-9]*\)$/\1 \2 \3/p' /work/page.txt.session | tail -1; }
-# shellcheck disable=SC2046  # six numbers
-set -- $(box)
-[ "$5 $6" = "1280 800" ] || fail "the picture is not the other computer's first screen: $5 x $6"
-shot "$session" 06-session
-# The clock's white face is around 130 across and 100 down on that screen; far from it the screen is black.
-light=$(a convert /work/shots/06-session.png -crop "1x1+$(($1 + 130 * $3 / 1280))+$(($2 + 100 * $4 / 800))" -format '%[fx:int(100*mean)]' info:)
-dark=$(a convert /work/shots/06-session.png -crop "1x1+$(($1 + 640 * $3 / 1280))+$(($2 + 600 * $4 / 800))" -format '%[fx:int(100*mean)]' info:)
-[ "$light" -ge 80 ] && [ "$dark" -le 20 ] || fail "the window does not show the other screen (clock $light%, background $dark%)"
-pass "Connect opens a window that shows the other computer's screen"
-
-# A real pointer, button and key. A quarter across and half way down the picture.
-a xdotool mousemove --window "$session" $(($1 + $3 / 4)) $(($2 + $4 / 2))
-sleep 0.7
-a xdotool click 1
-sleep 0.3
-a xdotool windowfocus "$session" key a
-sleep 1.5
-after=$(bx xdotool getmouselocation --shell | tr '\n' ' ')
-echo "    pointer on the other computer: $after"
-x=$(echo "$after" | sed -n 's/.*X=\([0-9]*\).*/\1/p')
-y=$(echo "$after" | sed -n 's/.*Y=\([0-9]*\).*/\1/p')
-[ "$x" -ge 314 ] && [ "$x" -le 326 ] && [ "$y" -ge 394 ] && [ "$y" -le 406 ] || fail "the pointer on the other screen is not where the mouse is in the picture"
-b cat /work/xev.log >"$WORK/xev.log"
-grep -q 'ButtonPress' "$WORK/xev.log" || fail "the click did not reach the other computer"
-grep -A3 'KeyPress' "$WORK/xev.log" | grep -q 'keycode 38 ' || fail "the key did not arrive as the A key"
-pass "the pointer, a click and the A key arrive on the other computer"
-
-# Clipboard text, both ways.
-a sh -c 'printf "from the app" > /work/app.clip'
-press "$session" /work/page.txt.session "Send clipboard" || fail "there is no Send clipboard button"
-session_page "Your clipboard text is now on the other computer" || fail "the window does not say the clipboard was sent"
-[ "$(b cat /work/host.clip)" = "from the app" ] || fail "the clipboard text did not arrive on the other computer"
-sleep 1.5
-b sh -c 'printf "from the other computer" > /work/host.clip'
-press "$session" /work/page.txt.session "Get clipboard" || fail "there is no Get clipboard button"
-session_page "clipboard text is now on this computer" || fail "the window does not say the clipboard was fetched"
-[ "$(a cat /work/app.clip)" = "from the other computer" ] || fail "the other computer's clipboard text did not arrive"
-pass "clipboard text goes to the other computer and comes from it"
-
-# A file. (The test option stands in for the dialog in which a person picks it.)
-press "$session" /work/page.txt.session "Send file" || fail "there is no Send file button"
-session_page "note.txt was sent." || fail "the window does not say the file was sent"
-[ "$(b cat /work/host-files/note.txt)" = "a note from the app" ] || fail "the file did not arrive whole"
-shot "$session" 07-session-file
-pass "a file is sent to the other computer"
-
-# The second screen.
-press "$session" /work/page.txt.session "Screen 2" || fail "the window does not offer the second screen"
+if b timeout 30 "$AGENT" --state /work/controller connect "$APP_ID" --unattended --frames 1 >"$WORK/off.log" 2>&1; then fail "somebody got in although access is off"; fi
+press "$id" /work/page.txt "Allow access to this computer" || fail "the switch cannot be pressed"
 i=0
-until [ "$(box | cut -d' ' -f5-6)" = "1024 768" ]; do
+until a grep -q '"unattended": *true' /work/joined/identity.json; do
+    # Turning it on is asked once more.
+    a grep -q '^control "Allow access" ' /work/page.txt && press "$id" /work/page.txt "Allow access"
     i=$((i + 1))
-    [ "$i" -le 40 ] || fail "the picture did not change to the second screen: $(box)"
+    [ "$i" -le 20 ] || fail "the switch did not turn access on again"
     sleep 0.5
 done
-sleep 1
-# shellcheck disable=SC2046
-set -- $(box)
-a xdotool mousemove --window "$session" $(($1 + $3 / 2)) $(($2 + $4 / 2))
-sleep 1.5
-after=$(bx xdotool getmouselocation --shell | tr '\n' ' ')
-echo "    pointer on the second screen: $after"
-x=$(echo "$after" | sed -n 's/.*X=\([0-9]*\).*/\1/p')
-y=$(echo "$after" | sed -n 's/.*Y=\([0-9]*\).*/\1/p')
-[ "$x" -ge 1784 ] && [ "$x" -le 1800 ] && [ "$y" -ge 376 ] && [ "$y" -le 392 ] || fail "the pointer is not in the middle of the second screen"
-pass "the second screen is shown, and the pointer lands in its middle"
-
-# End.
-press "$session" /work/page.txt.session "End" || fail "there is no End button"
-session_page "The session ended." || fail "the window does not say that the session ended"
-i=0
-until b grep -q '"state":"ended"' /work/host.log 2>/dev/null; do
-    i=$((i + 1))
-    [ "$i" -le 20 ] || fail "the other computer does not know the session ended"
-    sleep 0.5
-done
-presses=$(b grep -c 'KeyPress' /work/xev.log || true)
-releases=$(b grep -c 'KeyRelease' /work/xev.log || true)
-[ "$presses" = "$releases" ] || fail "a key was left held down ($presses pressed, $releases released)"
-press "$session" /work/page.txt.session "Close" || fail "there is no Close button after the end"
-sleep 1
-a xdotool search --onlyvisible --name '^Office PC$' >/dev/null 2>&1 && fail "the window stayed open after Close"
-pass "End ends the session, nothing is left held down, and Close closes the window"
-
-# View only, and the other computer stops in the middle.
-a rm -f /work/page.txt.session
-press "$id" /work/page.txt "View Office PC only" || fail "there is no View only button"
-session=$(window "Office PC" 40) || fail "the window of the second session did not open"
-session_page "View only" 60 || fail "the second session is not view only"
-a grep -q '^control "Send clipboard"' /work/page.txt.session && fail "a view only session offers the clipboard"
-# shellcheck disable=SC2016
-b sh -c 'kill "$(cat /work/host.pid)"'
-session_page "Close" 60 || fail "the window does not notice that the other computer stopped"
-a grep -q 'The app on that computer was closed\|The connection was lost\|stopped on the other computer' /work/page.txt.session \
-    || fail "the window does not say why the session ended: $(a head -3 /work/page.txt.session | tr '\n' ' ')"
-shot "$session" 08-session-ended
-press "$session" /work/page.txt.session "Close" || fail "the ended session's window has no Close"
-pass "a view only session offers no control, and the window says why when the other computer stops"
-
-# The same computer by its address as well. It is on the list once, before it was ever reached that way and after.
-WORD=meadow-lamp-river
-B_IP=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NAME\").IPAddress}}" "$B")
-printf '%s\n' "$WORD" | docker exec -i "$B" sh -c 'cat > /work/word'
-docker exec -d -e DISPLAY=:7 -e REMVANTA_AGENT_NAME="Office PC" "$B" sh -c "echo \$\$ > /work/host.pid; exec $AGENT --state /work/controller host --approve --system-input --direct --direct-password-file /work/word > /work/host.log 2>&1"
-i=0
-until b grep -q '"listening":true' /work/host.log 2>/dev/null; do
-    i=$((i + 1))
-    [ "$i" -le 60 ] || fail "the other computer does not wait for callers"
-    sleep 0.5
-done
-rows() { a grep -c '^control "Connect to ' /work/page.txt || true; }
-[ "$(rows)" = 1 ] || fail "the list does not begin with one computer"
-page 'control "Connect by address"' || fail "the page does not ask for an address"
-# The field is next to its button, which is off while the field is empty.
-# shellcheck disable=SC2046  # two numbers
-set -- $(a sed -n 's/^control "Connect by address" \([0-9]*\) \([0-9]*\).*$/\1 \2/p' /work/page.txt | head -1)
-a xdotool mousemove --window "$id" $(($1 - 250)) "$2" click 1
-a xdotool type --delay 5 "$B_IP"
-a xdotool key Return
-page "Password of $B_IP" || fail "no password is asked for"
-a xdotool type --delay 5 "$WORD"
-a xdotool key Return
-session=$(window "Office PC" 40) || fail "the address did not open the computer"
-session_page "You control it" 60 || fail "the session by address did not connect"
-press "$session" /work/page.txt.session "End" || fail "there is no End button"
-press "$session" /work/page.txt.session "Close" || fail "the ended session's window has no Close"
-page " · $B_IP" || fail "the computer's entry does not show its address"
-[ "$(rows)" = 1 ] || fail "the same computer is on the list twice: $(a grep '^control "Connect to ' /work/page.txt | tr '\n' ' ')"
-sleep 1
-shot "$id" 19-one-entry
-pass "a computer of the server that is also reached by its address is on the list once"
-
-# With the server away, the same button uses the address.
-docker pause "$NAME" >/dev/null
-i=0
-until a grep -qF "By address" /work/page.txt && ! a grep -qF "Someone there is asked" /work/page.txt; do
-    i=$((i + 1))
-    [ "$i" -le 160 ] || fail "the entry does not go over to the address when the server is away"
-    sleep 0.5
-done
-a rm -f /work/page.txt.session
-press "$id" /work/page.txt "Connect to Office PC" || fail "the entry has no Connect while the server is away"
-session=$(window "Office PC" 40) || fail "Connect did not use the address while the server was away"
-session_page "You control it" 60 || fail "the session by address did not connect while the server was away"
-press "$session" /work/page.txt.session "End" || fail "there is no End button"
-press "$session" /work/page.txt.session "Close" || fail "the ended session's window has no Close"
-docker unpause "$NAME" >/dev/null
-page "Someone there is asked" 160 || fail "the entry does not go back to the server when that is there again"
-[ "$(rows)" = 1 ] || fail "the same computer is on the list twice after the server came back"
-# shellcheck disable=SC2016
-b sh -c 'kill "$(cat /work/host.pid)"'
 app_stop
-pass "while the server is away the same Connect uses the address, and goes back to the server after"
+pass "the switch in the window turns access off and on"
+
+# A sign-in of a person that an older version kept is ended, here and on the server.
+docker exec -d "$A" sh -c "/work/agent --state /work/joined sign-in > /work/app.signin 2>&1"
+i=0
+until a grep -q '^OPEN ' /work/app.signin 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -le 100 ] || fail "no sign-in page was asked for"
+    sleep 0.2
+done
+owner approve "$(a sed -n 's/^OPEN //p' /work/app.signin)"
+i=0
+until a test -s /work/joined/refresh.token; do
+    i=$((i + 1))
+    [ "$i" -le 40 ] || fail "the test could not sign a person in"
+    sleep 0.5
+done
+sleep 1
+app_start
+i=0
+while a test -e /work/joined/refresh.token; do
+    i=$((i + 1))
+    [ "$i" -le 40 ] || fail "the app kept the sign-in of a person"
+    sleep 0.5
+done
+owner audit auth.app_signed_out | grep -q . || fail "the server was not told that the sign-in is over"
+page "is connected to" || fail "signing the person out took this computer off its server"
+app_stop
+pass "a person's sign-in left by an older version is ended, and the computer stays connected"
 
 # ---------------------------------------------------------------- 7. starting with the computer
 # A development build registers nothing: the place is shared with an installed Remvanta.
@@ -499,8 +372,7 @@ pass "while the server is away the same Connect uses the address, and goes back 
 ENTRY=/work/config/autostart/remvanta-dev.desktop
 app_start -e XDG_CONFIG_HOME=/work/config
 id=$(window "Remvanta Dev") || fail "the app did not open its window"
-this_computer || fail "the app does not open its page about this computer"
-page "This computer is added" || fail "the app no longer knows this computer"
+page "is connected to" || fail "the app no longer knows this computer"
 a test ! -e /work/config/autostart || fail "a development build registered itself to start with the computer"
 app_stop
 app_start -e XDG_CONFIG_HOME=/work/config -e REMVANTA_AUTOSTART_TEST=1
@@ -637,8 +509,7 @@ installed() { a cmp -s /work/app/Remvanta.AppImage "$APP"; }
 trial() { printf 'says 99.0.0\nstart 40\nreach 10\nsteady 3\n%s\n' "${1:-}" | docker exec -i "$A" sh -c 'cat > /work/trial-test'; }
 trial
 # The copy that started by itself after an update or a failed trial.
-# It is stopped only once it has started for good: ended while it renews the person's sign-in,
-# whose token works once, it would be signed out.
+# It is stopped only once it has started for good.
 after_stop() {
     i=0
     # shellcheck disable=SC2016
@@ -737,13 +608,7 @@ page "Could not look for a new version" 60 || fail "the app's own key accepted a
 if installed; then fail "a release the app's key does not know was put in place"; fi
 pass "the key built into the app refuses a release it did not sign"
 
-# Account: everything about the sign-in, and the way out.
-press "$id" /work/page.txt "Account: admin" || fail "Settings has no account card"
-page "User name" || fail "the Account page does not show the account"
-press "$id" /work/page.txt "Sign out" || fail "the Account page has no Sign out"
-page "Not signed in" || fail "Sign out did not sign out"
 app_stop
-pass "the Account page shows the account and signs out"
 
 # Nobody chose anything: a computer that lets its group in when nobody is here installs
 # the version by itself and starts again, with no button pressed.

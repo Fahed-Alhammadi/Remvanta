@@ -17,12 +17,9 @@ use remvanta_engine::{AudioMode, ClipboardMode, Config, Front, InputMode, Update
 
 use super::direct;
 use super::seat::{self, Change, Facts, Screen};
-use super::{Status, Word, host, x11};
+use super::{Status, VERSION, Word, host, x11};
 use crate::paths::DEV;
 use crate::trial::{self, Verdict};
-
-/// The version this program says it is (a test build may say another one).
-const VERSION: &str = env!("REMVANTA_VERSION_SAID");
 
 /// Set in a service that is being tried, and in its helper: they work in the folder of the
 /// trial and touch nothing of the installed service's.
@@ -118,10 +115,13 @@ fn carry(word: Word) -> Result<String, String> {
         Word::Join { server, name } => join(&server, name.as_deref(), asks()),
         Word::Unattended(on) => set("unattended", on),
         Word::Files(on) => set("files", on),
-        Word::Setup { server, name } => install().and_then(|installed| match server {
-            Some(server) => join(&server, name.as_deref(), asks()).map(|added| format!("{installed}\n{added}")),
-            None => Ok(installed),
-        }),
+        // An address that cannot work is refused before anything is set up.
+        Word::Setup { server: Some(server), name } => {
+            super::can_be_asked(&server, waits())?;
+            let installed = install()?;
+            join(&server, name.as_deref(), asks()).map(|added| format!("{installed}\n{added}"))
+        }
+        Word::Setup { server: None, .. } => install(),
         Word::Direct if !serving() => Err("Install the service first: sudo remvanta service-install".into()),
         _ => Ok(String::new()),
     }
@@ -151,11 +151,17 @@ pub fn converse<T>(service: bool, words: &str, talk: impl FnOnce(&mut direct::Ta
     })?;
     let (Some(says), Some(hears)) = (asked.stdin.take(), asked.stdout.take()) else { return Err("no way to talk to the program".into()) };
     let mut both = direct::Talk { hears: Box::new(std::io::BufReader::new(hears)), says: Box::new(says) };
-    // The first thing it says is whether its own command worked.
-    let result = both.answer().and_then(|_| talk(&mut both));
+    // The first thing it says is whether its own command worked. When it says nothing at all it
+    // may never have run: the system's question was refused.
+    let first = both.answer();
+    let silent = first.as_ref().is_err_and(|error| error == direct::STOPPED);
+    let result = first.and_then(|_| talk(&mut both));
     drop(both);
-    let _ = asked.wait();
-    result
+    let ended = asked.wait().ok().and_then(|status| status.code());
+    match seat::refusal(ended).filter(|_| silent) {
+        Some(why) => Err(why.into()),
+        None => result,
+    }
 }
 
 /// An administrator's command says what happened, in the terminal it was typed in.
@@ -174,6 +180,11 @@ fn told(result: Result<String, String>) -> i32 {
 
 fn is_root() -> bool {
     std::fs::read_to_string("/proc/self/status").ok().and_then(|status| seat::acting_user(&status)) == Some(0)
+}
+
+/// Whether this command waits until the PC is added, and can ask whoever started it.
+fn waits() -> bool {
+    !std::env::args().any(|word| word == super::NO_WAIT)
 }
 
 fn asks() -> bool {
@@ -219,6 +230,33 @@ fn tool(name: &str, arguments: &[&str]) -> Result<String, String> {
 /// Whether the service is set up on this computer.
 pub fn installed() -> bool {
     unit_file().exists()
+}
+
+/// Whether the service runs, and whether it starts with the computer, as any user may see it.
+pub fn alive() -> (bool, bool) {
+    let wanted = Path::new("/etc/systemd/system/multi-user.target.wants").join(seat::unit_name(DEV));
+    let pid = std::fs::read_to_string(seat::status_dir(DEV).join("service.pid")).ok().and_then(|text| text.trim().parse::<i32>().ok());
+    (pid.is_some_and(is_service), std::fs::symlink_metadata(wanted).is_ok())
+}
+
+/// The number may belong to another program by now, so its words are looked at. Where the system
+/// hides the processes of others, that there is one must do.
+fn is_service(pid: i32) -> bool {
+    // SAFETY: signal 0 is never sent; it only asks whether there is such a process.
+    let there = pid > 1 && (unsafe { libc::kill(pid, 0) } == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM));
+    there && std::fs::read(Path::new("/proc").join(pid.to_string()).join("cmdline")).map_or(true, |line| seat::is_service(&line))
+}
+
+/// Why the service cannot be set up here from the app's window, or empty.
+pub fn lacks() -> &'static str {
+    let set = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+    let wayland = set("WAYLAND_DISPLAY").is_some() || set("XDG_SESSION_TYPE").is_some_and(|kind| kind == "wayland");
+    seat::lacks(Path::new("/run/systemd/system").is_dir(), wayland, has_pkexec())
+}
+
+fn has_pkexec() -> bool {
+    on_this_pc("pkexec")
+        || std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("pkexec").is_file()))
 }
 
 /// What the service says about itself, for the app. None when it has not said anything.
@@ -335,6 +373,13 @@ fn install() -> Result<String, String> {
     let folder = seat::program_dir(DEV);
     let own = std::env::current_exe().map_err(|e| e.to_string())?;
     let scratch = folder.with_extension("new");
+    let there = || std::fs::read(seat::program(&folder, false)).ok().and_then(|bytes| seat::version_in(&bytes));
+    if installed() && !own.starts_with(&folder) && super::keeps_program(there().as_deref(), VERSION) {
+        trusted(&folder)?;
+        tool("systemctl", &["enable", unit])?;
+        tool("systemctl", &["start", unit])?;
+        return Ok(format!("The Remvanta service is running ({unit}). Its program is newer than this one and stays."));
+    }
     if installed() {
         let _ = tool("systemctl", &["stop", unit]);
     }
@@ -400,7 +445,7 @@ fn join(server: &str, name: Option<&str>, ask: bool) -> Result<String, String> {
     if !serving() {
         return Err("Install the service first: sudo remvanta service-install".into());
     }
-    host::join(&state_dir(), server, name, ask, !std::env::args().any(|word| word == super::NO_WAIT), host::same_code_typed)
+    host::join(&state_dir(), server, name, ask, waits(), host::same_code_typed)
 }
 
 fn set(what: &str, on: bool) -> Result<String, String> {

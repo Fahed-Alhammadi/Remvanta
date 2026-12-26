@@ -22,6 +22,7 @@ pub mod input;
 pub mod keys;
 #[cfg(target_os = "linux")]
 mod linux;
+mod look;
 #[cfg(target_os = "macos")]
 mod macos;
 mod outbox;
@@ -29,6 +30,8 @@ pub mod permissions;
 mod rtc;
 mod runtime;
 mod store;
+#[cfg(test)]
+mod testserver;
 pub mod update;
 #[cfg(windows)]
 mod windows;
@@ -46,6 +49,7 @@ pub use direct::{
     password::{PasswordFile, make as make_password},
 };
 pub use input::{InputEvent, InputMode};
+pub use look::{LookFailed, ServerFound, look_at_server};
 pub use runtime::{Asking, Command, Config, Engine, Event, Frame, FrameSink, Known};
 pub use store::copy_identity;
 pub use update::UpdateConfig;

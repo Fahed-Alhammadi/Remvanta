@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Remvanta connects to your Remvanta server, and finds and connects to your other computers on your local network.</string>
+	<string>Remvanta connects to your Remvanta server, and to the browsers and computers you allow to use this Mac on your local network.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_remvanta._tcp</string>

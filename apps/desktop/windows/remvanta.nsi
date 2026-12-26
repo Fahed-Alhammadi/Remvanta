@@ -15,8 +15,9 @@
 ;   /R  start Remvanta again when done
 ; and the app looks for uninstall.exe next to itself to know it was installed this way.
 ;
-; The system service (reach this PC before anyone has signed in) is an option. It needs an
-; administrator once, and the server's address:
+; A person is asked nothing about the system service (reach this PC before anyone has signed in):
+; the app asks for the server's address and sets the service up, because it can show the code and
+; say what went wrong. Scripts can have it set up here:
 ;   /SERVICE          set the service up (Windows asks for an administrator)
 ;   /SERVER=<address> and ask this server to add this PC; it is accepted on the server's web page
 ; The service updates itself. It runs the next version of this installer with
@@ -76,14 +77,12 @@ VIAddVersionKey "LegalCopyright" "(c) Fahed Alhammadi"
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
 !include "LogicLib.nsh"
-!include "nsDialogs.nsh"
 
 Var Passive
 Var Restart
 Var ExtractOnly
 Var Service
 Var Server
-Var ServerField
 
 !define MUI_ICON "${ICON}"
 !define MUI_UNICON "${ICON}"
@@ -92,7 +91,6 @@ Var ServerField
 ; During an update no page asks anything.
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipWhenPassive
 !insertmacro MUI_PAGE_WELCOME
-Page custom ServicePage ServicePageLeave
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipWhenPassive
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${EXE}"
@@ -177,64 +175,6 @@ Function .onInit
     StrCpy $Service 1
   ${EndIf}
   ClearErrors
-FunctionEnd
-
-; The page that offers the system service. Not shown during an update: the service, where
-; it is set up, updates itself.
-Var ServiceBox
-Function ServicePage
-  ${If} $Passive == 1
-    Abort
-  ${EndIf}
-  !insertmacro MUI_HEADER_TEXT "Reach this PC when nobody is signed in" "Optional. Needs an administrator once."
-  nsDialogs::Create 1018
-  Pop $R6
-  ${NSD_CreateCheckbox} 0 0 100% 12u "Also reach this PC at its sign-in screen and while it is locked"
-  Pop $ServiceBox
-  ${If} $Service == 1
-    ${NSD_Check} $ServiceBox
-  ${EndIf}
-  ${NSD_CreateLabel} 0 20u 100% 36u "This sets up the Remvanta service, which starts with Windows. This PC can then be reached before anyone has signed in. Type your server's address here. After that, accept this PC on the server's web page:"
-  Pop $R6
-  ${NSD_CreateText} 0 60u 100% 12u "$Server"
-  Pop $ServerField
-  ${NSD_CreateLabel} 0 78u 100% 24u "Leave the box unticked to use ${APP} as an ordinary app. It then makes this PC reachable only while you are signed in."
-  Pop $R6
-  nsDialogs::Show
-FunctionEnd
-
-Function ServicePageLeave
-  ${NSD_GetState} $ServiceBox $R6
-  ${NSD_GetText} $ServerField $Server
-  ${If} $R6 == ${BST_CHECKED}
-    StrCpy $Service 1
-    ${If} $Server == ""
-      MessageBox MB_OK|MB_ICONEXCLAMATION "Type your server's address, or untick the box."
-      Abort
-    ${EndIf}
-    ; Without https the code has to be compared once more, which this window cannot ask for.
-    StrCpy $R9 $Server 7
-    ${If} $R9 == "http://"
-      MessageBox MB_OK|MB_ICONEXCLAMATION "This page needs an address that starts with https://. For a server without https, untick the box, finish, and add this PC in ${APP}."
-      Abort
-    ${EndIf}
-    ; The address is handed to the setup step between quotes: it must have none itself.
-    StrCpy $R7 0
-    ${Do}
-      StrCpy $R9 $Server 1 $R7
-      ${If} $R9 == ""
-        ${ExitDo}
-      ${EndIf}
-      ${If} $R9 == '"'
-      ${OrIf} $R9 == " "
-        MessageBox MB_OK|MB_ICONEXCLAMATION "That is not an address: it has no spaces and no quotes."
-        Abort
-      ${EndIf}
-      IntOp $R7 $R7 + 1
-    ${Loop}
-  ${Else}
-    StrCpy $Service 0
-  ${EndIf}
 FunctionEnd
 
 Function SkipWhenPassive
@@ -414,7 +354,7 @@ Section "Remvanta" SecMain
     ${If} ${Errors}
       DetailPrint "The Remvanta service was not set up"
       SetErrorLevel 2
-      MessageBox MB_OK|MB_ICONEXCLAMATION "The Remvanta service was not set up, because Windows got no administrator's yes. ${APP} works without it while you are signed in. You can set the service up later in ${APP}, under This computer." /SD IDOK
+      MessageBox MB_OK|MB_ICONEXCLAMATION "The Remvanta service was not set up, because Windows got no administrator's yes. ${APP} works without it while you are signed in. You can set the service up later in the window of ${APP}." /SD IDOK
     ${EndIf}
   ${EndIf}
 SectionEnd
@@ -436,7 +376,16 @@ Section "Uninstall"
   SetRegView lastused
   ${If} $R7 != ""
   ${AndIf} ${FileExists} "$INSTDIR\${EXE}"
+    ClearErrors
     ExecShellWait "runas" "$INSTDIR\${EXE}" "service-uninstall" SW_HIDE
+    ; Not started at all: the administrator question was answered with No. Without the app the
+    ; service would go on sharing this PC, and nothing here would show it.
+    ${If} ${Errors}
+    ${AndIfNot} ${Silent}
+      MessageBox MB_OK|MB_ICONEXCLAMATION "${APP} was not removed, because Windows got no administrator's yes. The Remvanta service on this PC can only be removed by an administrator. Nothing was changed."
+      SetErrorLevel 2
+      Abort "Nothing was removed."
+    ${EndIf}
   ${EndIf}
   ; The firewall rule for direct connections, if this PC ever had one. Reading the list needs
   ; no administrator; removing a rule does.

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Device, Policy } from "./api";
-import { listed, missing, remarks } from "./readiness";
+import { allowAccess, listed, missing, remarks } from "./readiness";
 
 const policy: Policy = {
   id: "p", name: "Standard", revision: 1, allowed_capabilities: ["view", "control", "clipboard"], unattended_allowed: true, browser_unattended_allowed: false,
@@ -91,6 +91,37 @@ describe("what a computer lacks to be reached with nobody there", () => {
   it("says that an app up to 0.10.0 does not tell when it takes no requests at all", () => {
     expect(remarks({ ...good, os_version: "27.2", platform: "macos" }).join(" ")).toContain("Allow requests to connect");
     expect(remarks({ ...good, os_version: "27.2", platform: "macos", agent_version: "0.10.1" }).join(" ")).not.toContain("Allow requests to connect");
+  });
+
+  it("names the window that is on that computer: the new one from 0.11.0 on, the old pages before", () => {
+    const fix = (d: Partial<Device>, code: string) => missing({ ...good, ...d }, { version: "0.11.0", policy }).find((m) => m.code === code)!.fix;
+    const now = { agent_version: "0.11.0" };
+    const app = { os_version: "Windows 11" };
+    expect(fix({ ...now, ...app }, "no_service")).toContain('Open Remvanta there and choose "Set up the service"');
+    expect(fix(app, "no_service")).toContain('This computer, "Set up the service"');
+    for (const system of [{}, app]) {
+      const said = fix({ ...now, ...system, unattended_enabled: false }, "switch_off");
+      expect(said).toBe('Open Remvanta there and turn on "Allow access to this computer".');
+    }
+    expect(fix({ unattended_enabled: false }, "switch_off")).toContain("People in this PC's group connect when nobody is here");
+    expect(fix({ ...app, unattended_enabled: false }, "switch_off")).toContain("Allow connections when nobody is here");
+    const mac = { platform: "macos" as const, os_version: "27.2", readiness: { screen: "denied", control: "denied", audio: "unknown" } };
+    expect(fix({ ...now, ...mac }, "screen")).toContain('"Allow Screen Recording"');
+    expect(fix({ ...now, ...mac }, "control")).toContain('"Allow Accessibility"');
+    expect(fix(mac, "screen")).not.toContain('"Allow Screen Recording"');
+    expect(fix(mac, "control")).not.toContain('"Allow Accessibility"');
+  });
+
+  it("does not say of a new app that it connects to other computers", () => {
+    const nothing = { capabilities: [], readiness: { screen: "unknown", control: "granted", audio: "unknown" } };
+    const title = (agent_version: string) => missing({ ...good, ...nothing, agent_version }, { version: "0.11.0", policy })[0]!.title;
+    expect(title("0.10.0")).toContain("only connects to other computers");
+    expect(title("0.11.0")).toBe("The app there does not share the computer");
+  });
+
+  it("takes an app without a release number for a new one", () => {
+    expect(allowAccess({ ...good, agent_version: "dev" })).toContain("Allow access to this computer");
+    expect(allowAccess({ ...good, agent_version: undefined })).toContain("Allow access to this computer");
   });
 
   it("leaves out the app's own entry on a PC that the service shares", () => {

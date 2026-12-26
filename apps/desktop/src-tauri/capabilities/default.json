@@ -2,6 +2,6 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "What the app's own pages may ask the app to do.",
-  "windows": ["main", "allow-*", "banner", "session-*"],
-  "permissions": ["core:default", "core:window:allow-set-fullscreen", "core:window:allow-close", "core:window:allow-set-title"]
+  "windows": ["main", "allow-*", "banner"],
+  "permissions": ["core:default"]
 }

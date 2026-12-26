@@ -52,9 +52,9 @@ type device struct {
 	Readiness          *readiness `json:"readiness,omitempty"`
 	LastSeenAt         *time.Time `json:"last_seen_at,omitempty"`
 	CreatedAt          time.Time  `json:"created_at"`
-	// AppOnly: the app on a PC that the system service shares. It connects to other
-	// computers; nobody connects to it. HandoverFrom is, on the service's device, the
-	// app's entry whose place it took.
+	// AppOnly: the app on a PC that the system service shares. Nobody connects to it, and
+	// lists and counts leave it out. HandoverFrom is, on the service's device, the app's
+	// entry whose place it took.
 	AppOnly      bool       `json:"app_only,omitempty"`
 	HandoverFrom *uuid.UUID `json:"handover_from,omitempty"`
 }
@@ -151,6 +151,11 @@ func (s *Server) listDevices(q *request) error {
 			return errField("status", "Not a known status.")
 		}
 	}
+	// The app's own entry on a PC that the service shares is no computer to look for.
+	appOnly := q.r.URL.Query().Get("app_only")
+	if appOnly != "" && appOnly != "true" && appOnly != "false" {
+		return errField("app_only", "Must be true or false.")
+	}
 	search := q.r.URL.Query().Get("q")
 	if len(search) > 128 {
 		return errField("q", "At most 128 characters.")
@@ -158,8 +163,8 @@ func (s *Server) listDevices(q *request) error {
 	// The search text is data, never a pattern: escape LIKE's own characters.
 	like := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(search) + "%"
 	rows, err := s.db.Query(q.ctx(), `SELECT `+deviceColumns+` FROM devices d WHERE d.id > $4 AND ($5::uuid IS NULL OR d.group_id = $5)
-		AND d.name ILIKE $6 AND ($8::text IS NULL OR `+deviceStatusSQL("$9")+` = $8)`+deviceVisible+` ORDER BY d.id LIMIT $7`,
-		s.tenantID, seesAllDevices(q.sess.User.Role), q.sess.User.ID, after, groupID, like, limit+1, status, s.now().Add(-offlineAfter))
+		AND d.name ILIKE $6 AND ($8::text IS NULL OR `+deviceStatusSQL("$9")+` = $8) AND ($10 OR NOT d.app_only)`+deviceVisible+` ORDER BY d.id LIMIT $7`,
+		s.tenantID, seesAllDevices(q.sess.User.Role), q.sess.User.ID, after, groupID, like, limit+1, status, s.now().Add(-offlineAfter), appOnly == "true")
 	if err != nil {
 		return err
 	}
@@ -514,6 +519,9 @@ func (s *Server) agentEnroll(q *request) error {
 }
 
 // agentAuth gives an enrolled device a short-lived token in exchange for a signed nonce.
+// A removed device that proves its key is told that it was removed. It is not counted
+// against its address: apps up to 0.10 ask again every 30 seconds for ever, which would lock
+// out every other computer behind the same address.
 func (s *Server) agentAuth(q *request) error {
 	var body struct {
 		ChallengeID uuid.UUID `json:"challenge_id"`
@@ -528,20 +536,25 @@ func (s *Server) agentAuth(q *request) error {
 		return errRateLimited(wait)
 	}
 	token, expires := secure.NewToken(), s.now().Add(deviceTokenTTL)
-	ok := false
+	ok, removed := false, false
 	err := s.tx(q.ctx(), func(tx pgx.Tx) error {
 		nonce, found, err := s.takeChallenge(q, tx, body.ChallengeID)
 		if err != nil || !found {
 			return err
 		}
 		var raw []byte
-		if err := tx.QueryRow(q.ctx(), `SELECT public_key FROM devices WHERE id=$1 AND tenant_id=$2 AND revoked_at IS NULL`, body.DeviceID, s.tenantID).Scan(&raw); isNoRows(err) {
+		var revoked bool
+		if err := tx.QueryRow(q.ctx(), `SELECT public_key, revoked_at IS NOT NULL FROM devices WHERE id=$1 AND tenant_id=$2`, body.DeviceID, s.tenantID).Scan(&raw, &revoked); isNoRows(err) {
 			return nil
 		} else if err != nil {
 			return err
 		}
 		pub, _, err := secure.ParsePublicKey(secure.Encode(raw))
 		if err != nil || !secure.VerifySignature(pub, secure.DeviceAuthMessage(body.DeviceID, nonce), body.Signature) {
+			return nil
+		}
+		if revoked {
+			removed = true
 			return nil
 		}
 		ok = true
@@ -553,6 +566,9 @@ func (s *Server) agentAuth(q *request) error {
 	})
 	if err != nil {
 		return err
+	}
+	if removed {
+		return errDeviceRemoved
 	}
 	if !ok {
 		s.limiter.fail(key, s.now())

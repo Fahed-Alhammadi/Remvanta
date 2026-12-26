@@ -107,3 +107,27 @@
 - [ ] Linux and Windows builds, scripts (`e2e-desktop.sh` turned round, `e2e-direct-app.sh` removed, `app-window.sh`, `start-check.ps1`, `service-test.ps1`, `shot.mjs`, `e2e-core.sh`, `ci.yml`), a window check on the virtual PC with the service, stopped service, removed service entry.
 - [ ] Development builds of v0.10.0 and v0.8.0 take the new version: app on a server, app with its port open, service with an "(app)" entry, service set up and not added. After each, connect.
 - [ ] Security review of the service and of asking again. Documents. Commit.
+
+## After the first review (2026-12-27): decisions and added interfaces
+
+**Engine and server**
+- `/agent/auth` answers with `app_only: bool` beside the token (server); `Event::State` gains `app_only: bool` (engine, false with an older server; kept while offline; cleared by a new enrollment). `Command::AskToJoin` also works while `app_only` is true.
+- The new enrollment is written before the old one is removed, asking.json last (finding E1). `Unenroll`, `ForgetServer` and a changed server take an open request back (E4). The wait after a 429 is `Retry-After`, but 5 minutes at most: asking while the address is shut costs nothing (E3). `look_at_server` leaves a hanging name lookup behind (E5).
+- A refusal for a device id the server does not know is not counted against the address: several computers of one home would shut each other out after a restored backup (E2). A wrong signature for a known, live device is counted as before.
+- Moving a PC to another group moves its hidden app entry (S2). **Removing a PC that the service shares also removes its hidden app entry when that app is 0.11 or newer**: such an app offers "Add this PC again", so the old way back is not needed and would only make a second entry (S3). For older apps the way back stays as it is, in the PC's group.
+- Page texts: S1 (both windows named for a PC with the service), S4, S5.
+
+**App**
+- New administrator's word `service-leave`: the service forgets its server (`Command::Unenroll` in the helper, left as a wish like the switches). Tauri command `service_leave() -> Result<(), String>`.
+- New Tauri command `set_up_service() -> Result<(), String>`: the whole hand-over, resolves when the service shares this PC and rejects with a sentence. `handover` leaves the list of `core_send`; the event `SERVICE_SETUP` goes.
+- One action that needs an administrator at a time: a second call is rejected with "An administrator is being asked already."
+- `Standing` gains `busy: String`: `""`, `"setup"` (a hand-over or a setup runs), `"asked"` (an administrator is being asked for something else).
+- `app_only` and no service on this PC: kind `service_stopped`, by_service true, and `service_repair` sets the service up again with the identity it still has (T1). `app_only` and a service that is on no server: `not_added`, by_service true. A note `handed-over` in the app's folder says the same while the server is away or older.
+- `install()` prepares first and stops last, and starts the old service again after any error (T2). An update waits while somebody else holds the core (T4). The mark follows the same rule as `app_shares` (T5). The comment on direct connections says what is true: they end when their move fails (T3; they are removed in the next part anyway).
+- `add_here` for a service over plain http rejects with the sentence that names the command; the window shows it.
+
+**Window**
+- What runs, what was wanted and what went wrong lives in one store above the pages, and so does what was typed on the first page (W1, W2, W6, W11). While `busy` is set: one sentence, no button.
+- "Add this PC again" opens the first page with the old address filled in, so that it can be changed (W3). "Remove this computer" is there for the service too and calls `service_leave`; the text says that the entry on the web page has to be removed there.
+- `after_restart` is only shown as `Yes` while access is on; not shown for `no_screen` (W5). With access off the service is not offered.
+- All other findings W4, W7 to W10, W12 to W14 as proposed by the review.

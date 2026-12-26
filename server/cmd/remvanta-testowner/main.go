@@ -197,8 +197,8 @@ func main() {
 			fmt.Println(meta["direction"], meta["bytes"])
 		}
 	case "devices":
-		// Prints "name|app or pc" for each device, one a line.
-		for _, item := range must("GET", "/devices", nil, 200)["items"].([]any) {
+		// Prints "name|app or pc" for each device, one a line. Also the entries the list leaves out.
+		for _, item := range must("GET", "/devices?app_only=true", nil, 200)["items"].([]any) {
 			device := item.(map[string]any)
 			kind := "pc"
 			if device["app_only"] == true {

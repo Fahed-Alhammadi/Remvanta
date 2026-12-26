@@ -506,60 +506,38 @@ grep -q 'PEER_UNVERIFIED' "$WORK/changed.log" || fail "a changed key gave anothe
 pass "a device whose key changed is refused (PEER_UNVERIFIED)"
 
 # The Mac app itself, with its key in the Secure Enclave (only when asked for: it opens a
-# window). It enrolls, signs in to the server and connects to the test host, so the server
-# and another device both check signatures that the Secure Enclave made.
+# window). It asks to be added and is accepted, and the test's controller connects to it, so the
+# server and another device both check signatures that the Secure Enclave made. It shares a
+# drawn picture, never this Mac's screen.
 #   REMVANTA_E2E_MAC_APP="$PWD/apps/desktop/build/Debug/Remvanta Dev.app"
 #   REMVANTA_E2E_MAC_NAME   the name the Mac gets
 if [ -n "${REMVANTA_E2E_MAC_APP:-}" ]; then
     APP_BIN="$REMVANTA_E2E_MAC_APP/Contents/MacOS/remvanta"
     [ -x "$APP_BIN" ] || fail "no app at $REMVANTA_E2E_MAC_APP (build it with apps/desktop/build-mac.sh)"
-    start_host --approve
-    # The app is added as a person does it: the console's line, pasted into its first page.
-    REMVANTA_STATE_DIR="$WORK/macapp" REMVANTA_AUTOJOIN="$URL#$(owner code) ${REMVANTA_E2E_MAC_NAME:-Test Mac app}" "$APP_BIN" >>"$WORK/macapp.log" 2>&1 &
+    ASK="[{\"cmd\": \"ask_to_join\", \"server\": \"$URL\", \"name\": \"${REMVANTA_E2E_MAC_NAME:-Test Mac app}\", \"unattended\": true}]"
+    REMVANTA_STATE_DIR="$WORK/macapp" REMVANTA_COMMANDS="$ASK" REMVANTA_TEST_PATTERN=1 "$APP_BIN" >>"$WORK/macapp.log" 2>&1 &
     APP_PID=$!
+    owner accept >/dev/null || { kill "$APP_PID" 2>/dev/null; fail "the app did not ask the server"; }
     i=0
     until [ -s "$WORK/macapp/device.hwkey" ] && grep -q '"device_id": *"' "$WORK/macapp/identity.json" 2>/dev/null; do
         i=$((i + 1))
-        [ "$i" -le 60 ] || { kill "$APP_PID" 2>/dev/null; fail "the app did not enroll with a hardware key: $(tail -3 "$WORK/macapp.log")"; }
+        [ "$i" -le 60 ] || { kill "$APP_PID" 2>/dev/null; fail "the app was not added with a hardware key: $(tail -3 "$WORK/macapp.log")"; }
         sleep 0.5
     done
     [ ! -e "$WORK/macapp/device.key" ] || { kill "$APP_PID" 2>/dev/null; fail "the app also left a key in a file"; }
+    pass "the Mac app asked and was accepted, with a key made in the Secure Enclave; only a sealed handle is on disk"
+    MAC_ID=$(sed -n 's/.*"device_id": *"\([0-9a-f-]*\)".*/\1/p' "$WORK/macapp/identity.json")
     i=0
-    until grep -q '"unattended": *true' "$WORK/macapp/identity.json"; do
+    until "$AGENT" --state "$WORK/controller" connect "$MAC_ID" --unattended --frames 5 >"$WORK/tomac.log" 2>&1; do
         i=$((i + 1))
-        [ "$i" -le 10 ] || { kill "$APP_PID" 2>/dev/null; fail "the pasted line did not turn on the app's switch for unattended access"; }
-        sleep 0.5
+        [ "$i" -le 10 ] || { kill "$APP_PID" 2>/dev/null; fail "the controller did not reach the Mac app: $(grep -v '"event":"state"' "$WORK/tomac.log" | tail -3)"; }
+        sleep 2
     done
     kill "$APP_PID" 2>/dev/null || true
     wait "$APP_PID" 2>/dev/null || true
-    pass "the Mac app was added with one pasted line, with a key made in the Secure Enclave; only a sealed handle is on disk"
-
-    # A person signs in on that installation (the agent stands in for the app's sign-in page).
-    "$AGENT" --state "$WORK/macapp" sign-in >"$WORK/signin2.log" 2>&1 &
-    SIGNIN_PID=$!
-    i=0
-    until grep -q '^OPEN ' "$WORK/signin2.log" 2>/dev/null; do
-        i=$((i + 1))
-        [ "$i" -le 100 ] || fail "the sign-in page was not asked for"
-        sleep 0.2
-    done
-    owner approve "$(sed -n 's/^OPEN //p' "$WORK/signin2.log")"
-    wait "$SIGNIN_PID" || fail "sign-in did not finish: $(tail -3 "$WORK/signin2.log")"
-    SIGNIN_PID=""
-    before=$(grep -c '"state":"connected"' "$WORK/host.log" || true)
-    REMVANTA_STATE_DIR="$WORK/macapp" REMVANTA_AUTOCONNECT="$HOST_ID" "$APP_BIN" >>"$WORK/macapp.log" 2>&1 &
-    APP_PID=$!
-    i=0
-    until [ "$(grep -c '"state":"connected"' "$WORK/host.log" || true)" -gt "$before" ]; do
-        i=$((i + 1))
-        [ "$i" -le 80 ] || { kill "$APP_PID" 2>/dev/null; fail "the app did not connect to the host: $(tail -3 "$WORK/macapp.log") $(tail -3 "$WORK/host.log")"; }
-        sleep 0.5
-    done
-    kill "$APP_PID" 2>/dev/null || true
-    wait "$APP_PID" 2>/dev/null || true
-    grep '"state":"connected"' "$WORK/host.log" | tail -1 | grep -q '"key_protection":"hardware"' \
-        || fail "the host was not told the app's key is in hardware: $(grep '"state":"connected"' "$WORK/host.log" | tail -1)"
-    pass "the server and the host both accepted signatures from the Secure Enclave key (sign-in to the server, and the session)"
+    grep '"state":"connected"' "$WORK/tomac.log" | tail -1 | grep -q '"key_protection":"hardware"' \
+        || fail "the controller was not told that the Mac's key is in hardware: $(grep '"state":"connected"' "$WORK/tomac.log" | tail -1)"
+    pass "the server and the controller both accepted signatures from the Secure Enclave key, and the Mac app's picture arrived"
 fi
 
 echo "all checks passed"

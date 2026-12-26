@@ -1,44 +1,23 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Icon } from "../../../console/src/icons";
-import { appInfo, appSet, openLink, send, showLog, updateCheck, updateInstall, useCore } from "../bridge";
+import { appInfo, appSet, openLink, quit, send, showLog, updateCheck, updateInstall, useCore, useStanding } from "../bridge";
 import type { AppInfo } from "../bridge";
 import { hasNotices, license, news, notices } from "../legal";
-import { aboutSections, changelog, updateView, updateHint } from "./settings-logic";
+import { Confirm, mainPage, Switch, thisComputer } from "../ui";
+import { hostOf } from "./main-logic";
+import { aboutSections, changelog, quitText, updateView, updateHint } from "./settings-logic";
 
-type Page = "" | "account" | "about" | "news" | "license" | "notices";
+type Page = "" | "about" | "news" | "license" | "notices";
 
 function Tile({ icon, tone }: { icon: string; tone: string }) {
   return <span className={`tile ${tone}`}><Icon name={icon} size={16} /></span>;
 }
 
+/** The top of each page behind the main one. The keyboard and a screen reader follow to its title. */
 function Back({ to, onBack, title }: { to: string; onBack: () => void; title: string }) {
-  return <header className="sub-head"><button className="button secondary compact" onClick={onBack} aria-label={`Back to ${to}`}>‹ {to}</button><h1>{title}</h1></header>;
-}
-
-function Switch({ label, checked, onChange }: { label: string; checked: boolean; onChange: (on: boolean) => void }) {
-  return <input type="checkbox" role="switch" className="switch" aria-label={label} checked={checked} onChange={(e) => onChange(e.target.checked)} />;
-}
-
-/** Everything about the person's sign-in on their server. */
-function Account({ onBack }: { onBack: () => void }) {
-  const { state } = useCore();
-  const user = state?.signed_in ? state.user : null;
-  return (
-    <section className="page narrow">
-      <Back to="Settings" onBack={onBack} title="Account" />
-      <div className="panel card">
-        {user ? <>
-          <div className="setting"><span className="setting-title">Name</span><span className="setting-value">{user.display_name || user.username}</span></div>
-          <div className="setting"><span className="setting-title">User name</span><span className="setting-value">{user.username}</span></div>
-          {user.role && <div className="setting"><span className="setting-title">Role</span><span className="setting-value">{user.role}</span></div>}
-        </> : <div className="setting"><span className="setting-title">Not signed in</span></div>}
-        <div className="setting"><span className="setting-title">Server</span><span className="setting-value">{state?.server}</span></div>
-      </div>
-      <p className="muted small">Your account lives on your server. An admin of the server changes or removes it in the web console.</p>
-      <p>{user ? <button className="button secondary" onClick={() => void send({ cmd: "sign_out" })}>Sign out</button>
-        : <button className="button primary" onClick={() => void send({ cmd: "sign_in" })}>Sign in</button>}</p>
-    </section>
-  );
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => heading.current?.focus({ preventScroll: true }), []);
+  return <header className="sub-head"><button className="button secondary compact" onClick={onBack} aria-label={`Back to ${to}`}>‹ {to}</button><h1 ref={heading} tabIndex={-1}>{title}</h1></header>;
 }
 
 function Text({ title, text, onBack }: { title: string; text: string; onBack: () => void }) {
@@ -69,12 +48,12 @@ function News({ onBack }: { onBack: () => void }) {
   );
 }
 
-function About({ info, go }: { info: AppInfo; go: (page: Page) => void }) {
+function About({ info, back, onBack, go }: { info: AppInfo; back: string; onBack: () => void; go: (page: Page) => void }) {
   const [copied, setCopied] = useState(false);
   const copy = () => void navigator.clipboard.writeText(info.version).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 2000); });
   return (
     <section className="page narrow">
-      <Back to="Settings" onBack={() => go("")} title={`About ${info.name}`} />
+      <Back to={back} onBack={onBack} title={`About ${info.name}`} />
       <div className="brand-panel">
         <img className="brand-icon" src="/icon.png" alt="" width="72" height="72" />
         <p className="brand-name">{info.name}</p>
@@ -104,34 +83,30 @@ function About({ info, go }: { info: AppInfo; go: (page: Page) => void }) {
   );
 }
 
-export function Settings() {
+/** Settings, and About behind it. `about`: the main page opened About itself, and Back leads there again. */
+export function Settings({ about, onBack }: { about?: boolean; onBack: () => void }) {
   const core = useCore();
-  const [page, setPage] = useState<Page>("");
+  const standing = useStanding();
+  const [page, setPage] = useState<Page>(about ? "about" : "");
+  const [asking, setAsking] = useState<"" | "remove" | "quit">("");
   const [info, setInfo] = useState<AppInfo | null>(null);
   useEffect(() => { void appInfo().then(setInfo); }, []);
   // Each page opens at its top, wherever the one before was scrolled to.
-  useEffect(() => { document.querySelector(".frame-page")?.scrollTo(0, 0); window.scrollTo(0, 0); }, [page]);
-  if (!info || !core.state) return null;
-  if (page === "account") return <Account onBack={() => setPage("")} />;
-  if (page === "about") return <About info={info} go={setPage} />;
+  useEffect(() => { window.scrollTo(0, 0); }, [page]);
+  if (!info) return null;
+  if (page === "about") return <About info={info} back={about ? mainPage : "Settings"} onBack={about ? onBack : () => setPage("")} go={setPage} />;
   if (page === "news") return <News onBack={() => setPage("about")} />;
   if (page === "license") return <Text title="Software license" text={license} onBack={() => setPage("about")} />;
   if (page === "notices") return <Notices onBack={() => setPage("about")} />;
 
   const set = (name: "automatic_updates" | "start_with_computer" | "install_updates_alone", on: boolean) => { setInfo({ ...info, [name]: on }); void appSet(name, on).catch(() => void appInfo().then(setInfo)); };
-  const user = core.state.signed_in ? core.state.user : null;
-  const name = user?.display_name || user?.username || "Not signed in";
+  const byService = standing?.by_service === true;
+  // The app can only forget what it holds itself. A PC the service shares is removed on the server's page.
+  const own = !byService && core.state?.enrolled === true && standing?.kind !== "asking";
   const update = updateView(core.update);
   return (
     <section className="page narrow">
-      <h1>Settings</h1>
-{core.state.server && (
-              <button className="panel account-card" onClick={() => setPage("account")} aria-label={`Account: ${name}`}>
-        <span className="avatar" aria-hidden="true">{user ? name.slice(0, 1).toUpperCase() : "?"}</span>
-        <span className="account-text"><strong>{name}</strong><span className="muted small">{[user?.username, core.state.server].filter(Boolean).join(" · ")}</span></span>
-        <span className="row-end" aria-hidden="true">›</span>
-      </button>
-      )}
+      <Back to={mainPage} onBack={onBack} title="Settings" />
 
       {info.can_start_with_computer && (
         <div className="panel rows">
@@ -139,7 +114,7 @@ export function Settings() {
             <Switch label={`Start ${info.name} when I sign in to this computer`} checked={info.start_with_computer} onChange={(on) => set("start_with_computer", on)} /></label>
         </div>
       )}
-      {info.can_start_with_computer && !info.start_with_computer && <p className="muted small">Off: after a restart nobody can connect to this computer until you open {info.name} yourself.</p>}
+      {info.can_start_with_computer && !info.start_with_computer && !byService && <p className="muted small">Off: after a restart nobody can connect to this computer until you open {info.name} yourself.</p>}
 
       <div className="panel rows">
         <label className="row-plain"><Tile icon="refresh" tone="green" /><span className="row-title">Update automatically</span>
@@ -156,14 +131,25 @@ export function Settings() {
           {update.action === "download" && <button className="button secondary compact" onClick={() => openLink("releases")}>Open the download page</button>}
         </div>
       </div>
-      <p className="muted small">{updateHint(info.name, info.automatic_updates, info.install_updates_alone)}</p>
+      <p className="muted small">{updateHint(info.name, info.automatic_updates, info.install_updates_alone)}{byService && standing.service_version && ` The service on ${thisComputer} runs version ${standing.service_version} and updates itself.`}</p>
 
       <div className="panel rows">
         <button className="row-button" onClick={showLog}><Tile icon="clipboard" tone="grey" /><span className="row-title">Show log file</span><span className="row-end" aria-hidden="true">↗</span></button>
       </div>
       <div className="panel rows">
+        {own && <button className="row-button" onClick={() => setAsking("remove")}><Tile icon="trash" tone="grey" /><span className="row-title">Remove this computer</span></button>}
+        <button className="row-button" onClick={() => setAsking("quit")}><Tile icon="stop" tone="grey" /><span className="row-title">Quit {info.name}</span></button>
+      </div>
+      {byService && <p className="muted small">To remove {thisComputer}, remove it on the web page of {hostOf(standing.server)}.</p>}
+      <div className="panel rows">
         <button className="row-button" onClick={() => setPage("about")}><Tile icon="info" tone="dark" /><span className="row-title">About {info.name}</span><span className="row-end" aria-hidden="true">›</span></button>
       </div>
+
+      {asking === "remove" && <Confirm title="Remove this computer?" action="Remove" danger onClose={() => setAsking("")}
+        text={`Nobody can connect to ${thisComputer} until it is added and accepted again. Its entry stays on the server's web page: remove it there too.`}
+        onConfirm={() => void send({ cmd: "unenroll" })} />}
+      {asking === "quit" && <Confirm title={`Quit ${info.name}?`} action="Quit" onClose={() => setAsking("")}
+        text={quitText(info.name, thisComputer, byService, info.can_start_with_computer && info.start_with_computer)} onConfirm={quit} />}
     </section>
   );
 }

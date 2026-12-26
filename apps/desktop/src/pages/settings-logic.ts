@@ -85,3 +85,10 @@ export function updateHint(name: string, automatic: boolean, alone: boolean): st
     ? `${finds} It then installs it and starts again by itself when nobody is connected.`
     : `${finds} It restarts only when you say so.`;
 }
+
+/** What quitting means, said before it happens. */
+export function quitText(name: string, here: string, byService: boolean, starts: boolean): string {
+  if (byService) return `The service goes on sharing ${here}. Only this window and ${name} itself stop.`;
+  const until = `Until ${name} is started again, nobody can connect to ${here}.`;
+  return starts ? `${until} It starts by itself the next time you sign in.` : until;
+}

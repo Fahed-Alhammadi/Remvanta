@@ -15,6 +15,8 @@ export interface Missing {
 
 /** The first version whose app says so when it takes no requests at all. */
 const TELLS_HOSTING = "0.10.1";
+/** The first version with the one small window. Before it, everything was on the page "This computer". */
+const NEW_WINDOW = "0.11.0";
 
 function numbers(version: string | undefined): [number, number, number] | undefined {
   const m = /^(\d+)\.(\d+)\.(\d+)(?:-|$)/.exec(version ?? "");
@@ -31,6 +33,16 @@ function older(have: string | undefined, than: string): boolean {
 }
 
 const hasService = (d: Device) => !!d.os_version?.endsWith(SERVICE_MARK);
+
+const oldWindow = (d: Device) => older(d.agent_version, NEW_WINDOW);
+
+/** Where someone at that computer lets people in when nobody is there, in the words of the window it has. */
+export function allowAccess(d: Device): string {
+  if (!oldWindow(d)) return "Open Remvanta there and turn on \"Allow access to this computer\".";
+  return hasService(d)
+    ? "In the app there: This computer, turn on \"People in this PC's group connect when nobody is here\"."
+    : "In the app there: This computer, turn on \"Allow requests to connect to this computer\", then \"Allow connections when nobody is here\".";
+}
 
 /** The computers the list is about: not the app's own entry on a PC that the service shares. */
 export function listed(devices: Device[]): Device[] {
@@ -49,7 +61,7 @@ export function missing(d: Device, server: { version: string; policy?: Policy })
   const ready = d.readiness;
   // An app that shares nothing says exactly this. A Wayland desktop shares at least its picture.
   if (ready?.screen === "unknown" && d.capabilities.length === 0) {
-    return [{ code: "only_connects", on: "computer", title: "The app there only connects to other computers",
+    return [{ code: "only_connects", on: "computer", title: oldWindow(d) ? "The app there only connects to other computers" : "The app there does not share the computer",
       fix: "When the Remvanta service shares that computer, it has an entry of its own, and this one can be removed." }];
   }
   const found: Missing[] = [];
@@ -69,23 +81,23 @@ export function missing(d: Device, server: { version: string; policy?: Policy })
   }
   if (ready?.screen === "denied") {
     found.push({ code: "screen", on: "computer", title: "Remvanta may not see its screen", fix: d.platform === "macos"
-      ? "Allow Remvanta under System Settings, Privacy & Security, Screen & System Audio Recording."
+      ? `${oldWindow(d) ? "Allow Remvanta" : "Open Remvanta there and choose \"Allow Screen Recording\", then allow it"} under System Settings, Privacy & Security, Screen & System Audio Recording.`
       : "Start Remvanta inside a desktop session of that computer." });
   }
   if (ready?.control === "denied" && !wayland) {
     found.push({ code: "control", on: "computer", title: "Remvanta may not use its mouse and keyboard", fix: d.platform === "macos"
-      ? "Allow Remvanta under System Settings, Privacy & Security, Accessibility."
+      ? `${oldWindow(d) ? "Allow Remvanta" : "Open Remvanta there and choose \"Allow Accessibility\", then allow it"} under System Settings, Privacy & Security, Accessibility.`
       : "Start Remvanta inside an X11 desktop session of that computer." });
   }
   // Under Wayland the service would share nothing at all, so that comes first.
   if ((d.platform === "windows" || d.platform === "linux") && !hasService(d) && !wayland) {
     found.push({ code: "no_service", on: "computer", title: "The Remvanta service is not set up",
-      fix: "Without it the computer is gone after a restart until someone signs in there. In the app there: This computer, \"Set up the service\" (or \"Move this PC to the service\")." });
+      fix: "Without it the computer is gone after a restart until someone signs in there. " + (oldWindow(d)
+        ? "In the app there: This computer, \"Set up the service\" (or \"Move this PC to the service\")."
+        : "Open Remvanta there and choose \"Set up the service\" (or \"Finish setting up the service\").") });
   }
   if (!d.unattended_enabled) {
-    found.push({ code: "switch_off", on: "computer", title: "It lets nobody connect while nobody is there", fix: hasService(d)
-      ? "In the app there: This computer, turn on \"People in this PC's group connect when nobody is here\"."
-      : "In the app there: This computer, turn on \"Allow requests to connect to this computer\", then \"Allow connections when nobody is here\"." });
+    found.push({ code: "switch_off", on: "computer", title: "It lets nobody connect while nobody is there", fix: allowAccess(d) });
   }
   if (d.unattended_allowed === false) {
     found.push({ code: "rule_asks", on: "server", title: "Its group's policy wants a person there to say yes", fix: "Edit the policy and turn on \"Allow sessions that nobody at the device answers\"." });

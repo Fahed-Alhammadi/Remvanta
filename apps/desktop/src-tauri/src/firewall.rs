@@ -1,12 +1,9 @@
 //! The computer's firewall and direct connections. Windows lets nobody reach a program until
-//! an administrator allows it; most Linux desktops have no firewall on, and where there is
-//! one the page shows the command that opens the port.
-// Each system uses its own part of this; the tests run on all of them.
+//! an administrator allows it.
+// Only Windows uses this; the tests run on every system.
 #![allow(dead_code)]
 
 use std::path::Path;
-
-use serde::Serialize;
 
 use crate::paths;
 
@@ -62,62 +59,6 @@ pub fn remove_command(ids: &[String]) -> String {
 
 pub fn close_command(name: &str) -> Vec<String> {
     ["advfirewall", "firewall", "delete", "rule", &format!("name={name}")].map(str::to_owned).to_vec()
-}
-
-/// The command that opens the port where one of the usual Linux firewalls is on.
-pub fn linux_hint(ufw: Option<&str>, firewalld: bool, port: u16) -> Option<String> {
-    if ufw.is_some_and(|conf| conf.lines().any(|line| line.trim().eq_ignore_ascii_case("ENABLED=yes"))) {
-        Some(format!("sudo ufw allow {port}/tcp"))
-    } else if firewalld {
-        Some(format!(
-            "sudo firewall-cmd --permanent --add-port={port}/tcp && sudo firewall-cmd --permanent --add-service=mdns && sudo firewall-cmd --reload"
-        ))
-    } else {
-        None
-    }
-}
-
-#[derive(Debug, Default, Serialize)]
-pub struct Firewall {
-    /// Windows has no rule that lets others reach this program.
-    blocked: bool,
-    /// Linux: the command that opens the port, when a firewall is on.
-    hint: String,
-}
-
-/// How the firewall stands to direct connections on this port.
-#[tauri::command(async)]
-pub fn firewall_state(port: u16, service: bool) -> Firewall {
-    #[cfg(windows)]
-    {
-        let _ = port;
-        let exe = if service { crate::service::system::installed_exe() } else { std::env::current_exe().unwrap_or_default() };
-        let stands = rules(listed(), &exe, &rule_name(service, paths::DEV));
-        Firewall { blocked: !stands.ours || !stands.blocks.is_empty(), hint: String::new() }
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let _ = service;
-        let ufw = std::fs::read_to_string("/etc/ufw/ufw.conf").ok();
-        Firewall { blocked: false, hint: linux_hint(ufw.as_deref(), Path::new("/run/firewalld").exists(), port).unwrap_or_default() }
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = (port, service);
-        Firewall::default()
-    }
-}
-
-/// Asks an administrator (Windows' own question) to let other computers reach this program.
-#[tauri::command]
-pub fn firewall_open() -> Result<(), String> {
-    #[cfg(windows)]
-    {
-        let own = std::env::current_exe().map_err(|e| e.to_string())?;
-        crate::service::system::as_administrator(&own, "direct-firewall open")
-    }
-    #[cfg(not(windows))]
-    Ok(())
 }
 
 /// The administrator's side of it, for the program that runs.
@@ -212,19 +153,6 @@ mod tests {
         assert_eq!(
             remove_command(&["{1}".into(), "it's".into()]),
             "Remove-NetFirewallRule -Name '{1}'; Remove-NetFirewallRule -Name 'it''s'"
-        );
-    }
-
-    #[test]
-    fn a_linux_firewall_that_is_on_gets_its_command() {
-        assert_eq!(linux_hint(None, false, 47820), None);
-        assert_eq!(linux_hint(Some("# on or off\nENABLED=no\n"), false, 47820), None);
-        assert_eq!(linux_hint(Some("ENABLED=yes\n"), false, 5000).as_deref(), Some("sudo ufw allow 5000/tcp"));
-        assert_eq!(
-            linux_hint(None, true, 47820).as_deref(),
-            Some(
-                "sudo firewall-cmd --permanent --add-port=47820/tcp && sudo firewall-cmd --permanent --add-service=mdns && sudo firewall-cmd --reload"
-            )
         );
     }
 }

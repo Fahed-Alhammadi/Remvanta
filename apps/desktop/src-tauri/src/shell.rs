@@ -3,43 +3,26 @@
 
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, Sender, channel};
 
+use remvanta_engine::Command;
 use serde::Serialize;
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 use tauri_plugin_opener::OpenerExt;
 
+use crate::pipe::{self, Pipe};
 use crate::settings::{self, Settings};
-use crate::{autostart, links, paths};
+use crate::standing::Standing;
+use crate::{autostart, links, paths, service, trial};
 
 pub struct Shell {
     state_dir: PathBuf,
     settings: Mutex<Settings>,
-    known: Mutex<Known>,
-}
-
-/// How others reach this computer, as the core last said.
-#[derive(Debug, Clone, Copy, Default)]
-struct Known {
-    /// It is added to a server.
-    enrolled: bool,
-    /// People of its group may use it when nobody is at it.
-    unattended: bool,
-    no_files: bool,
-    /// Its direct connections are turned on, whether or not they work right now. None until
-    /// the core has said so.
-    direct: Option<bool>,
-}
-
-impl Known {
-    /// Whether others reach this computer at all: then the app starts with it.
-    fn reached(self) -> Option<bool> {
-        if self.enrolled { Some(true) } else { self.direct }
-    }
-
-    /// Whether it is used with nobody at it to press a button.
-    fn far(self) -> bool {
-        self.unattended || self.direct == Some(true)
-    }
+    /// How this computer stands, as it was worked out last (`standing.rs`).
+    standing: Mutex<Standing>,
+    /// Wakes the thread that works it out. The other end is taken by that thread.
+    nudge: Sender<()>,
+    news: Mutex<Option<Receiver<()>>>,
 }
 
 impl Shell {
@@ -54,7 +37,8 @@ impl Shell {
         {
             settings.start_with_computer = chosen;
         }
-        Shell { state_dir, settings: Mutex::new(settings), known: Mutex::default() }
+        let (nudge, news) = channel();
+        Shell { state_dir, settings: Mutex::new(settings), standing: Mutex::default(), nudge, news: Mutex::new(Some(news)) }
     }
 
     pub fn settings(&self) -> Settings {
@@ -65,55 +49,44 @@ impl Shell {
         &self.state_dir
     }
 
-    /// Whether whoever connects can use this person's files, as the core last said.
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn has_files(&self) -> bool {
-        !self.known().no_files
+    pub fn standing(&self) -> Standing {
+        self.standing.lock().map(|standing| standing.clone()).unwrap_or_default()
     }
 
-    /// Whether people connect to this computer with nobody here, as the core last said.
-    #[cfg_attr(not(windows), allow(dead_code))]
-    pub fn is_unattended(&self) -> bool {
-        self.known().unattended
+    /// Takes the new standing and gives the one before it.
+    pub fn stands(&self, now: Standing) -> Standing {
+        self.standing.lock().map(|mut standing| std::mem::replace(&mut *standing, now)).unwrap_or_default()
     }
 
-    fn known(&self) -> Known {
-        self.known.lock().map(|known| *known).unwrap_or_default()
+    /// Something changed: how this computer stands is looked at now, not in a few seconds.
+    pub fn nudge(&self) {
+        let _ = self.nudge.send(());
     }
 
-    #[cfg(any(windows, target_os = "linux"))]
-    pub fn is_direct(&self) -> bool {
-        self.known().direct == Some(true)
+    /// For the one thread that looks.
+    pub fn news(&self) -> Option<Receiver<()>> {
+        self.news.lock().ok()?.take()
     }
 
     /// Whether a downloaded version goes in without asking (see `Settings::installs_alone`).
-    pub fn installs_alone(&self) -> bool {
-        self.settings().installs_alone(self.known().far())
+    pub fn installs_alone(&self, offered: &str) -> bool {
+        installs_alone(&self.settings(), &self.standing(), offered)
     }
 
-    /// The core said whether this computer is added, and used with nobody here: the start-up
-    /// entry follows.
-    pub fn on_server(&self, enrolled: bool, unattended: bool, files: bool) {
-        self.learn(|known| (known.enrolled, known.unattended, known.no_files) = (enrolled, unattended, !files));
-    }
-
-    /// The core said whether this computer is reached directly.
-    pub fn directly(&self, direct: bool) {
-        self.learn(|known| known.direct = Some(direct));
-    }
-
-    fn learn(&self, how: impl FnOnce(&mut Known)) {
-        if let Ok(mut known) = self.known.lock() {
-            how(&mut known);
-        }
-        self.start_up();
-    }
-
-    fn start_up(&self) {
-        if let Some(reached) = self.known().reached() {
+    /// The entry that starts the app with the computer follows how the computer stands.
+    pub fn start_up(&self) {
+        if let Some(reached) = self.standing().reached {
             autostart::apply(reached, self.settings().start_with_computer);
         }
     }
+}
+
+/// A person's choice counts. Without one the app installs a version alone where it is used with
+/// nobody there. Where the service shares the computer it follows the service: that one has tried
+/// the version on this computer already, and the app is not what makes it reachable.
+fn installs_alone(settings: &Settings, now: &Standing, offered: &str) -> bool {
+    let follows = now.by_service && trial::at_least(&now.service_version, offered);
+    settings.installs_alone(now.far || follows)
 }
 
 #[derive(Serialize)]
@@ -126,93 +99,145 @@ pub struct Info {
     install_updates_alone: bool,
     /// False for a copy that cannot register itself: the switch is then not shown.
     can_start_with_computer: bool,
-    /// The system service is set up on this PC and makes it reachable, so the app
-    /// itself does not.
-    service: bool,
-    /// This system can have the service at all (Windows, Linux).
-    service_possible: bool,
 }
 
 #[tauri::command]
 pub fn app_info(app: AppHandle, shell: tauri::State<'_, Shell>) -> Info {
-    let settings = shell.settings();
+    let (settings, now) = (shell.settings(), shell.standing());
     Info {
         name: paths::app_name(paths::DEV),
         version: app.package_info().version.to_string(),
         automatic_updates: settings.automatic_updates,
         start_with_computer: settings.start_with_computer,
-        install_updates_alone: shell.installs_alone(),
+        install_updates_alone: settings.installs_alone(now.far || now.by_service),
         can_start_with_computer: autostart::supported(),
-        service: crate::service::installed(),
-        service_possible: cfg!(any(windows, target_os = "linux")),
     }
 }
 
-/// What the service on this PC says about itself. None where there is no service, or when
-/// it has said nothing yet.
+/// How this computer stands. The event `standing` says when it changes.
 #[tauri::command]
-pub fn service_status() -> Option<crate::service::Status> {
+pub fn standing(shell: tauri::State<'_, Shell>) -> Standing {
+    shell.standing()
+}
+
+/// Work that waits for a server or an administrator, away from the threads that everything else needs.
+async fn apart<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(work).await.map_err(|error| error.to_string())
+}
+
+/// Who asks the server to add this computer.
+#[derive(Debug, PartialEq, Eq)]
+enum Asks {
+    App,
+    Service,
+}
+
+/// `wanted`: the person ticked "also after a restart". Over plain http the person here must
+/// compare the code, which the service has nobody to ask for: there the app asks, as long as it is
+/// the one that shares this computer.
+fn who_asks(https: bool, wanted: bool, now: &Standing) -> Result<Asks, &'static str> {
+    match (https, now.by_service) {
+        (true, true) => Ok(Asks::Service),
+        (false, true) => Err(service::NO_HTTPS),
+        (true, false) if wanted && now.can_have_service => Ok(Asks::Service),
+        _ => Ok(Asks::App),
+    }
+}
+
+/// Asks a server to add this computer. The server is looked at first, so that nobody is asked for
+/// an administrator for a mistyped address. `service`: with the service, which is set up for it.
+/// Comes back once the request is on its way; the standing shows the code.
+#[tauri::command]
+pub async fn add_here(app: AppHandle, server: String, unattended: bool, service: bool) -> Result<(), String> {
+    apart(move || add(&app, &server, unattended, service)).await?
+}
+
+fn add(app: &AppHandle, server: &str, unattended: bool, wanted: bool) -> Result<(), String> {
+    let found = remvanta_engine::look_at_server(server).map_err(|failed| match failed.code.as_str() {
+        // What a proxy says when the server behind it is not there.
+        "ERROR" => "The server answered with an error. Check the address, or try again in a few minutes.".to_owned(),
+        _ => failed.message,
+    })?;
+    let (shell, pipe) = (app.state::<Shell>(), app.state::<Pipe>());
+    if who_asks(found.https, wanted, &shell.standing())? == Asks::App {
+        let ask = Command::AskToJoin { server: found.address, name: String::new(), unattended, request: String::new() };
+        return if pipe.send(ask) { Ok(()) } else { Err(pipe::NO_CORE.into()) };
+    }
     #[cfg(any(windows, target_os = "linux"))]
     {
-        crate::service::system::read_status()
+        // The service's own program where it runs and knows how to ask. Else this one, which puts
+        // the service in place or starts it.
+        let there = service::seen()
+            .is_some_and(|seen| seen.runs && seen.status.is_some_and(|status| service::knows_asking(&status.version, service::VERSION)));
+        // A switch for files the person never touched is on.
+        let files = pipe.said().is_none_or(|said| said.files);
+        let words = if there { service::ask_again_arguments } else { service::ask_arguments }(&found.address, unattended, files);
+        let words = words.ok_or("The service cannot be given this address. Type only the address of your server.")?;
+        if let Some(message) = pipe::set_up(app, there, &words)? {
+            remvanta_engine::note(&message);
+        }
+        shell.nudge();
+        Ok(())
     }
     #[cfg(not(any(windows, target_os = "linux")))]
-    None
+    Err(NO_SERVICE.into())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+const NO_SERVICE: &str = "This computer has no Remvanta service.";
+
+/// Starts a service again that does not run, with its program put in place anew where this app has
+/// a version that is as new.
+#[tauri::command]
+pub async fn service_repair(app: AppHandle) -> Result<(), String> {
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        let done = apart(|| service::system::converse(false, "service-setup", |_| Ok(()))).await?;
+        app.state::<Shell>().nudge();
+        done
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        let _ = app;
+        Err(NO_SERVICE.into())
+    }
 }
 
 /// Asks an administrator (the system's own question) to turn one of the service's switches on or off:
-/// "connect when nobody is here" (`unattended`) or `files`.
+/// "connect when nobody is here" (`unattended`) or `files`. Comes back when it is done.
 #[tauri::command]
-pub fn service_switch(what: String, on: bool) -> Result<(), String> {
+pub async fn service_switch(app: AppHandle, what: String, on: bool) -> Result<(), String> {
+    // One of these words and nothing a page made up: an administrator runs it.
+    let words = match (what.as_str(), on) {
+        ("unattended", true) => "service-unattended on",
+        ("unattended", false) => "service-unattended off",
+        ("files", true) => "service-files on",
+        ("files", false) => "service-files off",
+        _ => return Err("There is no such switch.".into()),
+    };
     #[cfg(any(windows, target_os = "linux"))]
     {
-        // One of these words and nothing a page made up: an administrator runs it.
-        crate::service::system::elevate(match (what.as_str(), on) {
-            ("unattended", true) => "service-unattended on",
-            ("unattended", false) => "service-unattended off",
-            ("files", true) => "service-files on",
-            ("files", false) => "service-files off",
-            _ => return Err("There is no such switch.".into()),
+        let done = apart(move || {
+            let status = service::system::read_status().unwrap_or_default();
+            // The service's own program carries it out. An older one takes a word it does not know
+            // for a start of the app, and would open that as an administrator.
+            if what == "files" && status.files.is_none() {
+                return Err("The service on this PC does not have this switch yet. It updates itself.".to_owned());
+            }
+            // Before 0.8 it did not say what came of a switch.
+            if trial::at_least("0.7.99", &status.version) {
+                return service::system::elevate(words);
+            }
+            service::system::converse(true, words, |_| Ok(()))
         })
+        .await?;
+        app.state::<Shell>().nudge();
+        done
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
-        let _ = (what, on);
-        Err("This computer has no Remvanta service.".into())
-    }
-}
-
-/// One change of the service's direct connections (one of the core's commands), made by an
-/// administrator. Gives what the service says afterwards.
-#[tauri::command(async)]
-pub fn service_direct(command: serde_json::Value) -> Result<serde_json::Value, String> {
-    #[cfg(any(windows, target_os = "linux"))]
-    {
-        crate::service::system::converse(true, "service-direct", |talk| match command["commands"].as_array() {
-            // Several changes with one question: the first that fails ends it.
-            Some(commands) => commands.iter().try_fold(serde_json::Value::Null, |_, command| talk.ask(command)),
-            None => talk.ask(&command),
-        })
-    }
-    #[cfg(not(any(windows, target_os = "linux")))]
-    {
-        let _ = command;
-        Err("This computer has no Remvanta service.".into())
-    }
-}
-
-/// Sets the service up on a PC that is on no server, and hands it the direct connections.
-/// `move_only`: the service is there already and only takes them over.
-#[tauri::command(async)]
-pub fn service_set_up(app: AppHandle, move_only: bool) -> Result<(), String> {
-    #[cfg(any(windows, target_os = "linux"))]
-    {
-        crate::pipe::set_up(&app, move_only, if move_only { "service-direct" } else { "service-setup" })?.map_or(Ok(()), Err)
-    }
-    #[cfg(not(any(windows, target_os = "linux")))]
-    {
-        let _ = (app, move_only);
-        Err("This computer has no Remvanta service.".into())
+        let _ = (app, words);
+        Err(NO_SERVICE.into())
     }
 }
 
@@ -232,6 +257,7 @@ pub fn app_set(app: AppHandle, shell: tauri::State<'_, Shell>, name: String, on:
     settings::save(&shell.state_dir, changed).map_err(|error| format!("the setting could not be saved: {error}"))?;
     if name == "start_with_computer" {
         shell.start_up();
+        shell.nudge();
     }
     if on && name != "start_with_computer" {
         // A version may already be waiting for exactly this yes.
@@ -301,24 +327,32 @@ pub fn app_quit(app: AppHandle) {
 mod tests {
     use super::*;
 
-    fn known(enrolled: bool, unattended: bool, direct: Option<bool>) -> Known {
-        Known { enrolled, unattended, no_files: false, direct }
+    #[test]
+    fn the_app_follows_the_service_when_the_person_has_not_chosen() {
+        let shared = |version: &str| Standing { by_service: true, service_version: version.into(), ..Standing::default() };
+        let nobody_chose = Settings::default();
+        assert!(installs_alone(&nobody_chose, &shared("0.12.0"), "0.12.0"));
+        assert!(installs_alone(&nobody_chose, &shared("0.12.1"), "0.12.0"));
+        assert!(!installs_alone(&nobody_chose, &shared("0.11.0"), "0.12.0"), "the service has not tried it here yet");
+        assert!(!installs_alone(&nobody_chose, &shared(""), "0.12.0"), "it has not said which it is");
+        let no = Settings { install_updates_alone: Some(false), ..nobody_chose };
+        assert!(!installs_alone(&no, &shared("0.12.0"), "0.12.0"));
+        // A service that is only set up is not what makes the computer reachable.
+        let own = Standing { by_service: false, ..shared("0.12.0") };
+        assert!(!installs_alone(&nobody_chose, &own, "0.12.0"));
+        assert!(installs_alone(&nobody_chose, &Standing { far: true, ..own }, "0.12.0"));
     }
 
     #[test]
-    fn the_app_starts_with_the_computer_once_others_reach_it_either_way() {
-        assert_eq!(known(true, false, Some(false)).reached(), Some(true));
-        assert_eq!(known(false, false, Some(true)).reached(), Some(true));
-        assert_eq!(known(false, false, Some(false)).reached(), Some(false));
-        // Until the core has said both, nothing is changed: an entry is not taken away and
-        // put back at every start.
-        assert_eq!(known(false, false, None).reached(), None);
-    }
-
-    #[test]
-    fn a_computer_used_with_nobody_there_is_one_either_way() {
-        assert!(known(true, true, None).far());
-        assert!(known(false, false, Some(true)).far());
-        assert!(!known(true, false, Some(false)).far());
+    fn the_service_asks_only_where_it_can() {
+        let new = Standing { can_have_service: true, ..Standing::default() };
+        assert_eq!(who_asks(true, true, &new), Ok(Asks::Service));
+        assert_eq!(who_asks(true, false, &new), Ok(Asks::App), "the person does not want it");
+        assert_eq!(who_asks(false, true, &new), Ok(Asks::App), "somebody must compare the code");
+        assert_eq!(who_asks(true, true, &Standing::default()), Ok(Asks::App), "a Mac, for one");
+        // Where the service shares the computer the app has nothing to ask for.
+        let shared = Standing { by_service: true, ..Standing::default() };
+        assert_eq!(who_asks(true, false, &shared), Ok(Asks::Service));
+        assert_eq!(who_asks(false, true, &shared), Err(service::NO_HTTPS));
     }
 }

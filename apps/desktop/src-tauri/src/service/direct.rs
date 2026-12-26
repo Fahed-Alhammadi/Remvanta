@@ -20,6 +20,9 @@ use serde_json::{Value, json};
 const WISH: &str = "direct.json";
 const ANSWER: &str = "direct-answer.json";
 
+/// Said when the other end is gone without an answer.
+pub const STOPPED: &str = "The administrator's program stopped.";
+
 /// The two ends of the talk between the app and the administrator's program.
 pub struct Talk {
     pub hears: Box<dyn BufRead>,
@@ -49,7 +52,7 @@ impl Talk {
     }
 
     pub fn answer(&mut self) -> Result<Value, String> {
-        let answer = self.hear().ok_or("The administrator's program stopped.")?;
+        let answer = self.hear().ok_or(STOPPED)?;
         if answer["ok"] == true { Ok(answer["event"].clone()) } else { Err(answer["error"].as_str().unwrap_or("It did not work.").into()) }
     }
 }
@@ -316,7 +319,7 @@ mod tests {
     fn an_answer_is_what_came_of_it() {
         assert_eq!(talk("{\"ok\":true,\"event\":{\"event\":\"direct_key\"}}\n").answer().unwrap()["event"], "direct_key");
         assert_eq!(talk("{\"ok\":false,\"error\":\"no\"}\n").answer(), Err("no".into()));
-        assert!(talk("").answer().is_err());
+        assert_eq!(talk("").answer(), Err(STOPPED.into()));
         assert!(talk("nonsense\n").answer().is_err());
     }
 

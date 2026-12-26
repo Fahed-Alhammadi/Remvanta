@@ -52,11 +52,13 @@ func errField(field, message string) *apiError {
 
 var (
 	errUnauthenticated = &apiError{Status: http.StatusUnauthorized, Code: "UNAUTHENTICATED", Message: "Sign in again."}
-	errBadCredentials  = &apiError{Status: http.StatusUnauthorized, Code: "INVALID_CREDENTIALS", Message: "The sign-in details are not correct."}
-	errForbidden       = &apiError{Status: http.StatusForbidden, Code: "ACCESS_DENIED", Message: "You do not have access."}
-	errMFARequired     = &apiError{Status: http.StatusForbidden, Code: "MFA_REQUIRED", Message: "Verify your identity first."}
-	errMFASetup        = &apiError{Status: http.StatusForbidden, Code: "MFA_SETUP_REQUIRED", Message: "Set up two-step sign-in first."}
-	errCSRF            = &apiError{Status: http.StatusForbidden, Code: "CSRF", Message: "The request could not be verified. Reload the page."}
+	// Only for whoever proved to hold the key of a device that was removed.
+	errDeviceRemoved  = &apiError{Status: http.StatusUnauthorized, Code: "DEVICE_REMOVED", Message: "This device was removed from the server."}
+	errBadCredentials = &apiError{Status: http.StatusUnauthorized, Code: "INVALID_CREDENTIALS", Message: "The sign-in details are not correct."}
+	errForbidden      = &apiError{Status: http.StatusForbidden, Code: "ACCESS_DENIED", Message: "You do not have access."}
+	errMFARequired    = &apiError{Status: http.StatusForbidden, Code: "MFA_REQUIRED", Message: "Verify your identity first."}
+	errMFASetup       = &apiError{Status: http.StatusForbidden, Code: "MFA_SETUP_REQUIRED", Message: "Set up two-step sign-in first."}
+	errCSRF           = &apiError{Status: http.StatusForbidden, Code: "CSRF", Message: "The request could not be verified. Reload the page."}
 	// Not found and not allowed to see are the same answer, so nothing leaks.
 	errNotFound = &apiError{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "Not found."}
 )

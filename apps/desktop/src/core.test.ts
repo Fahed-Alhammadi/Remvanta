@@ -25,14 +25,6 @@ describe("what the pages know, from the core's events", () => {
     expect(empty.loaded).toBe(false);
   });
 
-  it("replaces the list of computers", () => {
-    const device = (id: string) => ({ id, name: id, status: "ONLINE", platform: "linux", capabilities: ["view"], unattended_enabled: false, unattended_allowed: false });
-    const one = reduce(empty, { event: "devices", items: [device("a")] });
-    const two = reduce(one, { event: "devices", items: [device("b")] });
-    expect(one.devicesLoaded).toBe(true);
-    expect(two.devices.map((d) => d.id)).toEqual(["b"]);
-  });
-
   it("keeps a question until its session says more", () => {
     const asked = reduce(empty, { event: "session_requested", session_id: "s1", user_name: "Owner", controller_name: "Chrome on Mac", controller_platform: "browser",
       capabilities: ["view", "control"], expires_at: "2026-12-20T10:00:00Z" });
@@ -46,69 +38,24 @@ describe("what the pages know, from the core's events", () => {
     expect(reduce(reduce(empty, ask), ask).requests).toHaveLength(1);
   });
 
-  it("keeps an ended session, with its reason, until it is dismissed", () => {
+  it("keeps the last word on each session, also that it ended", () => {
     const live = reduce(empty, session({}));
     const ended = reduce(live, session({ state: "ended", reason: "capture_failed" }));
-    expect(ended.sessions["s1"]?.reason).toBe("capture_failed");
-    expect(reduce(ended, { event: "dismiss", session_id: "s1" }).sessions).toEqual({});
+    expect(ended.sessions["s1"]).toMatchObject({ state: "ended", reason: "capture_failed" });
   });
 
-  it("remembers the sign-in address and the update state", () => {
-    expect(reduce(empty, { event: "sign_in_url", url: "http://x/authorize" }).signInUrl).toBe("http://x/authorize");
+  it("remembers the update state", () => {
     expect(reduce(empty, { event: "update", state: "ready", version: "0.4.1" }).update?.state).toBe("ready");
   });
 
   it("keeps the last error until something is sent again", () => {
     const failed = reduce(empty, { event: "error", code: "CODE_INVALID", message: "That code is not valid.", session_id: "" });
     expect(failed.error?.code).toBe("CODE_INVALID");
-    expect(reduce(failed, { event: "sent", cmd: "devices" }).error).toBeNull();
+    expect(reduce(failed, { event: "sent", cmd: "add_here" }).error).toBeNull();
   });
 
-  it("ignores an event it does not know", () => {
+  it("ignores an event it does not know, and those only the test agent still uses", () => {
+    expect(reduce(empty, { event: "devices", items: [] } as unknown as CoreEvent)).toBe(empty);
     expect(reduce(empty, { event: "something_new" } as unknown as CoreEvent)).toBe(empty);
-  });
-
-  it("keeps the other computer's screens for each session", () => {
-    const next = reduce(empty, { event: "displays", session_id: "s1", displays: [{ id: "1", name: "Left" }, { id: "2", name: "" }], current: "2" });
-    expect(next.screens.s1).toEqual({ displays: [{ id: "1", name: "Left" }, { id: "2", name: "" }], current: "2" });
-  });
-
-  it("keeps the last word on the clipboard and on each file of a session", () => {
-    let next = reduce(empty, { event: "clipboard", session_id: "s1", direction: "sent", bytes: 12, error: "" });
-    expect(next.clipboard.s1).toMatchObject({ direction: "sent", bytes: 12 });
-    const file = { event: "file" as const, session_id: "s1", transfer_id: "out-1", direction: "sending", name: "a.txt", size: 10, done: 5, state: "sending", error: "" };
-    next = reduce(next, file);
-    next = reduce(next, { ...file, done: 10, state: "done" });
-    next = reduce(next, { ...file, transfer_id: "in-1", direction: "receiving", state: "offered", done: 0 });
-    expect(next.files.s1!.map((f) => [f.transfer_id, f.state])).toEqual([["out-1", "done"], ["in-1", "offered"]]);
-  });
-
-  it("forgets all of a session when its note is closed", () => {
-    let next = reduce(empty, session({ role: "controller" }));
-    next = reduce(next, { event: "displays", session_id: "s1", displays: [], current: "" });
-    next = reduce(next, { event: "clipboard", session_id: "s1", direction: "sent", bytes: 1, error: "" });
-    next = reduce(next, { event: "dismiss", session_id: "s1" });
-    expect(next.sessions).toEqual({});
-    expect(next.screens).toEqual({});
-    expect(next.clipboard).toEqual({});
-  });
-
-  it("keeps the computers found on the network, and that there are none any more", () => {
-    const one = { device_id: "a", name: "Office PC", platform: "windows", address: "192.168.1.20" };
-    const known = reduce(empty, { event: "direct_found", items: [one], problem: "" });
-    expect(known.found).toEqual({ items: [one], problem: "" });
-    expect(reduce(known, { event: "direct_found", items: [], problem: "no_network" }).found).toEqual({ items: [], problem: "no_network" });
-  });
-
-  it("keeps what the core says about direct connections, and the last failure until the next command", () => {
-    const direct = { possible: "", enabled: true, has_password: true, port: 47820, discoverable: true, listening: true, problem: "", addresses: ["192.168.1.20"], callers: [], saved: [], recent: [] };
-    const known = reduce(empty, { event: "direct", ...direct });
-    expect(known.direct).toEqual(direct);
-    const failed = reduce(known, { event: "direct_failed", address: "192.168.1.30", device_id: null, code: "no_answer", wait: 0 });
-    expect(failed.directFailed?.code).toBe("no_answer");
-    expect(reduce(failed, { event: "sent", cmd: "direct_open" }).directFailed).toBeNull();
-    expect(reduce(failed, { event: "sent", cmd: "direct_search" })).toBe(failed);
-    expect(reduce(failed, { event: "sent", cmd: "devices" }).directFailed?.code).toBe("no_answer");
-    expect(reduce(failed, { event: "sent", cmd: "direct_open" }).direct).toEqual(direct);
   });
 });

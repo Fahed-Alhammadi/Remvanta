@@ -91,7 +91,7 @@ export function DeviceDetail({ id }: { id: string }) {
             {isAdmin && <><dt>Group</dt><dd>{group ? <Link to={`/devices?group=${group.id}`} className="link">{group.name}</Link> : ""}</dd></>}
             <dt>Last seen</dt><dd>{d.last_seen_at ? dateTime(d.last_seen_at) : "Never"}</dd>
             <dt>Enrolled</dt><dd>{dateTime(d.created_at)}</dd>
-            {serviceNote(d) && <><dt>Remvanta service</dt><dd>{serviceNote(d)}{d.handover_from && <> <Link to={`/devices/${d.handover_from}`} className="link">The app's entry</Link></>}</dd></>}
+            {serviceNote(d) && <><dt>Remvanta service</dt><dd>{serviceNote(d)}</dd></>}
             <dt>Verification code</dt><dd><span className="mono">{d.verification_code}</span><CopyButton value={d.verification_code ?? ""} label="Copy verification code" />
               <span className="muted small">Compare it with the code the device shows to be sure it is the same computer.</span></dd>
             <dt>Key fingerprint</dt><dd><span className="mono">{d.key_fingerprint}</span><CopyButton value={d.key_fingerprint ?? ""} label="Copy key fingerprint" /></dd>
