@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
-use remvanta_engine::{AudioMode, ClipboardMode, Config, InputMode, UpdateConfig, Uuid};
+use remvanta_engine::{AudioMode, ClipboardMode, Config, Front, InputMode, UpdateConfig, Uuid};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, ERROR_CALL_NOT_IMPLEMENTED, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, GetLastError, HANDLE,
     INVALID_HANDLE_VALUE, LocalFree, NO_ERROR, WAIT_TIMEOUT,
@@ -29,12 +29,12 @@ use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientSessionId, PIPE_NOWAIT, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_NOWAIT, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
     SetNamedPipeHandleState,
 };
 use windows_sys::Win32::System::RemoteDesktop::{
-    ProcessIdToSessionId, WTSDomainName, WTSFreeMemory, WTSGetActiveConsoleSessionId, WTSQuerySessionInformationW, WTSQueryUserToken,
-    WTSSendMessageW, WTSUserName,
+    ProcessIdToSessionId, WTSDomainName, WTSFreeMemory, WTSGetActiveConsoleSessionId, WTSINFOEXW, WTSQuerySessionInformationW,
+    WTSQueryUserToken, WTSSendMessageW, WTSSessionInfoEx, WTSUserName,
 };
 use windows_sys::Win32::System::Services::{
     RegisterServiceCtrlHandlerExW, SERVICE_ACCEPT_SESSIONCHANGE, SERVICE_ACCEPT_SHUTDOWN, SERVICE_ACCEPT_STOP, SERVICE_CONTROL_INTERROGATE,
@@ -1004,7 +1004,9 @@ fn tried() -> i32 {
 /// screen, and a new version when one is ready.
 fn keep_helper() {
     let mut helper: Option<Helper> = None;
-    let mut worker: Option<FilesProcess> = None;
+    let mut workers = Workers::new();
+    // What an earlier run left is about workers that are gone.
+    let _ = TRIAL.get().is_none().then(|| std::fs::remove_dir_all(wishes()));
     let mut failures = 0u32;
     let mut not_before = Instant::now();
     while !STOP.load(Ordering::SeqCst) {
@@ -1042,7 +1044,7 @@ fn keep_helper() {
             not_before = Instant::now() + super::wait_before_start(failures);
             remvanta_engine::note(&format!("service: the helper in session {} ended", ended.session));
         }
-        take_files_wish(helper.as_ref().filter(|_| TRIAL.get().is_none()).map(|helper| helper.session), &mut worker);
+        take_files_wishes(helper.as_ref().filter(|_| TRIAL.get().is_none()).map(|helper| helper.session), &mut workers);
         // SAFETY: no arguments.
         let console = unsafe { WTSGetActiveConsoleSessionId() };
         match super::step(console, helper.as_ref().map(|helper| helper.session)) {
@@ -1161,11 +1163,6 @@ fn ask_person(session_id: Uuid, text: String, answers: mpsc::Sender<(Uuid, bool)
 /// system's special rights and could not start one: it leaves the wish for the service, which can.
 struct AtTheScreen;
 
-/// Whether the person's own desktop is in front, unlocked, for the app of an ordinary user.
-pub fn own_desk_in_front() -> bool {
-    super::may_ask(&banner::desktop_on_screen())
-}
-
 fn own_session() -> u32 {
     let mut session = 0u32;
     // SAFETY: the number is written by the call; on a failure it stays 0, where nobody is signed in.
@@ -1192,38 +1189,106 @@ fn person_of(session: u32) -> Option<String> {
     Some(format!("{}\\{}", said(WTSDomainName).unwrap_or_default(), said(WTSUserName)?))
 }
 
-impl remvanta_engine::FilesWorker for AtTheScreen {
-    fn who(&self) -> Option<String> {
-        person_of(own_session()).filter(|_| own_desk_in_front())
+/// Who has the screen of the session this program runs in.
+pub fn front() -> Front {
+    let session = own_session();
+    let Some(person) = person_of(session) else { return Front::Nobody };
+    if super::may_ask(&banner::desktop_on_screen()) {
+        return Front::Person(person);
     }
+    // Windows' protected screen: the lock screen, or a question for an administrator, Ctrl+Alt+Del.
+    if locked(session) { Front::Nobody } else { Front::Unsure }
+}
 
-    fn start(&self) -> Result<remvanta_engine::Running, String> {
-        let name = Uuid::new_v4().simple().to_string();
-        // The person's own programs may open these pipes too: they have the same rights as the worker. Nobody
-        // of another session gets in, which is looked at again once somebody is there.
-        let rule = "D:P(A;;GA;;;SY)(A;;GRGW;;;IU)";
-        let to = make_pipe(&format!("{name}-in"), rule)?;
-        let from = make_pipe(&format!("{name}-out"), rule)?;
-        std::fs::write(files_wish(), &name).map_err(|e| format!("the service could not be asked: {e}"))?;
-        for pipe in [&to, &from] {
-            wait_for_other_end(pipe, Duration::from_secs(10))?;
-            let mut session = 0u32;
-            // SAFETY: the pipe is open and somebody is at its other end.
-            let known = unsafe { GetNamedPipeClientSessionId(std::os::windows::io::AsRawHandle::as_raw_handle(pipe), &mut session) } != 0;
-            if !known || session != own_session() {
-                return Err("somebody of another session was at the pipe".into());
-            }
+/// Whether Windows says that the session is locked. Not known counts as locked.
+fn locked(session: u32) -> bool {
+    const UNLOCKED: i32 = 1; // WTS_SESSIONSTATE_UNLOCK
+    let mut about: *mut u16 = null_mut();
+    let mut bytes = 0u32;
+    // SAFETY: Windows makes the answer, whose length is looked at before it is read, and it is freed after.
+    unsafe {
+        if WTSQuerySessionInformationW(null_mut(), session, WTSSessionInfoEx, &mut about, &mut bytes) == 0 || about.is_null() {
+            return true;
         }
-        // The service ends a worker that does not end by itself.
-        let end = || drop(std::fs::write(files_wish(), "end"));
-        Ok(remvanta_engine::Running { to: Box::new(to), from: Box::new(from), end: Box::new(end) })
+        let known = bytes as usize >= size_of::<WTSINFOEXW>();
+        let info = &*about.cast::<WTSINFOEXW>();
+        let locked = !known || info.Level != 1 || info.Data.WTSInfoExLevel1.SessionFlags != UNLOCKED;
+        WTSFreeMemory(about.cast());
+        locked
     }
 }
 
-/// What the helper leaves for the service: the name of the pipes a worker is to use, or "end". In the
-/// folder that only the system and administrators may open.
-fn files_wish() -> PathBuf {
-    state_dir().join("service").join("files-wish")
+/// For the app: it only ever sees its own session.
+pub fn is_this_user(_person: &str) -> bool {
+    true
+}
+
+impl remvanta_engine::FilesWorker for AtTheScreen {
+    fn front(&self) -> Front {
+        front()
+    }
+
+    fn start(&self, person: &str) -> Result<remvanta_engine::Running, String> {
+        // Asked once more: between the two somebody else may have come to the screen.
+        if front() != Front::Person(person.to_owned()) {
+            return Err("somebody else has the screen now".into());
+        }
+        let name = Uuid::new_v4().simple().to_string();
+        // For programs with the everyday rights of whoever is signed in, and not for the ones Windows trusts
+        // less. That it is the worker is looked at once somebody is there.
+        let rule = "D:P(A;;GA;;;SY)(A;;GRGW;;;IU)S:(ML;;NWNR;;;ME)";
+        let to = make_pipe(&format!("{name}-in"), rule)?;
+        let from = make_pipe(&format!("{name}-out"), rule)?;
+        // Dropped, also when something below fails: the service ends that worker.
+        let end = EndWish(name.clone());
+        wish("start", &name, "")?;
+        for pipe in [&to, &from] {
+            wait_for_other_end(pipe, Duration::from_secs(10))?;
+        }
+        let started: u32 = (0..40)
+            .find_map(|_| {
+                let said = std::fs::read_to_string(wishes().join(format!("runs-{name}"))).ok().and_then(|id| id.parse().ok());
+                if said.is_none() {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                said
+            })
+            .ok_or("the service did not say which worker it started")?;
+        for pipe in [&to, &from] {
+            let mut client = 0u32;
+            // SAFETY: the pipe is open and somebody is at its other end.
+            let known = unsafe { GetNamedPipeClientProcessId(std::os::windows::io::AsRawHandle::as_raw_handle(pipe), &mut client) } != 0;
+            if !known || client != started {
+                return Err("another program than the worker was at the pipe".into());
+            }
+        }
+        Ok(remvanta_engine::Running { to: Box::new(to), from: Box::new(from), end: Box::new(move || drop(end)) })
+    }
+}
+
+/// Tells the service that this worker is no longer wanted.
+struct EndWish(String);
+
+impl Drop for EndWish {
+    fn drop(&mut self) {
+        let _ = wish("end", &self.0, "");
+    }
+}
+
+/// Where the helper leaves what it wishes from the service, one file for each worker and wish: `start-<name>`
+/// and `end-<name>`, and the service's answer `runs-<name>`. Only the system and administrators may open it.
+fn wishes() -> PathBuf {
+    state_dir().join("service").join("files")
+}
+
+/// In one step: the other side never finds half of it.
+fn wish(what: &str, name: &str, text: &str) -> Result<(), String> {
+    let folder = wishes();
+    let draft = folder.join(format!("draft-{what}-{name}"));
+    std::fs::create_dir_all(&folder)
+        .and_then(|()| std::fs::write(&draft, text))
+        .and_then(|()| std::fs::rename(&draft, folder.join(format!("{what}-{name}"))))
+        .map_err(|e| format!("{}: {e}", folder.display()))
 }
 
 /// The worker's ends of the pipes with this name.
@@ -1236,7 +1301,7 @@ pub fn worker_pipes(name: &str) -> Result<(std::fs::File, std::fs::File), String
 
 /// The service's part: the worker of the person in this session, started with that person's own everyday
 /// rights (for an administrator those without the special ones).
-fn start_worker(session: u32, pipes: &str) -> Result<HANDLE, String> {
+fn start_worker(session: u32, pipes: &str) -> Result<(HANDLE, u32), String> {
     if pipes.len() != 32 || !pipes.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err("no name of pipes".into());
     }
@@ -1280,41 +1345,68 @@ fn start_worker(session: u32, pipes: &str) -> Result<HANDLE, String> {
             return Err(format!("CreateProcessAsUserW {error}"));
         }
         CloseHandle(made.hThread);
-        Ok(made.hProcess)
+        Ok((made.hProcess, made.dwProcessId))
     }
 }
 
-/// The one worker for files there may be.
-struct FilesProcess(HANDLE);
+/// A worker for files that the service started.
+struct FilesProcess {
+    process: HANDLE,
+    /// Set when it is to end: it gets a moment to remove what is not complete.
+    until: Option<Instant>,
+}
+
+impl FilesProcess {
+    fn runs(&self) -> bool {
+        // SAFETY: the process was opened by its start and is not closed yet.
+        unsafe { WaitForSingleObject(self.process, 0) == WAIT_TIMEOUT }
+    }
+}
 
 impl Drop for FilesProcess {
     fn drop(&mut self) {
-        // SAFETY: the process was opened by its start and is closed once. One that ended is not ended again.
+        // SAFETY: as above. One that ended is not ended again.
         unsafe {
-            TerminateProcess(self.0, 1);
-            CloseHandle(self.0);
+            TerminateProcess(self.process, 1);
+            CloseHandle(self.process);
         }
     }
 }
 
-/// Carries out what the helper wished for, if it did.
-fn take_files_wish(session: Option<u32>, worker: &mut Option<FilesProcess>) {
-    let Some(session) = session else {
-        // Without a helper nobody uses it.
-        *worker = None;
-        return;
-    };
-    let Ok(wish) = std::fs::read_to_string(files_wish()) else { return };
-    let _ = std::fs::remove_file(files_wish());
-    // The one before ends in any case.
-    *worker = None;
-    if wish == "end" {
-        return;
+type Workers = std::collections::HashMap<String, FilesProcess>;
+
+/// Carries out what the helper wished for. Without a helper nobody uses the workers.
+fn take_files_wishes(session: Option<u32>, workers: &mut Workers) {
+    let soon = || Some(Instant::now() + Duration::from_secs(3));
+    if session.is_none() {
+        for worker in workers.values_mut().filter(|worker| worker.until.is_none()) {
+            worker.until = soon();
+        }
     }
-    match start_worker(session, &wish) {
-        Ok(process) => *worker = Some(FilesProcess(process)),
-        Err(error) => remvanta_engine::note(&format!("service: no worker for files: {error}")),
+    let mut found: Vec<String> =
+        std::fs::read_dir(wishes()).into_iter().flatten().flatten().filter_map(|entry| entry.file_name().into_string().ok()).collect();
+    // "end" before "start": a worker that is wished for and given up at once is not started.
+    found.sort();
+    for file in &found {
+        let Some((what, name)) = file.split_once('-').filter(|(what, _)| matches!(*what, "start" | "end")) else { continue };
+        let _ = std::fs::remove_file(wishes().join(file));
+        if what == "end" {
+            let _ = std::fs::remove_file(wishes().join(format!("runs-{name}")));
+            if let Some(worker) = workers.get_mut(name) {
+                worker.until = worker.until.or_else(soon);
+            }
+            continue;
+        }
+        let Some(session) = session.filter(|_| workers.len() < 4 && !found.contains(&format!("end-{name}"))) else { continue };
+        match start_worker(session, name) {
+            Ok((process, id)) => {
+                workers.insert(name.to_owned(), FilesProcess { process, until: None });
+                let _ = wish("runs", name, &id.to_string());
+            }
+            Err(error) => remvanta_engine::note(&format!("service: no worker for files: {error}")),
+        }
     }
+    workers.retain(|_, worker| worker.runs() && worker.until.is_none_or(|until| Instant::now() < until));
 }
 
 /// Where received files go, when the folder is Windows' own: a folder an ordinary user

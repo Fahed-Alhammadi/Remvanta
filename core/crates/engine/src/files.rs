@@ -39,6 +39,9 @@ pub const CHUNK: usize = 32 * 1024;
 /// The sender waits while this much is still queued in the channel.
 const HIGH_WATER: u64 = 1 << 20;
 const TEMP_PREFIX: &str = ".remvanta-part-";
+/// Looks into folders at once, and how long one may take before the page is told.
+const MAX_LOOKS: usize = 3;
+const LOOK_AT_MOST: Duration = Duration::from_secs(20);
 
 /// What carries the messages. The real one is a WebRTC data channel.
 pub trait Wire: Send + Sync {
@@ -208,6 +211,8 @@ const TOLD_EVERY: u64 = 1 << 20;
 pub struct Transfers {
     /// The session may look at the whole disk. Only in the worker, which runs as the person whose disk it is.
     browse: bool,
+    /// Looks into folders that are not over: since when, and whether they were answered.
+    looks: Vec<(u32, Instant, Arc<AtomicBool>)>,
     /// Free bytes on the disk that holds a folder. Tests replace it.
     space: fn(&Path) -> Option<u64>,
     dir: PathBuf,
@@ -279,6 +284,7 @@ impl Transfers {
     pub fn new(dir: PathBuf, auto_accept: bool, browse: bool, wire: Arc<dyn Wire>, notify: Notify) -> Self {
         Transfers {
             browse,
+            looks: Vec::new(),
             dir,
             auto_accept,
             wire,
@@ -339,7 +345,7 @@ impl Transfers {
         if self.sent + size > MAX_SESSION {
             return refuse("session_limit", size);
         }
-        if self.outgoing.len() >= MAX_ACTIVE {
+        if self.no_room_to_send() {
             return refuse("busy", size);
         }
         let id = self.next;
@@ -384,6 +390,9 @@ impl Transfers {
         let o = self.outgoing.get_mut(&id).filter(|o| !o.over)?;
         o.over = true;
         o.cancel.store(true, Ordering::SeqCst);
+        // What did not go out may still be used by another file.
+        let left = if state == "done" { 0 } else { o.size.saturating_sub(o.sent) };
+        self.sent = self.sent.saturating_sub(left);
         let update = Self::out_update(id, o, state, error);
         if !o.started || o.sent_all {
             self.outgoing.remove(&id);
@@ -426,25 +435,66 @@ impl Transfers {
 
     // ----------------------------------------------------------- browsing
 
-    fn list(&self, id: u32, path: &str) -> Result<(), &'static str> {
+    /// On a thread of its own: a network drive whose computer is off can take minutes to answer.
+    fn list(&mut self, id: u32, path: &str) -> Result<(), &'static str> {
         if !self.browse {
             return Err("not_allowed");
         }
-        let (folder, mut places) = if path.is_empty() {
-            let home = std::env::home_dir().ok_or("failed")?;
-            (disk::list(&home)?, disk::places(&home))
-        } else {
-            (disk::list(&disk::local_path(path)?)?, Vec::new())
+        self.looks.retain(|(_, _, over)| Arc::strong_count(over) > 1);
+        if self.looks.len() >= MAX_LOOKS {
+            return Err("busy");
+        }
+        let target = if path.is_empty() { None } else { Some(disk::local_path(path)?) };
+        // Whoever sets it first answers: the thread, or `tick` when that takes too long.
+        let answered = Arc::new(AtomicBool::new(false));
+        let (wire, mine) = (self.wire.clone(), answered.clone());
+        let look = move || {
+            let found = match &target {
+                Some(folder) => disk::list(folder).map(|folder| (folder, Vec::new())),
+                None => std::env::home_dir().ok_or("failed").and_then(|home| Ok((disk::list(&home)?, disk::places(&home)))),
+            };
+            if mine.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            let say = |message: &Control| serde_json::to_string(message).is_ok_and(|json| wire.send(json.as_bytes(), false));
+            let (folder, mut places) = match found {
+                Ok(found) => found,
+                Err(code) => {
+                    say(&Control::Refused { id, code: code.to_owned() });
+                    return;
+                }
+            };
+            let mut pieces = disk::pieces(folder.entries).into_iter().peekable();
+            while let Some(entries) = pieces.next() {
+                let (path, parent, places) = (folder.path.clone(), folder.parent.clone(), std::mem::take(&mut places));
+                let last = pieces.peek().is_none();
+                if !say(&Control::Listing { id, path, parent, places, entries, cut: folder.cut, last }) {
+                    break;
+                }
+            }
         };
-        let mut pieces = disk::pieces(folder.entries).into_iter().peekable();
-        while let Some(entries) = pieces.next() {
-            let (path, parent, places) = (folder.path.clone(), folder.parent.clone(), std::mem::take(&mut places));
-            let last = pieces.peek().is_none();
-            if !self.say(&Control::Listing { id, path, parent, places, entries, cut: folder.cut, last }) {
-                break;
+        std::thread::Builder::new().name("remvanta-look".into()).spawn(look).map_err(|_| "failed")?;
+        self.looks.push((id, Instant::now(), answered));
+        Ok(())
+    }
+
+    /// Called every second. Answers for folders that do not. True: every look hangs and nothing else is under
+    /// way, so this worker is of no more use.
+    pub fn tick(&mut self) -> bool {
+        self.looks.retain(|(_, _, over)| Arc::strong_count(over) > 1);
+        for (id, since, answered) in &self.looks {
+            if since.elapsed() > LOOK_AT_MOST && !answered.swap(true, Ordering::SeqCst) {
+                self.say(&Control::Refused { id: *id, code: "timeout".into() });
             }
         }
-        Ok(())
+        let hang = self.looks.iter().filter(|(_, since, _)| since.elapsed() > LOOK_AT_MOST).count();
+        hang >= MAX_LOOKS && self.incoming.is_empty() && self.outgoing.is_empty()
+    }
+
+    /// Files that are on their way out. One that was stopped counts only as long as its thread holds on, and then
+    /// not against the next.
+    fn no_room_to_send(&self) -> bool {
+        self.outgoing.values().filter(|o| !o.over).count() >= MAX_ACTIVE || self.outgoing.len() >= 4 * MAX_ACTIVE
     }
 
     /// Offers a file that the controller asked for by its path.
@@ -452,7 +502,7 @@ impl Transfers {
         if !self.browse {
             return Err("not_allowed");
         }
-        if self.outgoing.len() >= MAX_ACTIVE {
+        if self.no_room_to_send() {
             return Err("busy");
         }
         let (file, name, size) = disk::open(&disk::local_path(path)?)?;

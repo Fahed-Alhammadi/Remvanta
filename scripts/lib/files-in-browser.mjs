@@ -39,6 +39,7 @@ const path = files.locator(".files-path bdi");
 await path.or(banner).first().waitFor({ timeout: 30000 });
 if (await banner.count()) {
   console.log("shut");
+  console.error(await banner.textContent());
 } else {
   console.log(`home ${await path.textContent()}`);
   const pick = files.locator("input[type=file]");

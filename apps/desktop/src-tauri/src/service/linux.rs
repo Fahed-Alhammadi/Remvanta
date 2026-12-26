@@ -13,7 +13,7 @@ use std::sync::mpsc;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use remvanta_engine::{AudioMode, ClipboardMode, Config, InputMode, UpdateConfig, Uuid};
+use remvanta_engine::{AudioMode, ClipboardMode, Config, Front, InputMode, UpdateConfig, Uuid};
 
 use super::direct;
 use super::seat::{self, Change, Facts, Screen};
@@ -842,30 +842,71 @@ impl host::Seat for Desk {
 struct AtTheScreen;
 
 impl remvanta_engine::FilesWorker for AtTheScreen {
-    fn who(&self) -> Option<String> {
-        person_in_front().map(|id| id.to_string())
+    fn front(&self) -> Front {
+        front()
     }
 
-    fn start(&self) -> Result<remvanta_engine::Running, String> {
-        let person = person_in_front().ok_or("nobody is signed in at the screen")?;
-        crate::files::running(worker_as(&account(person)?)?)
+    fn start(&self, person: &str) -> Result<remvanta_engine::Running, String> {
+        // Asked once more: between the two somebody else may have come to the screen.
+        if front() != Front::Person(person.to_owned()) {
+            return Err("somebody else has the screen now".into());
+        }
+        let person = account(person.parse().map_err(|_| "no user".to_owned())?)?;
+        let program = std::env::current_exe().map_err(|e| e.to_string())?;
+        crate::files::running(worker_as(&person, &program, crate::files::WORD)?)
     }
 }
 
-/// The user whose own desktop is in front, unlocked. Never root: nobody signs in as root by accident, and a wrong
-/// answer here would open everything.
-fn person_in_front() -> Option<u32> {
-    if !own_desk() {
-        return None;
+/// Who has the screen: the number of the user whose own desktop is in front, unlocked. Never root: nobody signs in
+/// as root by accident, and a wrong answer here would open everything.
+pub fn front() -> Front {
+    let Some(session) = session_in_front() else { return Front::Nobody };
+    match session.user.filter(|id| *id != 0 && seat::own_desk(Some(&session))) {
+        None => Front::Nobody,
+        // A lock screen that tells the login service nothing still takes the keyboard. So does an open menu.
+        Some(_) if keyboard_was_taken() => Front::Unsure,
+        Some(id) => Front::Person(id.to_string()),
     }
-    // Asked anew: the answer of a second ago may be about somebody else.
-    session_in_front().filter(|session| seat::own_desk(Some(session)))?.user.filter(|id| *id != 0)
 }
 
-/// For the app of an ordinary user: whether the desktop in front is their own.
-pub fn own_desk_in_front() -> bool {
+/// Asked of the screen every few seconds at most: the question itself takes the keyboard for a moment, which the
+/// program that has it can notice. Once it was taken, it is asked each time until it is free again.
+fn keyboard_was_taken() -> bool {
+    static LAST: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    match *last {
+        Some((at, false)) if at.elapsed() < Duration::from_secs(5) => false,
+        _ => {
+            let taken = x11::keyboard_taken();
+            *last = Some((Instant::now(), taken));
+            taken
+        }
+    }
+}
+
+/// For the app of an ordinary user: whether this is the one who runs it.
+pub fn is_this_user(person: &str) -> bool {
     // SAFETY: takes nothing and returns a number.
-    person_in_front() == Some(unsafe { libc::getuid() })
+    person == unsafe { libc::getuid() }.to_string()
+}
+
+/// Marks every open file but the first three to be closed when the new program starts. Rust opens its files so, but
+/// the WebRTC library does not: its sockets would go along to a program of the user. They are marked and not closed,
+/// because one of them is what Rust reports a failed start with.
+fn close_at_start() {
+    const FIRST: libc::c_uint = 3;
+    const MARK: libc::c_uint = 4; // CLOSE_RANGE_CLOEXEC
+    // SAFETY: plain system calls with numbers, as is allowed between fork and exec.
+    unsafe {
+        if libc::syscall(libc::SYS_close_range, FIRST, libc::c_uint::MAX, MARK) == 0 {
+            return;
+        }
+        // A kernel from before 5.11.
+        let most = libc::sysconf(libc::_SC_OPEN_MAX).clamp(1024, 1 << 20) as libc::c_int;
+        for file in FIRST as libc::c_int..most {
+            libc::fcntl(file, libc::F_SETFD, libc::FD_CLOEXEC);
+        }
+    }
 }
 
 struct Account {
@@ -905,13 +946,12 @@ fn account(id: u32) -> Result<Account, String> {
     })
 }
 
-/// Starts this program as a worker with the rights of a user and nothing of root's: no group, no variable
-/// but what it needs, no open file (Rust opens all of them to close at a start).
-fn worker_as(person: &Account) -> Result<Child, String> {
+/// Starts a program with the rights of a user and nothing of root's: no group, no variable but what it needs, no
+/// open file.
+fn worker_as(person: &Account, program: &Path, word: &str) -> Result<Child, String> {
     use std::os::unix::process::CommandExt;
-    let program = std::env::current_exe().map_err(|e| e.to_string())?;
     let mut command = Program::new(program);
-    command.arg(crate::files::WORD).env_clear().current_dir("/");
+    command.arg(word).env_clear().current_dir("/");
     // The package brings its libraries, and says so with these.
     for name in ["LD_LIBRARY_PATH", "PATH", "LANG", "LC_ALL"] {
         if let Some(value) = std::env::var_os(name) {
@@ -922,6 +962,7 @@ fn worker_as(person: &Account) -> Result<Child, String> {
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     let (id, group, groups) = (person.id, person.group, person.groups.clone());
     let become_them = move || {
+        close_at_start();
         // SAFETY: between fork and exec only these plain system calls are made, with numbers and a list
         // that was made before. Each must work, or nothing is started.
         let became = unsafe {
@@ -1018,8 +1059,23 @@ mod tests {
         let person = account(1).unwrap();
         assert_eq!((person.name.as_str(), person.id, person.groups.as_slice()), ("daemon", 1, &[1][..]));
         assert!(account(4_000_000_000).is_err());
-        let mut child = worker_as(&person).unwrap();
-        let status = std::fs::read_to_string(format!("/proc/{}/status", child.id())).unwrap();
+        // A file that is not opened the careful way, as the WebRTC library opens its sockets.
+        // SAFETY: the name ends with a zero.
+        let open = unsafe { libc::open(c"/etc/shadow".as_ptr(), libc::O_RDONLY) };
+        assert!(open > 2);
+        let mut child = worker_as(&person, Path::new("/bin/sleep"), "20").unwrap();
+        // It has started once its name is the new program's.
+        let about = |what: &str| std::fs::read_to_string(format!("/proc/{}/{what}", child.id())).unwrap();
+        while about("comm").trim() != "sleep" {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let status = about("status");
+        let mut files: Vec<_> =
+            std::fs::read_dir(format!("/proc/{}/fd", child.id())).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        files.sort();
+        // SAFETY: opened above.
+        unsafe { libc::close(open) };
+        assert_eq!(files, ["0", "1", "2"], "a file of root's went along");
         let _ = child.kill();
         let _ = child.wait();
         for line in ["Uid:\t1\t1\t1\t1", "Gid:\t1\t1\t1\t1", "CapEff:\t0000000000000000", "CapPrm:\t0000000000000000", "NoNewPrivs:\t1"] {

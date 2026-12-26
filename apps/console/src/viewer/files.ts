@@ -38,6 +38,7 @@ interface Job extends Transfer {
   to?: string;
   /** What a `fetch` was asked with. */
   asked?: number;
+  tries?: number;
   accepted?: () => void;
   /** Bytes on the computer's disk, and who waits for more of them. */
   there?: number;
@@ -256,7 +257,10 @@ export class Files {
         const code = str(m.code) || "failed";
         this.looks.get(id)?.done({ error: code });
         const job = this.jobs.find((j) => j.direction === "from" && j.asked === id && j.state === "active");
-        if (job) this.end(job, "failed", code);
+        // One that was just stopped still holds its place there for a moment.
+        if (job && code === "busy" && (job.tries = (job.tries ?? 0) + 1) <= 20) {
+          setTimeout(() => { if (job.state === "active" && !this.closed) { job.state = "waiting"; job.asked = undefined; this.go(); } }, 500);
+        } else if (job) this.end(job, "failed", code);
         return;
       }
       case "offer": return this.offered(id, m);

@@ -7,7 +7,7 @@
 use std::io::{Read, Write};
 use std::process::{Child, Command, Stdio};
 
-use remvanta_engine::{FilesWorker, Running};
+use remvanta_engine::{FilesWorker, Front, Running};
 
 /// The first word that makes this program a worker.
 pub const WORD: &str = "files-worker";
@@ -53,15 +53,21 @@ pub fn running(mut child: Child) -> Result<Running, String> {
 pub struct Own;
 
 impl FilesWorker for Own {
-    fn who(&self) -> Option<String> {
-        // A test in a container or on a drawn screen has no login service to ask.
-        if crate::hooks::dev_option("FILES_ALWAYS").is_some() {
-            return Some("test".into());
-        }
-        unlocked().then(|| "app".to_owned())
+    /// Always the same person here: the question is only whether they have the screen, unlocked.
+    fn front(&self) -> Front {
+        #[cfg(target_os = "macos")]
+        return if crate::mac::unlocked() { Front::Person("own".into()) } else { Front::Nobody };
+        #[cfg(any(windows, target_os = "linux"))]
+        return match crate::service::system::front() {
+            Front::Person(person) if crate::service::system::is_this_user(&person) => Front::Person(person),
+            Front::Unsure => Front::Unsure,
+            _ => Front::Nobody,
+        };
+        #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
+        Front::Nobody
     }
 
-    fn start(&self) -> Result<Running, String> {
+    fn start(&self, _person: &str) -> Result<Running, String> {
         let program = std::env::current_exe().map_err(|e| e.to_string())?;
         let mut command = Command::new(program);
         command.arg(WORD).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -72,15 +78,4 @@ impl FilesWorker for Own {
         }
         running(command.spawn().map_err(|e| e.to_string())?)
     }
-}
-
-/// Whether this person's own desktop is in front and unlocked. Whoever connects while it is locked
-/// has not shown that they are this person. Not known means no.
-fn unlocked() -> bool {
-    #[cfg(target_os = "macos")]
-    return crate::mac::unlocked();
-    #[cfg(any(windows, target_os = "linux"))]
-    return crate::service::system::own_desk_in_front();
-    #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
-    false
 }

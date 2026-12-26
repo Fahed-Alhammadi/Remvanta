@@ -104,9 +104,14 @@ pub fn places(home: &Path) -> Vec<Place> {
         add(name, home.join(name));
     }
     #[cfg(windows)]
-    for letter in b'A'..=b'Z' {
-        let disk = format!("{}:\\", letter as char);
-        add(&disk, PathBuf::from(&disk));
+    for (n, letter) in (b'A'..=b'Z').enumerate() {
+        use windows_sys::Win32::Storage::FileSystem::GetLogicalDrives;
+        // Only asked whether the letter is given out. A look at a network drive whose computer is off takes long.
+        // SAFETY: takes nothing and returns a number.
+        if unsafe { GetLogicalDrives() } & (1 << n) != 0 {
+            let disk = format!("{}:\\", letter as char);
+            all.push(Place { n: disk.clone(), p: disk });
+        }
     }
     #[cfg(not(windows))]
     add("/", PathBuf::from("/"));

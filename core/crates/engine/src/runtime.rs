@@ -690,8 +690,7 @@ struct Live {
     files: Option<Transfers>,
     /// Host, with `browse`: what passes the files channel on to the worker.
     relay: Option<crate::worker::Relay>,
-    /// Whose files this session saw first. It never sees another person's.
-    files_of: Option<String>,
+    files_of: crate::worker::FirstPerson,
     /// Controller: file offers that came after the host was verified but before the first
     /// picture. They are looked at once the session is connected.
     early_files: Vec<Vec<u8>>,
@@ -733,7 +732,7 @@ impl Live {
             plays: false,
             files: None,
             relay: None,
-            files_of: None,
+            files_of: Default::default(),
             early_files: Vec::new(),
         }
     }
@@ -1531,7 +1530,11 @@ impl Core {
                     // Dropping them stops every file and removes what is not complete.
                     for s in self.sessions.values_mut().filter(|s| s.role == "host") {
                         s.files = None;
-                        s.relay = None;
+                        if s.relay.take().is_some()
+                            && let Some(wire) = s.rtc.as_ref().and_then(|rtc| rtc.files_wire())
+                        {
+                            wire.send(files::gone("off").as_bytes(), false);
+                        }
                     }
                 }
                 self.emit_state();
@@ -1756,7 +1759,6 @@ impl Core {
             }
             Internal::Worker(id, update) => self.file_update(id, update),
             Internal::Tick => {
-                self.watch_files();
                 self.tick();
                 self.direct_tick().await;
             }
@@ -2397,48 +2399,31 @@ impl Core {
         if s.role != "host" || !may("browse") || !may("files") || !may("control") {
             return false;
         }
-        let Some(wire) = s.rtc.as_ref().and_then(|rtc| rtc.files_wire()).filter(|_| !off && files_pass(s.state, true)) else { return true };
+        let Some(wire) = s.rtc.as_ref().and_then(|rtc| rtc.files_wire()).filter(|_| files_pass(s.state, true)) else { return true };
         let refuse = |code: &str| {
             if let Some(answer) = files::no_answer(data, code).filter(|_| !binary) {
                 wire.send(answer.as_bytes(), false);
             }
         };
-        if s.relay.is_none() {
-            // Asked now, and every second from here on (`watch_files`).
-            match worker.0.who() {
-                Some(who) if s.files_of.as_ref().is_none_or(|first| *first == who) => {
-                    s.files_of = Some(who.clone());
-                    let updates = move |update| drop(internal.send(Internal::Worker(id, update)));
-                    s.relay = Some(crate::worker::Relay::start(worker, who, wire.clone(), updates));
-                }
-                _ => {
-                    refuse("nobody");
-                    return true;
-                }
-            }
+        if off {
+            refuse("off");
+            return true;
         }
-        if s.relay.as_ref().is_some_and(|relay| !relay.message(data, binary)) {
-            // Gone, or hopelessly behind. The next message starts a new one.
-            s.relay = None;
-            refuse("failed");
+        if s.relay.as_ref().is_some_and(|relay| relay.message(data, binary)) {
+            return true;
         }
+        // None yet, or it is over. Only a new wish starts one, not the rest of a file that was under way, and
+        // not over and over: each looks anew who has the screen.
+        let wish = !binary && files::no_answer(data, "").is_some();
+        if !wish || s.relay.as_ref().is_some_and(|relay| relay.since.elapsed() < Duration::from_millis(500)) {
+            refuse("busy");
+            return true;
+        }
+        let updates = move |update| drop(internal.send(Internal::Worker(id, update)));
+        let relay = crate::worker::Relay::start(worker, s.files_of.clone(), wire.clone(), updates);
+        relay.message(data, binary);
+        s.relay = Some(relay);
         true
-    }
-
-    /// Files stop the moment the person's own desktop is no longer in front: locked, signed out, or
-    /// somebody else's.
-    fn watch_files(&mut self) {
-        let Some(worker) = &self.config.files_worker else { return };
-        if self.sessions.values().all(|s| s.relay.is_none()) {
-            return;
-        }
-        let who = worker.0.who();
-        for s in self.sessions.values_mut().filter(|s| s.relay.as_ref().is_some_and(|relay| Some(&relay.who) != who.as_ref())) {
-            s.relay = None;
-            if let Some(wire) = s.rtc.as_ref().and_then(|rtc| rtc.files_wire()) {
-                wire.send(files::gone("nobody").as_bytes(), false);
-            }
-        }
     }
 
     fn files_message(&mut self, id: Uuid, data: &[u8], binary: bool) {

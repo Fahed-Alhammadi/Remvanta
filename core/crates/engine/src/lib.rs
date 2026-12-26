@@ -49,7 +49,7 @@ pub use input::{InputEvent, InputMode};
 pub use runtime::{Asking, Command, Config, Engine, Event, Frame, FrameSink, Known};
 pub use store::copy_identity;
 pub use update::UpdateConfig;
-pub use worker::{FilesWorker, Inside, Running, Worker, serve as serve_files};
+pub use worker::{FilesWorker, Front, Inside, Running, Worker, serve as serve_files};
 
 /// Writes one line to the log file for the app around the core (an update it installs, for
 /// one). The same rule holds: never a secret or anything a person typed.

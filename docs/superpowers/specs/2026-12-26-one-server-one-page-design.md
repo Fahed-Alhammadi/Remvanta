@@ -242,6 +242,9 @@ other order would lose up to 20 seconds.) The page shows which way is used.
 - **Encryption between browser and computer.** The signed exchange of ADR 0005 is reused, but it is tied to WebRTC's certificate. The new path needs fresh keys for each
   connection, signed under a new label, separate keys for each direction, and new test vectors. A security review before release.
 
+**Measured on 2026-12-26:** on one home network and without port 3478, about 1 of 18 connections found no path, because a browser hides its address there. With 3478 all of 50 did. So 3478
+cannot be closed before this path is there, not even for use at home only.
+
 **Spike first (a throwaway, a yes or no):** a Windows, a Mac and a Linux host each send their screen through a WebSocket to a browser, and it feels good at
 1920 wide. If one system cannot, port 3478 stays needed for that system. (Putting the existing relay behind 443 is no way out here: an ordinary web proxy cannot carry it.)
 
