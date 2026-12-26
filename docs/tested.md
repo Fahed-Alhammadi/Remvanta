@@ -26,7 +26,13 @@ Said plainly, because remote control software has to be trusted.
   removal; and the window used with the mouse as a person does: adding the PC, setting the service up and changing its switch
   with an administrator's yes and no, a service that stops, is uninstalled or was never added, and a PC that was removed and
   added again. A rule of the test answers the system's question, not a person).
-- The desktop app on one Mac, as a development build before 0.11.0: added with a key made in the Secure Enclave. The Mac app before 0.4.0
+- **Updating from the released 0.10.0.** The published server image 0.10.0, with computers reached by RDP and VNC, took this version on the same data; going
+  back with the backup made before the update brought everything back; and a backup of 0.10.0 was restored into this version
+  ([`scripts/e2e-server-upgrade.sh`](../scripts/e2e-server-upgrade.sh)). Development builds of 0.10.0 took this version by themselves on Windows (the service and the app beside
+  it) and on one Mac, and of 0.8.0 and 0.10.0 on Linux ([`scripts/e2e-upgrade.sh`](../scripts/e2e-upgrade.sh)); each was reached afterwards, on the Mac the app only
+  said that it is connected. Computers that only direct connections reached kept their old version.
+- The desktop app on one Mac, as a development build: it asked, was accepted, with a key made in the Secure Enclave, and the test program received a drawn
+  picture from it. The Mac app before 0.4.0
   added the Mac and the newer app carried on with the same key. A test copy updated itself to a newer test copy with nobody asked.
 - The desktop app on one Windows 11 test machine: built, installed without questions, its first page
   appears. The new installer run over the released 0.3.0 app replaced it and started. A test copy updated
@@ -61,23 +67,19 @@ Said plainly, because remote control software has to be trusted.
 
 **Not tested:**
 
-- The new window on a Mac, and its administrator's question answered by a person on Windows or Linux. On Windows the window beside the service was
-  read by a script; adding the PC and setting the service up were done with the installer's options there.
-- An update from an older version to this one as it is now. On Linux, development builds of 0.8.0 and 0.10.0 took an earlier build of it by
-  themselves and were reached afterwards ([`scripts/e2e-upgrade.sh`](../scripts/e2e-upgrade.sh)), but that was before direct connections were removed.
-- An update from an older version on Windows and on a Mac, and of a PC on which an older service and an older app run together.
+- The new window used by a person. The administrator's question was answered by a rule of the test on Linux, and by nobody on Windows: there the window
+  beside the service was read by a script, and adding the PC and setting the service up were done with the installer's options.
+- The published apps updating themselves to this version. The tests used development builds of the old versions, because only those take a test's feed.
 - A browser and a computer with the internet between them. One person did it with the app of 0.8.0 at both ends: a laptop controlled a
   Mac at home through a VPN, and without it through the relay, for about ten minutes at most. Files and
   sound through the relay were not tried there.
-- A server that is updated from 0.10.0 with computers reached by RDP or VNC, a backup of such a server restored into 0.11.0, and the way back to
-  0.10.0 with the backup the server makes before the update.
-- A 0.11.0 app or service with a 0.10.0 server, and apps from 0.7 to 0.10 with a 0.11.0 server.
+- A 0.11.0 app or service with a 0.10.0 server, and apps older than 0.8.0 with a 0.11.0 server.
 - A passkey on a real device as the proof that it is you, and `remvanta reset-owner` used by a person who lost the password.
 - Full screen with the keyboard given to the page, by a person in Chrome or Edge, and holding Escape to leave it.
 - Connecting again after the server or a proxy restarted, on a real network.
 - In the app on Windows: the tray, starting with Windows, files, the clipboard and sound. A PC that the 0.3.0 app added with
   a TPM key was not moved over as a whole; the key part was tested alone.
-- On a Mac: being controlled was only tried by a person, with versions before 0.11.0, not by a script. Not tried: the
+- On a Mac: its real screen, mouse and keyboard used from far were only tried by a person, with versions before 0.11.0. Not tried: the
   permission buttons pressed by a person, and starting at sign-in.
 - The app on a real Linux desktop (GNOME, KDE), on Wayland, or with a real graphics card.
 - A new version whose fault shows only later. The trial does not see it.

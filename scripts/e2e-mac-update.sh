@@ -15,6 +15,7 @@
 #   sh apps/desktop/build-mac.sh
 #
 #   REMVANTA_LINUX_HOST=linux-vm REMVANTA_LINUX_ADDRESS=192.168.1.20 sh scripts/e2e-mac-update.sh remvanta:test <new.app.tar.gz>
+# REMVANTA_E2E_OLD_APP="<folder of an older release>/apps/desktop/build/Debug/Remvanta Dev.app" starts from that version instead.
 # With REMVANTA_LINUX_ADDRESS=127.0.0.1 the server is reached through an SSH tunnel: macOS then asks
 # nobody about the local network, and the test says nothing about that permission.
 # The values put into the SSH commands are meant to be filled in here, on this side.
@@ -64,7 +65,7 @@ within() {
 }
 
 mkdir -p "$WORK/Applications" "$WORK/feed" "$WORK/state"
-ditto "$ROOT/apps/desktop/build/Debug/Remvanta Dev.app" "$APP"
+ditto "${REMVANTA_E2E_OLD_APP:-$ROOT/apps/desktop/build/Debug/Remvanta Dev.app}" "$APP"
 cp "$NEW" "$WORK/feed/new.app.tar.gz"
 ssh "$LINUX" 'mkdir -p ~/Remvanta/_vm/mac'
 scp -q "$NEW" "$LINUX:Remvanta/_vm/mac/new.app.tar.gz"

@@ -89,8 +89,8 @@ const appWindow = (path, width = WINDOW) => ({ src: shot(path, width), width })
 await pair('docs/assets/add.png', 300, [appWindow('screenshots/desktop/linux/02-waiting.png'), { src: url('screenshots/web/22-accept.png') }])
 await pair('docs/assets/decide.png', 274, [appWindow('screenshots/desktop/linux/03-connected.png'), appWindow('screenshots/desktop/linux/05-request.png', QUESTION)])
 
-// The website: the list of computers, whole. Its page draws the corners itself.
-await draw(`<div id="c" style="width: 1152px; height: 720px; overflow: hidden"><img src="${shot('screenshots/web/03-devices.png', CONSOLE)}" style="display: block; width: 1152px"></div>`,
+// The website: a computer in use on the web page, whole. Its page draws the corners itself.
+await draw(`<div id="c" style="width: 1152px; height: 720px; overflow: hidden"><img src="${shot('screenshots/web/14-control.png', CONSOLE)}" style="display: block; width: 1152px"></div>`,
   'Website/screenshots/console-overview.png')
 
 await browser.close()
