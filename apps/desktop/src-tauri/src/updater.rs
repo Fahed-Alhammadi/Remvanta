@@ -18,7 +18,7 @@ use std::time::{Duration, SystemTime};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
-use crate::pipe::Pipe;
+use crate::pipe::{Held, Pipe};
 use crate::shell::Shell;
 use crate::tray::Tray;
 use crate::{hooks, paths, trial};
@@ -220,7 +220,6 @@ fn install(app: &AppHandle, alone: bool) {
     let Some((update, bytes)) = ready else { return };
     let version = update.version.clone();
     let before = app.state::<Updater>().0.lock().map(|slot| slot.last.clone()).unwrap_or_default();
-    say(app, Report { state: "trying", version: version.clone(), ..Report::default() });
     let works = match try_out(app, &version, &bytes, alone) {
         Tried::Works => true,
         Tried::Not => false,
@@ -282,6 +281,22 @@ fn start_again(app: &AppHandle, replaced: bool) {
     app.restart()
 }
 
+/// Holds the core for a trial, and says so (`tell`) only then: while an administrator is being asked nothing is
+/// tried, and this computer can be reached. The person's press waits for that. None: with nobody asked it does
+/// not, for the end of that calls again.
+fn hold_for_trial(pipe: &Pipe, alone: bool, tell: impl FnOnce()) -> Option<Held> {
+    loop {
+        match pipe.hold() {
+            Some(held) => {
+                tell();
+                return Some(held);
+            }
+            None if alone => return None,
+            None => std::thread::sleep(Duration::from_millis(500)),
+        }
+    }
+}
+
 /// Whether the downloaded version works on this computer. This app's core is stopped for it:
 /// there is one computer with this identity, and one port. Everything that can fail for a
 /// reason of this computer's own comes before that.
@@ -295,21 +310,12 @@ fn try_out(app: &AppHandle, version: &str, bytes: &[u8], alone: bool) -> Tried {
         trial::postpone(&state_dir, version, false);
         Tried::Unable(error)
     };
+    // What works here is looked at below and must not change until the trial is over.
+    let trying = || say(app, Report { state: "trying", version: version.to_owned(), ..Report::default() });
+    let Some(_held) = hold_for_trial(&pipe, alone, trying) else { return Tried::Busy };
     let mut program = match trial::make_folder(&trial).map_err(|error| error.to_string()).and_then(|()| unpack(bytes, &trial)) {
         Ok(program) => program,
         Err(error) => return unable(error),
-    };
-    // What works here is looked at now and must not change until the trial is over.
-    let held = loop {
-        match pipe.hold() {
-            Some(held) => break held,
-            // The service is being set up, and needs the core that runs. The end of that calls again.
-            None if alone => {
-                trial::remove_folder(&trial);
-                return Tried::Busy;
-            }
-            None => std::thread::sleep(Duration::from_millis(500)),
-        }
     };
     let since = std::time::Instant::now();
     while !(alone && pipe.busy()) && !trial::settled(pipe.added(), pipe.needs().online, since.elapsed()) {
@@ -323,9 +329,8 @@ fn try_out(app: &AppHandle, version: &str, bytes: &[u8], alone: bool) -> Tried {
         return unable(error);
     }
     let needs = pipe.needs();
-    // From here on the app ends or starts again, whatever comes of the trial.
+    // From here on the app ends or starts again, whatever comes of the trial, and nobody else gets the core.
     pipe.shutdown();
-    drop(held);
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(tray) = handle.try_state::<Tray>() {
@@ -515,6 +520,24 @@ mod tests {
         assert!(!installs_alone(&Alone { automatic: false, ..quiet() }), "updates are only looked for when asked");
         assert!(!installs_alone(&Alone { busy: true, ..quiet() }), "someone is connected");
         assert!(!installs_alone(&Alone { may_try: false, ..quiet() }), "it did not work here a moment ago");
+    }
+
+    #[test]
+    fn a_trial_is_told_only_once_it_has_the_core() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (pipe, told) = (Pipe::default(), AtomicBool::new(false));
+        let tell = || told.store(true, Ordering::SeqCst);
+        let asked = pipe.hold();
+        assert!(hold_for_trial(&pipe, true, tell).is_none(), "with nobody asked it comes again later");
+        assert!(!told.load(Ordering::SeqCst));
+        std::thread::scope(|scope| {
+            let press = scope.spawn(|| hold_for_trial(&pipe, false, tell).is_some());
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!told.load(Ordering::SeqCst), "an administrator is being asked: nothing is tried yet");
+            drop(asked);
+            assert!(press.join().unwrap());
+        });
+        assert!(told.load(Ordering::SeqCst));
     }
 
     #[test]

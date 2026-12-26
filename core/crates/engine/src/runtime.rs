@@ -423,8 +423,9 @@ pub enum Event {
         /// there) or `unknown` (refused again and again, and the server does not say why).
         refused: String,
         /// The system service took this computer's place on the server: nobody can connect to this
-        /// program through it. As the server said at the last sign-in, so false before the first.
-        app_only: bool,
+        /// program through it. As the server said at the last sign-in, None: it did not say, as before
+        /// the first sign-in and with a server before 0.11.
+        app_only: Option<bool>,
     },
     SignInUrl {
         url: String,
@@ -639,7 +640,7 @@ enum Internal {
     /// What `refused` in `state` is from now on. Empty: a sign-in worked.
     Refused(u64, &'static str),
     /// What `app_only` in `state` is from now on.
-    AppOnly(u64, bool),
+    AppOnly(u64, Option<bool>),
     Signal(wire::Envelope),
     Rtc(Uuid, RtcEvent),
     /// News from a thread that sends a file.
@@ -783,7 +784,7 @@ struct Core {
     /// Why the server refuses this computer, as `state` says it.
     refused: &'static str,
     /// The server keeps this computer only as an app, as `state` says it.
-    app_only: bool,
+    app_only: Option<bool>,
     internal: mpsc::UnboundedSender<Internal>,
     internal_rx: Option<mpsc::UnboundedReceiver<Internal>>,
     sessions: HashMap<Uuid, Live>,
@@ -947,7 +948,7 @@ impl Core {
             connector: None,
             connectors: 0,
             refused: "",
-            app_only: false,
+            app_only: None,
             internal,
             internal_rx: Some(internal_rx),
             sessions: HashMap::new(),
@@ -1004,7 +1005,7 @@ impl Core {
     /// Drops the device key, and removes it from the secure hardware when it lives there.
     fn forget_key(&mut self) {
         self.refused = "";
-        self.app_only = false;
+        self.app_only = None;
         if let Some(key) = self.key.take() {
             key.destroy();
         }
@@ -1674,17 +1675,20 @@ impl Core {
     fn take_device(&mut self, key: Arc<Key>, id: Uuid, name: String) -> Result<(), ApiError> {
         // The switch is off: what an earlier enrollment had does not count for this one.
         let identity = Identity { device_id: Some(id), device_name: name, unattended: false, ..self.identity.clone() };
-        if let Err(error) = self.keep_device(&key, &identity, false) {
+        if let Err(NotKept { error, .. }) = self.keep_device(&key, &identity, false) {
             key.destroy();
             return Err(ApiError::new("STORE", &format!("Could not save the device key: {error}")));
         }
+        // The yes of an earlier request must not replace this one at the next start.
+        self.forget_asking();
         self.use_device(key, identity);
         Ok(())
     }
 
-    /// Writes who this computer is from now on. After an error the files say what they said before.
-    fn keep_device(&self, key: &Key, identity: &Identity, new_server: bool) -> Result<()> {
-        let before = self.store.key_files();
+    /// Writes who this computer is from now on. After an error the files say what they said before,
+    /// also about the person's sign-in, unless `as_before` is false.
+    fn keep_device(&self, key: &Key, identity: &Identity, new_server: bool) -> Result<(), NotKept> {
+        let (before, sign_in) = (self.store.key_files(), self.store.refresh_token());
         let kept = key.save(&self.store).and_then(|()| {
             if new_server {
                 // The person's sign-in must never be offered to another server.
@@ -1692,19 +1696,23 @@ impl Core {
             }
             self.store.save_identity(identity)
         });
-        if kept.is_err()
-            && let Err(error) = self.store.put_key_files(&before)
-        {
-            log!("the key from before could not be put back: {error:#}");
-        }
-        kept
+        kept.map_err(|error| {
+            let back = self.store.put_key_files(&before).and_then(|()| match &sign_in {
+                Some(token) if new_server => self.store.save_refresh_token(Some(token)),
+                _ => Ok(()),
+            });
+            if let Err(error) = &back {
+                log!("who this computer was before could not be put back: {error:#}");
+            }
+            NotKept { error, as_before: back.is_ok() }
+        })
     }
 
     fn use_device(&mut self, key: Arc<Key>, identity: Identity) {
         self.key = Some(key);
         self.identity = identity;
         self.refused = "";
-        self.app_only = false;
+        self.app_only = None;
         self.start_connector();
     }
 
@@ -2714,6 +2722,13 @@ impl Core {
     }
 }
 
+/// Who this computer is from now on could not be written.
+struct NotKept {
+    error: anyhow::Error,
+    /// The files say again what they said before. Else they may say half of each.
+    as_before: bool,
+}
+
 /// Why a connection to the server that worked is over.
 enum Over {
     /// Its token ran out.
@@ -2744,7 +2759,7 @@ async fn connect_once(
         .await
         .map_err(|error| if error.status == 401 { anyhow::Error::from(knock::Refused(error)) } else { error.into() })?;
     // A server before 0.11 does not say it.
-    let app_only = token["app_only"] == true;
+    let app_only = token["app_only"].as_bool();
     let token = token["token"].as_str().ok_or_else(|| anyhow!("no token"))?.to_owned();
     // Whatever becomes of the connection: the server takes this computer.
     *refusals = 0;

@@ -239,7 +239,7 @@ func main() {
 			fail(fmt.Errorf("the app refused the code: %s", res.Status))
 		}
 	case "revoke":
-		recent("POST", "/devices/"+flag.Arg(1)+"/revoke", map[string]any{}, 200)
+		recent("DELETE", "/devices/"+flag.Arg(1), nil, 204)
 	default:
 		fail(errors.New("unknown action"))
 	}

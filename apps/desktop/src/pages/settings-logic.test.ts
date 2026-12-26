@@ -98,6 +98,19 @@ describe("the question before quitting", () => {
   });
 });
 
+describe("the question before quitting, while nobody can connect", () => {
+  it("does not say that the service shares a PC that it only asks for", () => {
+    const text = quitText("Remvanta", "this PC", { kind: "asking", by_service: true }, true);
+    expect(text).toBe("The service goes on asking the server. Nobody can connect until this PC is accepted.");
+    expect(quitText("Remvanta", "this PC", { kind: "asking", by_service: false }, true)).toContain("Until Remvanta is started again");
+  });
+  it("does not say so of a screen that cannot be shared", () => {
+    const text = quitText("Remvanta", "this PC", { kind: "no_screen", by_service: true }, true);
+    expect(text).toContain("cannot share this screen");
+    expect(text).not.toContain("goes on sharing");
+  });
+});
+
 describe("removing this computer", () => {
   it("is there for the app and for the service, and only where there is something to remove", () => {
     expect(canRemove(app, true)).toBe(true);

@@ -53,7 +53,7 @@ Who sends them:
 | `forget_server` | | Ends sessions, signs out, forgets the enrollment and the server, and takes an open request of `ask_to_join` back. |
 | `enroll` | `code`, `name` | Adds this installation with a one-time code. Makes the device key. |
 | `join` | `line`, `name`, `unattended` | Adds this computer with an address and a code in one line (`<server address>#<one-time code>`), as the server gives for a hand-over: does what `set_server` and `enroll` do, then turns the unattended switch on unless `unattended` is `false`. `name` may be empty (the computer's own name). Errors: `BAD_LINE`, and those of `set_server` and `enroll`. |
-| `ask_to_join` | `server`, `name`, `unattended`, `request` (comes back in `asking`) | Asks that server to add this computer; an owner or admin accepts it in the console. `https://` may be left out. While it waits, `state` has `asking`. It ends with a `state` that says `enrolled`, or an `error` (`ALREADY_ADDED`, `CANNOT_HOST`, `SERVER_TOO_OLD`, `JOIN_OFF`, `JOIN_FULL`, `JOIN_REJECTED`, `JOIN_GONE`, `JOIN_TIMEOUT`, `REDIRECTED`, and those of `set_server`) and a `state` without `asking`. The request is kept: a core that is started again goes on with it. A computer that is added already may ask only while `refused` in `state` is not empty or `app_only` is true, else `ALREADY_ADDED`. Until the yes it keeps its id, key and server; the yes replaces them, also at another server. When the new ones cannot be saved it keeps the old ones, tells the server and says `STORE`. |
+| `ask_to_join` | `server`, `name`, `unattended`, `request` (comes back in `asking`) | Asks that server to add this computer; an owner or admin accepts it in the console. `https://` may be left out. While it waits, `state` has `asking`. It ends with a `state` that says `enrolled`, or an `error` (`ALREADY_ADDED`, `CANNOT_HOST`, `SERVER_TOO_OLD`, `JOIN_OFF`, `JOIN_FULL`, `JOIN_REJECTED`, `JOIN_GONE`, `JOIN_TIMEOUT`, `REDIRECTED`, and those of `set_server`) and a `state` without `asking`. The request is kept: a core that is started again goes on with it. A computer that is added already may ask only while `refused` in `state` is not empty or `app_only` is true, else `ALREADY_ADDED`. Until the yes it keeps its id, key and server; the yes replaces them, also at another server. When the new ones cannot be saved it says `STORE`, keeps the old ones and the person's sign-in, and tells the server. If the old ones cannot be put back either, the yes stays valid: the server is not told, and the next start or the next `ask_to_join` (to whatever server) takes it over. |
 | `confirm_asking` | `code` | The person here compared the codes. Only when `asking.confirm` is true. |
 | `stop_asking` | | Takes the request back. |
 | `add_this_device` | `name` | The same, as the signed-in person, without typing a code. Needs a role that may add devices. |
@@ -136,8 +136,8 @@ A server that cannot be reached is tried again after 30 seconds at most.
 
 `app_only` in `state` says that the server keeps this computer only as an app, because the system service took its
 place: nobody can connect to it through the server. The server says it at every sign-in (one before 0.11 does not, and
-then it is false). It stays while the server is away, is false again after a new enrollment, and is not kept in a file:
-after a start it is false until the first sign-in.
+then it is null: not known, which is not a no). It stays while the server is away, is null again after a new enrollment,
+and is not kept in a file: after a start it is null until the first sign-in.
 
 `log_file` in `state` is the path of the core's log (`logs/remvanta.log` in the state folder, with the two files
 before it kept as `.1` and `.2`, each at most about 1 MiB). Offer "Show log file" when it is not empty. The log

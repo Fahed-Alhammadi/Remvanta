@@ -19,6 +19,10 @@ pub struct Track {
     state: Option<String>,
     /// What the core last said about direct connections.
     direct: Option<String>,
+    /// The last error that belongs to no session, until the main page has taken it.
+    error: Option<String>,
+    /// The main page listens. It is hidden when it is closed, and hears everything from then on.
+    listens: bool,
     /// Requests nobody has answered, by session id, as the core sent them.
     requests: BTreeMap<String, String>,
     /// Sessions that have not ended, by session id, as the core last described them.
@@ -36,7 +40,14 @@ impl Track {
         let id = field(&event, "session_id").to_owned();
         let mut actions = Vec::new();
         match field(&event, "event") {
-            "state" => self.state = Some(json.to_owned()),
+            "state" => {
+                self.state = Some(json.to_owned());
+                // A new request, or a server that takes this computer: what went wrong before is over.
+                if event["online"] == true || event["asking"].is_object() {
+                    self.error = None;
+                }
+            }
+            "error" if id.is_empty() && !self.listens => self.error = Some(json.to_owned()),
             "direct" => self.direct = Some(json.to_owned()),
             "session_requested" if !id.is_empty() => {
                 if self.requests.insert(id.clone(), json.to_owned()).is_none() {
@@ -103,6 +114,16 @@ impl Track {
             }
             None => Vec::new(),
         }
+    }
+
+    /// The same for a page that has just begun to listen. `main`: the one that shows errors.
+    pub fn ready(&mut self, main: bool) -> Vec<String> {
+        let mut events = self.replay();
+        if main {
+            self.listens = true;
+            events.extend(self.error.take());
+        }
+        events
     }
 
     /// The events that bring a newly opened window up to date, oldest kind first.
@@ -194,6 +215,35 @@ mod tests {
         track.apply(&session("s3", "host", "connected"));
         track.apply(&session("s3", "host", "ended"));
         assert_eq!(track.replay(), [state, asked("s1"), session("s2", "host", "connected")]);
+    }
+
+    #[test]
+    fn the_main_page_learns_what_went_wrong_before_it_listened() {
+        let state = |online: bool, asking: Value| json!({"event": "state", "online": online, "asking": asking}).to_string();
+        let error =
+            |code: &str, session: Value| json!({"event": "error", "code": code, "message": "No.", "session_id": session}).to_string();
+        let (idle, rejected) = (state(false, Value::Null), error("JOIN_REJECTED", Value::Null));
+        let mut track = Track::default();
+        track.apply(&state(false, json!({"code": "123 456"})));
+        track.apply(&error("STORE", Value::Null));
+        track.apply(&rejected);
+        track.apply(&error("CONNECTION_LOST", json!("s1")));
+        track.apply(&idle);
+        assert_eq!(track.ready(false), std::slice::from_ref(&idle), "a question's window does not show it");
+        assert_eq!(track.ready(true), [idle.clone(), rejected.clone()], "after the state");
+        assert_eq!(track.ready(true), std::slice::from_ref(&idle), "said once");
+        track.apply(&rejected);
+        assert_eq!(track.ready(true), [idle], "the page heard that one itself");
+    }
+
+    #[test]
+    fn an_error_from_before_is_forgotten_once_it_is_over() {
+        for over in [json!({"event": "state", "online": true}), json!({"event": "state", "online": false, "asking": {"code": "1"}})] {
+            let mut track = Track::default();
+            track.apply(&json!({"event": "error", "code": "JOIN_REJECTED", "message": "No.", "session_id": null}).to_string());
+            track.apply(&over.to_string());
+            assert_eq!(track.ready(true), [over.to_string()]);
+        }
     }
 
     #[test]

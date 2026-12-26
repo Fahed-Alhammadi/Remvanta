@@ -138,3 +138,16 @@
 - Under "Add this PC again" both boxes always start ticked.
 - Handed over, no service, and the service cannot run or share here (Wayland, no systemd, no pkexec): `not_added` with `by_service` false, so that the app can ask.
 - Everything else as the review proposes (`findings-2`): the engine's task decides nothing after the yes; a take-over that could not be put back is finished by the next start; the app's entry takes the PC's group in every case; the page names two-step sign-in and an old app as reasons; the window keeps the service's reason, never moves the focus by itself, and keeps what was typed; `trying` is said only once the trial has the core; `install()` looks at the version again after the stop and goes back only to what it moved.
+
+## After the security review (2026-12-27): decisions
+
+1. **An administrator's yes is good for one thing.** After its word the elevated program answers and ends. Only a hand-over (a line with `#`) takes more, and only `direct_key` and `direct_take`. `service-direct` is refused over `--talk`.
+2. **A hand-over carries the server's key.** `Event::Handover` gains `server_key`, the command line `--server-key=<key>`, `join.json` and `Command::Join` a field `server_key` (default empty). When it is given and the server shows another one: `SERVER_KEY_CHANGED`, nothing changes.
+3. The wait after a refusal is 5 minutes at most (2 s, 30 s, then 5 min): the server no longer counts removed and unknown devices, and a forged refusal must not keep a computer away for half an hour.
+4. `/agent/auth` looks at the challenge and the signature first. A right one always gets in; the limit only answers failures. A challenge that is not known is not counted.
+5. The version of an app's hidden entry is never lowered by what it says.
+6. `service_repair` starts the service's own program when that is there and at least 0.11, and only else this app's.
+7. `Command::Join` on an added computer is refused like `ask_to_join`, unless the server refuses it or it is an app entry.
+8. Wishes for the helper are written in one step, and a switch counts as done when the status says so.
+9. Requests that come through a proxy the server does not trust have a limit too: half of the places.
+10. **Open:** `/agent/handover` needs only the device token, not a proof with the key (SEC3). Apps 0.8 to 0.10 cannot give one. To be required when they are no longer supported.

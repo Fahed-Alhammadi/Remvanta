@@ -34,6 +34,15 @@ describe("setting up the service", () => {
     expect(back.failed?.text).toBe("The administrator said no.");
   });
 
+  it("has not worked when the service ended again before its reason came", () => {
+    const ended = is({ kind: "service_stopped", by_service: true });
+    const half = reduceDesk(asked, ended);
+    expect(busy(half)).toBe(true);
+    const failed = [{ event: "rejected", id: 1, what: "setup", text: "It does not say that it shares this computer." } as const, ended].reduce(reduceDesk, half);
+    expect(failed.failed?.text).toBe("It does not say that it shares this computer.");
+    expect(reduceDesk(failed, is({ by_service: true })).failed).toBeNull();
+  });
+
   it("goes on for as long as the app says so, also when this window did not start it", () => {
     expect(sentence(run(is({ busy: "setup" })))).toContain("Setting up the service");
     expect(sentence(run(is({ busy: "asked" })))).toBe("Waiting for the administrator.");
@@ -114,6 +123,17 @@ describe("what the core says went wrong", () => {
     expect(run(is({ kind: "starting" }), error("JOIN_TIMEOUT", "There was no answer in time.")).failed?.what).toBe("add");
   });
 
+  it("keeps what went wrong at the start until it is known how the computer stands", () => {
+    const early = error("STORE", "Accepted, but not saved.");
+    const told = { what: "add", text: "Accepted, but not saved." };
+    expect(run(early, is({ kind: "not_added" })).failed).toEqual(told);
+    expect(run(early, is({ kind: "starting" }), is({ kind: "not_connected" }), is({ kind: "removed" })).failed).toEqual(told);
+    expect(run(is({ kind: "starting" }), early, is({ kind: "not_added" })).failed).toEqual(told);
+    // It works: that error was about something else.
+    expect(run(early, is(), is({ kind: "removed" })).failed).toBeNull();
+    expect(run(early, is({ kind: "not_connected" }), own(1, "files", false), is({ kind: "removed" })).failed).toBeNull();
+  });
+
   it("tells that a computer was not removed completely, on the page that comes then", () => {
     const left = run(is(), own(1, "remove"), error("STORE", "Could not be removed completely."), is({ kind: "not_added" }));
     expect(left.failed).toEqual({ what: "remove", text: "Could not be removed completely." });
@@ -137,9 +157,55 @@ describe("the page with the address", () => {
     expect(notAdded(reduceDesk(failed, { event: "typed", form: { address: "x" } }), "this PC")).toBe("");
     expect(notAdded(run(is({ kind: "not_added", problem: "Rejected." })), "this PC")).toBe("This PC was not added: Rejected.");
     expect(notAdded(typed, "this PC")).toBe("");
-    // The next try fails for the same reason: that is news again.
-    const again = [start(1, "add"), is({ kind: "asking" }), is({ kind: "not_added", problem: "Rejected." })].reduce(reduceDesk, typed);
+    // The service's next try fails for the same reason: that is news again.
+    const again = [start(1, "add"), is({ kind: "asking", by_service: true }), is({ kind: "not_added", problem: "Rejected." })].reduce(reduceDesk, typed);
     expect(notAdded(again, "this PC")).toBe("This PC was not added: Rejected.");
+  });
+
+  it("does not bring an old reason back under a request that the app made and a person took back", () => {
+    const old = is({ kind: "not_added", problem: "Rejected." });
+    const asked = run(old, start(1, "add"), is({ kind: "asking" }), { event: "begun", id: 1 });
+    const back = [own(2, "answer"), { event: "begun", id: 2 } as const, old].reduce(reduceDesk, asked);
+    expect(notAdded(back, "this PC")).toBe("");
+    expect(notAdded(reduceDesk(back, { event: "settled", id: 1, what: "add" }), "this PC")).toBe("");
+    expect(notAdded(reduceDesk(back, is({ kind: "not_added", problem: "No answer in time." })), "this PC")).toBe("This PC was not added: No answer in time.");
+  });
+
+  it("says why the service was not added when the app shares the computer again", () => {
+    const ended = run(is({ kind: "removed" }), { event: "again", open: true }, start(1, "add"), is({ kind: "asking", by_service: true }), { event: "begun", id: 1 },
+      is({ kind: "removed", problem: "Rejected." }));
+    expect(pageOf(ended)).toBe("first");
+    expect(notAdded(ended, "this PC")).toBe("This PC was not added: Rejected.");
+  });
+
+  it("keeps what was typed for a removed computer that does not know it for a moment", () => {
+    const removed = is({ kind: "removed", by_service: true });
+    const away = is({ kind: "not_connected", by_service: true });
+    const typing = run(removed, { event: "again", open: true }, { event: "typed", form: { address: "https://new.example.com", unattended: false } });
+    const back = [away, removed].reduce(reduceDesk, typing);
+    expect(back.form).toEqual(typing.form);
+    expect(pageOf(back)).toBe("first");
+    // The call that still runs, and its reason.
+    const running = [start(1, "add"), away].reduce(reduceDesk, typing);
+    expect(busy(running)).toBe(true);
+    const no = [{ event: "rejected", id: 1, what: "add", text: "Nobody agreed." } as const, away, removed].reduce(reduceDesk, running);
+    expect(notAdded(no, "this PC")).toBe("This PC was not added: Nobody agreed.");
+  });
+
+  it("starts from the beginning once the computer was accepted, also before it is online", () => {
+    const typing = run(is({ kind: "removed" }), { event: "again", open: true }, { event: "typed", form: { address: "https://new.example.com" } }, start(1, "add"), is({ kind: "asking" }));
+    expect(reduceDesk(typing, is({ kind: "not_connected" })).form).toEqual(emptyDesk.form);
+    // Not accepted: a computer that was started again learns only later that it is still removed.
+    const no = [error("JOIN_REJECTED", "Rejected."), is({ kind: "not_connected" }), is({ kind: "removed" })].reduce(reduceDesk, typing);
+    expect(no.form.address).toBe("https://new.example.com");
+    expect(notAdded(no, "this PC")).toBe("This PC was not added: Rejected.");
+    const service = [is({ kind: "asking", by_service: true }), is({ kind: "not_connected" })].reduce(reduceDesk, typing);
+    expect(service.form.address).toBe("https://new.example.com");
+  });
+
+  it("starts with both boxes ticked, also for a removed computer with access off", () => {
+    const open = run(is({ kind: "removed", access: false }), { event: "typed", form: { unattended: false, service: false } }, { event: "again", open: true });
+    expect(open.form).toMatchObject({ unattended: true, service: true });
   });
 
   it("says a reason once, and says another failure in its own words", () => {

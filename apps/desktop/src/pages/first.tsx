@@ -53,7 +53,7 @@ export function First({ desk, standing }: { desk: Desk; standing: Standing }) {
   const { form } = desk;
   const text = form.address ?? standing.server;
   const removed = standing.kind === "removed";
-  const unattended = form.unattended ?? (removed ? standing.access : true);
+  const { unattended } = form;
   // A service that is here already asks itself, whatever is ticked.
   const service = standing.by_service || addService(standing.can_have_service, unattended, form.service);
   const waits = busy(desk);

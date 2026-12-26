@@ -1,6 +1,6 @@
 // Whether a computer can be reached with nobody there, worked out from what the server knows
 // about it. Nothing is guessed: what cannot be known is a remark.
-import type { Device, Policy } from "./api";
+import type { Device, Policy, User } from "./api";
 import { connectionNames } from "./format";
 import { SERVICE_MARK } from "./viewer/input";
 
@@ -49,9 +49,11 @@ export function allowAccess(d: Device): string {
 
 const LET_POLICY = "Edit the policy and turn on \"Allow sessions that nobody at the device answers\".";
 
-/** After a request that nobody there answered: what made that computer ask, and where to change it. Nothing when neither side is off. */
-export function whyAsked(d: Device): string {
+/** After a request that nobody there answered: what made that computer ask, and where to change it. Nothing when no reason is known. */
+export function whyAsked(d: Device, user: Pick<User, "mfa_enabled">): string {
   const said: string[] = [];
+  if (!user.mfa_enabled) said.push("Turn on two-step sign-in on your Account page.");
+  if (d.control_from_browser === false) said.push("Update Remvanta on that computer.");
   if (!d.unattended_enabled) said.push(allowAccess(d));
   if (d.unattended_allowed === false) said.push(`The policy of its group wants a person there to say yes. ${LET_POLICY}`);
   return said.length ? `To connect when nobody is there: ${said.join(" ")}` : "";

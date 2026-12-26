@@ -117,7 +117,7 @@ describe("what a computer lacks to be reached with nobody there", () => {
   });
 
   it("says after a question nobody answered what made the computer ask", () => {
-    const why = (d: Partial<Device>) => whyAsked({ ...good, os_version: "Windows 11", agent_version: "0.11.0", ...d });
+    const why = (d: Partial<Device>, mfa_enabled = true) => whyAsked({ ...good, os_version: "Windows 11", agent_version: "0.11.0", ...d }, { mfa_enabled });
     expect(why({ unattended_enabled: false })).toContain("Allow access to this computer");
     expect(why({ unattended_enabled: false })).not.toContain("policy");
     // The switch there is on already: nobody has to go to that computer for it.
@@ -127,6 +127,12 @@ describe("what a computer lacks to be reached with nobody there", () => {
     expect(both).toContain("Allow access to this computer");
     expect(both).toContain("Allow sessions that nobody at the device answers");
     expect(why({})).toBe("");
+    // Both switches are on, but the server asks for a person without two-step sign-in too.
+    expect(why({}, false)).toBe("To connect when nobody is there: Turn on two-step sign-in on your Account page.");
+    expect(why({ unattended_enabled: false }, false)).toContain("two-step sign-in");
+    expect(why({ unattended_enabled: false }, false)).toContain("Allow access to this computer");
+    // And for an app that is too old for it.
+    expect(why({ agent_version: "0.2.0", control_from_browser: false })).toBe("To connect when nobody is there: Update Remvanta on that computer.");
   });
 
   it("does not say of a new app that it connects to other computers", () => {

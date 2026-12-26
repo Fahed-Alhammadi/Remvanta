@@ -390,15 +390,21 @@ fn install() -> Result<String, String> {
     // Not the folder of the service's own updates: it still runs while this one is filled.
     let scratch = folder.with_extension("setup");
     let there = || std::fs::read(seat::program(&folder, false)).ok().and_then(|bytes| seat::version_in(&bytes));
-    if installed() && !own.starts_with(&folder) && super::keeps_program(there().as_deref(), VERSION) {
+    let newer = || installed() && !own.starts_with(&folder) && super::keeps_program(there().as_deref(), VERSION);
+    let start = || {
         trusted(&folder)?;
         tool("systemctl", &["enable", unit])?;
-        tool("systemctl", &["start", unit])?;
-        return Ok(format!("The Remvanta service is running ({unit}). Its program is newer than this one and stays."));
+        tool("systemctl", &["start", unit]).map(drop)
+    };
+    let stays = format!("The Remvanta service is running ({unit}). Its program is newer than this one and stays.");
+    if newer() {
+        start()?;
+        return Ok(stays);
     }
     let old = folder.with_extension("old");
     // The service that is there, to be as it was again when something fails.
     let (before, alive) = (std::fs::read(unit_file()).ok(), alive());
+    let moved = std::cell::Cell::new(false);
     let done = super::exchange_program(
         || {
             make_dir(&state_dir(), 0o700)?;
@@ -412,8 +418,12 @@ fn install() -> Result<String, String> {
             }
             let _ = std::fs::remove_dir_all(&old);
         },
+        newer,
+        start,
         |ready| {
             if let Some(ready) = ready {
+                super::old_is_gone(&old)?;
+                moved.set(true);
                 put_in_place(&ready)?;
             }
             trusted(&folder)?;
@@ -429,10 +439,7 @@ fn install() -> Result<String, String> {
                 let _ = uninstall();
                 return;
             };
-            if old.exists() {
-                let _ = std::fs::remove_dir_all(&folder);
-                let _ = std::fs::rename(&old, &folder);
-            }
+            super::bring_back(moved.get(), &folder, &old, &scratch, |from, to| std::fs::rename(from, to));
             let _ = std::fs::write(unit_file(), text);
             let _ = tool("systemctl", &["daemon-reload"]);
             if alive.0 || alive.1 {
@@ -440,9 +447,15 @@ fn install() -> Result<String, String> {
             }
         },
     );
-    let _ = std::fs::remove_dir_all(&scratch);
-    done?;
+    // Where nothing could be put back it is the only program left.
+    if before.is_none() || folder.exists() {
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+    let kept = done?;
     let _ = std::fs::remove_dir_all(&old);
+    if kept {
+        return Ok(stays);
+    }
     let done = format!("The Remvanta service is installed and running ({unit}).");
     Ok(match seat::no_screen_note(on_this_pc("Xorg") || on_this_pc("X"), on_this_pc("apt")) {
         Some(note) => format!("{done}\n{note}"),

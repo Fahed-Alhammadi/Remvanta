@@ -15,19 +15,22 @@ export function Switch({ label, checked, off, onChange }: { label: string; check
 
 /**
  * When the control that had the keyboard is gone, the keyboard goes to what came in its place, or
- * to the title, and not to the top of the window.
+ * to the title, and not to the top of the window. What appears by itself never takes it.
  */
 export function useKeptFocus<T extends HTMLElement>(changes: string): RefObject<T | null> {
   const place = useRef<T>(null);
   const before = useRef(changes);
+  // Looked at while the old controls are still there: once they are gone nothing says who had it.
+  const had = place.current?.contains(document.activeElement) ?? false;
   useEffect(() => {
     if (before.current === changes) return;
     before.current = changes;
+    if (!had) return;
     const has = document.activeElement;
     if (has && has !== document.body && has !== place.current) return;
     const next = place.current?.querySelector<HTMLElement>("button.primary") ?? place.current ?? document.querySelector<HTMLElement>("h1");
     next?.focus({ preventScroll: true });
-  }, [changes]);
+  }, [changes, had]);
   return place;
 }
 

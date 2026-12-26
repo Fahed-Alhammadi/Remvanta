@@ -57,6 +57,9 @@ pub struct Store {
     /// Called after every step, so that a test sees the folder as a stop there leaves it.
     #[cfg(test)]
     pub(crate) after: Option<Box<dyn Fn() + Send + Sync>>,
+    /// A file that cannot be removed, as when another program holds it open on Windows.
+    #[cfg(test)]
+    pub(crate) stuck: Option<&'static str>,
 }
 
 /// The two files a device key can be in.
@@ -74,6 +77,8 @@ impl Store {
             dir: dir.to_owned(),
             #[cfg(test)]
             after: None,
+            #[cfg(test)]
+            stuck: None,
         })
     }
 
@@ -126,6 +131,10 @@ impl Store {
 
     /// Removes a file. One that is already gone counts as removed; any other failure is told.
     fn remove(&self, name: &str) -> Result<()> {
+        #[cfg(test)]
+        if self.stuck == Some(name) {
+            anyhow::bail!("{name} cannot be removed");
+        }
         match fs::remove_file(self.dir.join(name)) {
             Ok(()) => {
                 self.stepped();
@@ -149,8 +158,8 @@ impl Store {
         self.write("asking.json", &serde_json::to_vec_pretty(kept)?)
     }
 
-    pub(crate) fn forget_asking(&self) {
-        let _ = self.remove("asking.json");
+    pub(crate) fn forget_asking(&self) -> Result<()> {
+        self.remove("asking.json")
     }
 
     pub fn save_identity(&self, identity: &Identity) -> Result<()> {
@@ -219,9 +228,10 @@ impl Store {
     }
 
     /// Forgets the enrollment: the key, the device id, the pins and the switch for unattended
-    /// access (a yes given to one enrollment is not a yes to the next). The server and the
-    /// person's sign-in stay. Every step is tried; the first failure is told.
+    /// access (a yes given to one enrollment is not a yes to the next). A request to be added goes
+    /// too, else its yes would bring this computer back. The server and the person's sign-in stay. Every step is tried; the first failure is told.
     pub fn forget_device(&self) -> Result<()> {
+        let asking = self.forget_asking();
         let mut identity = self.identity();
         identity.device_id = None;
         identity.device_name.clear();
@@ -230,7 +240,7 @@ impl Store {
         let key = self.remove("device.key");
         let hardware = self.remove("device.hwkey");
         let pins = self.forget_pins();
-        saved.and(key).and(hardware).and(pins)
+        asking.and(saved).and(key).and(hardware).and(pins)
     }
 }
 

@@ -293,15 +293,19 @@ func (s *Server) revokeDevice(q *request) error {
 		} else if err != nil {
 			return err
 		}
+		// It goes to the PC's group first: a hidden entry left in another one, also a removed
+		// one, would keep that group from ever being deleted.
+		if _, err := tx.Exec(q.ctx(), `UPDATE devices a SET group_id=pc.group_id FROM devices pc WHERE pc.id=$1 AND a.id=$2`, id, appID); err != nil {
+			return err
+		}
 		// A new app offers to add the PC again, as a new entry, so its old one goes too.
 		if !versionOlder(version, readdsItselfSince) {
 			app = &appID
 			return s.revokeOne(q, tx, out, appID)
 		}
-		// An older one is an ordinary computer again, under the PC's name and in its group,
-		// and says itself what it can share.
-		_, err = tx.Exec(q.ctx(), `UPDATE devices a SET app_only=false, name=regexp_replace(a.name, ' \(app\)$', ''), group_id=pc.group_id
-			FROM devices pc WHERE pc.id=$1 AND a.id=$2`, id, appID)
+		// An older one is an ordinary computer again, under the PC's name, and says itself what
+		// it can share.
+		_, err = tx.Exec(q.ctx(), `UPDATE devices SET app_only=false, name=regexp_replace(name, ' \(app\)$', '') WHERE id=$1`, appID)
 		return err
 	}); err != nil {
 		return err

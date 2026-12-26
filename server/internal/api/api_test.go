@@ -1190,33 +1190,42 @@ func TestADeviceIsToldAtSignInWhetherItIsAnAppOnly(t *testing.T) {
 // The app's hidden entry goes where its PC goes: else the old group could not be deleted and
 // nothing would say why, and the way back would lead to the people of the old group.
 func TestTheAppsEntryMovesWithItsPC(t *testing.T) {
-	hn := newHarness(t)
-	owner, secret, _ := hn.owner()
-	policy := owner.do("GET", "/policies", nil, 200).body["items"].([]any)[0].(map[string]any)["id"].(string)
-	group := func(name string) string {
-		return owner.do("POST", "/groups", map[string]any{"name": name, "policy_id": policy}, 201).body["id"].(string)
-	}
-	in := func(d *testDevice) any { return owner.do("GET", "/devices/"+d.id, nil, 200).body["group_id"] }
-	first, second, third := group("First"), group("Second"), group("Third")
-	app, pc := hn.handedOver(owner, first, "0.10.0")
-	owner.do("PATCH", "/devices/"+pc.id, map[string]any{"group_id": second}, 200)
-	if in(app) != second {
-		t.Fatalf("the app's entry is in %v, its PC in %v", in(app), in(pc))
-	}
-	owner.do("DELETE", "/groups/"+first, nil, 204)
-	// One that a server before 0.11 left behind follows at the latest when it is needed.
-	if _, err := hn.s.db.Exec(context.Background(), `UPDATE devices SET group_id=$2 WHERE id=$1`, app.id, third); err != nil {
-		t.Fatal(err)
-	}
-	hn.stepUp(owner, secret)
-	owner.do("DELETE", "/devices/"+pc.id, nil, 204)
-	if in(app) != second {
-		t.Fatalf("after the way back the app's entry is in %v, its PC was in %v", in(app), second)
-	}
-	// By then it is a computer of its own: it moves alone.
-	owner.do("PATCH", "/devices/"+app.id, map[string]any{"group_id": third}, 200)
-	if in(app) != third {
-		t.Fatalf("an ordinary computer did not move: %v", in(app))
+	for version, goes := range map[string]bool{"0.10.0": false, "0.11.0": true} {
+		hn := newHarness(t)
+		owner, secret, _ := hn.owner()
+		policy := owner.do("GET", "/policies", nil, 200).body["items"].([]any)[0].(map[string]any)["id"].(string)
+		group := func(name string) string {
+			return owner.do("POST", "/groups", map[string]any{"name": name, "policy_id": policy}, 201).body["id"].(string)
+		}
+		in := func(d *testDevice) any { return owner.do("GET", "/devices/"+d.id, nil, 200).body["group_id"] }
+		first, second, third := group("First"), group("Second"), group("Third")
+		app, pc := hn.handedOver(owner, first, version)
+		owner.do("PATCH", "/devices/"+pc.id, map[string]any{"group_id": second}, 200)
+		if in(app) != second {
+			t.Fatalf("%s: the app's entry is in %v, its PC in %v", version, in(app), in(pc))
+		}
+		owner.do("DELETE", "/groups/"+first, nil, 204)
+		// One that a server before 0.11 left behind follows at the latest when its PC is removed.
+		if _, err := hn.s.db.Exec(context.Background(), `UPDATE devices SET group_id=$2 WHERE id=$1`, app.id, third); err != nil {
+			t.Fatal(err)
+		}
+		hn.stepUp(owner, secret)
+		owner.do("DELETE", "/devices/"+pc.id, nil, 204)
+		// Also when it is removed with its PC: nothing hidden keeps a group from being deleted.
+		owner.do("DELETE", "/groups/"+third, nil, 204)
+		if goes {
+			owner.do("GET", "/devices/"+app.id, nil, 404)
+			continue
+		}
+		if in(app) != second {
+			t.Fatalf("after the way back the app's entry is in %v, its PC was in %v", in(app), second)
+		}
+		// By then it is a computer of its own: it moves alone.
+		fourth := group("Fourth")
+		owner.do("PATCH", "/devices/"+app.id, map[string]any{"group_id": fourth}, 200)
+		if in(app) != fourth {
+			t.Fatalf("an ordinary computer did not move: %v", in(app))
+		}
 	}
 }
 

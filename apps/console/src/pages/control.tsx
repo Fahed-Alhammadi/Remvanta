@@ -179,7 +179,7 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
   const refusal = state.refusal ? refusals[state.refusal] : undefined;
   const ending = refusal ?? endings[state.reason] ?? ["The session ended", state.message || "It ended before the screen could be shown."];
   // Where the switch for that is depends on the version of the app there.
-  const where = state.refusal === "UNATTENDED_OFF" ? allowAccess(device) : !refusal && state.reason === "approval_timeout" ? whyAsked(device) : "";
+  const where = state.refusal === "UNATTENDED_OFF" ? allowAccess(device) : !refusal && state.reason === "approval_timeout" ? whyAsked(device, user) : "";
   const waiting: Record<string, [string, string]> = {
     preparing: ["Getting this browser ready", "It proves to your server which browser this is."],
     waiting: state.unattended

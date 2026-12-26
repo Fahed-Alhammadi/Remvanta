@@ -260,7 +260,7 @@ docker exec -d "$VM" pc-ssh "export DISPLAY=:0 XAUTHORITY=/home/tester/.Xauthori
     WEBKIT_DISABLE_COMPOSITING_MODE=1 REMVANTA_WINDOW_DUMP=/tmp/page.txt; exec ./Remvanta.AppImage >/tmp/app.log 2>&1"
 within 60 on_page "PC in the den is connected to $NAME" || fail "the window does not show the PC the service shares: $(pc 'cat /tmp/page.txt; tail -3 /tmp/app.log' | head -20)"
 on_page "Works after a restart and when locked" && on_page "Yes" || fail "the window does not say that the PC works after a restart: $(pc 'cat /tmp/page.txt' | head -20)"
-if on_page "server's address"; then fail "the window asks for a server although the service shares the PC"; fi
+if on_page 'control "Connect"'; then fail "the window asks for a server although the service shares the PC"; fi
 if on_page 'control "Set up the service"'; then fail "the window offers a service that is there"; fi
 reach window --frames 30 --snapshot /work/shots/04-window.png || fail "the PC cannot be reached while its window is open: $(said window)"
 pc "sudo systemctl stop $UNIT"

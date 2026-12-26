@@ -94,6 +94,8 @@ export function quitText(name: string, here: string, now: Stands | null, starts:
   if (now?.kind === "service_stopped") return `The service on ${here} is not running, so nobody can connect. Quitting ${name} does not change that.`;
   if (now?.kind === "removed") return `The server does not accept ${here} any more, so nobody can connect. Quitting ${name} does not change that.`;
   if (now?.kind === "not_added") return `Nobody can connect to ${here} until it is added to a server. Quitting ${name} does not change that.`;
+  if (now?.kind === "no_screen") return `The service cannot share this screen, so nobody can connect. Quitting ${name} does not change that.`;
+  if (now?.kind === "asking" && now.by_service) return `The service goes on asking the server. Nobody can connect until ${here} is accepted.`;
   if (now?.by_service) return `The service goes on sharing ${here}. Only this window and ${name} itself stop.`;
   const until = `Until ${name} is started again, nobody can connect to ${here}.`;
   return starts ? `${until} It starts by itself the next time you sign in.` : until;

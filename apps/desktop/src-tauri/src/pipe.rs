@@ -95,14 +95,27 @@ impl Pipe {
     }
 
     /// For work that would lose its way if the core were started again in between. Waits for one
-    /// that is being started just now. None: somebody else holds it.
+    /// that is being started just now. None: somebody else holds it, or it was stopped for good.
     pub fn hold(&self) -> Option<Held> {
         let _turn = self.turn.lock();
+        if self.is_over() {
+            return None;
+        }
         (!self.held.swap(true, Ordering::SeqCst)).then(|| Held(self.held.clone()))
     }
 
     pub fn is_held(&self) -> bool {
         self.held.load(Ordering::SeqCst)
+    }
+
+    /// The service has just taken this app's place. What the server said about that before is old.
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))] // a Mac has no service
+    fn handed_over(&self) {
+        if let Ok(mut said) = self.said.lock()
+            && let Some(said) = said.as_mut()
+        {
+            said.old_word = true;
+        }
     }
 
     /// What the core said when it was asked for the server's line. An error that comes meanwhile is the
@@ -306,6 +319,7 @@ pub fn take_over(app: &AppHandle) -> Result<(), String> {
         remvanta_engine::note(&message);
     }
     // The service has used the line: from now on the server lets nobody connect to this app.
+    pipe.handed_over();
     standing::note_hand_over(app.state::<Shell>().state_dir(), said.device_id);
     let started = Instant::now();
     while !service::taken_over(before.as_ref(), service::system::read_status().as_ref(), &said.server) {
@@ -465,6 +479,7 @@ fn hear(said: &mut Option<App>, event: &Event) {
                 enrolled: *enrolled,
                 device_id: device_id.filter(|_| *enrolled),
                 app_only: *app_only,
+                old_word: before.old_word && *online,
                 name: device_name.clone(),
                 server: server.clone(),
                 online: *online,
@@ -521,10 +536,12 @@ pub fn core_send(app: AppHandle, pipe: tauri::State<'_, Pipe>, command: String) 
     if pipe.send(command) { Ok(()) } else { Err(NO_CORE.into()) }
 }
 
-/// A page is ready to listen. It gets the events that bring it up to date.
+/// A page is ready to listen. It gets the events that bring it up to date. The main one also gets an error
+/// that came before it listened.
 #[tauri::command]
-pub fn core_ready(pipe: tauri::State<'_, Pipe>, updater: tauri::State<'_, Updater>) -> Vec<String> {
-    let mut events = pipe.track.lock().map(|track| track.replay()).unwrap_or_default();
+pub fn core_ready(window: tauri::WebviewWindow, pipe: tauri::State<'_, Pipe>, updater: tauri::State<'_, Updater>) -> Vec<String> {
+    let main = window.label() == "main";
+    let mut events = pipe.track.lock().map(|mut track| track.ready(main)).unwrap_or_default();
     events.push(updater.last());
     events
 }
@@ -604,7 +621,7 @@ mod tests {
     #[test]
     fn what_the_server_keeps_the_app_as_is_heard() {
         let id = "00000000-0000-0000-0000-000000000001";
-        let state = |enrolled: bool| -> Event {
+        let state = |enrolled: bool, online: bool, app_only: Option<bool>| -> Event {
             Event::State {
                 server: "https://r.example".into(),
                 organization: String::new(),
@@ -614,22 +631,34 @@ mod tests {
                 verification_code: String::new(),
                 signed_in: false,
                 user: serde_json::Value::Null,
-                online: true,
+                online,
                 hosting: true,
                 unattended: false,
                 files: true,
                 key_protection: String::new(),
                 log_file: String::new(),
                 refused: String::new(),
-                app_only: true,
+                app_only,
                 asking: None,
             }
         };
         let mut said = None;
-        hear(&mut said, &state(true));
+        hear(&mut said, &state(true, true, Some(true)));
         let app = said.clone().unwrap();
-        assert_eq!((app.app_only, app.device_id.map(|id| id.to_string()).as_deref()), (true, Some(id)));
-        hear(&mut said, &state(false));
-        assert_eq!(said.unwrap().device_id, None);
+        assert_eq!((app.app_only, app.device_id.map(|id| id.to_string()).as_deref()), (Some(true), Some(id)));
+        hear(&mut said, &state(false, true, None));
+        let app = said.unwrap();
+        assert_eq!((app.device_id, app.app_only), (None, None));
+        // The connection from before a hand-over goes on with its old word until it ends.
+        let pipe = Pipe::default();
+        let old = |online| {
+            let mut said = pipe.said.lock().unwrap();
+            hear(&mut said, &state(true, online, Some(false)));
+            said.as_ref().unwrap().old_word
+        };
+        assert!(!old(true));
+        pipe.handed_over();
+        assert!(old(true));
+        assert!(!old(false) && !old(true));
     }
 }

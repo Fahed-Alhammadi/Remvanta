@@ -241,7 +241,7 @@ fn add(app: &AppHandle, server: &str, unattended: bool, wanted: bool) -> Result<
         // The core does not know yet that its enrollment is one nobody can connect to: an older server does
         // not say it, and one that is away cannot. It would call this computer added already.
         let said = pipe.said().unwrap_or_default();
-        if said.enrolled && !said.app_only && said.refused.is_empty() && standing::was_handed_over(shell.state_dir()) {
+        if said.enrolled && said.app_only != Some(true) && said.refused.is_empty() && standing::was_handed_over(shell.state_dir()) {
             pipe.send(Command::Unenroll);
         }
         let ask = Command::AskToJoin { server: found.address, name: String::new(), unattended, request: String::new() };
@@ -442,6 +442,11 @@ mod tests {
         assert_eq!(*busy.lock().unwrap(), "", "and nobody is asked");
         drop(held);
         assert!(begin(&busy, ASKED, || pipe.hold()).is_ok());
+        // Its core is stopped, and the app ends or starts again: nobody would hear what came of it.
+        *busy.lock().unwrap() = "";
+        pipe.shutdown();
+        assert_eq!(begin(&busy, SETUP, || pipe.hold()).err().as_deref(), Some(pipe::NO_CORE));
+        assert_eq!(*busy.lock().unwrap(), "");
     }
 
     #[test]

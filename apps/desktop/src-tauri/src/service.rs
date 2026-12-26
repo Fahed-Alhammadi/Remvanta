@@ -474,16 +474,48 @@ pub fn administer_unheard(words: &str) -> Result<(), String> {
 }
 
 /// Puts a program in the place of the service's. All that can fail by itself is done in `prepare`, while
-/// the service that is there still serves. After an error in `put` it is brought `back`.
+/// the service that is there still serves. It may have updated itself meanwhile: once it is stopped, `newer`
+/// says so, and it is only started (`start`). After an error it is brought `back`. True: its own program stays.
 pub fn exchange_program<T>(
     prepare: impl FnOnce() -> Result<T, String>,
     stop: impl FnOnce(),
+    newer: impl FnOnce() -> bool,
+    start: impl FnOnce() -> Result<(), String>,
     put: impl FnOnce(T) -> Result<(), String>,
     back: impl FnOnce(),
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let ready = prepare()?;
     stop();
-    put(ready).inspect_err(|_| back())
+    let stays = newer();
+    let done = if stays { start() } else { put(ready) };
+    done.inspect_err(|_| back())?;
+    Ok(stays)
+}
+
+/// An `old` that is left from an earlier update must be gone before a program is moved there: the way back
+/// would take it for the one that was just moved away.
+pub fn old_is_gone(old: &Path) -> Result<(), String> {
+    if old.exists() {
+        return Err(format!(
+            "{} is left from an earlier update and could not be removed. Restart this computer and try again.",
+            old.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Puts back what this run moved from `program` to `old`. What stands there now goes `aside`, and comes back
+/// when the old one cannot: a newer program is better than none. `moved`: whether anything was moved.
+pub fn bring_back(moved: bool, program: &Path, old: &Path, aside: &Path, rename: impl Fn(&Path, &Path) -> std::io::Result<()>) {
+    if !moved || !old.exists() {
+        return;
+    }
+    if program.exists() {
+        let _ = rename(program, aside);
+    }
+    if rename(old, program).is_err() && !program.exists() {
+        let _ = rename(aside, program);
+    }
 }
 
 /// Where a file sent to this PC through the service is put. The service is nobody's own
@@ -1051,7 +1083,7 @@ mod tests {
     #[test]
     fn a_setup_that_fails_leaves_the_service_that_was_there_running() {
         let steps = std::cell::RefCell::new(Vec::new());
-        let run = |prepared: bool, placed: bool| {
+        let run = |prepared: bool, newer: bool, placed: bool| {
             steps.borrow_mut().clear();
             let step = |name: &'static str, works: bool| {
                 steps.borrow_mut().push(name);
@@ -1060,14 +1092,47 @@ mod tests {
             let done = exchange_program(
                 || step("prepare", prepared),
                 || drop(step("stop", true)),
+                || newer,
+                || step("start", placed),
                 |()| step("put", placed),
                 || drop(step("back", true)),
             );
             (done, steps.borrow().join(" "))
         };
-        assert_eq!(run(true, true), (Ok(()), "prepare stop put".into()));
-        assert_eq!(run(false, true), (Err("prepare".into()), "prepare".into()), "a full disk: it was never stopped");
-        assert_eq!(run(true, false), (Err("put".into()), "prepare stop put back".into()));
+        assert_eq!(run(true, false, true), (Ok(false), "prepare stop put".into()));
+        assert_eq!(run(false, false, true), (Err("prepare".into()), "prepare".into()), "a full disk: it was never stopped");
+        assert_eq!(run(true, false, false), (Err("put".into()), "prepare stop put back".into()));
+        assert_eq!(run(true, true, true), (Ok(true), "prepare stop start".into()), "it updated itself meanwhile");
+        assert_eq!(run(true, true, false), (Err("start".into()), "prepare stop start back".into()));
+    }
+
+    #[test]
+    fn only_the_program_this_setup_moved_away_is_brought_back() {
+        let folder = std::env::temp_dir().join(format!("remvanta-back-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let [program, old, aside] = ["program", "old", "aside"].map(|name| folder.join(name));
+        let text = |file: &Path| std::fs::read_to_string(file).ok();
+        let rename = |from: &Path, to: &Path| std::fs::rename(from, to);
+        std::fs::write(&program, "good").unwrap();
+        assert!(old_is_gone(&old).is_ok());
+        std::fs::write(&old, "stale").unwrap();
+        assert!(old_is_gone(&old).is_err(), "nothing is exchanged then");
+        bring_back(false, &program, &old, &aside, rename);
+        assert_eq!((text(&program).as_deref(), text(&aside)), (Some("good"), None), "nothing was moved");
+        std::fs::write(&program, "new").unwrap();
+        std::fs::write(&old, "good").unwrap();
+        bring_back(
+            true,
+            &program,
+            &old,
+            &aside,
+            |from, to| if from == old { Err(std::io::Error::other("locked")) } else { rename(from, to) },
+        );
+        assert_eq!(text(&program).as_deref(), Some("new"), "never none at all");
+        bring_back(true, &program, &old, &aside, rename);
+        assert_eq!((text(&program).as_deref(), text(&aside).as_deref(), text(&old)), (Some("good"), Some("new"), None));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

@@ -92,8 +92,11 @@ pub struct App {
     pub enrolled: bool,
     /// Which computer it is for its server.
     pub device_id: Option<Uuid>,
-    /// The server says that the service took this app's place: nobody can connect to the app.
-    pub app_only: bool,
+    /// The server says that the service took this app's place: nobody can connect to the app. None: it
+    /// did not say, which is not a no.
+    pub app_only: Option<bool>,
+    /// That word is from before the hand-over. A no counts again from the next connection on.
+    pub old_word: bool,
     pub name: String,
     pub server: String,
     pub online: bool,
@@ -228,6 +231,8 @@ pub fn stand(facts: &Facts) -> Standing {
         let theirs = match &facts.service {
             // Both entries are gone from the server: there is nothing to repair.
             None if !app.refused.is_empty() => None,
+            // A service that was set up again could not share this computer: there the app asks.
+            None if !facts.lacks.is_empty() => Some(Standing { kind: Kind::NotAdded, ..base.clone() }),
             // It left with the app, or by an administrator's hand. What it was is still on this computer.
             None => Some(Standing { kind: Kind::ServiceStopped, by_service: true, no_service_why: "", ..base.clone() }),
             // It is on no server, and could not share this screen: there the app asks.
@@ -267,7 +272,8 @@ pub fn stand(facts: &Facts) -> Standing {
         files: Some(app.files),
         after_restart: if app.enrolled && facts.starts { AfterRestart::SignedIn } else { AfterRestart::No },
         asking: app.asking.clone(),
-        problem: said.filter(|_| kind == Kind::NotAdded).map(|status| status.problem.clone()).unwrap_or_default(),
+        // Also under "Add this PC again", where the service may have asked in vain.
+        problem: said.filter(|_| matches!(kind, Kind::NotAdded | Kind::Removed)).map(|status| status.problem.clone()).unwrap_or_default(),
         connected: facts.connected.clone(),
         reached: app.reached(),
         far: app.far(),
@@ -346,27 +352,40 @@ pub fn note_hand_over(folder: &Path, id: Option<Uuid>) {
 }
 
 /// What the note says after the app's core has said this; None: there is none. A server from before 0.11
-/// never says `app_only`, so its silence takes away only what a server said before.
+/// never says `app_only`, so its silence takes away only what a server said before. A no in so many words
+/// takes away every note.
 fn note_after(note: Option<&str>, app: &App) -> Option<String> {
     let id = app.device_id?.to_string();
     let by_server = format!("{id}{SAID}");
     match note.map(str::trim) {
-        _ if app.app_only => Some(by_server),
+        _ if app.app_only == Some(true) => Some(by_server),
+        _ if app.app_only == Some(false) && app.online && !app.old_word => None,
         Some(note) if note == by_server => (!app.online).then_some(by_server),
         Some(note) if note == id => Some(id),
         _ => None,
     }
 }
 
-/// Keeps that note, and says whether this app was handed over.
-fn keep_handed_over(folder: &Path, app: Option<&App>) -> bool {
+/// Keeps that note, and says whether this app was handed over. The note is read before the app is asked: one
+/// that is written in between is not judged by an older word.
+fn keep_handed_over(folder: &Path, app: impl FnOnce() -> Option<App>) -> bool {
     let note = std::fs::read_to_string(folder.join(HANDED)).ok();
-    let Some(app) = app else { return note.is_some() };
-    let now = note_after(note.as_deref(), app);
+    let Some(app) = app() else { return note.is_some() };
+    let now = note_after(note.as_deref(), &app);
     if now.as_deref() != note.as_deref().map(str::trim) {
         write_note(folder, HANDED, now.as_deref());
     }
     now.is_some()
+}
+
+/// Whether the service is gone after its server had refused it. A server from before 0.11 then lets people
+/// connect to the app again and does not say so. `refused`: what the service said last.
+fn left_refused(refused: &mut bool, service: Option<&Service>) -> bool {
+    let Some(service) = service else { return std::mem::take(refused) };
+    if let Some(status) = known(service.status.as_ref()) {
+        *refused = !status.removed.is_empty();
+    }
+    false
 }
 
 fn write_note(folder: &Path, name: &str, text: Option<&str>) {
@@ -425,6 +444,8 @@ pub fn start(app: &AppHandle) {
 struct Eyes {
     /// Since when the service has not run.
     away: Option<Instant>,
+    /// The service's server refused it when it last said how it stands.
+    refused: bool,
     signed_out: bool,
 }
 
@@ -438,8 +459,11 @@ impl Eyes {
         });
         let status = service.as_ref().and_then(|service| service.status.as_ref());
         keep_mark(shell.state_dir(), service.is_some(), status);
-        let said = pipe.said();
-        let handed_over = keep_handed_over(shell.state_dir(), said.as_ref());
+        if left_refused(&mut self.refused, service.as_ref()) && was_handed_over(shell.state_dir()) {
+            // A newer server says it again.
+            write_note(shell.state_dir(), HANDED, None);
+        }
+        let handed_over = keep_handed_over(shell.state_dir(), || pipe.said());
         let shares = app_shares(service.is_some(), status, marked(shell.state_dir()) || handed_over);
         pipe.host_as(app, shares);
         let now = stand(&Facts {
@@ -597,21 +621,50 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let id = |id: u128| Some(Uuid::from_u128(id));
         let one = App { device_id: id(1), ..app() };
-        let keep = |app: &App| keep_handed_over(&folder, Some(app));
+        let keep = |app: &App| keep_handed_over(&folder, || Some(app.clone()));
         assert!(!keep(&one) && !noted(&folder));
         note_hand_over(&folder, id(1));
-        assert!(noted(&folder) && keep_handed_over(&folder, None), "the core has said nothing yet");
+        assert!(noted(&folder) && keep_handed_over(&folder, || None), "the core has said nothing yet");
         assert!(keep(&one), "a server from before 0.11 does not say it");
-        assert!(keep(&App { app_only: true, ..one.clone() }));
+        assert!(keep(&App { app_only: Some(true), ..one.clone() }));
         assert!(keep(&App { online: false, ..one.clone() }), "after a start, until it is connected");
         assert!(keep(&App { online: false, refused: "removed".into(), ..one.clone() }));
         assert!(!keep(&one), "the server had said it, and says now that people can connect to the app again");
         assert!(!noted(&folder));
-        assert!(keep(&App { app_only: true, ..one.clone() }), "from the server alone");
+        assert!(keep(&App { app_only: Some(true), ..one.clone() }), "from the server alone");
         assert!(!keep(&App { device_id: id(2), online: false, ..one.clone() }), "it was added anew");
         note_hand_over(&folder, id(1));
         assert!(!keep(&not_added()) && !noted(&folder), "it is on no server");
+        // The server was older at the hand-over and is a new one now.
+        let no = App { app_only: Some(false), ..one.clone() };
+        note_hand_over(&folder, id(1));
+        assert!(keep(&App { old_word: true, ..no.clone() }), "it said that before the hand-over");
+        assert!(keep(&App { online: false, ..no.clone() }), "it may say something else when it is back");
+        assert!(!keep(&no) && !noted(&folder), "people can connect to the app again");
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_service_that_was_removed_and_is_gone_leaves_no_note() {
+        let refused = Status { online: false, removed: "unknown".into(), ..added() };
+        let mut last = false;
+        let mut left = |service: Option<Service>| left_refused(&mut last, service.as_ref());
+        assert!(!left(service(Life::Runs, Some(refused.clone()))), "it is there still");
+        assert!(!left(service(Life::Away, Some(Status::default()))), "its helper starts again");
+        assert!(left(None));
+        assert!(!left(None), "only once");
+        left(service(Life::Runs, Some(refused)));
+        assert!(!left(service(Life::Runs, Some(added()))), "the server takes it again");
+        assert!(!left(None), "an administrator took a service away that worked");
+    }
+
+    #[test]
+    fn why_the_service_was_not_added_is_kept_for_a_computer_that_was_removed() {
+        let failed = Status { problem: "The request was rejected.".into(), ..set_up() };
+        let refused = App { online: false, refused: "removed".into(), ..app() };
+        let now = standing(Some(refused), service(Life::Runs, Some(failed.clone())), false);
+        assert_eq!((now.kind, now.by_service, now.problem.as_str()), (Kind::Removed, false, "The request was rejected."));
+        assert_eq!(standing(Some(app()), service(Life::Runs, Some(failed)), false).problem, "", "the app is connected");
     }
 
     #[test]
@@ -622,6 +675,12 @@ mod tests {
             assert_eq!((now.kind, now.by_service, now.online, now.access), (Kind::ServiceStopped, true, false, false));
             assert_eq!((now.name.as_str(), now.server.as_str()), ("Den", "https://r.example"));
             assert_eq!((now.after_restart, now.reached), (AfterRestart::No, Some(true)));
+            // It could not be set up again, or not share this screen: only the app can ask.
+            for lacks in ["wayland", "no_systemd", "no_pkexec"] {
+                let now = handed(Some(app.clone()), None, lacks);
+                assert_eq!((now.kind, now.by_service, now.no_service_why), (Kind::NotAdded, false, lacks));
+                assert_eq!((now.can_have_service, now.online, now.server.as_str()), (false, false, "https://r.example"));
+            }
             // It is there again, or was set up by hand, and is on no server.
             let now = handed(Some(app.clone()), service(Life::Runs, Some(set_up())), "");
             assert_eq!((now.kind, now.by_service, now.can_have_service), (Kind::NotAdded, true, true));

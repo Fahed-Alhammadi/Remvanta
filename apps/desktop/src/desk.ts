@@ -9,12 +9,12 @@ export type What = "add" | "service" | "setup" | "access" | "files" | "leave" | 
 export interface Form {
   /** What was typed. Until then the field shows the last server this computer knew. */
   address: string | null;
-  /** The two ticks. Until the first is touched it is how the computer stood, or on. */
-  unattended: boolean | null; service: boolean;
+  /** The two ticks. Both start on, also under "Add this PC again". */
+  unattended: boolean; service: boolean;
   /** Opened with "Add this PC again". */
   open: boolean;
-  /** The service's reason is about the address before this one. */
-  hushed: boolean;
+  /** The service's reason that is about the address before this one, or "". It is not told again. */
+  hushed: string;
 }
 
 export interface Desk {
@@ -26,6 +26,8 @@ export interface Desk {
   /** What an error of the core would be the answer to. */
   about: What | null;
   failed: { what: What; text: string } | null;
+  /** An error from before it was known how this computer stands. It waits until that says what it is about. */
+  early: { code: string; text: string } | null;
   form: Form;
 }
 
@@ -42,15 +44,17 @@ export type DeskEvent =
   | { event: "again"; open: boolean };
 
 export const emptyDesk: Desk = {
-  standing: null, running: null, wanted: {}, about: null, failed: null, form: { address: null, unattended: null, service: true, open: false, hushed: false },
+  standing: null, running: null, wanted: {}, about: null, failed: null, early: null,
+  form: { address: null, unattended: true, service: true, open: false, hushed: "" },
 };
 
 /** Whether an action has shown its effect. */
 function arrived(what: What, now: Standing): boolean {
   switch (what) {
-    case "add": return !["not_added", "removed", "starting"].includes(now.kind);
+    // "Not connected" can also be a removed computer whose server has not refused it again yet.
+    case "add": return !["not_added", "removed", "starting", "not_connected"].includes(now.kind);
     case "service": return now.kind !== "service_stopped" && now.kind !== "starting";
-    case "setup": return now.by_service && now.kind !== "starting";
+    case "setup": return now.by_service && ["connected", "not_connected", "no_screen"].includes(now.kind);
     case "leave": return now.kind === "not_added";
     default: return false;
   }
@@ -59,6 +63,18 @@ function arrived(what: What, now: Standing): boolean {
 function without(wanted: Desk["wanted"], what: What): Desk["wanted"] {
   const { access, files } = wanted;
   return { ...(access !== undefined && what !== "access" && { access }), ...(files !== undefined && what !== "files" && { files }) };
+}
+
+/** Whether this computer is on a server now. One that is offline is when its request ended without a reason. */
+function added(desk: Desk, now: Standing): boolean {
+  const before = desk.standing;
+  if (now.kind !== "not_connected") return now.kind === "connected";
+  return before?.kind === "asking" && before.by_service === now.by_service && !now.problem && desk.failed?.what !== "add";
+}
+
+/** The service's reason as it stands now: a new address makes it an old one. */
+function quiet(desk: Desk): string {
+  return desk.standing?.problem || desk.form.hushed;
 }
 
 function stands(desk: Desk, now: Standing): Desk {
@@ -70,14 +86,20 @@ function stands(desk: Desk, now: Standing): Desk {
   }
   if (next.running && arrived(next.running.what, now)) next.running = null;
   // Added: the page with the address starts from the beginning the next time.
-  if (now.kind === "connected" || now.kind === "not_connected") {
+  if (added(desk, now)) {
     next.form = emptyDesk.form;
     if (next.about === "add") next.about = null;
     if (next.failed?.what === "add") next.failed = null;
   }
-  if (next.form.hushed && now.problem !== desk.standing?.problem) next.form = { ...next.form, hushed: false };
+  // The service asked itself, or says something else: that is news, whatever it says.
+  if (next.form.hushed && ((now.kind === "asking" && now.by_service) || (now.problem && now.problem !== next.form.hushed))) next.form = { ...next.form, hushed: "" };
   if (next.failed && ["service", "setup"].includes(next.failed.what) && arrived(next.failed.what, now)) next.failed = null;
   if (next.failed?.what === "answer" && now.kind !== "asking") next.failed = null;
+  if (next.early) {
+    const what = now.kind === "starting" ? null : blamed(next, next.early.code);
+    if (what && !next.failed) next.failed = { what, text: next.early.text };
+    if (what || now.kind === "connected") next.early = null;
+  }
   return next;
 }
 
@@ -101,7 +123,8 @@ export function reduceDesk(desk: Desk, event: DeskEvent): Desk {
       const wanted = (what === "access" || what === "files") && on !== undefined ? { ...desk.wanted, [what]: on } : desk.wanted;
       // The core answers only for what it does itself. Who asks a server shows later.
       const about = what === "add" || what === "remove" || (!blocks && (what === "access" || what === "files")) ? what : null;
-      return { ...desk, wanted, about, failed: null, running: blocks ? { id, what, begun: false } : null, form: { ...desk.form, hushed: what === "add" } };
+      const form = what === "add" ? { ...desk.form, hushed: quiet(desk) } : desk.form;
+      return { ...desk, wanted, about, failed: null, early: null, running: blocks ? { id, what, begun: false } : null, form };
     }
     case "begun":
       return desk.running?.id === event.id ? { ...desk, running: { ...desk.running, begun: true } } : desk;
@@ -111,20 +134,22 @@ export function reduceDesk(desk: Desk, event: DeskEvent): Desk {
         failed: { what: event.what, text: event.text },
       };
     case "settled": {
-      const form = event.what === "add" ? { ...desk.form, hushed: false } : desk.form;
       const running = desk.running?.id === event.id ? null : desk.running;
       // A server may take longer than that to say no.
       const about = desk.about === event.what && event.what !== "add" ? null : desk.about;
-      return { ...desk, running, about, form, wanted: without(desk.wanted, event.what) };
+      return { ...desk, running, about, wanted: without(desk.wanted, event.what) };
     }
     case "error": {
       const what = event.session_id ? null : blamed(desk, event.code);
-      if (!what) return desk;
+      if (!what) {
+        const unknown = !event.session_id && (!desk.standing || desk.standing.kind === "starting");
+        return unknown ? { ...desk, early: { code: event.code, text: event.message } } : desk;
+      }
       return { ...desk, running: desk.running?.what === what ? null : desk.running, wanted: without(desk.wanted, what), failed: { what, text: event.message } };
     }
     case "typed": {
       const address = event.form.address !== undefined;
-      return { ...desk, failed: address ? null : desk.failed, form: { ...desk.form, ...event.form, hushed: address || desk.form.hushed } };
+      return { ...desk, failed: address ? null : desk.failed, form: { ...desk.form, ...event.form, hushed: address ? quiet(desk) : desk.form.hushed } };
     }
     case "again":
       return { ...desk, failed: null, form: { ...emptyDesk.form, open: event.open } };
@@ -153,7 +178,8 @@ export function runsIn(desk: Desk, name: "access" | "files"): string {
 
 /** Why the last try did not work, on the page with the address. Said once, whoever tells it. */
 export function notAdded(desk: Desk, here: string): string {
-  const text = desk.failed?.text ?? (desk.form.hushed ? "" : desk.standing?.problem ?? "");
+  const problem = desk.standing?.problem ?? "";
+  const text = desk.failed?.text ?? (problem === desk.form.hushed ? "" : problem);
   if (!text || (desk.failed && desk.failed.what !== "add")) return text;
   return `${here.charAt(0).toUpperCase() + here.slice(1)} was not added: ${text}`;
 }

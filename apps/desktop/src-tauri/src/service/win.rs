@@ -584,17 +584,24 @@ fn install() -> Result<String, String> {
     let name = super::service_name(DEV);
     let own = std::env::current_exe().map_err(|e| e.to_string())?;
     let target = installed_exe();
-    if service_exists() && own != target && super::keeps_program(file_version(&target).as_deref(), VERSION) {
+    let newer = || service_exists() && own != target && super::keeps_program(file_version(&target).as_deref(), VERSION);
+    let start = || {
         tool("sc.exe", &["config", name, "start=", "auto"])?;
         if !tool("sc.exe", &["query", name])?.contains("RUNNING") {
             tool("sc.exe", &["start", name])?;
         }
-        return Ok(format!("{} is running. Its program is newer than this one and stays.", super::display_name(DEV)));
+        Ok(())
+    };
+    let stays = format!("{} is running. Its program is newer than this one and stays.", super::display_name(DEV));
+    if newer() {
+        start()?;
+        return Ok(stays);
     }
     // The service that is there, to be as it was again when something fails.
     let (had, alive) = (service_exists(), alive());
     // Not the name the service's own updates use: it still runs while this one is written.
     let (next, old) = (target.with_extension("setup.exe"), target.with_extension("old.exe"));
+    let moved = std::cell::Cell::new(false);
     let done = super::exchange_program(
         || {
             if state_dir().exists() {
@@ -607,10 +614,16 @@ fn install() -> Result<String, String> {
             if had {
                 stop_service();
             }
-            let _ = std::fs::remove_file(&old);
+            if own != target && old.exists() {
+                let _ = patiently(|| std::fs::remove_file(&old));
+            }
         },
+        newer,
+        start,
         |()| {
             if own != target {
+                super::old_is_gone(&old)?;
+                moved.set(true);
                 put_in_place(&next, &target, &old)?;
             }
             set_going(name, &target)
@@ -622,10 +635,7 @@ fn install() -> Result<String, String> {
                 return;
             }
             stop_service();
-            if old.exists() {
-                let _ = std::fs::rename(&target, &next);
-                let _ = patiently(|| std::fs::rename(&old, &target));
-            }
+            super::bring_back(moved.get(), &target, &old, &next, |from, to| patiently(|| std::fs::rename(from, to)));
             // Everybody may read again how the service stands, also when that was cut short.
             let _ = make_status_dir();
             if alive.0 || alive.1 {
@@ -633,9 +643,15 @@ fn install() -> Result<String, String> {
             }
         },
     );
-    let _ = std::fs::remove_file(&next);
-    done?;
+    // Where nothing could be put back it is the only program left.
+    if !had || target.exists() {
+        let _ = std::fs::remove_file(&next);
+    }
+    let kept = done?;
     let _ = std::fs::remove_file(&old);
+    if kept {
+        return Ok(stays);
+    }
     Ok(format!("{} is installed and running.", super::display_name(DEV)))
 }
 

@@ -21,9 +21,11 @@ struct Script {
     knows: Option<Uuid>,
     /// What it says to a request to be added that is out.
     says: &'static str,
+    /// How long it takes to say that.
+    slow: Duration,
     signing_key: &'static str,
-    /// Keeps every computer but the one it makes itself only as an app.
-    app_only: bool,
+    /// Keeps every computer but the one it makes itself only as an app. None: it does not say it.
+    app_only: Option<bool>,
     /// The device it makes of a request it accepts.
     gives: Uuid,
 }
@@ -33,6 +35,10 @@ fn server(script: &Arc<Mutex<Script>>) -> TestServer {
     let request = Uuid::new_v4();
     let once = Mutex::new(std::collections::HashSet::new());
     TestServer::start(move |path, body| {
+        if path.ends_with(&request.to_string()) {
+            let slow = script.lock().unwrap().slow;
+            std::thread::sleep(slow);
+        }
         let script = script.lock().unwrap();
         match path.trim_start_matches("/api/v1") {
             "/server/info" => {
@@ -44,8 +50,8 @@ fn server(script: &Arc<Mutex<Script>>) -> TestServer {
                 if known || script.refuses.is_empty() {
                     let mut answer = json!({"token": "a-token"});
                     // An older server does not know the word.
-                    if script.app_only {
-                        answer["app_only"] = json!(body["device_id"] != json!(script.gives));
+                    if let Some(app_only) = script.app_only {
+                        answer["app_only"] = json!(app_only && body["device_id"] != json!(script.gives));
                     }
                     return Answer::ok(answer);
                 }
@@ -76,12 +82,12 @@ struct Seen {
     device: Option<Uuid>,
     server: String,
     refused: String,
-    app_only: bool,
+    app_only: Option<bool>,
     asking: Option<String>,
     unattended: bool,
 }
 
-fn config(dir: &Path, hardware: Option<Hardware>) -> Config {
+pub(super) fn config(dir: &Path, hardware: Option<Hardware>) -> Config {
     Config {
         state_dir: dir.to_owned(),
         platform: "linux".into(),
@@ -168,7 +174,15 @@ impl Added {
     fn new(refuses: &'static str) -> Added {
         let dir = std::env::temp_dir().join(format!("remvanta-refused-{}", Uuid::new_v4()));
         let device = Uuid::new_v4();
-        let script = Script { refuses, knows: None, says: "waiting", signing_key: "b2xk", app_only: false, gives: Uuid::new_v4() };
+        let script = Script {
+            refuses,
+            knows: None,
+            says: "waiting",
+            slow: Duration::ZERO,
+            signing_key: "b2xk",
+            app_only: None,
+            gives: Uuid::new_v4(),
+        };
         let script = Arc::new(Mutex::new(script));
         let server = server(&script);
         let store = Store::open(&dir).unwrap();
@@ -324,13 +338,16 @@ impl Seen {
 #[test]
 fn an_accepted_computer_that_cannot_write_it_down_stays_what_it_was() {
     // The new key, who this computer is, and the note of the yes.
-    for file in ["device.key", "identity.json", "asking.json"] {
+    let cases = [("device.key", "b2xk"), ("identity.json", "b2xk"), ("identity.json", "bmV3"), ("asking.json", "b2xk")];
+    for (file, signing_key) in cases {
         let added = Added::new("DEVICE_REMOVED");
         let store = Store::open(&added.dir).unwrap();
         store.save_refresh_token(Some("for this server")).unwrap();
         let before = added.kept();
         let core = Running::start(&added.dir);
         core.refused("removed");
+        // Another key: the server was set up anew, and the person's sign-in would go with the old one.
+        added.change(|script| script.signing_key = signing_key);
         core.ask(&added.server.address);
         core.code();
         // Nothing can be written over a folder.
@@ -342,9 +359,160 @@ fn an_accepted_computer_that_cannot_write_it_down_stays_what_it_was() {
         added.left();
         core.engine.shutdown();
         assert_eq!(added.kept(), before, "{file}");
-        assert!(store.refresh_token().is_some(), "{file}");
+        assert_eq!(store.refresh_token().as_deref(), Some("for this server"), "{file}, {signing_key}");
         assert!(store.read("asking.json").is_none(), "{file}");
     }
+}
+
+/// Runs a core until its request was accepted and could not be saved. Gives the core and what it says.
+async fn not_saved(added: &Added, hardware: Option<Hardware>, store: Store) -> (Core, mpsc::UnboundedReceiver<Internal>) {
+    let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let heard = failed.clone();
+    let events = move |event| {
+        if matches!(event, Event::Error { ref code, .. } if code == "STORE") {
+            heard.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    };
+    let mut core = Core::new(config(&added.dir, hardware), store, Arc::new(events), None);
+    let mut news = core.internal_rx.take().unwrap();
+    core.start_connector();
+    let all = async {
+        while core.refused.is_empty() {
+            let event = news.recv().await.unwrap();
+            core.internal(event).await;
+        }
+        core.ask_to_join(&added.server.address, "", true, String::new());
+        while !failed.load(std::sync::atomic::Ordering::Relaxed) {
+            let event = news.recv().await.unwrap();
+            core.internal(event).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), all).await.expect("the failure");
+    (core, news)
+}
+
+/// What goes wrong when a yes is taken over, twice in a row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Twice {
+    /// Who this computer is cannot be written, and the old key cannot be put back.
+    WayBack,
+    /// The files are as before, but the note of the yes cannot be removed.
+    Note,
+}
+
+fn fails_twice(twice: Twice, hardware: bool, at_once: bool) {
+    let what = format!("{twice:?}, hardware {hardware}, at once {at_once}");
+    let added = Added::new("DEVICE_REMOVED");
+    added.change(|script| {
+        script.says = "accepted";
+        script.knows = Some(script.gives);
+    });
+    let new = added.script.lock().unwrap().gives;
+    let hardware = hardware.then(|| Hardware(Arc::new(Fake::default())));
+    let mut store = Store::open(&added.dir).unwrap();
+    if hardware.is_some() {
+        Key::generate(hardware.as_ref()).unwrap().save(&store).unwrap();
+    }
+    let before = store.key_files();
+    let key_file = if hardware.is_some() { "device.hwkey" } else { "device.key" };
+    let blocks = ["identity.json", key_file].map(|name| added.dir.join(format!(".{name}.tmp")));
+    std::fs::create_dir(&blocks[0]).unwrap();
+    if twice == Twice::Note {
+        store.stuck = Some("asking.json");
+    } else {
+        let (key, old, block) = (added.dir.join(key_file), std::fs::read(added.dir.join(key_file)).unwrap(), blocks[1].clone());
+        store.after = Some(Box::new(move || {
+            if std::fs::read(&key).unwrap() != old {
+                let _ = std::fs::create_dir(&block);
+            }
+        }));
+    }
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    runtime.block_on(async {
+        let (mut core, _news) = not_saved(&added, hardware.clone(), store).await;
+        assert_eq!(core.identity.device_id, Some(added.device), "{what}");
+        assert_eq!(core.store.key_files() == before, twice == Twice::Note, "{what}");
+        // Time for a wrong word to the server.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        core.store.after = None;
+        core.store.stuck = None;
+        for block in &blocks {
+            let _ = std::fs::remove_dir(block);
+        }
+        // Nothing is out any more, so there is nothing to take back.
+        core.stop_asking();
+        if at_once {
+            core.ask_to_join(&added.server.address, "", true, String::new());
+            assert_eq!((core.identity.device_id, core.asking()), (Some(new), None), "{what}");
+        }
+        core.connector.take().unwrap().abort();
+    });
+    drop(runtime);
+    let core = Running::with(config(&added.dir, hardware));
+    core.until(&what, |seen| seen.expect("no error").into_new(added.device).filter(|seen| seen.app_only.is_none()));
+    let end = Instant::now() + Duration::from_secs(10);
+    while !added.server.asked().iter().any(|path| path.ends_with("/agent/heartbeat")) {
+        assert!(Instant::now() < end, "{what}: the new one signs in");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    core.engine.shutdown();
+    let store = Store::open(&added.dir).unwrap();
+    assert_eq!(store.identity().device_id, Some(new), "{what}");
+    assert!(store.read("asking.json").is_none(), "{what}");
+    assert!(!added.server.asked().iter().any(|path| path.ends_with("/leave")), "{what}: the server must keep it");
+}
+
+#[test]
+fn a_yes_that_is_half_saved_is_finished_later() {
+    for hardware in [false, true] {
+        for at_once in [false, true] {
+            fails_twice(Twice::WayBack, hardware, at_once);
+        }
+    }
+}
+
+#[test]
+fn a_yes_whose_note_cannot_be_removed_stays_true() {
+    for hardware in [false, true] {
+        fails_twice(Twice::Note, hardware, false);
+    }
+}
+
+#[test]
+fn leaving_the_server_also_drops_a_yes_that_was_half_saved() {
+    let added = Added::new("DEVICE_REMOVED");
+    let store = Store::open(&added.dir).unwrap();
+    store.write("asking.json", b"{}").unwrap();
+    store.forget_device().unwrap();
+    assert!(store.read("asking.json").is_none());
+}
+
+#[test]
+fn a_yes_that_is_heard_after_the_time_was_up_is_kept() {
+    let added = Added::new("DEVICE_REMOVED");
+    let core = Running::start(&added.dir);
+    core.refused("removed");
+    core.ask(&added.server.address);
+    core.code();
+    core.engine.shutdown();
+    // The request has two seconds left, and the answer takes longer.
+    let store = Store::open(&added.dir).unwrap();
+    let mut asking: Value = serde_json::from_slice(&store.read("asking.json").unwrap()).unwrap();
+    asking["since"] = json!(now_unix() - (16 * 60 - 2));
+    store.write("asking.json", asking.to_string().as_bytes()).unwrap();
+    added.change(|script| {
+        script.says = "accepted";
+        script.slow = Duration::from_secs(4);
+        script.knows = Some(script.gives);
+    });
+    let new = added.script.lock().unwrap().gives;
+    let core = Running::start(&added.dir);
+    let seen = core.until("the yes", |seen| seen.expect("no error").into_new(added.device));
+    assert_eq!(seen.device, Some(new));
+    // Time for a wrong word to the server.
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!added.server.asked().iter().any(|path| path.ends_with("/leave")));
 }
 
 /// Where the old key is and where the new one goes.
@@ -508,19 +676,34 @@ fn leaving_the_server_takes_an_open_request_back() {
 #[test]
 fn a_computer_the_server_keeps_only_as_an_app_says_so_and_may_ask_again() {
     let added = Added::new("");
-    added.change(|script| script.app_only = true);
+    added.change(|script| script.app_only = Some(true));
     let core = Running::start(&added.dir);
-    let seen = core.until("app_only", |seen| seen.ok().filter(|seen| seen.app_only));
+    let seen = core.until("app_only", |seen| seen.ok().filter(|seen| seen.app_only == Some(true)));
     assert_eq!((seen.device, seen.refused.as_str()), (Some(added.device), ""));
     // The server is away, or older again by now: only a sign-in that works says something else.
     added.change(|script| script.refuses = "DEVICE_REMOVED");
-    assert!(core.refused("removed").app_only);
+    assert_eq!(core.refused("removed").app_only, Some(true));
     added.change(|script| script.refuses = "");
     core.refused("");
     core.ask(&added.server.address);
     let (_, seen) = core.code();
-    assert_eq!((seen.device, seen.app_only), (Some(added.device), true));
+    assert_eq!((seen.device, seen.app_only), (Some(added.device), Some(true)));
     added.change(|script| script.says = "accepted");
     let seen = core.until("the yes", |seen| seen.expect("no error").into_new(added.device));
-    assert!(!seen.app_only);
+    assert_eq!(seen.app_only, None, "the new one did not sign in yet");
+}
+
+#[test]
+fn a_server_that_does_not_say_app_only_is_not_taken_for_a_no() {
+    let added = Added::new("DEVICE_REMOVED");
+    let core = Running::start(&added.dir);
+    assert_eq!(core.refused("removed").app_only, None);
+    added.change(|script| script.refuses = "");
+    assert_eq!(core.refused("").app_only, None, "a server before 0.11");
+    drop(core);
+    added.change(|script| script.app_only = Some(false));
+    let core = Running::start(&added.dir);
+    core.until("a real no", |seen| seen.ok().filter(|seen| seen.app_only == Some(false)));
+    core.ask(&added.server.address);
+    core.failed("ALREADY_ADDED");
 }
