@@ -73,10 +73,6 @@ pub(super) struct Direct {
     told: String,
     /// Kept while others on the network can find this computer.
     shown: Option<Shown>,
-    /// It could not be done, which the log already says.
-    not_shown: bool,
-    /// What the log said last that others can find.
-    shown_said: Option<Card>,
     search: Option<Search>,
     nearby: List,
 }
@@ -200,26 +196,9 @@ impl Core {
             return;
         }
         self.direct.shown = None;
-        let Some(card) = card else {
-            self.direct.shown_said = None;
-            return;
-        };
-        match Shown::start(card.clone()) {
-            Ok(shown) => {
-                self.direct.shown = Some(shown);
-                self.direct.not_shown = false;
-                // It may be started again and again; said once.
-                if self.direct.shown_said.replace(card.clone()) != Some(card) {
-                    log!("direct: others on this network can find this computer");
-                }
-            }
-            // Tried again; said once.
-            Err(error) if !self.direct.not_shown => {
-                self.direct.not_shown = true;
-                log!("direct: others cannot find this computer: {error}");
-            }
-            Err(_) => {}
-        }
+        let Some(card) = card else { return };
+        self.direct.shown = Some(Shown::start(card));
+        log!("direct: others on this network can find this computer");
     }
 
     pub(super) fn direct_discoverable(&mut self, enabled: bool) {
@@ -390,11 +369,6 @@ impl Core {
             self.direct.search = None;
         }
         self.emit_found();
-        // Every second: what others send it is not to pile up for long.
-        if self.direct.shown.as_mut().is_some_and(|shown| !shown.alive()) {
-            self.direct.shown = None;
-            self.direct_show();
-        }
         if !self.direct.ticks.is_multiple_of(LOOK_EVERY) || !self.store.has_direct() {
             return;
         }
@@ -411,7 +385,6 @@ impl Core {
         if !self.direct.problem.is_empty() {
             self.direct_listen().await;
         }
-        self.direct_show();
         let addresses: Vec<String> = address::here().iter().map(ToString::to_string).collect();
         let list = serde_json::to_string(&addresses).unwrap_or_default();
         if !self.direct.told.contains(&format!("\"addresses\":{list}")) {

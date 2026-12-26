@@ -4,7 +4,7 @@ members = ["crates/protocol", "crates/engine", "agent"]
 exclude = ["proof"]
 
 [workspace.package]
-version = "0.9.0"
+version = "0.10.0"
 edition = "2024"
 license = "MIT"
 rust-version = "1.99"
@@ -34,8 +34,7 @@ hex = "0.4.3"
 # This computer's own addresses, for direct connections.
 # "link-local": also those of a network without a router (169.254.x.x), which it leaves out on Windows.
 if-addrs = { version = "0.16.0", features = ["link-local"] }
-# Computers that find each other on the network: one answers, the other reads the answer.
-mdns-sd = { version = "0.23.1", default-features = false }
+# Computers that find each other on the network: questions and answers of mDNS.
 simple-dns = "0.13.1"
 libwebrtc = "0.5.1"
 # Direct connections (contracts/direct.md): the encrypted channel, and the password proof
@@ -48,7 +47,7 @@ p256 = { version = "0.14.0", features = ["ecdsa"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
-socket2 = "0.6.7"
+socket2 = { version = "0.6.7", features = ["all"] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "signal"] }
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }

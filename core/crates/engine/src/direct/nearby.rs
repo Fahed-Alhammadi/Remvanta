@@ -9,8 +9,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use mdns_sd::{DaemonEvent, DaemonStatus, IfKind, IfPredicate, Metrics, ServiceDaemon, ServiceInfo};
-use simple_dns::{CLASS, Name, Packet, PacketFlag, QCLASS, QTYPE, Question, ResourceRecord, TYPE, rdata::RData};
+use simple_dns::{
+    CLASS, Name, Packet, PacketFlag, QCLASS, QTYPE, Question, ResourceRecord, TYPE,
+    rdata::{A, PTR, RData, SRV, TXT},
+};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::UdpSocket;
 use uuid::Uuid;
@@ -31,8 +33,13 @@ const MOST_ANSWERS: usize = 256;
 const MOST_RECORDS: usize = 128;
 const MOST_NAMED: usize = 8;
 
-/// More than this an answering program has no reason to remember. It keeps what others on the network send.
-const MOST_KEPT: i64 = 20_000;
+/// Questions read in a second, and answers given: more is nobody looking for a computer.
+const MOST_READ: u32 = 300;
+const MOST_GIVEN: u32 = 30;
+/// Between two looks at the networks this computer is in.
+const LOOK_AGAIN: Duration = Duration::from_secs(5);
+/// The group is joined anew after this in any case.
+const JOIN_AGAIN: Duration = Duration::from_secs(60);
 
 /// Whether computers are looked for on an interface, and shown there: the own network, no VPN as far as
 /// its name tells. (`vpn_interface` knows fewer: it also decides which addresses may be called.)
@@ -54,73 +61,174 @@ pub struct Card {
 }
 
 impl Card {
-    /// Named after the id: two computers with one name are not in each other's way.
-    fn service(&self) -> mdns_sd::Result<ServiceInfo> {
+    /// The answer to a question for computers. `asked`: a question of the old kind, from a port of its own, wants its id and itself back.
+    fn answer(&self, ip: Ipv4Addr, asked: Option<(u16, &Question)>) -> simple_dns::Result<Vec<u8>> {
+        // Named after the id: two computers with one name are not in each other's way.
         let id = self.device_id.to_string();
-        let name = prove::clean(&self.name);
-        let told = [("v", "1"), ("id", id.as_str()), ("name", name.as_str()), ("platform", self.platform.as_str())];
-        let service = ServiceInfo::new(&format!("{SERVICE}."), &id, &format!("remvanta-{id}.local."), "", self.port, &told[..])?;
-        Ok(service.enable_addr_auto())
+        let (instance, host) = (format!("{id}.{SERVICE}"), format!("remvanta-{id}.local"));
+        let (service, instance, host) = (Name::new_unchecked(SERVICE), Name::new(&instance)?, Name::new(&host)?);
+        let mut told = TXT::new();
+        for (key, value) in [("v", "1"), ("id", &id), ("name", &prove::clean(&self.name)), ("platform", &self.platform)] {
+            told.add_attribute(key, Some(value.as_bytes()))?;
+        }
+        let mut packet = Packet::new_reply(asked.map_or(0, |(id, _)| id));
+        packet.set_flags(PacketFlag::AUTHORITATIVE_ANSWER);
+        packet.questions.extend(asked.map(|(_, question)| question.clone()));
+        let record = |name: &Name<'_>, data| ResourceRecord::new(name.clone().into_owned(), CLASS::IN, 10, data);
+        packet.answers.push(record(&service, RData::PTR(PTR(instance.clone()))));
+        packet
+            .additional_records
+            .push(record(&instance, RData::SRV(SRV { priority: 0, weight: 0, port: self.port, target: host.clone() })));
+        packet.additional_records.push(record(&instance, RData::TXT(told)));
+        packet.additional_records.push(record(&host, RData::A(A { address: ip.into() })));
+        packet.build_bytes_vec()
     }
 }
 
-/// This computer can be found, for as long as this is kept.
+/// The question in a packet that is for computers like this one.
+fn asked_for<'a>(packet: &'a Packet<'a>) -> Option<&'a Question<'a>> {
+    let kind = |q: &Question| matches!(q.qtype, QTYPE::TYPE(TYPE::PTR) | QTYPE::ANY);
+    packet.questions.iter().take(MOST_NAMED).find(|q| kind(q) && q.qname.to_string().eq_ignore_ascii_case(SERVICE))
+}
+
+/// One of this computer's addresses in a network where it is shown.
+#[derive(Debug, Clone, PartialEq)]
+struct Net {
+    ip: Ipv4Addr,
+    mask: Ipv4Addr,
+    /// Another number: the interface went and came back.
+    index: Option<u32>,
+}
+
+impl Net {
+    fn holds(&self, ip: Ipv4Addr) -> bool {
+        let mask = u32::from(self.mask);
+        mask != 0 && u32::from(self.ip) & mask == u32::from(ip) & mask
+    }
+}
+
+fn nets() -> Vec<Net> {
+    let all = if_addrs::get_if_addrs().unwrap_or_default();
+    // Windows gives a number also to a card without a cable.
+    let shown = all.iter().filter(|i| local(&i.name, i.ip()) && (!i.is_link_local() || i.is_oper_up()));
+    shown
+        .filter_map(
+            |i| if let if_addrs::IfAddr::V4(v4) = &i.addr { Some(Net { ip: v4.ip, mask: v4.netmask, index: i.index }) } else { None },
+        )
+        .collect()
+}
+
+/// A socket that hears what is asked in these networks, next to the system's own program on that port.
+fn hearing(nets: &[Net]) -> io::Result<UdpSocket> {
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    socket.set_reuse_address(true)?;
+    #[cfg(target_os = "macos")]
+    socket.set_reuse_port(true)?;
+    socket.set_multicast_ttl_v4(255)?;
+    socket.set_nonblocking(true)?;
+    // Linux can take only what is for the group, and nothing that is meant for the system's program.
+    let at = if cfg!(target_os = "linux") { GROUP } else { SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, GROUP.port()) };
+    socket.bind(&at.into())?;
+    let mut joined = Err(io::Error::from(io::ErrorKind::NetworkUnreachable));
+    for net in nets {
+        // Two addresses of one interface: the second is joined already.
+        joined = joined.or(socket.join_multicast_v4(GROUP.ip(), &net.ip));
+    }
+    joined?;
+    UdpSocket::from_std(socket.into())
+}
+
+/// This computer can be found, for as long as this is kept. It remembers nothing of what others send.
 pub struct Shown {
     pub card: Card,
-    daemon: ServiceDaemon,
-    name: String,
-    alive: mdns_sd::Receiver<DaemonEvent>,
-    /// How much it remembers: asked for at one look, read at the next.
-    kept: Option<mdns_sd::Receiver<Metrics>>,
+    task: tokio::task::JoinHandle<()>,
 }
 
 impl Shown {
-    pub fn start(card: Card) -> mdns_sd::Result<Shown> {
-        let service = card.service()?;
-        let name = service.get_fullname().to_owned();
-        let daemon = ServiceDaemon::new()?;
-        let begin = || {
-            daemon.disable_interface(IfKind::All)?;
-            daemon.enable_interface(IfKind::Predicate(IfPredicate::new(|i| local(&i.name, i.ip()))))?;
-            // It also starts with IPv6 alone, where nobody looks.
-            if let Ok(DaemonStatus::Running(state)) = daemon.status()?.recv_timeout(Duration::from_millis(500))
-                && !state.ipv4_socket().is_bound()
-            {
-                return Err(mdns_sd::Error::Msg(state.ipv4_socket().bind_error().unwrap_or("no socket for IPv4").to_owned()));
-            }
-            let alive = daemon.monitor()?;
-            daemon.register(service)?;
-            Ok(alive)
-        };
-        match begin() {
-            Ok(alive) => Ok(Shown { card, daemon: daemon.clone(), name, alive, kept: None }),
-            Err(error) => {
-                let _ = daemon.shutdown();
-                Err(error)
-            }
-        }
-    }
-
-    /// Whether it still answers, and has not been stuffed: it never forgets some of what anybody on the
-    /// network sends, so then it is started again. Also empties what it reports, which nobody else reads.
-    pub fn alive(&mut self) -> bool {
-        while self.alive.try_recv().is_ok() {}
-        let kept = self.kept.take().and_then(|kept| kept.try_recv().ok()).map_or(0, |kept| stuffed(&kept));
-        self.kept = self.daemon.get_metrics().ok();
-        !self.alive.is_disconnected() && kept <= MOST_KEPT
+    pub fn start(card: Card) -> Shown {
+        Shown { task: tokio::spawn(show(card.clone())), card }
     }
 }
 
 impl Drop for Shown {
-    /// Says goodbye, so that others that keep a list take it off at once.
     fn drop(&mut self) {
-        let _ = self.daemon.unregister(&self.name);
-        let _ = self.daemon.shutdown();
+        self.task.abort();
     }
 }
 
-fn stuffed(kept: &Metrics) -> i64 {
-    kept.iter().filter(|(what, _)| what.starts_with("cached-") || *what == "timer").map(|(_, count)| *count).sum()
+async fn show(card: Card) {
+    let mut failed = false;
+    loop {
+        let nets = nets();
+        match hearing(&nets) {
+            Ok(socket) => {
+                failed = false;
+                let since = Instant::now();
+                let changed = async {
+                    loop {
+                        tokio::time::sleep(LOOK_AGAIN).await;
+                        if since.elapsed() > JOIN_AGAIN || self::nets() != nets {
+                            break;
+                        }
+                    }
+                };
+                tokio::select! {
+                    () = changed => {}
+                    () = reply(&socket, &card, &nets) => {}
+                }
+            }
+            Err(error) => {
+                // Without a network there is nobody to be found by. Said once.
+                if !failed && !nets.is_empty() {
+                    failed = true;
+                    log!("direct: others cannot find this computer: {error}");
+                }
+                tokio::time::sleep(LOOK_AGAIN).await;
+            }
+        }
+    }
+}
+
+/// Answers questions for computers, in a second at most as many as somebody could mean.
+async fn reply(socket: &UdpSocket, card: &Card, nets: &[Net]) {
+    let mut bytes = vec![0; 9000];
+    let (mut second, mut read, mut given, mut to_all) = (Instant::now(), 0, 0, false);
+    loop {
+        let heard = socket.recv_from(&mut bytes).await;
+        if second.elapsed() >= Duration::from_secs(1) {
+            (second, read, given, to_all) = (Instant::now(), 0, 0, false);
+        }
+        read += 1;
+        if read > MOST_READ {
+            // The rest of this second is left to the system, which drops what does not fit.
+            tokio::time::sleep(Duration::from_secs(1).saturating_sub(second.elapsed())).await;
+        }
+        let Ok((length, SocketAddr::V4(from))) = heard else {
+            // Windows tells here of an earlier answer that nobody took.
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            continue;
+        };
+        // Only a neighbour is answered, with the address this computer has in that network.
+        let Some(net) = nets.iter().find(|net| net.holds(*from.ip())) else { continue };
+        let Ok(packet) = Packet::parse(&bytes[..length]) else { continue };
+        if packet.has_flags(PacketFlag::RESPONSE) || given >= MOST_GIVEN {
+            continue;
+        }
+        let Some(question) = asked_for(&packet) else { continue };
+        let (asked, to) = if from.port() == GROUP.port() {
+            // Everybody hears this one, so once a second is enough.
+            if std::mem::replace(&mut to_all, true) || socket2::SockRef::from(socket).set_multicast_if_v4(&net.ip).is_err() {
+                continue;
+            }
+            (None, GROUP)
+        } else {
+            (Some((packet.id(), question)), from)
+        };
+        given += 1;
+        if let Ok(answer) = card.answer(net.ip, asked) {
+            let _ = socket.send_to(&answer, to).await;
+        }
+    }
 }
 
 /// A computer that says it can be reached here.
@@ -243,17 +351,11 @@ fn asking(own: Ipv4Addr) -> io::Result<UdpSocket> {
 }
 
 /// Linux's usual firewall (`ufw`) drops such an answer, but lets in what is sent to the group.
-/// Bound to the group's address, so that this gets nothing meant for the system's own program.
 #[cfg(target_os = "linux")]
-fn listening(own: Ipv4Addr) -> io::Result<UdpSocket> {
-    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
-    socket.set_reuse_address(true)?;
-    socket.set_multicast_if_v4(&own)?;
-    socket.set_multicast_ttl_v4(255)?;
-    socket.set_nonblocking(true)?;
-    socket.bind(&GROUP.into())?;
-    socket.join_multicast_v4(GROUP.ip(), &own)?;
-    UdpSocket::from_std(socket.into())
+fn listening(net: &Net) -> io::Result<UdpSocket> {
+    let socket = hearing(std::slice::from_ref(net))?;
+    socket2::SockRef::from(&socket).set_multicast_if_v4(&net.ip)?;
+    Ok(socket)
 }
 
 /// One question on one socket, and its answers until the next one.
@@ -283,16 +385,14 @@ pub async fn look(tell: Arc<dyn Fn(Seen) + Send + Sync>) {
         let all = if_addrs::get_if_addrs().unwrap_or_default();
         let own: Arc<HashSet<IpAddr>> = Arc::new(all.iter().map(|i| i.ip()).collect());
         let mut asked = tokio::task::JoinSet::new();
-        // Windows gives a number also to a card without a cable.
-        for i in all.iter().filter(|i| local(&i.name, i.ip()) && (!i.is_link_local() || i.is_oper_up())) {
-            let IpAddr::V4(ip) = i.ip() else { continue };
+        for net in nets() {
             let id = remvanta_protocol::random().map(u16::from_be_bytes).unwrap_or(1);
-            match asking(ip) {
+            match asking(net.ip) {
                 Ok(socket) => drop(asked.spawn(ask(socket, Some(id), own.clone(), tell.clone()))),
                 Err(error) => drop(asked.spawn(async move { Err(error) })),
             }
             #[cfg(target_os = "linux")]
-            if let Ok(socket) = listening(ip) {
+            if let Ok(socket) = listening(&net) {
                 asked.spawn(ask(socket, None, own.clone(), tell.clone()));
             }
         }
@@ -316,8 +416,6 @@ pub async fn look(tell: Arc<dyn Fn(Seen) + Send + Sync>) {
 
 #[cfg(test)]
 mod tests {
-    use simple_dns::rdata::{A, PTR, SRV, TXT};
-
     use super::*;
 
     const ID: &str = "0a55ae44-9c1f-4a55-8b6c-3f1f6a1c2d3e";
@@ -448,17 +546,40 @@ mod tests {
     }
 
     #[test]
-    fn what_is_told_can_be_said() {
-        let card = Card { device_id: Uuid::new_v4(), name: "ü".repeat(200), platform: "macos".into(), port: 47820 };
-        let service = card.service().unwrap();
-        assert_eq!(service.get_property_val_str("id"), Some(card.device_id.to_string().as_str()));
-        assert!(!service.get_fullname().contains('ü'));
+    fn what_this_computer_says_is_what_the_other_one_reads() {
+        let card = Card { device_id: Uuid::new_v4(), name: "Büro \u{202e}PC".into(), platform: "macos".into(), port: 5000 };
+        let here = Ipv4Addr::new(192, 168, 1, 20);
+        let asked = question(77);
+        let packet = Packet::parse(&asked).unwrap();
+        let said = card.answer(here, Some((packet.id(), asked_for(&packet).unwrap()))).unwrap();
+        let read = answer(&said, here.into(), Some(77), &HashSet::new());
+        let wanted =
+            Nearby { device_id: card.device_id, name: "Büro PC".into(), platform: "macos".into(), address: "192.168.1.20:5000".into() };
+        assert_eq!(read, answer(&card.answer(here, None).unwrap(), here.into(), None, &HashSet::new()));
+        assert_eq!(read, [wanted]);
+        let long = Card { name: "ü".repeat(500), ..card };
+        assert!(long.answer(here, None).unwrap().len() < 1200, "one packet");
     }
 
     #[test]
-    fn what_an_answering_program_remembers_is_counted() {
-        let kept = |list: &[(&str, i64)]| stuffed(&list.iter().map(|(what, count)| ((*what).to_owned(), *count)).collect());
-        assert_eq!(kept(&[("cached-srv", 5), ("cached-nsec", 7), ("timer", 3), ("respond", 90_000)]), 15);
+    fn only_a_question_for_such_computers_is_answered() {
+        let ask = |name: &'static str, kind| {
+            let mut packet = Packet::new_query(1);
+            packet.questions.push(Question::new(Name::new_unchecked(name), kind, QCLASS::CLASS(CLASS::IN), false));
+            packet.build_bytes_vec().unwrap()
+        };
+        let is = |bytes: &[u8]| asked_for(&Packet::parse(bytes).unwrap()).is_some();
+        assert!(is(&ask("_remvanta._tcp.local", QTYPE::TYPE(TYPE::PTR))) && is(&ask("_Remvanta._TCP.local", QTYPE::ANY)));
+        assert!(!is(&ask("_ipp._tcp.local", QTYPE::TYPE(TYPE::PTR))) && !is(&ask("_remvanta._tcp.local", QTYPE::TYPE(TYPE::A))));
+    }
+
+    #[test]
+    fn a_neighbour_is_told_the_address_in_its_own_network() {
+        let net = |ip: [u8; 4], mask: [u8; 4]| Net { ip: ip.into(), mask: mask.into(), index: None };
+        let home = net([192, 168, 1, 20], [255, 255, 255, 0]);
+        assert!(home.holds(Ipv4Addr::new(192, 168, 1, 99)));
+        assert!(!home.holds(Ipv4Addr::new(192, 168, 2, 99)) && !home.holds(Ipv4Addr::new(8, 8, 8, 8)));
+        assert!(!net([192, 168, 1, 20], [0; 4]).holds(Ipv4Addr::new(8, 8, 8, 8)));
     }
 
     #[test]

@@ -18,15 +18,17 @@ It adds to [0018](0018-direct-connection.md). What is sent is in [`contracts/dir
 
 ## Ways turned down
 
+- **A ready-made mDNS library** for answering: see Reviewed.
 - **A broadcast of our own:** the same limits, and firewalls do not know it.
 - **Through the server:** not for computers without one.
 - **The systems' own programs** (Bonjour, Avahi, Windows' DNS client): three interfaces, and Avahi is not on every Linux.
 
 ## Reviewed
 
-Three fresh reviewers read it before it was finished, and what they found was fixed with tests: a false computer's "no" was believed without a proof, the
-answering library can be filled with other people's records (it is started again then), a call passed on by somebody could replace a saved address, and
-smaller faults. No outside security review has been done.
+Fresh reviewers read it twice before the release, and what they found was fixed with tests: a false computer's "no" was believed without a proof, a
+call passed on by somebody could replace a saved address, and smaller faults. The library that answered at first (`mdns-sd` 0.23.1) keeps records that others send
+without a limit, so anybody on the network could have filled the computer's memory. A small answerer of our own took its place (`direct/nearby.rs`): it
+remembers nothing, answers neighbours only, and at most 30 times a second. No outside security review has been done.
 
 ## What is given up
 

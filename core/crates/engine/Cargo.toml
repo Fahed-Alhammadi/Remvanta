@@ -16,7 +16,6 @@ getrandom.workspace = true
 fs4.workspace = true
 hex.workspace = true
 if-addrs.workspace = true
-mdns-sd.workspace = true
 simple-dns.workspace = true
 opaque-ke.workspace = true
 rand-opaque.workspace = true

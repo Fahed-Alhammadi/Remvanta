@@ -46,7 +46,7 @@ while direct connections are on.
 | Through the server | Works across networks | Not for computers without a server, which is what this is for |
 
 How, in particular (Claude's calls):
-- **Showing itself:** crate `mdns-sd`, service `_remvanta._tcp.local.`. It answers beside the system's own mDNS program.
+- **Showing itself:** a small answerer of our own (first the crate `mdns-sd`, replaced after a review, see ADR 0020), service `_remvanta._tcp.local.`. It answers beside the system's own mDNS program.
 - **Looking:** our own one-shot questions (RFC 6762, 5.1 and 6.7) from a port of their own, repeated every few seconds. The usual way, listening on UDP
   5353, makes Windows ask the person about its firewall on a PC that only wants to connect, and a Cancel there leaves a rule that blocks. Answers
   to such a question come straight back and need no rule. On Linux the question also goes out from 5353, because `ufw` lets only those answers in.

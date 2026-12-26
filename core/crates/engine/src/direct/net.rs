@@ -109,10 +109,11 @@ impl Door {
                 if !proven.by_password {
                     saved.public_key = peer.public_key.clone();
                 }
-                // What a person typed is taken. What was found only in place of a number in this network, and when
-                // the computer says that it has that address itself: a proof can be passed on from another one.
+                // What a person gave the password for is taken; when it was found as well, only if it is the
+                // computer's own. Without the password it takes the place of a number in this network only, and
+                // the computer has to say that it has it: a proof can be passed on from somewhere else.
                 let its_own = || address::parse(address).and_then(|(host, _)| host.parse().ok()) == proven.at && proven.at.is_some();
-                if (proven.by_password && !found) || (address::neighbour(&saved.address) && its_own()) {
+                if (proven.by_password && (!found || its_own())) || (address::neighbour(&saved.address) && its_own()) {
                     saved.address = address.to_owned();
                 }
             }
@@ -672,13 +673,14 @@ mod tests {
         assert_eq!(address(), here, "it did not say where it is");
         door.keep(&at("192.168.250.1", false), "192.168.250.1:5000", true).unwrap();
         assert_eq!(address(), "192.168.250.1:5000");
-        // A name and a VPN's address stay, also when the password was typed again.
+        // A name and a VPN's address stay, until the person gives the password for another one.
         for stays in ["office-pc.local", "100.80.1.4"] {
             door.keep(&proven(id, "key", true), stays, false).unwrap();
-            for by_password in [true, false] {
-                door.keep(&at("192.168.250.1", by_password), "192.168.250.1", true).unwrap();
-                assert_eq!(address(), stays);
-            }
+            door.keep(&at("192.168.250.1", false), "192.168.250.1", true).unwrap();
+            door.keep(&proven(id, "key", true), "192.168.250.1", true).unwrap();
+            assert_eq!(address(), stays);
+            door.keep(&at("192.168.250.1", true), "192.168.250.1", true).unwrap();
+            assert_eq!(address(), "192.168.250.1");
         }
     }
 
