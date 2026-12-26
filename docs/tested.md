@@ -23,7 +23,11 @@ Said plainly, because remote control software has to be trusted.
   control with nobody asked, banner, question, clipboard, files, a pretend screen of a normal user), and on
   a small virtual PC with a real sign-in screen ([`scripts/e2e-linux-pc.sh`](../scripts/e2e-linux-pc.sh), by
   hand before a release: set up from the AppImage, sign-in screen, password typed from far, restart, update,
-  removal).
+  removal; and the window used with the mouse as a person does: adding the PC, setting the service up and changing its switch
+  with an administrator's yes and no, a service that stops, is uninstalled or was never added, and a PC that was removed and
+  added again. A rule of the test answers the system's question, not a person).
+- Updating from older versions ([`scripts/e2e-upgrade.sh`](../scripts/e2e-upgrade.sh), by hand before a release): development builds of
+  0.8.0 and 0.10.0 on Linux took this version by themselves, and the computer was reached before, after, and after a new start.
 - The desktop app on this one Mac, as a development build: added with a key made in the Secure Enclave,
   signed in, connected to another computer. The old Mac app added the Mac and the new app carried on with
   the same key. A test copy updated itself to a newer test copy with nobody asked.
@@ -74,6 +78,9 @@ Said plainly, because remote control software has to be trusted.
 
 **Not tested:**
 
+- The new window on a Mac, and its administrator's question answered by a person on Windows or Linux. On Windows the window beside the service was
+  read by a script; adding the PC and setting the service up were done with the installer's options there.
+- An update from an older version on Windows and on a Mac, and of a PC on which an older service and an older app run together.
 - macOS' question about the local network, answered by a person. The Mac app's window did show the computers on the network when a script started it.
 - Finding computers on a network with several routers, on Wi-Fi that keeps devices apart, on Windows Home, or between two Macs.
 
