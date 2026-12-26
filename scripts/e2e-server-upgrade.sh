@@ -62,8 +62,10 @@ server() { # image, volume
     within 120 b curl -fsS "$URL/readyz" || fail "$1 did not start"
 }
 # One number from the server's own database.
-count() { docker exec --user "$(docker exec "$NAME" stat -c '%u:%g' /data/backups)" "$NAME" psql "$(docker exec "$NAME" printenv REMVANTA_DATABASE_URL)" -Atc "$1"; }
-backups() { docker exec --user "$(docker exec "$NAME" stat -c '%u:%g' /data/backups)" "$NAME" sh -c 'ls /data/backups' | grep '^remvanta-update-' || true; }
+# The container's root has few rights: the data is read as its owner, the image's usual 1000.
+inside() { docker exec --user 1000:1000 "$NAME" sh -c "$1"; }
+count() { docker exec --user 1000:1000 -e SQL="$1" "$NAME" sh -c 'psql "$REMVANTA_DATABASE_URL" -Atc "$SQL"'; }
+backups() { inside 'ls /data/backups 2>/dev/null' | grep '^remvanta-update-' || true; }
 
 gobuild "$WORK/testowner" ./cmd/remvanta-testowner linux "$(docker version --format '{{.Server.Arch}}')"
 docker network create "$NAME" >/dev/null
