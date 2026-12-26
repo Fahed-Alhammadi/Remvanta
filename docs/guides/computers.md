@@ -37,15 +37,15 @@ added, with the same device key. Nothing has to be done at the server.
 
 Do this once at each computer you want to reach. After that nobody needs to be there.
 
-1. In the console, under Devices, choose **Add device**. Download the app for that computer, pick its group
-   and choose **Show the line**. Open the console by an address the other computer can reach, not `localhost`: the
-   line contains that address, unless `REMVANTA_PUBLIC_URL` is set.
-2. On that computer, open Remvanta and paste the line. It holds your server's address and a code that works
-   once, for 10 minutes. The computer is added, and its switch "people in this computer's group can connect
-   when nobody is here" is turned on. The box for that is ticked and can be cleared first.
-3. Give the permissions the system asks for. A Mac needs Screen Recording and Accessibility (System Settings,
+1. In the console, under Devices, choose **Add device**. Download the app for that computer. The window shows your server's
+   address. Set `REMVANTA_PUBLIC_URL` when that is not the address other computers should use.
+2. On that computer, open Remvanta, type the address and choose **Connect**. It shows a code, for example `4827 - 1935`. The box
+   "It can be reached when nobody is here" is ticked; clear it if somebody there should be asked each time.
+3. The computer shows up in the console, with the same code. Compare the two and choose **Accept**. This works from your phone
+   too. Its name and system are only what it says about itself, so do not accept one whose code you cannot see.
+4. Give the permissions the system asks for. A Mac needs Screen Recording and Accessibility (System Settings,
    Privacy & Security); the app's "This computer" page shows both, each with an Allow button.
-4. Leave the app running. Once the computer is added, the app starts by itself when you sign in to the
+5. Leave the app running. Once the computer is added, the app starts by itself when you sign in to the
    computer (Settings in the app has the switch) and stays in the menu bar or tray without a window. It connects again by itself after the network or the
    server was away.
 
@@ -53,6 +53,10 @@ Then, in the console, open the computer and choose **Connect**.
 
 What to know:
 
+- **Anyone who knows your server's address can ask.** That gives them nothing until you accept. A request ends after 15 minutes, and
+  the server takes only so many at a time. When all your computers are added, turn off **Allow new computers to ask** in Settings.
+- **Without https** the computer asks you once more whether the code was the same, because somebody else on the network could have
+  answered in the server's place.
 - **Who can connect.** Everyone in the computer's group, with the rights the group gives them, when the
   group's policy allows unattended access. Each person needs two-step sign-in. Turn the policy's switch off,
   or the switch on the computer, and someone there is asked each time.

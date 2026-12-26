@@ -36,7 +36,10 @@ Until 0.3.0 three separate apps linked the core as a C library (`crates/ffi`). T
 | `set_server` | `url` | Checks the address and remembers the server and its signing key. |
 | `forget_server` | | Ends sessions, signs out, forgets the enrollment and the server. |
 | `enroll` | `code`, `name` | Adds this installation with a one-time code. Makes the device key. |
-| `join` | `line`, `name`, `unattended` | Adds this computer with the one line the console shows (`<server address>#<one-time code>`): does what `set_server` and `enroll` do, then turns the unattended switch on unless `unattended` is `false`. `name` may be empty (the computer's own name). Errors: `BAD_LINE`, and those of `set_server` and `enroll`. |
+| `join` | `line`, `name`, `unattended` | Adds this computer with an address and a code in one line (`<server address>#<one-time code>`), as the server gives for a hand-over: does what `set_server` and `enroll` do, then turns the unattended switch on unless `unattended` is `false`. `name` may be empty (the computer's own name). Errors: `BAD_LINE`, and those of `set_server` and `enroll`. |
+| `ask_to_join` | `server`, `name`, `unattended` | Asks that server to add this computer; an owner or admin accepts it in the console. `https://` may be left out. While it waits, `state` has `asking`. It ends with a `state` that says `enrolled`, or an `error` (`ALREADY_ADDED`, `CANNOT_HOST`, `SERVER_TOO_OLD`, `JOIN_OFF`, `JOIN_FULL`, `JOIN_REJECTED`, `JOIN_GONE`, and those of `set_server`) and a `state` without `asking`. The request is kept: a core that is started again goes on with it. |
+| `confirm_asking` | | The person here compared the codes. Only when `asking.confirm` is true. |
+| `stop_asking` | | Takes the request back. |
 | `add_this_device` | `name` | The same, as the signed-in person, without typing a code. Needs a role that may add devices. |
 | `unenroll` | | Forgets the device key and the pinned keys of other devices. |
 | `handover` | | Asks the server for a line with which another key takes this computer's place: the computer added with it gets this one's name and group, and this enrollment is removed at that moment. Answered with `handover`. Error `OFFLINE` when the server is not reached. The Windows app uses it when the system service takes over the PC. |
@@ -83,7 +86,7 @@ Until 0.3.0 three separate apps linked the core as a C library (`crates/ffi`). T
 
 | Event | Fields |
 |---|---|
-| `state` | `server`, `organization`, `enrolled`, `device_id`, `device_name`, `verification_code`, `signed_in`, `user`, `online`, `hosting`, `unattended`, `key_protection`, `log_file` |
+| `state` | `server`, `organization`, `enrolled`, `device_id`, `device_name`, `verification_code`, `signed_in`, `user`, `online`, `hosting`, `unattended`, `key_protection`, `log_file`, `asking` (null, or `server`, `code` to compare, and `confirm`: the server says yes over plain http and the person here has the last word) |
 | `sign_in_url` | `url`: open it in the browser |
 | `handover` | `join_line`: give it to the program that takes over (`service-setup` on Windows) |
 | `devices` | `items` |

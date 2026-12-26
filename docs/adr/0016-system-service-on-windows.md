@@ -5,6 +5,9 @@ owner asked for it to be built ("start building the system service") but has not
 questions in [the design](../superpowers/specs/2026-12-21-system-service-design.md); where this record says
 "chosen for now", it is Claude's choice and his to change.
 
+Since 0.11.0 the console shows no line any more. Where this record says that the PC is added with the console's line, it now gets the
+server's address, asks, and is accepted in the console.
+
 ## Why
 
 The app runs in a signed-in person's session ([0014](0014-one-desktop-app.md)). A PC that restarted and waits

@@ -175,12 +175,23 @@ agent() { # state folder, arguments
     shift
     docker exec "$HOSTS" "$AGENT" --state "/work/$state" "$@"
 }
-# Three computers, each added with one pasted line, as the console's dialog gives it.
+# Three computers. The second one asks, as the app does, and the owner accepts it; the others are added with a code.
 #   asked: its owner turned the switch off, so someone there is asked (the agent says yes).
 #   den:   added and left alone. Nobody is there, and nothing ever says yes.
 #   old:   runs a version from before browsers could control.
 agent asked join "$(line)" "Front desk PC" --ask >"$WORK/asked.log" 2>&1 || fail "the first computer could not be added: $(tail -2 "$WORK/asked.log")"
-agent den join "$(line)" "Den PC" >"$WORK/den.log" 2>&1 || fail "the second computer could not be added: $(tail -2 "$WORK/den.log")"
+# Behind the proxy it types the address people use.
+ASKED=$URL
+[ -z "$BEHIND" ] || ASKED=$PUBLIC
+agent refused ask "$ASKED" "Refused PC" >"$WORK/refused.log" 2>&1 &
+owner reject "Refused PC" >/dev/null || fail "the owner could not reject a computer"
+if wait $!; then fail "a rejected computer was added"; fi
+grep -q JOIN_REJECTED "$WORK/refused.log" || fail "a rejected computer is not told so: $(tail -2 "$WORK/refused.log")"
+agent den ask "$ASKED" "Den PC" >"$WORK/den.log" 2>&1 &
+CODE=$(owner accept "Den PC") || fail "the owner could not accept the second computer: $(tail -2 "$WORK/den.log")"
+wait $! || fail "the second computer could not be added: $(tail -2 "$WORK/den.log")"
+grep -q "code $CODE\$" "$WORK/den.log" || fail "the computer showed another code than the console ($CODE): $(grep code "$WORK/den.log")"
+echo "ok: a computer that asks is added when the owner accepts it, both show the code $CODE, and a rejected one is not added"
 agent old --update-version 0.2.0 join "$(line)" "Old laptop" --ask >"$WORK/old.log" 2>&1 || fail "the third computer could not be added: $(tail -2 "$WORK/old.log")"
 printf 'from the front desk' >"$WORK/asked-clipboard.txt"
 # The test agent's `host` sets the switch each time it starts: on only with --unattended.

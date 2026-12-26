@@ -204,6 +204,10 @@ func (s *Server) Handler() http.Handler {
 	route("DELETE /devices/{id}", signedIn, s.revokeDevice, "owner", "admin")
 	route("POST /enrollments", signedIn, s.createEnrollment, "owner", "admin")
 
+	route("GET /join-requests", signedIn, s.listJoins, "owner", "admin")
+	route("POST /join-requests/{id}/accept", signedIn, s.acceptJoin, "owner", "admin")
+	route("POST /join-requests/{id}/reject", signedIn, s.rejectJoin, "owner", "admin")
+
 	route("GET /viewer/devices", signedIn, s.listViewers)
 	route("POST /viewer/devices", signedIn, s.registerViewer, "owner", "admin", "technician", "viewer")
 	route("DELETE /viewer/devices/{id}", signedIn, s.removeViewer)
@@ -211,6 +215,9 @@ func (s *Server) Handler() http.Handler {
 	route("POST /agent/challenge", public, s.agentChallenge)
 	route("POST /agent/enroll", public, s.agentEnroll)
 	route("POST /agent/auth", public, s.agentAuth)
+	route("POST /agent/join", public, s.agentAskToJoin)
+	route("POST /agent/join/{id}", public, s.agentJoinState)
+	route("POST /agent/join/{id}/leave", public, s.agentLeaveJoin)
 	route("POST /agent/heartbeat", deviceToken, s.agentHeartbeat)
 	route("POST /agent/handover", deviceToken, s.agentHandover)
 
@@ -248,7 +255,8 @@ func Routes() []string {
 		"GET /groups/{id}/members", "PUT /groups/{id}/members",
 		"GET /devices", "POST /devices", "GET /devices/{id}", "PATCH /devices/{id}", "DELETE /devices/{id}", "POST /enrollments",
 		"GET /viewer/devices", "POST /viewer/devices", "DELETE /viewer/devices/{id}",
-		"POST /agent/challenge", "POST /agent/enroll", "POST /agent/auth", "POST /agent/heartbeat", "POST /agent/handover",
+		"POST /agent/challenge", "POST /agent/enroll", "POST /agent/auth", "POST /agent/join", "POST /agent/join/{id}", "POST /agent/join/{id}/leave",
+		"GET /join-requests", "POST /join-requests/{id}/accept", "POST /join-requests/{id}/reject", "POST /agent/heartbeat", "POST /agent/handover",
 		"POST /sessions", "GET /sessions", "GET /sessions/{id}", "POST /sessions/{id}/end",
 		"GET /overview", "GET /audit", "GET /audit/export",
 	}

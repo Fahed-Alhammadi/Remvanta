@@ -148,10 +148,10 @@ fn carry(word: Word) -> Result<String, String> {
     match word {
         Word::Install => install(),
         Word::Uninstall => uninstall(),
-        Word::Join { line, name } => join(&line, name.as_deref(), asks()),
+        Word::Join { server, name } => join(&server, name.as_deref(), asks()),
         Word::Unattended(on) => set_unattended(on),
-        Word::Setup { line, name } => install().and_then(|installed| match line {
-            Some(line) => join(&line, name.as_deref(), asks()).map(|added| format!("{installed}\n{added}")),
+        Word::Setup { server, name } => install().and_then(|installed| match server {
+            Some(server) => join(&server, name.as_deref(), asks()).map(|added| format!("{installed}\n{added}")),
             None => Ok(installed),
         }),
         Word::Direct if !service_exists() => Err("Install the service first: remvanta service-install".into()),
@@ -533,11 +533,11 @@ fn asks() -> bool {
     super::asks(&std::env::args().collect::<Vec<_>>())
 }
 
-fn join(line: &str, name: Option<&str>, ask: bool) -> Result<String, String> {
+fn join(server: &str, name: Option<&str>, ask: bool) -> Result<String, String> {
     if !service_exists() {
         return Err("Install the service first: remvanta service-install".into());
     }
-    host::join(&state_dir(), line, name, ask)
+    host::join(&state_dir(), server, name, ask, !std::env::args().any(|word| word == super::NO_WAIT))
 }
 
 // ---------------------------------------------------------------- Ctrl+Alt+Delete

@@ -69,34 +69,106 @@ fn tell_status(file: &Path, status: &Status, told: &mut Option<Status>) {
     }
 }
 
-fn take_join(folder: &Path, engine: &Engine, waiting: &mut Option<(Instant, bool)>) {
+/// An administrator's `service-join` that waits for its answer.
+struct Joining {
+    since: Instant,
+    /// How "connect when nobody is here" was asked to be.
+    unattended: bool,
+    /// It waits for a person who accepts the PC on the server's web page.
+    asks: bool,
+    /// The code was passed on to the administrator's command.
+    told: bool,
+    /// The server said yes, and the command was told to ask the person for the last word.
+    confirming: bool,
+    /// What the core complained about since. It counts once the core stopped asking.
+    problem: String,
+}
+
+/// Longer than a server keeps a request: the core's own answer comes first.
+const ASKING_AT_MOST: Duration = Duration::from_secs(17 * 60);
+
+fn start_join(engine: &Engine, value: &serde_json::Value) -> Option<Joining> {
+    // Before the pasted line went, the word for it was "line". An older command may still say so.
+    let server = value["server"].as_str().or_else(|| value["line"].as_str())?.to_owned();
+    let name = value["name"].as_str().unwrap_or_default().to_owned();
+    let unattended = value["unattended"].as_bool().unwrap_or(true);
+    let asks = !server.contains('#');
+    if asks {
+        engine.send(Command::AskToJoin { server, name, unattended });
+    } else {
+        engine.send(Command::Join { line: server, name, unattended });
+    }
+    Some(Joining { since: Instant::now(), unattended, asks, told: false, confirming: false, problem: String::new() })
+}
+
+fn take_join(folder: &Path, engine: &Engine, waiting: &mut Option<Joining>) {
     let request = folder.join("join.json");
     let Ok(text) = std::fs::read_to_string(&request) else { return };
     let _ = std::fs::remove_file(&request);
-    let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-    let (Some(line), name) = (value["line"].as_str(), value["name"].as_str().unwrap_or_default()) else { return };
-    let unattended = value["unattended"].as_bool().unwrap_or(true);
-    engine.send(Command::Join { line: line.into(), name: name.into(), unattended });
-    *waiting = Some((Instant::now(), unattended));
+    if let Some(joining) = start_join(engine, &serde_json::from_str(&text).unwrap_or_default()) {
+        *waiting = Some(joining);
+    }
+}
+
+/// The administrator's last word on a server without https.
+fn take_confirm(folder: &Path, engine: &Engine) {
+    let word = folder.join("confirm.json");
+    let Ok(text) = std::fs::read_to_string(&word) else { return };
+    let _ = std::fs::remove_file(&word);
+    let same = serde_json::from_str::<serde_json::Value>(&text).unwrap_or_default()["same"] == true;
+    engine.send(if same { Command::ConfirmAsking } else { Command::StopAsking });
 }
 
 fn answer_join(folder: &Path, value: serde_json::Value) {
-    let _ = std::fs::write(folder.join("join-result.json"), value.to_string());
+    // In one step: the command that waits must not find half an answer.
+    let (draft, answer) = (folder.join("join-result.new"), folder.join("join-result.json"));
+    let _ = std::fs::write(&draft, value.to_string()).and_then(|()| std::fs::rename(&draft, &answer));
 }
+
+const NO_HTTPS: &str = "Without https this PC is added by an administrator in a terminal, who compares the code: remvanta service-join and the server's address.";
 
 /// Adds the computer to a server. The helper does it, not the administrator's command:
 /// the computer's key belongs to the service's account. `ask`: the PC is added with
-/// "connect when nobody is here" off.
-pub fn join(folder: &Path, line: &str, name: Option<&str>, ask: bool) -> Result<String, String> {
+/// "connect when nobody is here" off. Without `wait` it is done once the PC has asked.
+pub fn join(folder: &Path, server: &str, name: Option<&str>, ask: bool, wait: bool) -> Result<String, String> {
+    // Nobody could be asked for the last word there: say so before anything is sent.
+    if !wait && !server.contains('#') && server.trim_start().to_ascii_lowercase().starts_with("http://") {
+        return Err(NO_HTTPS.into());
+    }
     let (request, answer) = (folder.join("join.json"), folder.join("join-result.json"));
     let _ = std::fs::remove_file(&answer);
-    let text = serde_json::json!({ "line": line, "name": name.unwrap_or_default(), "unattended": !ask }).to_string();
+    // "line" is what the service up to 0.10 reads: it can still be the one that runs.
+    let text = serde_json::json!({ "server": server, "line": server, "name": name.unwrap_or_default(), "unattended": !ask }).to_string();
     std::fs::write(&request, text).map_err(|e| format!("{}: {e} (run this as an administrator)", request.display()))?;
-    let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(60) {
+    let mut until = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < until {
         if let Ok(text) = std::fs::read_to_string(&answer) {
             let _ = std::fs::remove_file(&answer);
             let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+            if let Some(code) = value["code"].as_str() {
+                let said = format!("Open your server's web page and accept this PC when it shows the same code: {code}");
+                if !wait {
+                    return Ok(said);
+                }
+                println!("{said}");
+                until = Instant::now() + ASKING_AT_MOST;
+                continue;
+            }
+            if value["confirm"].as_bool() == Some(true) {
+                if !wait {
+                    return Err(NO_HTTPS.into());
+                }
+                // Over plain http anybody on the network could have said yes in the server's name.
+                println!(
+                    "The server says yes, but its address has no https. Does its web page show the same code, and did you accept it there? Type yes:"
+                );
+                let mut word = String::new();
+                let sure =
+                    std::io::stdin().read_line(&mut word).is_ok() && matches!(word.trim().to_ascii_lowercase().as_str(), "yes" | "y");
+                std::fs::write(folder.join("confirm.json"), serde_json::json!({ "same": sure }).to_string()).map_err(|e| e.to_string())?;
+                until = Instant::now() + Duration::from_secs(60);
+                continue;
+            }
             return match value["ok"].as_bool() {
                 Some(true) => Ok(format!("This PC is added as \"{}\".", value["name"].as_str().unwrap_or_default())),
                 _ => Err(value["error"].as_str().unwrap_or("The PC could not be added.").to_string()),
@@ -139,9 +211,8 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
     };
     let _ = std::fs::remove_file(&places.busy);
     remvanta_engine::note("helper: started");
-    // Set while an administrator's `service-join` waits for its answer: since when, and
-    // how "connect when nobody is here" was asked to be.
-    let mut joining: Option<(Instant, bool)> = None;
+    // Set while an administrator's `service-join` waits for its answer.
+    let mut joining: Option<Joining> = None;
     // The same for an administrator's change of direct connections.
     let mut wishes = super::direct::Wishes::default();
     // Who is connected now, in the order they came: the banner names them.
@@ -160,7 +231,11 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
             remvanta_engine::note("helper: the service is gone, ending");
             return 0;
         }
+        if folder.join("join.json").exists() {
+            status.problem = String::new();
+        }
         take_join(&folder, &engine, &mut joining);
+        take_confirm(&folder, &engine);
         take_wish(&folder, &engine);
         wishes.take(&folder, &engine);
         tell_status(&places.status, &status, &mut told);
@@ -222,14 +297,61 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
                 }
             }
             Ok(Event::State {
-                server, organization, enrolled, device_name, verification_code, online, unattended, key_protection, ..
+                server,
+                organization,
+                enrolled,
+                device_name,
+                verification_code,
+                online,
+                unattended,
+                key_protection,
+                asking,
+                ..
             }) => {
-                // Added, and the switch is as asked: only then a connection right after works.
-                if joining.is_some_and(|(_, wanted)| enrolled && unattended == wanted) {
-                    joining = None;
-                    answer_join(&folder, serde_json::json!({ "ok": true, "name": device_name }));
+                // The core goes on with a request that another helper had out: whoever waits for it hears on.
+                if joining.is_none() && asking.is_some() {
+                    joining = Some(Joining {
+                        since: Instant::now(),
+                        unattended,
+                        asks: true,
+                        told: false,
+                        confirming: false,
+                        problem: String::new(),
+                    });
+                }
+                if let Some(now) = &mut joining {
+                    let over = match &asking {
+                        Some(asking) => {
+                            if asking.confirm && !std::mem::replace(&mut now.confirming, true) {
+                                answer_join(&folder, serde_json::json!({ "confirm": true }));
+                            } else if !asking.code.is_empty() && !std::mem::replace(&mut now.told, true) {
+                                answer_join(&folder, serde_json::json!({ "code": asking.code }));
+                            }
+                            false
+                        }
+                        // Added, and the switch is as asked: only then a connection right after works.
+                        None if enrolled && if now.asks { now.told } else { unattended == now.unattended } => {
+                            answer_join(&folder, serde_json::json!({ "ok": true, "name": device_name }));
+                            true
+                        }
+                        None if !now.problem.is_empty() => {
+                            status.problem = now.problem.clone();
+                            answer_join(&folder, serde_json::json!({ "ok": false, "error": now.problem }));
+                            true
+                        }
+                        // Taken back.
+                        None if now.asks && now.told => {
+                            answer_join(&folder, serde_json::json!({ "ok": false, "error": "The PC was not added." }));
+                            true
+                        }
+                        None => false,
+                    };
+                    if over {
+                        joining = None;
+                    }
                 }
                 status = Status {
+                    asking,
                     enrolled,
                     name: device_name,
                     server,
@@ -241,14 +363,23 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
                     ..status
                 };
             }
-            Ok(Event::Error { message, .. }) if joining.is_some() => {
-                joining = None;
-                answer_join(&folder, serde_json::json!({ "ok": false, "error": message }));
+            // About a session: it says nothing about the PC being added.
+            Ok(Event::Error { session_id: Some(_), .. }) => {}
+            Ok(Event::Error { message, .. }) => {
+                if let Some(now) = &mut joining {
+                    if now.asks {
+                        // The state that follows tells whether that was the end of it.
+                        now.problem = message;
+                    } else {
+                        joining = None;
+                        answer_join(&folder, serde_json::json!({ "ok": false, "error": message }));
+                    }
+                }
             }
             Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return 1,
         }
-        if joining.is_some_and(|(since, _)| since.elapsed() > Duration::from_secs(45)) {
+        if joining.as_ref().is_some_and(|j| j.since.elapsed() > if j.asks { ASKING_AT_MOST } else { Duration::from_secs(45) }) {
             joining = None;
             answer_join(&folder, serde_json::json!({ "ok": false, "error": "The server did not answer in time." }));
         }

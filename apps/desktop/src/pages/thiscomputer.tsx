@@ -1,39 +1,10 @@
 import { useEffect, useState } from "react";
-import type { FormEvent } from "react";
 import { appInfo, permissionAsk, permissions, quit, send, serviceSetUp, serviceStatus, serviceSwitch, useCore } from "../bridge";
 import { administratorAsks, permissionRows, serviceView, takeOver } from "./thiscomputer-logic";
 import type { Permissions, ServiceStatus } from "./thiscomputer-logic";
-import type { State } from "../core";
 import { Confirm, Row, Switch } from "../ui";
 import { DirectHost, ServiceDirectHost } from "./direct";
-
-/** A server is chosen but this computer is not added: add it with a one-time code. */
-function AddWithCode({ state }: { state: State }) {
-  const { error } = useCore();
-  const [name, setName] = useState("");
-  const [code, setCode] = useState("");
-  const [busy, setBusy] = useState(false);
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    setBusy(true);
-    void send({ cmd: "enroll", code: code.trim(), name: name.trim() });
-  };
-  return (
-    <form className="panel card" onSubmit={submit}>
-      <p>Add this computer to {state.organization || "your server"} so that you can reach it, and so that it can connect to your other computers.</p>
-      <label className="field"><span className="label">Name of this computer</span>
-        <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Leave empty to use this computer's own name" /></label>
-      <label className="field"><span className="label">One-time code</span>
-        <input className="input mono" value={code} onChange={(e) => { setCode(e.target.value); setBusy(false); }} placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" spellCheck={false} autoComplete="off" /></label>
-      <p className="muted small">An admin of your server makes the code in the web console: Devices, Add device.</p>
-      {busy && error && <p className="banner danger" role="alert">{error.message}</p>}
-      <div className="row end">
-        <button className="button secondary" type="button" onClick={() => void send({ cmd: "forget_server" })}>Use another server</button>
-        <button className="button primary" type="submit" disabled={!code.trim() || (busy && !error)}>Add with code</button>
-      </div>
-    </form>
-  );
-}
+import { AskAgain, AskingCode } from "./first";
 
 /**
  * What the system must allow before this computer can be shared. The system's own
@@ -86,6 +57,8 @@ export function ServicePanel() {
   return (
     <>
       <p className="muted">{view.lead}</p>
+      {status?.asking && !status.enrolled && <AskingCode asking={status.asking} thisComputer="this PC" />}
+      {status?.problem && !status.enrolled && !status.asking && <p className="banner danger" role="alert">This PC was not added: {status.problem}</p>}
       {view.rows.length > 0 && (
         <div className="panel card">
           {view.rows.map((row) => <Row key={row.title} title={row.title}>{row.good === undefined ? row.value : <span className={`status ${row.good ? "good" : "off"}`}>{row.value}</span>}</Row>)}
@@ -200,7 +173,7 @@ export function ThisComputer({ onAddServer }: { onAddServer: () => void }) {
       </section>
     );
   }
-  if (!state.enrolled) return <section className="page"><h1>This computer</h1>{service && <ServicePanel />}{service && <h2>This app</h2>}<AddWithCode state={state} />{directly}</section>;
+  if (!state.enrolled) return <section className="page"><h1>This computer</h1>{service && <ServicePanel />}{!service && <AskAgain server={state.server} />}{directly}</section>;
   const copy = () => void navigator.clipboard.writeText(state.verification_code).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 2000); });
   return (
     <section className="page">

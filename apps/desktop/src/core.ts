@@ -5,7 +5,11 @@ export interface State {
   server: string; organization: string; enrolled: boolean; device_id: string | null; device_name: string; verification_code: string;
   signed_in: boolean; user: { display_name?: string; username?: string; role?: string } | null; online: boolean; hosting: boolean;
   unattended: boolean; key_protection: string; log_file: string;
+  /** Set while this computer asks a server to add it. The code is empty until the server took the request. */
+  asking?: Asking | null;
 }
+/** confirm: the server says yes, but its address has no https, so the person here has the last word. */
+export interface Asking { server: string; code: string; confirm?: boolean }
 export interface Device {
   id: string; name: string; status: string; platform: string; capabilities: string[]; unattended_enabled: boolean; unattended_allowed: boolean;
   connection?: string; verification_code?: string; os_version?: string;

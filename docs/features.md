@@ -15,8 +15,8 @@ Everything Remvanta does today, and what it does not do or has not proved yet.
   keyboard, mouse and clipboard text. Nothing is installed on it.
 - **Control from the browser.** Open a computer that runs the Remvanta app and choose Connect: its screen, your
   mouse and keyboard, and clipboard text. Nothing is installed on the computer you sit at.
-- **One line adds a computer.** The console shows a line. Paste it into the app on that computer and it is
-  added, in its group, ready to be used with nobody there.
+- **A computer asks, you accept.** Type the server's address in the app on that computer. It shows up in the console; accept it when
+  both screens show the same code, and it is ready to be used with nobody there.
 - **With nobody there.** Being in a computer's group is the permission, when the group's policy allows
   unattended access and the computer's own switch is on. Everyone who connects needs two-step sign-in.
 - **Ready to be reached.** A page for owners and admins that says for each computer whether it can be used with nobody there, and what is missing. It

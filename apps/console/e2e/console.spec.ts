@@ -4,7 +4,7 @@
 // Connecting to a computer from the browser has its own test: control.spec.ts.
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -33,16 +33,11 @@ function totp(secret: string, offset = 0): string {
 /** The version in development: what an up-to-date computer reports. */
 const version = readFileSync(join(import.meta.dirname, "..", "..", "..", "core", "Cargo.toml"), "utf8").match(/^version = "(.+)"/m)![1]!;
 
-/** Starts a simulated device with an enrollment code. Returns the folder that holds its state. */
-function simulate(name: string, code: string, args: string[], keepRunning = true): string {
+/** Starts a simulated device. Returns the folder that holds its state. */
+function simulate(name: string, args: string[]): string {
   const state = join(work, name.replace(/\W+/g, "-").toLowerCase());
   mkdirSync(state, { recursive: true });
-  const all = ["-server", baseURL, "-state", state, "-code", code, "-name", name, "-version", version, ...args];
-  if (!keepRunning) {
-    const done = spawnSync(simBinary, [...all, "-enroll-only"], { encoding: "utf8" });
-    if (done.status !== 0) throw new Error(`simulated device ${name}: ${done.stderr}`);
-    return state;
-  }
+  const all = ["-server", baseURL, "-state", state, "-name", name, "-version", version, ...args];
   const said = openSync(join(state, "log"), "a"); // shown by scripts/e2e-console.sh when the test fails
   const child = spawn(simBinary, all, { stdio: ["ignore", said, said], detached: false });
   writeFileSync(join(state, "pid"), String(child.pid));
@@ -56,17 +51,23 @@ async function shot(page: Page, name: string) {
   await page.screenshot({ path: join(shots, name + ".png") });
 }
 
-async function enrollmentCode(page: Page, group: string): Promise<string> {
+/** Adds a simulated computer as a person does: it asks, and the console accepts it when both show the same code. */
+async function add(page: Page, name: string, group: string, args: string[], picture = ""): Promise<string> {
   await page.getByRole("button", { name: "Add device" }).first().click();
   const dialog = page.getByRole("dialog", { name: "Add device" });
-  await dialog.getByLabel("Group").selectOption({ label: group });
-  await dialog.getByRole("button", { name: "Show the line" }).click();
-  // The line a person pastes into the app: this server's address, a # and the code.
-  const line = (await dialog.getByTestId("join-line").textContent())!;
-  const [address, code] = line.split("#");
-  expect(address).toBe(new URL(page.url()).origin);
-  expect(code).toMatch(/^[A-Z2-7]{4}(-[A-Z2-7]{4}){4}$/);
-  return code!;
+  await expect(dialog.getByTestId("server-address")).toHaveText(new URL(page.url()).origin);
+  await expect(dialog.getByText("Waiting for the computer to ask")).toBeVisible();
+  const state = simulate(name, ["-ask", ...args]);
+  const card = dialog.getByRole("region", { name: `${name} wants to join` });
+  await expect(card).toBeVisible({ timeout: 15_000 });
+  await expect(card.getByTestId("join-code")).toHaveText(readFileSync(join(state, "code"), "utf8"));
+  await card.getByLabel("Group").selectOption({ label: group });
+  if (picture) await shot(page, picture);
+  await card.getByRole("button", { name: "Accept" }).click();
+  // The window closes by itself once the computer is there.
+  await expect(dialog).toBeHidden({ timeout: 15_000 });
+  await expect(page.getByText(`${name} was added`)).toBeVisible();
+  return state;
 }
 
 test("the console, from first sign-in to a live session", async ({ page, browser }) => {
@@ -140,7 +141,7 @@ test("the console, from first sign-in to a live session", async ({ page, browser
   await expect(dialog.getByLabel("Name")).toHaveValue("workstations");
   await dialog.getByRole("button", { name: "Cancel" }).click();
 
-  // ---- devices: each code is shown once and enrolls one simulated computer
+  // ---- devices: each one asks, and is accepted when the codes are the same
   await page.getByRole("link", { name: "Devices" }).click();
   const devices: [string, string, string[], boolean][] = [
     ["Office PC", "Workstations", ["-platform", "windows", "-os", "11", "-approve"], true],
@@ -151,12 +152,7 @@ test("the console, from first sign-in to a live session", async ({ page, browser
   ];
   const states: Record<string, string> = {};
   for (const [name, group, args, keep] of devices) {
-    const code = await enrollmentCode(page, group);
-    if (name === "Office PC") await shot(page, "04-add-device");
-    states[name] = simulate(name, code, args, keep);
-    // The window closes by itself once the computer is there.
-    await expect(page.getByRole("dialog", { name: "Add device" })).toBeHidden({ timeout: 15_000 });
-    await expect(page.getByText(`${name} was added`)).toBeVisible();
+    states[name] = await add(page, name, group, keep ? args : [...args, "-enroll-only"], name === "Office PC" ? "04-add-device" : "");
   }
   await page.getByLabel("Group").selectOption({ label: "Workstations" });
   const row = (name: string) => page.getByRole("row").filter({ hasText: name });

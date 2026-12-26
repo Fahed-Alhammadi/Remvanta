@@ -22,7 +22,7 @@ test program that sends a drawn picture, not a real screen. The app looks the sa
 
 | | |
 |---|---|
-| ![The first page of the app, where the line from the console is pasted](../screenshots/desktop/linux/01-first-page.png) | ![The list of computers with Connect and View only](../screenshots/desktop/linux/02-computers.png) |
+| ![The first page of the app, which asks for the server's address](../screenshots/desktop/linux/01-first-page.png) | ![The list of computers with Connect and View only](../screenshots/desktop/linux/02-computers.png) |
 | ![A session window showing the other computer's screen](../screenshots/desktop/linux/03-session.png) | ![This computer: its name, the switch for connecting when nobody is here, and its key](../screenshots/desktop/linux/04-this-computer.png) |
 | ![The question a computer shows when someone asks to connect and its switch is off](../screenshots/desktop/linux/05-request.png) | ![Settings with the update switches](../screenshots/desktop/linux/06-settings.png) |
 

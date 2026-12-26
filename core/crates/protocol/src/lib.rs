@@ -20,6 +20,9 @@ pub const LABEL_DEVICE_AUTH: &str = "remvanta/device-auth/v1";
 pub const LABEL_PEER_BINDING: &str = "remvanta/peer-binding/v1";
 pub const LABEL_AUTHORIZATION: &str = "remvanta/session-authorization/v1";
 pub const LABEL_USER_STATEMENT: &str = "remvanta/user/v1";
+pub const LABEL_JOIN_COMMIT: &str = "remvanta/join-commit/v1";
+pub const LABEL_JOIN: &str = "remvanta/join/v1";
+pub const LABEL_JOIN_CODE: &str = "remvanta/join-code/v1";
 
 /// Length of an uncompressed P-256 point: 0x04, X, Y.
 pub const PUBLIC_KEY_SIZE: usize = 65;
@@ -80,6 +83,25 @@ pub fn normalize_code(code: &str) -> String {
 pub fn enroll_message(enrollment_code: &str, nonce: &[u8], public_key: &[u8]) -> Vec<u8> {
     let code_hash = sha256(normalize_code(enrollment_code).as_bytes());
     signed_fields(&[LABEL_ENROLL.as_bytes(), &code_hash, nonce, public_key])
+}
+
+/// What a computer that asks to be added sends first: it fixes the secret before the server's
+/// nonce is known.
+pub fn join_commitment(public_key: &[u8], secret: &[u8]) -> [u8; 32] {
+    sha256(&signed_fields(&[LABEL_JOIN_COMMIT.as_bytes(), public_key, secret]))
+}
+
+/// What it signs when it shows the secret: proof that it holds the key.
+pub fn join_message(request_id: Uuid, nonce: &[u8], secret: &[u8], public_key: &[u8]) -> Vec<u8> {
+    signed_fields(&[LABEL_JOIN.as_bytes(), request_id.as_bytes(), nonce, secret, public_key])
+}
+
+/// The code a person compares on the computer and on the server's web page: `4827 - 1935`.
+/// Neither side can choose it, because each fixed its part before it saw the other's.
+pub fn join_code(server_key: &[u8], public_key: &[u8], secret: &[u8], nonce: &[u8]) -> String {
+    let hash = sha256(&signed_fields(&[LABEL_JOIN_CODE.as_bytes(), server_key, public_key, secret, nonce]));
+    let number = u64::from_be_bytes(hash[..8].try_into().expect("eight bytes")) % 100_000_000;
+    format!("{:04} - {:04}", number / 10_000, number % 10_000)
 }
 
 pub fn device_auth_message(device_id: Uuid, nonce: &[u8]) -> Vec<u8> {

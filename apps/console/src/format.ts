@@ -39,6 +39,10 @@ const eventNames: Record<string, string> = {
   "auth.login": "Signed in",
   "auth.logout": "Signed out",
   "auth.login_failed": "Sign-in failed",
+  "device.join_left": "Computer took its request back",
+  "device.join_accepted": "Computer accepted",
+  "device.join_rejected": "Computer rejected",
+  "device.join_expired": "Request to join ran out",
 };
 
 export function eventLabel(event: string): string {

@@ -48,6 +48,7 @@ func main() {
 	server := flag.String("server", "http://127.0.0.1:8080", "server address")
 	state := flag.String("state", "", "folder for this device's key and id (required)")
 	code := flag.String("code", "", "enrollment code, for the first run")
+	ask := flag.Bool("ask", false, "ask to be added instead of using a code; writes <state>/code and waits for the answer")
 	name := flag.String("name", "Simulated device", "device name")
 	platform := flag.String("platform", "macos", "macos, windows or linux")
 	osVersion := flag.String("os", "", "operating system version to report")
@@ -68,7 +69,7 @@ func main() {
 	if err := os.MkdirAll(*state, 0o700); err != nil {
 		log.Fatal(err)
 	}
-	if err := s.load(*code, *name, *platform, *osVersion, *version); err != nil {
+	if err := s.load(*code, *ask, *name, *platform, *osVersion, *version); err != nil {
 		log.Fatal(err)
 	}
 	if *enrollOnly {
@@ -137,7 +138,7 @@ func (s *sim) challenge() (string, []byte, error) {
 }
 
 // load reads the device's key and id, or makes a key and enrolls.
-func (s *sim) load(code, name, platform, osVersion, version string) error {
+func (s *sim) load(code string, ask bool, name, platform, osVersion, version string) error {
 	keyFile, idFile := filepath.Join(s.state, "device.key"), filepath.Join(s.state, "device.id")
 	if raw, err := os.ReadFile(keyFile); err == nil {
 		if s.key, err = ecdsa.ParseRawPrivateKey(elliptic.P256(), raw); err != nil {
@@ -147,7 +148,7 @@ func (s *sim) load(code, name, platform, osVersion, version string) error {
 		s.id = strings.TrimSpace(string(id))
 		return err
 	}
-	if code == "" {
+	if code == "" && !ask {
 		return fmt.Errorf("no key in %s yet: give -code to enroll", s.state)
 	}
 	var err error
@@ -157,6 +158,12 @@ func (s *sim) load(code, name, platform, osVersion, version string) error {
 	pub, err := s.key.PublicKey.Bytes()
 	if err != nil {
 		return err
+	}
+	if ask {
+		if err := s.ask(pub, name, platform, osVersion, version); err != nil {
+			return err
+		}
+		return s.keep(keyFile, idFile)
 	}
 	challenge, nonce, err := s.challenge()
 	if err != nil {
@@ -173,6 +180,10 @@ func (s *sim) load(code, name, platform, osVersion, version string) error {
 		return err
 	}
 	s.id = enrolled.Device.ID
+	return s.keep(keyFile, idFile)
+}
+
+func (s *sim) keep(keyFile, idFile string) error {
 	raw, err := s.key.Bytes()
 	if err != nil {
 		return err
@@ -181,6 +192,57 @@ func (s *sim) load(code, name, platform, osVersion, version string) error {
 		return err
 	}
 	return os.WriteFile(idFile, []byte(s.id+"\n"), 0o600)
+}
+
+// ask is what the app does when a person types the server's address: it asks, shows the code
+// and waits until someone accepts it in the console.
+func (s *sim) ask(pub []byte, name, platform, osVersion, version string) error {
+	var info struct {
+		Key string `json:"signing_key"`
+	}
+	if err := s.call("GET", "/server/info", nil, &info); err != nil {
+		return err
+	}
+	serverKey, err := secure.Decode(info.Key)
+	if err != nil {
+		return err
+	}
+	secret := secure.RandomBytes(32)
+	var kept struct {
+		ID    uuid.UUID `json:"id"`
+		Nonce string    `json:"nonce"`
+	}
+	if err := s.call("POST", "/agent/join", map[string]any{"commitment": secure.Encode(secure.JoinCommitment(pub, secret)), "name": name,
+		"platform": platform, "os_version": osVersion, "agent_version": version, "public_key": secure.Encode(pub), "key_protection": "software"}, &kept); err != nil {
+		return err
+	}
+	nonce, err := secure.Decode(kept.Nonce)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(s.state, "code"), []byte(secure.JoinCode(serverKey, pub, secret, nonce)), 0o600); err != nil {
+		return err
+	}
+	proof := s.sign(secure.JoinMessage(kept.ID, nonce, secret, pub))
+	for {
+		var answer struct {
+			State  string `json:"state"`
+			Device struct {
+				ID string `json:"id"`
+			} `json:"device"`
+		}
+		if err := s.call("POST", "/agent/join/"+kept.ID.String(), map[string]any{"secret": secure.Encode(secret), "proof": proof}, &answer); err != nil {
+			return err
+		}
+		switch answer.State {
+		case "accepted":
+			s.id = answer.Device.ID
+			return nil
+		case "rejected":
+			return fmt.Errorf("rejected")
+		}
+		time.Sleep(time.Second)
+	}
 }
 
 func (s *sim) signIn() error {

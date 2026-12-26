@@ -113,7 +113,7 @@
       <p class="sub">Remote control is powerful. You decide who gets in, and the computer always shows that someone is there.</p>
       <div class="grid">
         <div class="card"><h3>You run it</h3><p>One Docker container on your own server. Nothing reports to a vendor.</p></div>
-        <div class="card"><h3>From any browser</h3><p>Add a computer with one pasted line and put it in a group. Everyone in that group can use it from the console: screen, mouse, keyboard and clipboard text.</p></div>
+        <div class="card"><h3>From any browser</h3><p>Add a computer by its request: it asks, you accept, and it is in a group. Everyone in that group can use it from the console: screen, mouse, keyboard and clipboard text.</p></div>
         <div class="card"><h3>Nobody there, or someone asked</h3><p>A switch on the computer and one in its group's policy decide. With either off, the person there sees who is asking and approves view, control, clipboard, files and audio separately.</p></div>
         <div class="card"><h3>Always visible</h3><p>An indicator and a Stop button stay on the host's screen for the whole session.</p></div>
         <div class="card"><h3>No open port unless you want one</h3><p>With a server, computers connect outward only, and there is no reusable remote-access password.</p></div>
@@ -147,7 +147,7 @@
       <div class="grid">
         <div class="card"><h3><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/docs/guides/install.md">Installing the server</a></h3><p>Two files, one command, and every setting. Try it on your own network first, then add HTTPS.</p></div>
         <div class="card"><h3><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/docs/guides/https.md">HTTPS with a reverse proxy</a></h3><p>Needed to connect from a browser to a computer with the app. Caddy, nginx and others.</p></div>
-        <div class="card"><h3><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/docs/guides/computers.md">Adding your computers</a></h3><p>The app for each system, and the one line that adds a computer.</p></div>
+        <div class="card"><h3><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/docs/guides/computers.md">Adding your computers</a></h3><p>The app for each system, and accepting a computer that asks.</p></div>
         <div class="card"><h3><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/docs/guides/without-a-server.md">Without a server</a></h3><p>Two computers, an address and a password.</p></div>
         <div class="card"><h3><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/docs/guides/sign-in-screen.md">At the sign-in screen</a></h3><p>Reach a Windows or Linux (X11) PC before anybody has signed in.</p></div>
         <div class="card"><h3><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/docs/README.md">All guides</a></h3><p>RDP and VNC, backup, and what to do when a session fails.</p></div>
@@ -169,7 +169,7 @@
           <tr><td>On Linux (x86-64 AppImage)</td><td>Tested in containers on a virtual screen in both roles, not on a real desktop. Since 0.7.4 it brings the libraries a small system lacks; its window opened on Debian 13, Fedora and Arch without any desktop package.</td></tr>
           <tr><td>On Windows (x64 installer)</td><td>Not code signed. Tested on one Windows 11 machine: install, first page, updating, the key in the TPM, and sessions in both directions with development builds.</td></tr>
           <tr><td>Updates</td><td>The app updates itself from a signed feed. A computer used with nobody there installs updates by itself when nobody is connected. Since 0.8.0 a new version is first tried on the computer and not installed when it does not work there. The app has updated itself from the real feed on all three systems; the system service has not yet.</td></tr>
-          <tr><td>Control from the browser, adding a computer with one line, access with nobody there</td><td>Built. Tested by automated tests with a real browser against test programs that stand in for computers, not by a person on real computers.</td></tr>
+          <tr><td>Control from the browser, adding a computer that asks, access with nobody there</td><td>Built. Tested by automated tests with a real browser against test programs that stand in for computers, not by a person on real computers.</td></tr>
           <tr><td>Clipboard, files, sound, choosing a screen</td><td>Built. Tested in the core and the server by automated tests.</td></tr>
           <tr><td>Starting with the computer</td><td>Built for the user's own session. Checked on Linux; not yet seen after a real restart on a Mac or on Windows. A Mac waiting at its login window is not reachable.</td></tr>
           <tr><td>A Windows PC at its sign-in screen</td><td>New in 0.5.0: an optional service that starts with Windows. Checked by a script on one Windows 11 test machine with development builds. A real sign-in screen and lock screen were not tried.</td></tr>

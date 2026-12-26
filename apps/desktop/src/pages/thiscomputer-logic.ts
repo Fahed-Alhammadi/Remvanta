@@ -25,6 +25,10 @@ export interface ServiceStatus {
   unattended: boolean; verification_code: string; key_protection: string; connected: string[];
   /** Linux: what the screen shows now cannot be shared. */
   no_screen?: boolean;
+  /** Set while the PC asks a server to add it. */
+  asking?: { server: string; code: string };
+  /** Why the PC was not added the last time an administrator tried. */
+  problem?: string;
   /** A newer version that was tried on this PC and did not work. */
   refused?: string;
   /** Its direct connections, once it has said how they stand. */
@@ -48,6 +52,9 @@ export function serviceView(status: ServiceStatus | null): ServiceView {
   if (!status) {
     return { lead: "The Remvanta service is set up on this PC but does not answer. It starts with the PC; restarting the PC starts it again.", rows: [], unattended: null, connected: "" };
   }
+  if (!status.enrolled && status.asking) {
+    return { lead: "The Remvanta service is set up on this PC. It waits for you to accept the PC on your server's web page.", rows: [{ title: "Service", value: running(status) }], unattended: null, connected: "" };
+  }
   if (!status.enrolled && status.direct?.enabled) {
     return {
       lead: status.no_screen
@@ -60,7 +67,7 @@ export function serviceView(status: ServiceStatus | null): ServiceView {
   }
   if (!status.enrolled) {
     return {
-      lead: "The Remvanta service is set up on this PC, but the PC is not added to a server yet. An administrator adds it with: remvanta service-join and the line from the console.",
+      lead: "The Remvanta service is set up on this PC, but the PC is not added to a server yet. An administrator adds it with: remvanta service-join and your server's address.",
       rows: [{ title: "Service", value: running(status) }],
       unattended: null,
       connected: "",

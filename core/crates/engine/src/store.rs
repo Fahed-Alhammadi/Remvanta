@@ -116,6 +116,20 @@ impl Store {
         self.read("identity.json").and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
 
+    /// A request to be added to a server that is not answered yet. Its key is the device key, which
+    /// counts only with a device id.
+    pub(crate) fn asking(&self) -> Option<crate::runtime::Kept> {
+        serde_json::from_slice(&self.read("asking.json")?).ok()
+    }
+
+    pub(crate) fn save_asking(&self, kept: &crate::runtime::Kept) -> Result<()> {
+        self.write("asking.json", &serde_json::to_vec_pretty(kept)?)
+    }
+
+    pub(crate) fn forget_asking(&self) {
+        let _ = self.remove("asking.json");
+    }
+
     pub fn save_identity(&self, identity: &Identity) -> Result<()> {
         self.write("identity.json", &serde_json::to_vec_pretty(identity)?)
     }

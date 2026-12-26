@@ -38,7 +38,12 @@ export interface Gateway {
   /** stored: kept sealed on the server. ask: typed at each connection. The sign-in itself is never sent to the console. */
   credentials: "stored" | "ask";
 }
-export interface Enrollment { id: string; code: string; expires_at: string; join_line?: string }
+/** A computer that asks to be added. All but the code and the address is what it says about itself. */
+export interface JoinRequest {
+  id: string; code: string; name: string; platform: "macos" | "windows" | "linux"; os_version?: string; agent_version: string;
+  /** through_proxy: `ip` is a proxy the server was not told to trust, and says nothing about the computer. */
+  ip: string; through_proxy?: boolean; created_at: string; expires_at: string;
+}
 export interface Session {
   id: string; state: SessionState; device_id: string; device_name: string; controller_device_id?: string; controller_device_name: string; controller_platform?: string;
   user_id: string; user_name: string; user_display_name?: string; requested_capabilities: Capability[]; granted_capabilities: Capability[]; route?: "direct" | "relay" | "gateway";
@@ -63,6 +68,7 @@ export interface Settings {
   relay: { host: string; revision: number };
   retention: { audit_days: number; session_days: number; revision: number };
   backup: { automatic: boolean; keep: number; revision: number };
+  devices: { allow_requests: boolean; revision: number };
 }
 export interface Backup { name: string; kind: "auto" | "manual"; size_bytes: number; created_at: string }
 export interface BackupList { items: Backup[]; available: boolean; folder: string }

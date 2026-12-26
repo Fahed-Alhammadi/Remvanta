@@ -11,15 +11,17 @@ Ctrl+Alt+Del from "Send keys" works.
 Set it up in one of three ways. Each needs an administrator of the PC once.
 
 - **A new PC:** in the installer, tick "Also reach this PC at its sign-in screen and while it is locked" and
-  paste the line from the console. Without a person, in PowerShell opened as administrator, in the folder with
-  the installer: `.\Remvanta-VERSION-x64-Setup.exe /S /SERVICE /LINE=YOUR_LINE`. VERSION is the number in the file's
-  name, and YOUR_LINE is the line from the console.
+  type your server's address. Then accept the PC on the server's web page; Remvanta on the PC shows the code to
+  compare. Without the installer's pages, in PowerShell opened as administrator, in the folder with
+  the installer: `.\Remvanta-VERSION-x64-Setup.exe /S /SERVICE /SERVER=https://remote.example.com`. VERSION is the number in the
+  file's name. This needs a server with https; without it use "By hand", which asks you to compare the code.
 - **A PC the app has already added:** open Remvanta on it, go to "This computer" and choose
   **Set up the service**. Windows asks for an administrator. The PC keeps its name and its group. The app
   there stays added too, under the PC's name with "(app)" after it, so you can still connect to other
   computers from that PC. Nobody connects to that entry.
-- **By hand**, in PowerShell opened as administrator, with the line from the console in quotes:
-  `& "$env:LOCALAPPDATA\Programs\Remvanta\Remvanta.exe" service-setup "YOUR_LINE"`. This is the folder the
+- **By hand**, in PowerShell opened as administrator, with your server's address:
+  `& "$env:LOCALAPPDATA\Programs\Remvanta\Remvanta.exe" service-setup "https://remote.example.com"`. It
+  shows a code: accept the PC on the server's web page when it shows the same one. This is the folder the
   installer uses. If you opened PowerShell with another account, write the folder of the user who installed Remvanta:
   `C:\Users\USER_NAME\AppData\Local\Programs\Remvanta`.
 
@@ -64,10 +66,11 @@ Fedora) and restart. Desktops with LightDM (Xfce, MATE, Cinnamon, Linux Mint) us
 
 Set it up in one of two ways. Each needs an administrator of the PC once.
 
-- **A new PC**, in a terminal, in the folder with the downloaded file. VERSION is the number in the file's name, and
-  YOUR_LINE is the line from the console. First `chmod +x Remvanta-VERSION-x86_64.AppImage`, then
-  `sudo ./Remvanta-VERSION-x86_64.AppImage service-setup 'YOUR_LINE'`. Add a name in quotes after the line to choose
-  the PC's name. The PC needs systemd; without it the command says so and changes nothing.
+- **A new PC**, in a terminal, in the folder with the downloaded file. VERSION is the number in the file's name.
+  First `chmod +x Remvanta-VERSION-x86_64.AppImage`, then
+  `sudo ./Remvanta-VERSION-x86_64.AppImage service-setup 'https://remote.example.com'`, with your server's address. It
+  shows a code and waits: accept the PC on the server's web page when it shows the same one. Add a name in quotes after the
+  address to choose the PC's name. The PC needs systemd; without it the command says so and changes nothing.
 - **A PC the app has already added:** open Remvanta on it, go to "This computer" and choose
   **Set up the service**. The system asks for an administrator's password. The PC keeps its name and its
   group, and the app stays added under the PC's name with "(app)" after it, as on Windows.

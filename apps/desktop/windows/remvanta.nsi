@@ -16,9 +16,9 @@
 ; and the app looks for uninstall.exe next to itself to know it was installed this way.
 ;
 ; The system service (reach this PC before anyone has signed in) is an option. It needs an
-; administrator once, and the line from the console that adds the PC:
+; administrator once, and the server's address:
 ;   /SERVICE          set the service up (Windows asks for an administrator)
-;   /LINE=<line>      and add this PC with this line
+;   /SERVER=<address> and ask this server to add this PC; it is accepted on the server's web page
 ; The service updates itself. It runs the next version of this installer with
 ;   /ONLYPROGRAM  only put the program in the folder given with /D=, and nothing else
 ;
@@ -82,8 +82,8 @@ Var Passive
 Var Restart
 Var ExtractOnly
 Var Service
-Var Line
-Var LineField
+Var Server
+Var ServerField
 
 !define MUI_ICON "${ICON}"
 !define MUI_UNICON "${ICON}"
@@ -104,25 +104,25 @@ Page custom ServicePage ServicePageLeave
 
 !insertmacro MUI_LANGUAGE "English"
 
-; Reads /LINE=<line> from the options in $R0 into $Line and takes it out of $R0. The line
+; Reads /SERVER=<address> from the options in $R0 into $Server and takes it out of $R0. It
 ; ends at the next space (it has none itself), or at the closing quote when it starts with one.
-; GetOptions cannot read it: it ends a value at the first slash, and the line is an address.
-Function TakeLine
-  StrCpy $Line ""
+; GetOptions cannot read it: it ends a value at the first slash.
+Function TakeServer
+  StrCpy $Server ""
   StrCpy $R7 0
   ${Do}
-    StrCpy $R9 $R0 6 $R7
+    StrCpy $R9 $R0 8 $R7
     ${If} $R9 == ""
       Return
     ${EndIf}
-    ${If} $R9 == "/LINE="
+    ${If} $R9 == "/SERVER="
       ${ExitDo}
     ${EndIf}
     IntOp $R7 $R7 + 1
   ${Loop}
   StrCpy $R6 $R0 $R7        ; what stands before the option
-  IntOp $R7 $R7 + 6
-  StrCpy $R5 $R0 "" $R7     ; the line and what follows it
+  IntOp $R7 $R7 + 8
+  StrCpy $R5 $R0 "" $R7     ; the address and what follows it
   StrCpy $R8 " "
   StrCpy $R9 $R5 1
   ${If} $R9 == '"'
@@ -138,7 +138,7 @@ Function TakeLine
     ${EndIf}
     IntOp $R7 $R7 + 1
   ${Loop}
-  StrCpy $Line $R5 $R7
+  StrCpy $Server $R5 $R7
   IntOp $R7 $R7 + 1
   StrCpy $R5 $R5 "" $R7
   StrCpy $R0 "$R6 $R5"
@@ -148,9 +148,9 @@ Function .onInit
   StrCpy $Passive 0
   StrCpy $Restart 0
   ${GetParameters} $R0
-  ; The line first, and out of the way: it is an address, and its slashes must not be
+  ; The address first, and out of the way: its slashes must not be
   ; read as options.
-  Call TakeLine
+  Call TakeServer
   ClearErrors
   ${GetOptions} $R0 "/P" $R1
   ${IfNot} ${Errors}
@@ -194,10 +194,10 @@ Function ServicePage
   ${If} $Service == 1
     ${NSD_Check} $ServiceBox
   ${EndIf}
-  ${NSD_CreateLabel} 0 20u 100% 36u "This sets up the Remvanta service, which starts with Windows. People in this PC's group can then connect before anyone has signed in. In your Remvanta console choose Add device, press Show the line, and paste the line here:"
+  ${NSD_CreateLabel} 0 20u 100% 36u "This sets up the Remvanta service, which starts with Windows. This PC can then be reached before anyone has signed in. Type your server's address here. After that, accept this PC on the server's web page:"
   Pop $R6
-  ${NSD_CreateText} 0 60u 100% 12u "$Line"
-  Pop $LineField
+  ${NSD_CreateText} 0 60u 100% 12u "$Server"
+  Pop $ServerField
   ${NSD_CreateLabel} 0 78u 100% 24u "Leave the box unticked to use ${APP} as an ordinary app. It then makes this PC reachable only while you are signed in."
   Pop $R6
   nsDialogs::Show
@@ -205,23 +205,23 @@ FunctionEnd
 
 Function ServicePageLeave
   ${NSD_GetState} $ServiceBox $R6
-  ${NSD_GetText} $LineField $Line
+  ${NSD_GetText} $ServerField $Server
   ${If} $R6 == ${BST_CHECKED}
     StrCpy $Service 1
-    ${If} $Line == ""
-      MessageBox MB_OK|MB_ICONEXCLAMATION "Paste the line from your Remvanta console, or untick the box."
+    ${If} $Server == ""
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Type your server's address, or untick the box."
       Abort
     ${EndIf}
-    ; The line is handed to the setup step between quotes: it must have none itself.
+    ; The address is handed to the setup step between quotes: it must have none itself.
     StrCpy $R7 0
     ${Do}
-      StrCpy $R9 $Line 1 $R7
+      StrCpy $R9 $Server 1 $R7
       ${If} $R9 == ""
         ${ExitDo}
       ${EndIf}
       ${If} $R9 == '"'
       ${OrIf} $R9 == " "
-        MessageBox MB_OK|MB_ICONEXCLAMATION "That is not the line from the console: it has no spaces and no quotes."
+        MessageBox MB_OK|MB_ICONEXCLAMATION "That is not an address: it has no spaces and no quotes."
         Abort
       ${EndIf}
       IntOp $R7 $R7 + 1
@@ -397,10 +397,18 @@ Section "Remvanta" SecMain
   ${If} $Service == 1
   ${AndIf} $Passive == 0
     DetailPrint "Setting up the Remvanta service"
-    ${If} $Line == ""
+    ClearErrors
+    ${If} $Server == ""
       ExecShellWait "runas" "$INSTDIR\${EXE}" "service-setup" SW_HIDE
     ${Else}
-      ExecShellWait "runas" "$INSTDIR\${EXE}" 'service-setup "$Line"' SW_HIDE
+      ; It is done once the PC has asked. The app shows the code and that it waits.
+      ExecShellWait "runas" "$INSTDIR\${EXE}" 'service-setup "$Server" --no-wait' SW_HIDE
+    ${EndIf}
+    ; Not started at all: the administrator question was answered with No.
+    ${If} ${Errors}
+      DetailPrint "The Remvanta service was not set up"
+      SetErrorLevel 2
+      MessageBox MB_OK|MB_ICONEXCLAMATION "The Remvanta service was not set up, because Windows got no administrator's yes. ${APP} works without it while you are signed in. You can set the service up later in ${APP}, under This computer." /SD IDOK
     ${EndIf}
   ${EndIf}
 SectionEnd

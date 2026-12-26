@@ -257,7 +257,7 @@ paths:
         default: { $ref: "#/components/responses/Error" }
   /settings/{section}:
     parameters:
-      - { name: section, in: path, required: true, schema: { type: string, enum: [general, security, relay, retention, backup] } }
+      - { name: section, in: path, required: true, schema: { type: string, enum: [general, security, relay, retention, backup, devices] } }
     put:
       tags: [settings]
       operationId: updateSettings
@@ -277,6 +277,7 @@ paths:
                 - { $ref: "#/components/schemas/RelaySettingsInput" }
                 - { $ref: "#/components/schemas/RetentionSettingsInput" }
                 - { $ref: "#/components/schemas/BackupSettingsInput" }
+                - { $ref: "#/components/schemas/DevicesSettingsInput" }
       responses:
         "200":
           description: OK
@@ -289,6 +290,7 @@ paths:
                   - { $ref: "#/components/schemas/RelaySettings" }
                   - { $ref: "#/components/schemas/RetentionSettings" }
                   - { $ref: "#/components/schemas/BackupSettings" }
+                  - { $ref: "#/components/schemas/DevicesSettings" }
         default: { $ref: "#/components/responses/Error" }
   /backups:
     get:
@@ -494,6 +496,67 @@ paths:
         "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Enrollment" } } } }
         default: { $ref: "#/components/responses/Error" }
 
+  /join-requests:
+    get:
+      tags: [devices]
+      operationId: listJoinRequests
+      summary: Computers that ask to be added and wait for an answer.
+      parameters:
+        - { name: adding, in: query, schema: { type: boolean }, description: "The window for adding a computer is open. For some seconds the server then has room for more requests, so a flood cannot keep the person's own computer out." }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items, allowed, address]
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/JoinRequest" } }
+                  allowed: { type: boolean, description: "The setting that lets new computers ask." }
+                  address: { type: string, description: "This server's address, as a computer should be given it (REMVANTA_PUBLIC_URL when set)." }
+        default: { $ref: "#/components/responses/Error" }
+  /join-requests/{id}/accept:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [devices]
+      operationId: acceptJoinRequest
+      summary: Add the computer. Needs a recent step-up. The code must be the one the request shows.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code]
+              properties:
+                code: { type: string, maxLength: 16 }
+                group_id: { description: "The oldest group when left out.", allOf: [{ $ref: "#/components/schemas/Uuid" }] }
+      responses:
+        "201": { description: Added, content: { application/json: { schema: { $ref: "#/components/schemas/Device" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /join-requests/{id}/reject:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [devices]
+      operationId: rejectJoinRequest
+      summary: Say no to the computer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code]
+              properties:
+                code: { type: string, maxLength: 16 }
+      responses:
+        "204": { description: Rejected }
+        default: { $ref: "#/components/responses/Error" }
+
   /viewer/devices:
     get:
       tags: [viewer]
@@ -580,6 +643,105 @@ paths:
         content: { application/json: { schema: { $ref: "#/components/schemas/AgentAuthRequest" } } }
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/DeviceToken" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /agent/join:
+    post:
+      tags: [agent]
+      operationId: askToJoin
+      summary: A computer asks to be added. An owner or admin answers in the console.
+      description: >
+        First step. `commitment` is SHA-256 of the signed fields "remvanta/join-commit/v1", the public key
+        and a secret of 32 random bytes that the computer keeps for now. The request is not seen by anyone until the
+        secret is shown, within a minute. Errors: JOIN_OFF (the setting is off), JOIN_FULL. A server that does not
+        know this route answers 404.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [commitment, name, platform, agent_version, public_key, key_protection]
+              properties:
+                commitment: { type: string, description: "32 bytes, base64url." }
+                name: { type: string, minLength: 1, maxLength: 128 }
+                platform: { type: string, enum: [macos, windows, linux] }
+                os_version: { type: string, maxLength: 64 }
+                agent_version: { type: string, minLength: 1, maxLength: 32 }
+                public_key: { type: string, description: "65-byte uncompressed P-256 point, base64url." }
+                key_protection: { type: string, enum: [hardware, software] }
+      responses:
+        "201":
+          description: Kept
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, nonce, expires_at]
+                properties:
+                  id: { $ref: "#/components/schemas/Uuid" }
+                  nonce: { type: string, description: "32 random bytes, base64url." }
+                  expires_at: { $ref: "#/components/schemas/Timestamp" }
+        default: { $ref: "#/components/responses/Error" }
+  /agent/join/{id}:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [agent]
+      operationId: joinState
+      summary: Show the secret, and ask how the request stands.
+      description: >
+        `proof` is the signature of the signed fields "remvanta/join/v1", the request's id (16 bytes), the nonce, the
+        secret and the public key. It is checked the first time. Both sides then show the code: SHA-256 of the signed
+        fields "remvanta/join-code/v1", the server's signing key, the public key, the secret and the nonce; its first 8 bytes as a
+        big-endian number modulo 100000000, written as "4827 - 1935". Error JOIN_GONE: it ran out, or was never there.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [secret]
+              properties:
+                secret: { type: string }
+                proof: { type: string }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [state, expires_at]
+                properties:
+                  state: { type: string, enum: [waiting, accepted, rejected] }
+                  expires_at: { $ref: "#/components/schemas/Timestamp" }
+                  device: { $ref: "#/components/schemas/Device" }
+                  organization: { type: string }
+        default: { $ref: "#/components/responses/Error" }
+  /agent/join/{id}/leave:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [agent]
+      operationId: leaveJoin
+      summary: Take the request back, also right after it was accepted when the computer never signed in.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [secret]
+              properties:
+                secret: { type: string }
+      responses:
+        "204": { description: "Gone, or it never was" }
         default: { $ref: "#/components/responses/Error" }
   /agent/heartbeat:
     post:
@@ -1064,16 +1226,30 @@ components:
         automatic: { type: boolean, description: "Make a backup every day." }
         keep: { type: integer, minimum: 1, maximum: 60, description: "How many automatic backups to keep." }
         revision: { type: integer }
+    DevicesSettingsInput:
+      type: object
+      additionalProperties: false
+      required: [allow_requests]
+      properties:
+        allow_requests: { type: boolean, description: "New computers may ask to be added." }
+    DevicesSettings:
+      type: object
+      additionalProperties: false
+      required: [allow_requests, revision]
+      properties:
+        allow_requests: { type: boolean, description: "New computers may ask to be added." }
+        revision: { type: integer }
     Settings:
       type: object
       additionalProperties: false
-      required: [general, security, relay, retention, backup]
+      required: [general, security, relay, retention, backup, devices]
       properties:
         general: { $ref: "#/components/schemas/GeneralSettings" }
         security: { $ref: "#/components/schemas/SecuritySettings" }
         relay: { $ref: "#/components/schemas/RelaySettings" }
         retention: { $ref: "#/components/schemas/RetentionSettings" }
         backup: { $ref: "#/components/schemas/BackupSettings" }
+        devices: { $ref: "#/components/schemas/DevicesSettings" }
     Backup:
       type: object
       additionalProperties: false
@@ -1323,6 +1499,22 @@ components:
       properties:
         group_id: { $ref: "#/components/schemas/Uuid" }
         label: { type: string, maxLength: 128 }
+    JoinRequest:
+      type: object
+      additionalProperties: false
+      required: [id, code, name, platform, agent_version, ip, created_at, expires_at]
+      description: What the computer says about itself can be made up. The code cannot.
+      properties:
+        id: { $ref: "#/components/schemas/Uuid" }
+        code: { type: string, description: "The same on both screens, for example \"4827 - 1935\"." }
+        name: { type: string }
+        platform: { type: string, enum: [macos, windows, linux] }
+        os_version: { type: string }
+        agent_version: { type: string }
+        ip: { type: string, description: "Where the request came from, as far as the server can tell." }
+        through_proxy: { type: boolean, description: "`ip` is a proxy that REMVANTA_TRUSTED_PROXIES does not name, so it says nothing about the computer." }
+        created_at: { $ref: "#/components/schemas/Timestamp" }
+        expires_at: { $ref: "#/components/schemas/Timestamp" }
     Enrollment:
       type: object
       additionalProperties: false

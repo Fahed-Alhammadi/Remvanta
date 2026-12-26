@@ -109,3 +109,4 @@ form.card { padding: 20px; display: grid; gap: 14px; }
 .news h2 { margin: 18px 0 6px; font-size: 1.05rem; }
 .news p, .news ul { margin: 6px 0; }
 .news ul { padding-left: 20px; }
+.asking-code { margin: 12px 0; font-size: 32px; line-height: 40px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }

@@ -29,8 +29,11 @@ pub enum Word {
     Trial,
     Install,
     Uninstall,
+    /// Adds the PC. `server` is its address: the PC then asks, and someone accepts it on the
+    /// web page. The app hands its own PC over with a code behind the address (`#`), which
+    /// needs no yes.
     Join {
-        line: String,
+        server: String,
         name: Option<String>,
     },
     /// An administrator turns "connect when nobody is here" on or off for the service.
@@ -40,9 +43,9 @@ pub enum Word {
     /// Windows: an administrator lets other computers reach the app, or takes that back.
     Firewall(bool),
     /// What the installer runs, once, as an administrator: install, and add the PC when
-    /// it was given the console's line.
+    /// it was given a server.
     Setup {
-        line: Option<String>,
+        server: Option<String>,
         name: Option<String>,
     },
     /// A service word that cannot be followed: the text says why.
@@ -162,8 +165,12 @@ pub fn works(version: &str, helper: bool, screen: bool, status: Option<&Status>)
 pub fn word(arguments: &[String]) -> Word {
     // `--ask` is an option of adding the PC (see `asks`) and `--talk=` how the app is spoken
     // with (see `direct`): not among the words.
-    let rest: Vec<String> =
-        arguments.iter().skip(1).filter(|argument| *argument != "--ask" && !argument.starts_with("--talk=")).cloned().collect();
+    let rest: Vec<String> = arguments
+        .iter()
+        .skip(1)
+        .filter(|argument| *argument != "--ask" && *argument != NO_WAIT && !argument.starts_with("--talk="))
+        .cloned()
+        .collect();
     let rest = rest.as_slice();
     match arguments.first().map(String::as_str) {
         Some("service") => Word::Service,
@@ -172,9 +179,11 @@ pub fn word(arguments: &[String]) -> Word {
         Some("service-install") => Word::Install,
         Some("service-uninstall") => Word::Uninstall,
         Some("service-join") => match rest {
-            [line] if line.contains('#') => Word::Join { line: line.clone(), name: None },
-            [line, name] if line.contains('#') && !name.trim().is_empty() => Word::Join { line: line.clone(), name: Some(name.clone()) },
-            _ => Word::Wrong("usage: remvanta service-join <the line from the console> [name]"),
+            [server] if names_a_server(server) => Word::Join { server: server.clone(), name: None },
+            [server, name] if names_a_server(server) && !name.trim().is_empty() => {
+                Word::Join { server: server.clone(), name: Some(name.clone()) }
+            }
+            _ => Word::Wrong("usage: remvanta service-join <your server's address> [name]"),
         },
         Some("service-unattended") => match rest {
             [choice] if choice == "on" => Word::Unattended(true),
@@ -188,16 +197,26 @@ pub fn word(arguments: &[String]) -> Word {
             _ => Word::Wrong("usage: remvanta direct-firewall open|close"),
         },
         Some("service-setup") => match rest {
-            [] => Word::Setup { line: None, name: None },
-            [line] if line.trim().is_empty() => Word::Setup { line: None, name: None },
-            [line] if line.contains('#') => Word::Setup { line: Some(line.clone()), name: None },
-            [line, name] if line.contains('#') => {
-                Word::Setup { line: Some(line.clone()), name: Some(name.clone()).filter(|name| !name.trim().is_empty()) }
+            [] => Word::Setup { server: None, name: None },
+            [server] if server.trim().is_empty() => Word::Setup { server: None, name: None },
+            [server] if names_a_server(server) => Word::Setup { server: Some(server.clone()), name: None },
+            [server, name] if names_a_server(server) => {
+                Word::Setup { server: Some(server.clone()), name: Some(name.clone()).filter(|name| !name.trim().is_empty()) }
             }
-            _ => Word::Wrong("usage: remvanta service-setup [<the line from the console> [name]]"),
+            _ => Word::Wrong("usage: remvanta service-setup [<your server's address> [name]]"),
         },
         _ => Word::App,
     }
+}
+
+/// The installer's option: the setup step is done once the PC has asked. The app shows the
+/// code and that it waits, so the installer need not.
+pub const NO_WAIT: &str = "--no-wait";
+
+/// Whether a word can be a server's address, so that a mistyped option is not taken for one.
+/// The core checks the address itself.
+fn names_a_server(text: &str) -> bool {
+    !text.is_empty() && !text.starts_with('-') && !text.contains(char::is_whitespace)
 }
 
 /// How Windows knows the service. A development build is a service of its own.
@@ -381,6 +400,12 @@ pub struct Status {
     /// terminal), so nobody can connect until that changes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_screen: bool,
+    /// Set while the PC asks a server to add it: the app shows the code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asking: Option<remvanta_engine::Asking>,
+    /// Why the PC was not added the last time an administrator tried.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub problem: String,
     /// A newer version that was tried on this PC and did not work.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub refused: String,
@@ -576,19 +601,27 @@ mod tests {
     }
 
     #[test]
-    fn joining_needs_the_line_from_the_console() {
+    fn joining_needs_a_servers_address() {
         assert_eq!(
             word(&arguments(&["service-join", "https://r.example#ABCD-EFGH"])),
-            Word::Join { line: "https://r.example#ABCD-EFGH".into(), name: None }
+            Word::Join { server: "https://r.example#ABCD-EFGH".into(), name: None }
         );
         assert_eq!(
             word(&arguments(&["service-join", "https://r.example#ABCD-EFGH", "Front desk"])),
-            Word::Join { line: "https://r.example#ABCD-EFGH".into(), name: Some("Front desk".into()) }
+            Word::Join { server: "https://r.example#ABCD-EFGH".into(), name: Some("Front desk".into()) }
         );
         assert!(matches!(word(&arguments(&["service-join"])), Word::Wrong(_)));
-        assert!(matches!(word(&arguments(&["service-join", "https://r.example"])), Word::Wrong(_)), "an address without a code");
-        assert!(matches!(word(&arguments(&["service-join", "a#b", "  "])), Word::Wrong(_)), "an empty name");
-        assert!(matches!(word(&arguments(&["service-join", "a#b", "c", "d"])), Word::Wrong(_)));
+        assert_eq!(word(&arguments(&["service-join", "https://r.example"])), Word::Join { server: "https://r.example".into(), name: None });
+        assert_eq!(word(&arguments(&["service-join", "r.example", "--no-wait"])), Word::Join { server: "r.example".into(), name: None });
+        assert_eq!(
+            word(&arguments(&["service-setup", "r.example", "--ask"])),
+            Word::Setup { server: Some("r.example".into()), name: None }
+        );
+        assert!(matches!(word(&arguments(&["service-join", "r.example", "  "])), Word::Wrong(_)), "an empty name");
+        assert!(matches!(word(&arguments(&["service-join", "r.example", "c", "d"])), Word::Wrong(_)));
+        for wrong in ["--nowait", "a b.c", ""] {
+            assert!(matches!(word(&arguments(&["service-join", wrong])), Word::Wrong(_)), "{wrong:?}");
+        }
     }
 
     #[test]
@@ -662,16 +695,16 @@ mod tests {
     }
 
     #[test]
-    fn the_installer_sets_up_with_or_without_the_line() {
-        assert_eq!(word(&arguments(&["service-setup"])), Word::Setup { line: None, name: None });
-        assert_eq!(word(&arguments(&["service-setup", "a#b"])), Word::Setup { line: Some("a#b".into()), name: None });
+    fn the_installer_sets_up_with_or_without_a_server() {
+        assert_eq!(word(&arguments(&["service-setup"])), Word::Setup { server: None, name: None });
+        assert_eq!(word(&arguments(&["service-setup", "r.example#b"])), Word::Setup { server: Some("r.example#b".into()), name: None });
         assert_eq!(
-            word(&arguments(&["service-setup", "a#b", "Front desk"])),
-            Word::Setup { line: Some("a#b".into()), name: Some("Front desk".into()) }
+            word(&arguments(&["service-setup", "r.example#b", "Front desk"])),
+            Word::Setup { server: Some("r.example#b".into()), name: Some("Front desk".into()) }
         );
-        // An empty line is none: the installer passes what the person typed, which may be nothing.
-        assert_eq!(word(&arguments(&["service-setup", " "])), Word::Setup { line: None, name: None });
-        assert!(matches!(word(&arguments(&["service-setup", "only-an-address"])), Word::Wrong(_)));
+        // An empty address is none: the installer passes what the person typed, which may be nothing.
+        assert_eq!(word(&arguments(&["service-setup", " "])), Word::Setup { server: None, name: None });
+        assert!(matches!(word(&arguments(&["service-setup", "--no-address"])), Word::Wrong(_)));
     }
 
     #[test]
@@ -742,7 +775,7 @@ mod tests {
         assert_eq!(word(&arguments(&["direct-firewall", "close"])), Word::Firewall(false));
         assert!(matches!(word(&arguments(&["direct-firewall"])), Word::Wrong(_)));
         assert_eq!(word(&arguments(&["service-direct", "--talk=-"])), Word::Direct);
-        assert_eq!(word(&arguments(&["service-setup", "--talk=-"])), Word::Setup { line: None, name: None });
+        assert_eq!(word(&arguments(&["service-setup", "--talk=-"])), Word::Setup { server: None, name: None });
     }
 
     #[test]
@@ -789,10 +822,10 @@ mod tests {
         assert_eq!(take_over_arguments("https://r.example#AB", false).as_deref(), Some("service-setup https://r.example#AB --ask"));
         let asked = arguments(&["service-setup", "https://r.example#AB", "--ask"]);
         assert!(asks(&asked));
-        assert_eq!(word(&asked), Word::Setup { line: Some("https://r.example#AB".into()), name: None });
+        assert_eq!(word(&asked), Word::Setup { server: Some("https://r.example#AB".into()), name: None });
         let named = arguments(&["service-join", "https://r.example#AB", "Front desk", "--ask"]);
         assert!(asks(&named));
-        assert_eq!(word(&named), Word::Join { line: "https://r.example#AB".into(), name: Some("Front desk".into()) });
+        assert_eq!(word(&named), Word::Join { server: "https://r.example#AB".into(), name: Some("Front desk".into()) });
         assert!(!asks(&arguments(&["service-setup", "https://r.example#AB"])));
     }
 

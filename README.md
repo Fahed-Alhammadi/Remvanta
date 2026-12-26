@@ -78,8 +78,8 @@ docker compose up -d
 ```
 
 Open `http://YOUR_SERVER:8080`, sign in, and set up two-step sign-in. Use the server's address on your network, not
-`localhost`: the line for another computer contains the address you opened. Under **Devices**, choose **Add device**: it
-gives you the app for the other computer and one line to paste into it. That computer is then in your list.
+`localhost`: other computers need it too. Under **Devices**, choose **Add device**: it gives you the app for the other
+computer and the address to type there. The computer then asks to be added; accept it when both screens show the same code.
 
 To reach your computers from outside your home without a VPN, your router also has to forward port 3478 (UDP and TCP) to the
 server. [Ports](docs/guides/install.md#ports) explains it.
@@ -185,7 +185,7 @@ docker exec remvanta remvanta backup - > remvanta-backup.tar
 | --- | --- |
 | [Installing the server](docs/guides/install.md) | The two files, every setting, Docker secrets, ports |
 | [HTTPS with a reverse proxy](docs/guides/https.md) | Caddy, nginx, Nginx Proxy Manager, your own certificate |
-| [Adding your computers](docs/guides/computers.md) | The app for each system, and the one line that adds a computer |
+| [Adding your computers](docs/guides/computers.md) | The app for each system, and accepting a computer that asks |
 | [Without a server](docs/guides/without-a-server.md) | Direct connections by address and password |
 | [At the sign-in screen](docs/guides/sign-in-screen.md) | The service for Windows and Linux, and what a Mac can do |
 | [RDP and VNC](docs/guides/rdp-vnc.md) | Computers on which nothing is installed |
@@ -203,7 +203,7 @@ docker exec remvanta remvanta backup - > remvanta-backup.tar
 | --- | --- |
 | ![The Devices page with five computers and their status](screenshots/web/03-devices.png) | ![Creating a policy: what a session may do](screenshots/web/07-policy.png) |
 | ![A Linux terminal reached by RDP, shown in the console](screenshots/web/17-rdp-connected.png) | ![Settings with daily backups and the list of backup files](screenshots/web/11-settings.png) |
-| ![The first page of the app, where the line from the console is pasted](screenshots/desktop/linux/01-first-page.png) | ![A Linux sign-in screen seen from another computer, with the banner on top](screenshots/desktop/linux/08-service-sign-in-screen.png) |
+| ![The first page of the app, which asks for the server's address](screenshots/desktop/linux/01-first-page.png) | ![A Linux sign-in screen seen from another computer, with the banner on top](screenshots/desktop/linux/08-service-sign-in-screen.png) |
 
 </details>
 

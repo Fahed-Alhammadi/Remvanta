@@ -37,6 +37,10 @@ type backupSettings struct {
 	Keep      int  `json:"keep"`
 }
 
+type devicesSettings struct {
+	AllowRequests bool `json:"allow_requests"` // new computers may ask to be added
+}
+
 // settings is one consistent copy of every section. The server swaps the whole copy when a
 // section changes, so a request never sees half of a change.
 type settings struct {
@@ -45,6 +49,7 @@ type settings struct {
 	Relay        relaySettings
 	Retention    retentionSettings
 	Backup       backupSettings
+	Devices      devicesSettings
 	revisions    map[string]int
 }
 
@@ -55,7 +60,8 @@ func (s *Server) defaultSettings() settings {
 		Relay:        relaySettings{Host: s.cfg.RelayHost},
 		Retention:    retentionSettings{AuditDays: 365, SessionDays: 365},
 		Backup:       backupSettings{Automatic: true, Keep: 7},
-		revisions:    map[string]int{"general": 1, "security": 1, "relay": 1, "retention": 1, "backup": 1},
+		Devices:      devicesSettings{AllowRequests: true},
+		revisions:    map[string]int{"general": 1, "security": 1, "relay": 1, "retention": 1, "backup": 1, "devices": 1},
 	}
 }
 
@@ -102,6 +108,8 @@ func (s *Server) loadSettings(ctx context.Context, q querier) error {
 			target = &st.Retention
 		case "backup":
 			target = &st.Backup
+		case "devices":
+			target = &st.Devices
 		default:
 			continue
 		}
@@ -130,6 +138,8 @@ func (st *settings) section(name string) map[string]any {
 		value = st.Retention
 	case "backup":
 		value = st.Backup
+	case "devices":
+		value = st.Devices
 	default:
 		return nil
 	}
@@ -140,7 +150,7 @@ func (st *settings) section(name string) map[string]any {
 	return out
 }
 
-var settingsSections = []string{"general", "security", "relay", "retention", "backup"}
+var settingsSections = []string{"general", "security", "relay", "retention", "backup", "devices"}
 
 func (s *Server) getSettings(q *request) error {
 	st := s.set()
@@ -230,6 +240,12 @@ func (s *Server) updateSettings(q *request) error {
 		}
 		between(fields, "keep", body.Keep, 1, 60)
 		value = body
+	case "devices":
+		var body devicesSettings
+		if err := q.decode(&body); err != nil {
+			return err
+		}
+		value = body
 	}
 	if len(fields) > 0 {
 		return errInvalid("Some values are not valid.", fields)
@@ -275,6 +291,9 @@ func (s *Server) updateSettings(q *request) error {
 		// did not commit. Read it again from what is stored.
 		s.loadSettings(context.WithoutCancel(q.ctx()), s.db) //nolint:errcheck
 		return err
+	}
+	if name == "devices" && !s.set().Devices.AllowRequests {
+		s.dropJoins()
 	}
 	out := s.set().section(name)
 	q.w.Header().Set("ETag", strconv.Itoa(out["revision"].(int)))

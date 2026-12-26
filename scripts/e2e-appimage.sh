@@ -153,7 +153,7 @@ if bare sh -c 'ls -d /opt/remvanta* /var/lib/remvanta* /etc/systemd/system/remva
 fi
 bare sh -c 'mkdir -p -m 700 /root/run && exec env XDG_RUNTIME_DIR=/root/run /app/Remvanta.AppImage >/root/app.log 2>&1' &
 i=0
-until bare grep -qF "Line from the console" /root/page.txt 2>/dev/null; do
+until bare grep -qF "Your server's address" /root/page.txt 2>/dev/null; do
     i=$((i + 1))
     [ "$i" -le 60 ] || { bare tail -15 /root/app.log >&2; fail "the app's page did not appear on a machine without any desktop package"; }
     sleep 0.5
@@ -170,7 +170,7 @@ OLD_SUM=$(sum)
 
 app_start
 id=$(window) || fail "the AppImage did not open a window on a machine without WebKitGTK"
-page "Line from the console" || fail "the app's first page did not appear"
+page "Your server's address" || fail "the app's first page did not appear"
 # This machine has libraries of its own: the package's spare copies stay out of the way.
 # shellcheck disable=SC2016  # for the shell in the container
 GIVEN=$(c sh -c 'for p in $(pgrep -x "remvanta|AppRun.wrapped"); do tr "\\0" "\\n" <"/proc/$p/environ"; done')
@@ -208,7 +208,7 @@ c test -x /work/app/Remvanta.AppImage || fail "the new file cannot be started"
 pass "after Restart to update the AppImage file is the new version"
 sleep 3
 id=$(window) || fail "the new version did not start by itself"
-page "Line from the console" || fail "the new version's first page did not appear"
+page "Your server's address" || fail "the new version's first page did not appear"
 press "$id" "Settings" || fail "the new version has no Settings"
 page "Version 99.0.0" || fail "the version that started after the update is not 99.0.0"
 page "This is the newest version." 60 || fail "the new version does not find itself to be the newest"

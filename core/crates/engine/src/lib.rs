@@ -44,7 +44,7 @@ pub use direct::{
     password::{PasswordFile, make as make_password},
 };
 pub use input::{InputEvent, InputMode};
-pub use runtime::{Command, Config, Engine, Event, Frame, FrameSink, Known};
+pub use runtime::{Asking, Command, Config, Engine, Event, Frame, FrameSink, Known};
 pub use store::copy_identity;
 pub use update::UpdateConfig;
 

@@ -4,6 +4,9 @@ Date: 2026-12-21. Status: proposed. Built on a local branch after the owner said
 gaps. The choices here are Claude's and his to change. It follows [0016](0016-system-service-on-windows.md),
 which does the same for Windows.
 
+Since 0.11.0 the console shows no line any more. Where this record says that the PC is added with the console's line, it now gets the
+server's address, asks, and is accepted in the console.
+
 ## Why
 
 The app runs in a signed-in person's session. A Linux PC that restarted and waits at its sign-in screen, or

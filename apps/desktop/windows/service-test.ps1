@@ -90,7 +90,7 @@ switch ($Step) {
         if (-not $setup) { Fail 'build it first: pwsh apps\desktop\build.ps1 -Configuration Debug -Installer' }
         New-Item -ItemType Directory -Force $notes | Out-Null
         Set-Content (Join-Path $notes 'service-test-sas.txt') (Sas)
-        $run = Start-Process $setup.FullName -ArgumentList "/S /SERVICE /LINE=$Line" -Wait -PassThru
+        $run = Start-Process $setup.FullName -ArgumentList "/S /SERVICE /SERVER=$Line" -Wait -PassThru
         if ($run.ExitCode -ne 0) { Fail "the installer ended with $($run.ExitCode)" }
         $identity = Join-Path $state 'identity.json'
         for ($i = 0; $i -lt 60 -and -not ((Test-Path $identity) -and (Get-Content $identity -Raw) -match 'device_id'); $i++) { Start-Sleep -Milliseconds 500 }

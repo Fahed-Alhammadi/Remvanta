@@ -42,8 +42,11 @@ use crate::{
     store::{Identity, Pin, Store},
 };
 
+mod asking;
 mod direct;
 
+pub use asking::Asking;
+pub(crate) use asking::Kept;
 use direct::Way;
 
 const APP_CLIENT_ID: &str = "remvanta-desktop";
@@ -163,6 +166,20 @@ pub enum Command {
         #[serde(default = "yes")]
         unattended: bool,
     },
+    /// Ask a server to add this computer: only its address is needed, and an owner or admin
+    /// accepts on its web page. `state` holds the code to compare while it waits. The
+    /// switch for unattended access is set as asked for once it is added.
+    AskToJoin {
+        server: String,
+        #[serde(default)]
+        name: String,
+        #[serde(default = "yes")]
+        unattended: bool,
+    },
+    /// Take that request back.
+    StopAsking,
+    /// The person here compared the codes. Only needed where `asking` says `confirm`.
+    ConfirmAsking,
     /// Enroll this installation as the signed-in person, without a typed code. Only an
     /// owner or admin may: the server refuses anyone else, and the app then asks for a code.
     AddThisDevice {
@@ -376,6 +393,8 @@ pub enum Event {
         key_protection: String,
         /// The log file, for "Show log file". Empty when none is being written.
         log_file: String,
+        /// Set while this computer asks a server to add it.
+        asking: Option<Asking>,
     },
     SignInUrl {
         url: String,
@@ -591,6 +610,8 @@ enum Internal {
     /// News from a thread that sends a file.
     File(Uuid, files::Progress),
     SignedIn(Result<Value, ApiError>),
+    /// News of the request with this number to be added.
+    Asking(u64, asking::News),
     /// News from a direct connection.
     Direct(crate::direct::net::News),
     /// News from looking for computers on the network.
@@ -731,6 +752,9 @@ struct Core {
     unattended: Arc<std::sync::atomic::AtomicBool>,
     factory: PeerConnectionFactory,
     direct: direct::Direct,
+    asked: Option<asking::Asked>,
+    /// How many requests to be added went out: the number tells an old one's news apart.
+    asks: u64,
 }
 
 /// What this device says about itself with every heartbeat, because a person can change a
@@ -852,6 +876,8 @@ impl Core {
             pending: HashMap::new(),
             factory: PeerConnectionFactory::default(),
             direct: Default::default(),
+            asked: None,
+            asks: 0,
         }
     }
 
@@ -890,6 +916,7 @@ impl Core {
             unattended: self.unattended_on(),
             key_protection: self.key.as_ref().filter(|_| self.enrolled()).map(|k| k.protection().to_owned()).unwrap_or_default(),
             log_file: crate::log::path().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
+            asking: self.asking(),
         });
     }
 
@@ -963,6 +990,7 @@ impl Core {
             }
         });
         self.start_connector();
+        self.go_on_asking();
         self.direct_start().await;
         if self.store.refresh_token().is_some()
             && let Ok(access) = self.access().await
@@ -985,6 +1013,7 @@ impl Core {
                 Some(event) = internal.recv() => self.internal(event).await,
             }
         }
+        // A request to be added stays: the next start goes on with it.
         let ids: Vec<Uuid> = self.sessions.keys().copied().collect();
         for id in ids {
             self.end(id, "app_closed");
@@ -1143,6 +1172,12 @@ impl Core {
                 }
                 self.emit_state();
             }
+            Command::AskToJoin { server, name, unattended } => self.ask_to_join(&server, &name, unattended),
+            Command::StopAsking => {
+                self.stop_asking();
+                self.emit_state();
+            }
+            Command::ConfirmAsking => self.confirm_asking(),
             Command::ForgetServer => {
                 for id in self.server_sessions() {
                     self.end(id, "unenrolled");
@@ -1469,41 +1504,61 @@ impl Core {
             Ok(url) => url,
             Err((code, message)) => return self.error(code, message, None),
         };
-        let api = Api::new(&url);
-        match api.get("/server/info", &Auth::default()).await {
-            Ok(info) if info["name"] == "Remvanta" => {
-                let signing_key = info["signing_key"].as_str().unwrap_or_default().to_owned();
-                if self.enrolled() && self.identity.server == url && self.identity.signing_key != signing_key {
-                    return self.error("SERVER_KEY_CHANGED", "This server's signing key is not the one this device enrolled with.", None);
-                }
-                if self.identity.server != url {
-                    // Another server: nothing from the old one carries over. If the old sign-in
-                    // cannot be removed it must not be offered to the new server, so stop here.
-                    if let Err(error) = self.store.save_refresh_token(None) {
-                        return self.error("STORE", &format!("The sign-in for the old server could not be removed: {error}"), None);
-                    }
-                    let _ = self.store.forget_device();
-                    self.forget_key();
-                    self.pins.clear();
-                    self.direct_listed(&[]);
-                    self.tokens = None;
-                    self.user = Value::Null;
-                    self.identity = Identity::default();
-                }
-                self.identity.server = url;
-                self.identity.organization = info["organization"].as_str().unwrap_or_default().to_owned();
-                self.identity.signing_key = signing_key;
-                let _ = self.store.save_identity(&self.identity);
-                self.api = Some(api);
-                self.start_connector();
-            }
+        match Api::new(&url).get("/server/info", &Auth::default()).await {
+            Ok(info) if info["name"] == "Remvanta" => self.take_server(&url, &info),
             Ok(_) => self.error("NOT_REMVANTA", "That address did not answer as a Remvanta server.", None),
             Err(error) => self.api_error(&error, None),
         }
         self.emit_state();
     }
 
+    /// Makes this the server of this computer. `info` is what it said about itself.
+    fn take_server(&mut self, url: &str, info: &Value) {
+        let signing_key = info["signing_key"].as_str().unwrap_or_default().to_owned();
+        if self.enrolled() && self.identity.server == url && self.identity.signing_key != signing_key {
+            return self.error("SERVER_KEY_CHANGED", "This server's signing key is not the one this device enrolled with.", None);
+        }
+        if self.identity.server != url {
+            // Another server: nothing from the old one carries over. If the old sign-in
+            // cannot be removed it must not be offered to the new server, so stop here.
+            if let Err(error) = self.store.save_refresh_token(None) {
+                return self.error("STORE", &format!("The sign-in for the old server could not be removed: {error}"), None);
+            }
+            let _ = self.store.forget_device();
+            self.forget_key();
+            self.pins.clear();
+            self.direct_listed(&[]);
+            self.tokens = None;
+            self.user = Value::Null;
+            self.identity = Identity::default();
+        }
+        self.identity.server = url.to_owned();
+        self.identity.organization = info["organization"].as_str().unwrap_or_default().to_owned();
+        self.identity.signing_key = signing_key;
+        let _ = self.store.save_identity(&self.identity);
+        self.api = Some(Api::new(url));
+        self.start_connector();
+    }
+
+    /// Makes this the key and id of this computer on its server. A key that cannot be kept is removed.
+    fn take_device(&mut self, key: Arc<Key>, id: Uuid, name: String, unattended: bool) -> Result<(), ApiError> {
+        let save = |error: anyhow::Error| ApiError::new("STORE", &format!("Could not save the device key: {error}"));
+        if let Err(error) = key.save(&self.store) {
+            key.destroy();
+            return Err(save(error));
+        }
+        self.identity.device_id = Some(id);
+        self.identity.device_name = name;
+        // Never what an earlier enrollment had, only what was asked for now.
+        self.identity.unattended = unattended && self.config.can_host;
+        self.store.save_identity(&self.identity).map_err(save)?;
+        self.key = Some(key);
+        self.start_connector();
+        Ok(())
+    }
+
     async fn enroll(&mut self, code: &str, name: &str) -> Result<(), ApiError> {
+        self.stop_asking();
         let api = self.api.clone().ok_or_else(|| ApiError::new("NO_SERVER", "Choose a server first."))?;
         let challenge = api.post("/agent/challenge", json!({}), &Auth::default()).await?;
         let nonce = protocol::decode(challenge["nonce"].as_str().unwrap_or_default())
@@ -1544,22 +1599,13 @@ impl Core {
                 .and_then(|s| Uuid::parse_str(s).ok())
                 .ok_or_else(|| ApiError::new("BAD_RESPONSE", "The server sent an answer the app could not read."))
         });
-        let save = |error: anyhow::Error| ApiError::new("STORE", &format!("Could not save the device key: {error}"));
-        let id = match id.and_then(|id| key.save(&self.store).map(|()| id).map_err(save)) {
-            Ok(id) => id,
-            Err(e) => {
+        match id {
+            Ok(id) => self.take_device(Arc::new(key), id, name, false),
+            Err(error) => {
                 key.destroy();
-                return Err(e);
+                Err(error)
             }
-        };
-        self.identity.device_id = Some(id);
-        self.identity.device_name = name;
-        // A new enrollment starts with unattended access off, whatever an earlier one had.
-        self.identity.unattended = false;
-        self.store.save_identity(&self.identity).map_err(save)?;
-        self.key = Some(Arc::new(key));
-        self.start_connector();
-        Ok(())
+        }
     }
 
     /// Sign-in through the browser: authorization code with PKCE, answered on a loopback
@@ -1628,6 +1674,7 @@ impl Core {
                     self.signal(envelope).await;
                 }
             }
+            Internal::Asking(number, news) => self.asking_news(number, news),
             Internal::Direct(news) => self.direct_news(news).await,
             Internal::Seen(seen) => self.direct_seen(seen),
             Internal::Rtc(id, event) => self.rtc(id, event).await,

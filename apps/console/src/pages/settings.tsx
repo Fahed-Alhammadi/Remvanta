@@ -37,6 +37,12 @@ export function Settings() {
             )}
           </SectionForm>
 
+          <SectionForm name="devices" title="Adding computers" value={data.devices} onSaved={settings.reload}>
+            {(v, set) => (
+              <Check label="Allow new computers to ask" hint="Anyone who knows this server's address can send a request. It gives them nothing until you accept it. Turn this off when all your computers are added." checked={v.allow_requests} onChange={(allow_requests) => set({ allow_requests })} />
+            )}
+          </SectionForm>
+
           <SectionForm name="security" title="Sign-in and sessions" value={data.security} onSaved={settings.reload}>
             {(v, set, errors) => (
               <>

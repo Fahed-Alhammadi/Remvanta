@@ -6,6 +6,9 @@ Newest first.
 
 - New: **Ready to be reached**, a page that says for each computer whether you can use it from the browser with nobody there, and what is missing.
   Open it from the line above the list of devices. It changes nothing by itself.
+- New: **a computer asks, and you accept it on the web page.** Type only your server's address in the app. The web page shows the computer,
+  and both show the same code. This replaces the line that was pasted before; the installer's `/LINE=` is now `/SERVER=` with the address.
+  Update the server first: a new app cannot be added to an older server.
 - Fixed: a computer whose "Allow requests to connect" was off still told the server that it takes connections with nobody there. Nobody could get in, but
   the server did not know why.
 

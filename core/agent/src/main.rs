@@ -3,6 +3,8 @@
 //!
 //!   remvanta-agent --state DIR server URL
 //!   remvanta-agent --state DIR enroll CODE [NAME]
+//!   remvanta-agent --state DIR ask URL [NAME] [--ask]     asks that server to add this computer; prints the code
+//!                                                       and waits until it is accepted on the web page
 //!   remvanta-agent --state DIR join LINE [NAME] [--ask]   the one line from the console: sets the server,
 //!                                               enrolls, and turns the unattended switch on (not with --ask)
 //!   remvanta-agent --state DIR sign-in            prints "OPEN <url>" and waits
@@ -135,7 +137,7 @@ fn main() -> Result<()> {
         app_version: update_version.clone().unwrap_or_else(|| concat!(env!("CARGO_PKG_VERSION"), "-agent").to_owned()),
         computer_name: std::env::var("REMVANTA_AGENT_NAME").unwrap_or_else(|_| "Remvanta agent".into()),
         // A computer that is added with the console's line is one to connect to.
-        can_host: action == "host" || action == "join",
+        can_host: matches!(action.as_str(), "host" | "join" | "ask"),
         input: if system_input { InputMode::System } else { input_log.map(|p| InputMode::Log(p.into())).unwrap_or_default() },
         clipboard: clipboard_file.as_ref().map(|p| remvanta_engine::ClipboardMode::File(p.into())).unwrap_or_default(),
         files_dir: files_dir.as_ref().map(Into::into),
@@ -289,6 +291,37 @@ fn main() -> Result<()> {
                 name: args.get(2).cloned().unwrap_or_default(),
             });
             wait("enrollment", 30, Box::new(|e| matches!(e, Event::State { enrolled: true, .. }).then_some(Ok(()))))
+        }
+        "ask" => {
+            // Only the server's address. Prints the code and waits until someone accepts it on the web page.
+            engine.send(Command::AskToJoin {
+                server: args.get(1).context("ask URL")?.clone(),
+                name: args.get(2).cloned().unwrap_or_default(),
+                unattended: !ask,
+            });
+            let mut said = false;
+            wait(
+                "someone to accept this computer",
+                16 * 60,
+                Box::new(move |e| match e {
+                    Event::State { asking: Some(asking), .. } if !asking.code.is_empty() && !said => {
+                        said = true;
+                        println!("code {}", asking.code);
+                        None
+                    }
+                    Event::State { asking: Some(asking), .. } if asking.confirm => Some(Ok(())),
+                    Event::State { enrolled: true, .. } => Some(Ok(())),
+                    _ => None,
+                }),
+            )?;
+            // Over plain http the core wants to hear that the codes are the same. Whoever runs this compares them.
+            engine.send(Command::ConfirmAsking);
+            engine.send(Command::State);
+            wait(
+                "this computer to be added",
+                30,
+                Box::new(move |e| matches!(e, Event::State { enrolled: true, unattended, .. } if *unattended != ask).then_some(Ok(()))),
+            )
         }
         "join" => {
             // The one line from the console. --ask leaves the unattended switch off.

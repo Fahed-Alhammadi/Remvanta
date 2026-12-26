@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { api, query } from "../api";
-import type { ApiError, Device, Enrollment, Group, Page } from "../api";
+import type { ApiError, Device, Group, Page } from "../api";
 import { browserReach, connectionNames, downloads, platformNames, relativeTime, suggestedDownload } from "../format";
 import { useDebounced, useLoad, usePaged } from "../hooks";
 import type { Loaded } from "../hooks";
@@ -9,6 +9,7 @@ import { navigate, useQueryState } from "../router";
 import { useSession } from "../session";
 import { Button, CopyButton, DeviceStatusBadge, Dialog, Empty, Field, FormError, Link, LoadError, MoreRows, PageHead, SearchField, Segmented, SkeletonRows, StaleNote, deviceStatusNames, useAction, useToast } from "../ui";
 import { GatewayFields, gatewayBody, gatewayValues, portValid } from "./gatewayform";
+import { JoinCard, JoinsOff, useJoins } from "./joins";
 import { useReadiness } from "./readiness";
 import type { Checked } from "./readiness";
 
@@ -31,6 +32,8 @@ export function Devices() {
   const groupName = new Map((groups.data ?? []).map((g) => [g.id, g.name]));
   const list = usePaged((cursor) => api.get<Page<Device>>("/devices" + query({ q, status, group_id: group, limit: 25, cursor })), [q, status, group], 10000);
   const readiness = useReadiness(30000);
+  // Not while the window for adding is open: it shows them itself, and this list starts afresh after it.
+  const joins = useJoins(isAdmin && !adding, 5000);
   const filtered = !!(q || status || group);
   const clear = () => { setSearch(""); setParams({ q: "", status: "", group: "" }); };
   const columns = isAdmin ? 5 : 4;
@@ -42,6 +45,7 @@ export function Devices() {
       </PageHead>
       <StaleNote show={list.stale || readiness.stale} retry={() => { list.reload(); readiness.reload(); }} />
       {cannotReach && user.role !== "auditor" && <div className="banner warning" role="note">{cannotReach}</div>}
+      {joins.data?.items.map((r) => <JoinCard key={r.id} request={r} groups={groups.data ?? []} onDone={() => { joins.reload(); list.reload(); readiness.reload(); }} />)}
       {isAdmin && <ReadyLine readiness={readiness} />}
       <div className="panel">
         <div className="filters">
@@ -189,57 +193,18 @@ export function asked(d: Device): string {
 
 export function AddDevice({ onClose }: { onClose: () => void }) {
   const { info } = useSession();
-  const toast = useToast();
   const groups = useLoad(() => api.all<Group>("/groups"), []);
   const [kind, setKind] = useState<Kind>("app");
-  const [group, setGroup] = useState("");
-  const [made, setMade] = useState<Enrollment>();
-  const [now, setNow] = useState(Date.now());
-  // The computers the group had when the line was made: one more means the line was used.
-  const known = useRef<Set<string>>(new Set());
-  const { busy, error, run } = useAction();
-  useEffect(() => {
-    if (!group && groups.data?.[0]) setGroup(groups.data[0].id);
-  }, [groups.data, group]);
-  useEffect(() => {
-    if (!made) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [made]);
-  const inGroup = () => api.all<Device>("/devices" + query({ group_id: group }));
-  const create = () => run(async () => {
-    known.current = new Set((await inGroup()).map((d) => d.id));
-    setMade(await api.post<Enrollment>("/enrollments", { group_id: group }));
-    setNow(Date.now());
-  });
-  // While the line is shown, look for the computer it adds, and close when it is there.
-  useEffect(() => {
-    if (!made) return;
-    let over = false;
-    const timer = window.setInterval(() => {
-      void inGroup().then((list) => {
-        const added = list.find((d) => !known.current.has(d.id));
-        if (!added || over) return;
-        over = true;
-        toast(`${added.name} was added`);
-        onClose();
-      }, () => {});
-    }, 3000);
-    return () => { over = true; window.clearInterval(timer); };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [made]);
-
+  const joins = useJoins(kind === "app", 2000, true);
   if (kind === "gateway") return <AddGateway groups={groups.data ?? []} groupsError={groups.error} onKind={setKind} onClose={onClose} />;
-  const left = made ? Math.max(0, Math.round((new Date(made.expires_at).getTime() - now) / 1000)) : 0;
   const suggested = suggestedDownload(navigator.userAgent);
-  const line = made?.join_line ?? "";
+  // The address the server is known by, which may be another than the one this browser uses.
+  const address = joins.data?.address || window.location.origin;
+  const onlyHere = /^https?:\/\/(localhost|127\.|\[::1\])/.test(address);
   return (
-    <Dialog title="Add device" size="wide" onClose={onClose} onSubmit={() => { if (!made) void create(); }} footer={
-      made ? <Button variant="primary" onClick={onClose}>Done</Button>
-        : <><Button onClick={onClose}>Cancel</Button><Button variant="primary" type="submit" busy={busy} disabled={!group}>Show the line</Button></>
-    }>
+    <Dialog title="Add device" size="wide" onClose={onClose} footer={<Button onClick={onClose}>Close</Button>}>
       <div><Segmented label="How the computer is reached" value="app" options={kinds} onChange={setKind} /></div>
-      <FormError error={error ?? groups.error} />
+      <FormError error={groups.error ?? (joins.data ? undefined : joins.error)} />
       <div className="stack-sm">
         <h3>1. Install Remvanta on that computer</h3>
         <div className="row-wrap">
@@ -252,26 +217,15 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
         {suggested && <p className="muted small">This browser runs on {downloads(info.version).find((d) => d.system === suggested)!.label.split(" (")[0]}, so that download is marked.</p>}
       </div>
       <div className="stack-sm">
-        <h3>2. Choose its group</h3>
-        <Field label="Group" hint="Everyone in this group can connect to the computer, with nobody there being asked when the group's policy allows that.">
-          <select className="select" value={group} onChange={(e) => { setGroup(e.target.value); setMade(undefined); }} required>
-            {(groups.data ?? []).map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
-          </select>
-        </Field>
+        <h3>2. Type this address there</h3>
+        <div className="secret"><span className="value long grow" data-testid="server-address">{address}</span><CopyButton value={address} label="Copy address" /></div>
+        {onlyHere && <p className="muted small">Other computers cannot use this address: it means "this computer". Open this page by the server's real address.</p>}
       </div>
       <div className="stack-sm">
-        <h3>3. Paste this line into the app</h3>
-        {!made ? <p className="muted">The line holds this server's address and a code that works once.</p> : left === 0 ? (
-          <>
-            <div className="banner warning" role="alert"><Icon name="clock" /><span>The line expired. It can no longer be used.</span></div>
-            <div><Button busy={busy} onClick={() => void create()}>Show a new line</Button></div>
-          </>
-        ) : (
-          <>
-            <div className="secret"><span className="value long grow" data-testid="join-line">{line}</span><CopyButton value={line} label="Copy line" /></div>
-            <p className="muted" role="timer">Works once. Expires in <span className="num">{Math.floor(left / 60)}:{String(left % 60).padStart(2, "0")}</span>. This window closes by itself when the computer is added.</p>
-          </>
-        )}
+        <h3>3. Accept it here</h3>
+        {joins.data?.allowed === false && <JoinsOff onChanged={joins.reload} />}
+        {joins.data?.items.map((r) => <JoinCard key={r.id} request={r} groups={groups.data ?? []} onDone={(added) => { joins.reload(); if (added) onClose(); }} />)}
+        {joins.data?.allowed !== false && !joins.data?.items.length && <p className="muted" role="status">Waiting for the computer to ask. It shows up here by itself.</p>}
       </div>
     </Dialog>
   );

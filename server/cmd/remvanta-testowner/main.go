@@ -4,6 +4,7 @@
 //
 //	remvanta-testowner -state FILE -server URL -password P setup      signs in, sets up two-step sign-in
 //	remvanta-testowner -state FILE code                               prints a new enrollment code
+//	remvanta-testowner -state FILE accept|reject [NAME]               answers a computer that asks to be added
 //	remvanta-testowner -state FILE allow view control                 sets what the default policy allows
 //	remvanta-testowner -state FILE approve 'URL'                      allows an app's sign-in request
 //	remvanta-testowner -state FILE revoke DEVICE_ID                   revokes a device
@@ -127,6 +128,23 @@ func fail(err error) {
 	os.Exit(1)
 }
 
+// answerJoin accepts or rejects the computer of this name that asks to be added, and prints the
+// code it is shown with.
+func answerJoin(answer, name string) {
+	want := map[string]int{"accept": 201, "reject": 204}[answer]
+	for range 60 {
+		for _, item := range must("GET", "/join-requests", nil, 200)["items"].([]any) {
+			if asks := item.(map[string]any); name == "" || asks["name"] == name {
+				recent("POST", "/join-requests/"+asks["id"].(string)+"/"+answer, map[string]any{"code": asks["code"]}, want)
+				fmt.Println(asks["code"])
+				return
+			}
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	fail(errors.New("no computer of that name asks"))
+}
+
 func main() {
 	file := flag.String("state", "", "file for the owner's test session (required)")
 	server := flag.String("server", "", "server address, for setup")
@@ -134,7 +152,7 @@ func main() {
 	username := flag.String("username", "admin", "the bootstrap owner's name, for setup")
 	flag.Parse()
 	if *file == "" || flag.NArg() == 0 {
-		fail(errors.New("usage: remvanta-testowner -state FILE [setup|code|allow CAPABILITY...|unattended on|off|audit EVENT|approve URL|revoke DEVICE_ID]"))
+		fail(errors.New("usage: remvanta-testowner -state FILE [setup|code|accept NAME|reject NAME|allow CAPABILITY...|unattended on|off|audit EVENT|approve URL|revoke DEVICE_ID]"))
 	}
 	if raw, err := os.ReadFile(*file); err == nil {
 		_ = json.Unmarshal(raw, &st)
@@ -154,6 +172,8 @@ func main() {
 		// server gives for itself.
 		groups := must("GET", "/groups", nil, 200)["items"].([]any)
 		fmt.Println(must("POST", "/enrollments", map[string]any{"group_id": groups[0].(map[string]any)["id"]}, 201)["join_line"])
+	case "accept", "reject":
+		answerJoin(flag.Arg(0), flag.Arg(1))
 	case "allow":
 		// Lets the default policy offer more than viewing, as an owner would in the console.
 		policy := must("GET", "/policies", nil, 200)["items"].([]any)[0].(map[string]any)

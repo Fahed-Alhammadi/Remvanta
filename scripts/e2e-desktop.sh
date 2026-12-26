@@ -117,20 +117,28 @@ owner allow view control
 STATE=joined
 app_start
 id=$(window "Remvanta Dev") || fail "the app did not open its window"
-page "Line from the console" || fail "the first page does not ask for the console's line"
+page "Your server's address" || fail "the first page does not ask for the server's address"
 shot "$id" 01-first-page
-pass "the app starts and asks for the line from the console"
+pass "the app starts and asks for the server's address"
 
-# ---------------------------------------------------------------- the typed line
-# The field has the keyboard when the page opens. The line is typed and Enter is pressed,
-# as a person does after pasting it.
+# ---------------------------------------------------------------- the app asks, the owner accepts
+# The field has the keyboard when the page opens.
 a xdotool windowfocus --sync "$id"
-a xdotool type --delay 5 "$URL#$(owner code)"
+a xdotool type --delay 5 "$URL"
 a xdotool key Return
+page "Waiting for you to accept" || fail "the app does not say that it waits"
+page "same code" || fail "the app shows no code"
+shot "$id" 01b-waiting
+CODE=$(owner accept) || fail "the app did not ask the server"
+# Without https the person at the app has the last word, with the same code in front of them.
+page "Did you accept" || fail "without https the app does not ask again"
+page "$CODE" || fail "the app shows another code than the server ($CODE)"
+! a grep -q '"device_id": *"' /work/joined/identity.json 2>/dev/null || fail "the app believed the server before the person did"
+press "$id" /work/page.txt "Yes, the same code" || fail "the app has no button to confirm"
 i=0
 until a grep -q '"device_id": *"[0-9a-f-]\{36\}"' /work/joined/identity.json 2>/dev/null; do
     i=$((i + 1))
-    [ "$i" -le 60 ] || fail "the typed line did not add this computer"
+    [ "$i" -le 60 ] || fail "the accepted computer was not added"
     sleep 0.5
 done
 # The switch is written a moment after the computer was added.
@@ -139,7 +147,7 @@ until a grep -q '"unattended": *true' /work/joined/identity.json || [ "$i" -ge 2
     i=$((i + 1))
     sleep 0.5
 done
-a grep -q '"unattended": *true' /work/joined/identity.json || fail "the line did not turn on the switch for connecting when nobody is here"
+a grep -q '"unattended": *true' /work/joined/identity.json || fail "being accepted did not turn on the switch for connecting when nobody is here"
 # Once added, the app turns to its list of computers by itself. Wait for that, or the
 # press below can land just before it.
 page 'control "Computers"' || fail "the app does not show the list of computers after this one was added"
@@ -147,14 +155,14 @@ this_computer || fail "the app does not open its page about this computer"
 page "This computer is added" || fail "the page does not say that this computer is added"
 shot "$id" 02-added
 app_stop
-pass "one line typed on the first page adds this computer and turns its switch on"
+pass "the app asks, shows the code the server shows, is added once it is accepted, and turns its switch on"
 
 # ---------------------------------------------------------------- started again
 app_start
 window "Remvanta Dev" >/dev/null || fail "the app did not open its window again"
 this_computer || fail "the app does not open its page about this computer"
 page "This computer is added" || fail "after a restart the app no longer knows this computer"
-a grep -q "Line from the console" /work/page.txt && fail "after a restart the app asks for the line again"
+a grep -q "Your server's address" /work/page.txt && fail "after a restart the app asks for the server again"
 app_stop
 pass "started again, the app still knows this computer"
 

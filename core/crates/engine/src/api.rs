@@ -139,6 +139,13 @@ pub fn server_address(text: &str) -> Result<String, Refusal> {
     Ok(url)
 }
 
+/// A server address as a person types it where only the address is asked for: `https://` may
+/// be left out.
+pub fn typed_address(text: &str) -> Result<String, Refusal> {
+    let text = text.trim();
+    if text.is_empty() || text.contains("://") { server_address(text) } else { server_address(&format!("https://{text}")) }
+}
+
 /// The one line the console shows for adding a computer: the server's address, a `#`, and
 /// a one-time code. Gives the address and the code. People paste it with spaces, a line
 /// end, or the quotes a chat program put around it.
@@ -155,7 +162,7 @@ pub fn parse_join_line(line: &str) -> Result<(String, String), Refusal> {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_own_network, parse_join_line, server_address};
+    use super::{is_own_network, parse_join_line, server_address, typed_address};
 
     #[test]
     fn a_pasted_line_gives_the_server_and_the_code() {
@@ -190,6 +197,16 @@ mod tests {
         assert_eq!(server_address("http://nas:8080"), Ok("http://nas:8080".to_owned()));
         assert_eq!(server_address("remvanta.example.com").unwrap_err().0, "BAD_ADDRESS");
         assert_eq!(server_address("http://203.0.113.5").unwrap_err().0, "INSECURE_ADDRESS");
+    }
+
+    #[test]
+    fn https_may_be_left_out_of_a_typed_address() {
+        assert_eq!(typed_address(" remvanta.example.com/ "), Ok("https://remvanta.example.com".to_owned()));
+        assert_eq!(typed_address("nas:8443"), Ok("https://nas:8443".to_owned()));
+        assert_eq!(typed_address("http://192.168.1.20:8080"), Ok("http://192.168.1.20:8080".to_owned()));
+        assert_eq!(typed_address("http://remvanta.example.com").unwrap_err().0, "INSECURE_ADDRESS");
+        assert_eq!(typed_address("").unwrap_err().0, "BAD_ADDRESS");
+        assert_eq!(typed_address("ftp://remvanta.example.com").unwrap_err().0, "BAD_ADDRESS");
     }
 
     fn own(address: &str) -> bool {

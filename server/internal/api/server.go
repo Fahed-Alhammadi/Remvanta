@@ -112,6 +112,7 @@ type Server struct {
 	limiter  *limiter
 	hub      *hub
 	tunnels  *tunnels
+	joins    joins
 	console  fs.FS
 	relayUp  func(context.Context) bool
 	// settings is the copy of the console's settings in force now. backupMu keeps two
@@ -130,6 +131,9 @@ type Server struct {
 	dummyHash string
 }
 
+// publicSigningKey is the half of the signing key that computers know this server by.
+func (s *Server) publicSigningKey() []byte { return s.signingKey.Public().(ed25519.PublicKey) }
+
 // New connects to the database, applies migrations and makes sure the first records exist.
 func New(ctx context.Context, cfg Config, log *slog.Logger) (*Server, error) {
 	// A restore that stopped halfway through replacing the data must be finished first (the
@@ -143,7 +147,7 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("database: %w", err)
 	}
-	s := &Server{cfg: cfg, db: pool, log: log, hub: newHub(), tunnels: newTunnels(), now: time.Now, reach: reachTCP,
+	s := &Server{cfg: cfg, db: pool, log: log, hub: newHub(), tunnels: newTunnels(), joins: joins{all: map[uuid.UUID]*joinRequest{}}, now: time.Now, reach: reachTCP,
 		console: console.Files(), relayUp: (&relayProbe{}).check}
 	defaults := s.defaultSettings()
 	s.settings.Store(&defaults)

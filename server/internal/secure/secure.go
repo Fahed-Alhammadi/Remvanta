@@ -219,6 +219,9 @@ const (
 	LabelPeerBinding   = "remvanta/peer-binding/v1"
 	LabelAuthorization = "remvanta/session-authorization/v1"
 	LabelUserStatement = "remvanta/user/v1"
+	LabelJoinCommit    = "remvanta/join-commit/v1"
+	LabelJoin          = "remvanta/join/v1"
+	LabelJoinCode      = "remvanta/join-code/v1"
 )
 
 // PublicKeySize is the length of an uncompressed P-256 point: 0x04, X, Y.
@@ -266,6 +269,26 @@ func SignedFields(fields ...[]byte) []byte {
 func EnrollMessage(enrollmentCode string, nonce, rawPublicKey []byte) []byte {
 	codeHash := sha256.Sum256([]byte(NormalizeCode(enrollmentCode)))
 	return SignedFields([]byte(LabelEnroll), codeHash[:], nonce, rawPublicKey)
+}
+
+// JoinCommitment is what a computer that asks to be added sends first. It fixes the secret
+// before the server's nonce is known.
+func JoinCommitment(rawPublicKey, secret []byte) []byte {
+	sum := sha256.Sum256(SignedFields([]byte(LabelJoinCommit), rawPublicKey, secret))
+	return sum[:]
+}
+
+// JoinMessage is what it signs when it shows the secret: proof that it holds the key.
+func JoinMessage(requestID [16]byte, nonce, secret, rawPublicKey []byte) []byte {
+	return SignedFields([]byte(LabelJoin), requestID[:], nonce, secret, rawPublicKey)
+}
+
+// JoinCode is what a person compares on the two screens: eight digits, for example
+// "4827 - 1935". Neither side can choose it, because each fixed its part before it saw the other's.
+func JoinCode(serverKey, rawPublicKey, secret, nonce []byte) string {
+	sum := sha256.Sum256(SignedFields([]byte(LabelJoinCode), serverKey, rawPublicKey, secret, nonce))
+	n := binary.BigEndian.Uint64(sum[:8]) % 100_000_000
+	return fmt.Sprintf("%04d - %04d", n/10_000, n%10_000)
 }
 
 // DeviceAuthMessage is what a device signs to get a short-lived token.

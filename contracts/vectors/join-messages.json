@@ -1,0 +1,11 @@
+{
+  "note": "Test keys only. A computer that asks to be added (contracts/openapi.yaml, /agent/join). Written once by a program apart from the server and the core; both must match it.",
+  "device_public_key_base64url": "BExjNuO4s953G2E6HHoXNINM1pwaT1_-yyQMY7wN2xV09olsXRTKROADd5HCMAMzJZpxuQHlJYV10QfluKxItCQ",
+  "request_id_hex": "21212121212121212121212121212121",
+  "nonce_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+  "secret_hex": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+  "server_signing_key_hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+  "commitment_hex": "5d861b76ef3b0a44dc1107be23f916b1e1dd85b06268fd84f653bfe3eb7550f8",
+  "message_hex": "0000001072656d76616e74612f6a6f696e2f7631000000102121212121212121212121212121212100000020404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f00000020808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f00000041044c6336e3b8b3de771b613a1c7a1734834cd69c1a4f5ffecb240c63bc0ddb1574f6896c5d14ca44e0037791c2300333259a71b901e5258575d107e5b8ac48b424",
+  "code": "8221 - 6249"
+}
