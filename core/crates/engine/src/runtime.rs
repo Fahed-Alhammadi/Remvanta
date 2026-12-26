@@ -175,11 +175,16 @@ pub enum Command {
         name: String,
         #[serde(default = "yes")]
         unattended: bool,
+        /// Comes back in `asking`, for whoever wants to know its own request.
+        #[serde(default)]
+        request: String,
     },
     /// Take that request back.
     StopAsking,
     /// The person here compared the codes. Only needed where `asking` says `confirm`.
-    ConfirmAsking,
+    ConfirmAsking {
+        code: String,
+    },
     /// Enroll this installation as the signed-in person, without a typed code. Only an
     /// owner or admin may: the server refuses anyone else, and the app then asks for a code.
     AddThisDevice {
@@ -1172,12 +1177,12 @@ impl Core {
                 }
                 self.emit_state();
             }
-            Command::AskToJoin { server, name, unattended } => self.ask_to_join(&server, &name, unattended),
+            Command::AskToJoin { server, name, unattended, request } => self.ask_to_join(&server, &name, unattended, request),
             Command::StopAsking => {
                 self.stop_asking();
                 self.emit_state();
             }
-            Command::ConfirmAsking => self.confirm_asking(),
+            Command::ConfirmAsking { code } => self.confirm_asking(&code),
             Command::ForgetServer => {
                 for id in self.server_sessions() {
                     self.end(id, "unenrolled");

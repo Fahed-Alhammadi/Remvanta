@@ -38,6 +38,9 @@ pub struct Asking {
     /// word of the person here that its web page shows the same code.
     #[serde(default)]
     pub confirm: bool,
+    /// What the one who asked gave with the command, to know its own request by.
+    #[serde(default)]
+    pub request: String,
 }
 
 /// A request the server has, as it is kept while the answer is out.
@@ -51,6 +54,8 @@ pub(crate) struct Kept {
     code: String,
     unattended: bool,
     since: u64,
+    key: (String, String),
+    request: String,
 }
 
 /// A request that is out.
@@ -72,7 +77,7 @@ pub(super) struct Accepted {
 }
 
 pub(super) enum News {
-    /// The key was made. The core keeps it, so that it is removed however this ends.
+    /// The key was made. The core holds it, so that it is removed however this ends.
     Key(Arc<Key>),
     Kept(Box<Kept>),
     Accepted(Accepted),
@@ -83,6 +88,7 @@ struct Request {
     server: String,
     about: Value,
     unattended: bool,
+    request: String,
     hardware: Option<crate::devkey::Hardware>,
 }
 
@@ -109,7 +115,7 @@ fn needs_confirming(server: &str) -> bool {
 
 /// The first steps: who the server is, a key, and the request.
 async fn ask(request: Request, news: &impl Fn(News)) -> Result<Kept, ApiError> {
-    let api = Api::new(&request.server);
+    let api = Api::strict(&request.server);
     let none = Auth::default();
     let info = api.get("/server/info", &none).await?;
     if info["name"] != "Remvanta" {
@@ -144,13 +150,30 @@ async fn ask(request: Request, news: &impl Fn(News)) -> Result<Kept, ApiError> {
         code: protocol::join_code(&server_key, &public, &secret, &nonce),
         unattended: request.unattended,
         since: now_unix(),
+        key: key.kept(),
+        request: request.request,
     })
 }
 
 /// Asks for the answer until there is one, or until the request is taken back. `shown`: the code was on
-/// the screen before.
-async fn wait(kept: Kept, mut shown: bool, news: &impl Fn(News), mut stop: oneshot::Receiver<()>) -> Result<(), ApiError> {
-    let api = Api::new(&kept.server);
+/// the screen before. However it ends, the server is told, unless it said the end itself: else a computer
+/// that was accepted meanwhile would stay there as a dead entry.
+async fn wait(kept: Kept, shown: bool, news: &impl Fn(News), stop: oneshot::Receiver<()>) -> Result<(), ApiError> {
+    let ended = answer(&kept, shown, news, stop).await;
+    let leave = match &ended {
+        Ok(leave) => *leave,
+        Err(error) => !matches!(error.code.as_str(), "JOIN_REJECTED" | "JOIN_GONE"),
+    };
+    if leave {
+        let path = format!("/agent/join/{}/leave", kept.id);
+        let _ = Api::strict(&kept.server).post(&path, json!({"secret": kept.secret}), &Auth::default()).await;
+    }
+    ended.map(drop)
+}
+
+/// True when the request is to be taken back.
+async fn answer(kept: &Kept, mut shown: bool, news: &impl Fn(News), mut stop: oneshot::Receiver<()>) -> Result<bool, ApiError> {
+    let api = Api::strict(&kept.server);
     let none = Auth::default();
     let path = format!("/agent/join/{}", kept.id);
     let question = json!({"secret": kept.secret, "proof": kept.proof});
@@ -160,11 +183,14 @@ async fn wait(kept: Kept, mut shown: bool, news: &impl Fn(News), mut stop: onesh
     let mut accepted = false;
     loop {
         if !accepted {
-            match api.post(&path, question.clone(), &none).await {
+            let said = api.post(&path, question.clone(), &none).await;
+            // The first time tells the server the secret, and nobody can have accepted before that.
+            // From then on the code is on both screens, also when this answer was lost.
+            let first = !std::mem::replace(&mut shown, true);
+            match said {
                 Ok(answer) => match answer["state"].as_str() {
-                    Some("waiting") => shown = true,
-                    // Nobody can have compared a code that was not shown yet.
-                    Some("accepted") if shown => {
+                    Some("waiting") => {}
+                    Some("accepted") if !first => {
                         let device = &answer["device"];
                         let device_id = device["id"].as_str().and_then(|id| Uuid::parse_str(id).ok()).ok_or_else(unreadable)?;
                         let name = device["name"].as_str().unwrap_or_default().to_owned();
@@ -187,14 +213,11 @@ async fn wait(kept: Kept, mut shown: bool, news: &impl Fn(News), mut stop: onesh
             }
         }
         if Instant::now() > until {
-            return Err(ApiError::new("JOIN_GONE", "Your server gave no answer in time. Check it and ask again."));
+            return Err(ApiError::new("JOIN_TIMEOUT", "There was no answer in time. Check your server and ask again."));
         }
         tokio::select! {
             word = &mut stop => {
-                if word.is_ok() {
-                    let _ = api.post(&format!("{path}/leave"), json!({"secret": kept.secret}), &none).await;
-                }
-                return Ok(());
+                return Ok(word.is_ok());
             }
             () = tokio::time::sleep(EVERY) => {}
         }
@@ -208,7 +231,9 @@ impl Core {
 
     /// Asks a server to add this computer. Answered with `state` (its `asking` holds the code) and
     /// in the end with a `state` that says enrolled, or an `error` and a `state` without `asking`.
-    pub(super) fn ask_to_join(&mut self, address: &str, name: &str, unattended: bool) {
+    pub(super) fn ask_to_join(&mut self, address: &str, name: &str, unattended: bool, mark: String) {
+        // Whatever comes of this one, an earlier request is over.
+        self.stop_asking();
         let refused = if !self.config.can_host || self.config.trial {
             Some(("CANNOT_HOST", "This computer is not shared by this app."))
         } else if self.enrolled() {
@@ -223,11 +248,11 @@ impl Core {
                 return self.emit_state();
             }
         };
-        self.stop_asking();
         let name = if name.trim().is_empty() { self.config.computer_name.trim() } else { name.trim() };
         let about = json!({"name": name, "platform": self.config.platform, "os_version": self.config.os_version, "agent_version": self.config.app_version});
-        let request = Request { server: server.clone(), about, unattended, hardware: self.config.hardware.clone() };
-        let (number, stopped, tell) = self.start_asking(Asking { server, code: String::new(), confirm: false }, unattended, None);
+        let request = Request { server: server.clone(), about, unattended, request: mark.clone(), hardware: self.config.hardware.clone() };
+        let (number, stopped, tell) =
+            self.start_asking(Asking { server, code: String::new(), confirm: false, request: mark }, unattended, None);
         log!("this computer asks to be added (request {number})");
         tokio::spawn(async move {
             let done = match ask(request, &tell).await {
@@ -252,11 +277,13 @@ impl Core {
             return;
         }
         let age = now_unix().saturating_sub(kept.since);
-        let key = self.key.clone().filter(|_| self.config.can_host && !self.enrolled() && age < AT_MOST);
-        let Some(key) = key else { return self.forget_asking() };
-        // Known to the request only, until the yes.
-        self.key = None;
-        let shown = Asking { server: kept.server.clone(), code: kept.code.clone(), confirm: false };
+        let key = Key::from_kept(&kept.key, self.config.hardware.as_ref()).map(Arc::new);
+        let Some(key) = key else { return self.store.forget_asking() };
+        if !self.config.can_host || self.enrolled() || age >= AT_MOST {
+            key.destroy();
+            return self.store.forget_asking();
+        }
+        let shown = Asking { server: kept.server.clone(), code: kept.code.clone(), confirm: false, request: kept.request.clone() };
         let (number, stopped, tell) = self.start_asking(shown, kept.unattended, Some(key));
         log!("this computer goes on asking to be added (request {number})");
         tokio::spawn(async move {
@@ -289,37 +316,40 @@ impl Core {
             if let Some(key) = asked.key.take() {
                 key.destroy();
             }
-            self.forget_asking();
+            self.store.forget_asking();
         }
     }
 
-    fn forget_asking(&mut self) {
-        self.store.forget_asking();
-        if !self.enrolled() {
-            self.forget_key();
-            let _ = self.store.forget_device();
-        }
-    }
-
-    /// The person here says that the server's web page shows the same code.
-    pub(super) fn confirm_asking(&mut self) {
-        if let Some(accepted) = self.asked.as_mut().and_then(|asked| asked.accepted.take()) {
+    /// The person here says that the server's web page shows this code. A word about another
+    /// request counts for nothing.
+    pub(super) fn confirm_asking(&mut self, code: &str) {
+        if let Some(accepted) = self.asked.as_mut().filter(|asked| asked.shown.code == code).and_then(|asked| asked.accepted.take()) {
             self.take_accepted(accepted);
         }
     }
 
     fn take_accepted(&mut self, accepted: Accepted) {
-        let Some(Asked { shown, unattended, key: Some(key), .. }) = self.asked.take() else { return };
+        let Some(Asked { shown, unattended, key: Some(key), stop, .. }) = self.asked.take() else { return };
+        // Accepted there and not kept here: the server is told, so that no dead entry stays.
+        let leave = || {
+            if let Some(stop) = stop {
+                let _ = stop.send(());
+            }
+        };
         self.store.forget_asking();
         self.take_server(&shown.server, &accepted.info);
         if self.identity.server != shown.server {
             // It said why itself.
             key.destroy();
+            leave();
             return self.emit_state();
         }
         match self.take_device(key, accepted.device_id, accepted.name, unattended) {
             Ok(()) => log!("this computer was accepted on the server's web page"),
-            Err(error) => self.api_error(&error, None),
+            Err(error) => {
+                leave();
+                self.api_error(&error, None);
+            }
         }
         self.emit_state();
     }
@@ -337,14 +367,13 @@ impl Core {
             News::Kept(kept) => {
                 asked.shown.code = kept.code.clone();
                 // Without this it still works, only not across a new start of the program.
-                let saved = asked.key.as_ref().map_or(Ok(()), |key| key.save(&self.store)).and_then(|()| self.store.save_asking(&kept));
-                if let Err(error) = saved {
+                if let Err(error) = self.store.save_asking(&kept) {
                     log!("the request to be added could not be kept: {error:#}");
                 }
                 self.emit_state();
             }
             News::Failed(error) => {
-                // The server no longer has it: nothing is taken back there.
+                // The task that asked is over, and told the server itself.
                 asked.stop = None;
                 self.stop_asking();
                 self.api_error(&error, None);

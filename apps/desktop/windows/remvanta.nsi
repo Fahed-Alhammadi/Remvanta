@@ -212,6 +212,12 @@ Function ServicePageLeave
       MessageBox MB_OK|MB_ICONEXCLAMATION "Type your server's address, or untick the box."
       Abort
     ${EndIf}
+    ; Without https the code has to be compared once more, which this window cannot ask for.
+    StrCpy $R9 $Server 7
+    ${If} $R9 == "http://"
+      MessageBox MB_OK|MB_ICONEXCLAMATION "This page needs an address that starts with https://. For a server without https, untick the box, finish, and add this PC in ${APP}."
+      Abort
+    ${EndIf}
     ; The address is handed to the setup step between quotes: it must have none itself.
     StrCpy $R7 0
     ${Do}

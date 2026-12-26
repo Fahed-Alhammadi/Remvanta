@@ -193,6 +193,19 @@ wait $! || fail "the second computer could not be added: $(tail -2 "$WORK/den.lo
 grep -q "code $CODE\$" "$WORK/den.log" || fail "the computer showed another code than the console ($CODE): $(grep code "$WORK/den.log")"
 echo "ok: a computer that asks is added when the owner accepts it, both show the code $CODE, and a rejected one is not added"
 agent old --update-version 0.2.0 join "$(line)" "Old laptop" --ask >"$WORK/old.log" 2>&1 || fail "the third computer could not be added: $(tail -2 "$WORK/old.log")"
+# A program that ends while it waits goes on with the same request, as the service's helper does when someone signs in.
+docker exec -d "$HOSTS" sh -c "exec $AGENT --state /work/kept ask $ASKED 'Kept PC' >/work/kept-1.log 2>&1"
+i=0
+until grep -q '^code ' "$WORK/kept-1.log" 2>/dev/null; do i=$((i + 1)); [ "$i" -le 60 ] || fail "the computer that is to be stopped shows no code"; sleep 0.5; done
+docker exec "$HOSTS" pkill -9 -f '[s]tate /work/kept'
+docker exec -d "$HOSTS" sh -c "exec $AGENT --state /work/kept host --unattended --test-pattern >/work/kept-2.log 2>&1"
+CODE=$(owner accept "Kept PC") || fail "the request was gone after the program ended"
+grep -q "^code $CODE\$" "$WORK/kept-1.log" || fail "the request that went on has another code"
+i=0
+until grep -q '"device_id": *"' "$WORK/kept/identity.json" 2>/dev/null; do i=$((i + 1)); [ "$i" -le 60 ] || fail "the program that was started again did not hear the yes: $(tail -2 "$WORK/kept-2.log" | cut -c1-300)"; sleep 0.5; done
+[ ! -e "$WORK/kept/asking.json" ] || fail "the request was not forgotten once the computer was added"
+docker exec "$HOSTS" pkill -f '[s]tate /work/kept'
+echo "ok: a program that ended while it waited went on with the same code and was added"
 printf 'from the front desk' >"$WORK/asked-clipboard.txt"
 # The test agent's `host` sets the switch each time it starts: on only with --unattended.
 docker exec -d "$HOSTS" sh -c "exec $AGENT --state /work/asked host --approve --test-pattern --input-log /work/asked-input.log --clipboard-file /work/asked-clipboard.txt >>/work/asked.log 2>&1"

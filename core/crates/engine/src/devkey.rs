@@ -107,6 +107,26 @@ impl Key {
         }
     }
 
+    /// The key as it is kept while a server has not said yes to it: the word for where it is, and the
+    /// key itself or its handle.
+    pub fn kept(&self) -> (String, String) {
+        let bytes = match self {
+            Key::Software(key) => protocol::encode(&key.to_bytes()),
+            Key::Hardware { handle, .. } => protocol::encode(handle),
+        };
+        (self.protection().to_owned(), bytes)
+    }
+
+    pub fn from_kept(kept: &(String, String), hardware: Option<&Hardware>) -> Option<Key> {
+        let bytes = protocol::decode(&kept.1).ok()?;
+        if kept.0 == "software" {
+            return DeviceKey::from_bytes(&bytes).ok().map(Key::Software);
+        }
+        let store = hardware?;
+        let public = store.0.public_key(&bytes)?;
+        Some(Key::Hardware { handle: bytes, public, store: store.clone() })
+    }
+
     /// Removes the key from the hardware. The files are the store's to remove.
     pub fn destroy(&self) {
         if let Key::Hardware { handle, store, .. } = self {

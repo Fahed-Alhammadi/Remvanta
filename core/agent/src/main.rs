@@ -298,14 +298,16 @@ fn main() -> Result<()> {
                 server: args.get(1).context("ask URL")?.clone(),
                 name: args.get(2).cloned().unwrap_or_default(),
                 unattended: !ask,
+                request: String::new(),
             });
-            let mut said = false;
+            let shown = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+            let seen = shown.clone();
             wait(
                 "someone to accept this computer",
                 16 * 60,
                 Box::new(move |e| match e {
-                    Event::State { asking: Some(asking), .. } if !asking.code.is_empty() && !said => {
-                        said = true;
+                    Event::State { asking: Some(asking), .. } if !asking.code.is_empty() && seen.lock().expect("code").is_empty() => {
+                        *seen.lock().expect("code") = asking.code.clone();
                         println!("code {}", asking.code);
                         None
                     }
@@ -315,7 +317,7 @@ fn main() -> Result<()> {
                 }),
             )?;
             // Over plain http the core wants to hear that the codes are the same. Whoever runs this compares them.
-            engine.send(Command::ConfirmAsking);
+            engine.send(Command::ConfirmAsking { code: shown.lock().expect("code").clone() });
             engine.send(Command::State);
             wait(
                 "this computer to be added",

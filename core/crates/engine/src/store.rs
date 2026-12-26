@@ -116,8 +116,7 @@ impl Store {
         self.read("identity.json").and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
 
-    /// A request to be added to a server that is not answered yet. Its key is the device key, which
-    /// counts only with a device id.
+    /// A request to be added to a server that is not answered yet, with the key it was made with.
     pub(crate) fn asking(&self) -> Option<crate::runtime::Kept> {
         serde_json::from_slice(&self.read("asking.json")?).ok()
     }

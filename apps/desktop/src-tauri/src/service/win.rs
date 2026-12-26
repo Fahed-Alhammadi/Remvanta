@@ -43,7 +43,9 @@ use windows_sys::Win32::System::Threading::{
     QueryFullProcessImageNameW, STARTUPINFOW, SetEvent, TerminateProcess, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
-use windows_sys::Win32::UI::WindowsAndMessaging::{MB_DEFBUTTON2, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO, MessageBoxW,
+};
 
 use super::banner::{self, Banner};
 use super::direct;
@@ -118,6 +120,9 @@ pub fn run(word: Word) -> i32 {
 /// An administrator's command: for the app that waits at the other end of a pipe, or for a
 /// person at a terminal.
 fn administrator(word: Word) -> i32 {
+    // The app has no console of its own. What is said on the way, such as the code, goes to the terminal.
+    // SAFETY: no arguments to get wrong; without a terminal it does nothing.
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if let Some(name) = direct::talk_name(&arguments) {
         return match open_talk(&name) {
@@ -250,6 +255,25 @@ pub fn converse<T>(service: bool, words: &str, talk: impl FnOnce(&mut direct::Ta
     let mut both = joined(pipe)?;
     // The first thing it says is whether its own command worked.
     both.answer().and_then(|_| talk(&mut both))
+}
+
+/// Whether the web page shows the same code. A terminal does not wait for this program and would take
+/// the typed answer itself, so a window asks. Where the input was given with the command (a script, SSH),
+/// that is read.
+fn same_code(code: &str) -> Result<bool, String> {
+    use std::io::IsTerminal;
+    use std::os::windows::io::AsRawHandle;
+    let input = std::io::stdin();
+    if !input.as_raw_handle().is_null() && !input.is_terminal() {
+        return host::same_code_typed(code);
+    }
+    let (text, title) = (wide(&host::same_code_question(code)), wide("Remvanta"));
+    let kind = MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST;
+    // SAFETY: both texts end with a zero and live until the call returns.
+    match unsafe { MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), kind) } {
+        0 => Err("Nobody could be asked whether the code is the same. Run this in a terminal on the PC.".into()),
+        answer => Ok(answer == IDYES),
+    }
 }
 
 /// An administrator's command says what happened, in the terminal it was typed in.
@@ -537,7 +561,7 @@ fn join(server: &str, name: Option<&str>, ask: bool) -> Result<String, String> {
     if !service_exists() {
         return Err("Install the service first: remvanta service-install".into());
     }
-    host::join(&state_dir(), server, name, ask, !std::env::args().any(|word| word == super::NO_WAIT))
+    host::join(&state_dir(), server, name, ask, !std::env::args().any(|word| word == super::NO_WAIT), same_code)
 }
 
 // ---------------------------------------------------------------- Ctrl+Alt+Delete

@@ -46,13 +46,18 @@ type joinLimits struct {
 
 func joinLimitsFor(open bool) joinLimits {
 	if open {
-		return joinLimits{perAddress: 10, waiting: 20, silent: 40, asks: 200}
+		return joinLimits{perAddress: 10, waiting: 40, silent: 80, asks: 2000}
 	}
 	return joinLimits{perAddress: 5, waiting: 10, silent: 20, asks: 60}
 }
 
-// joinsPerAddress is how many new ones one address may send in joinTTL.
-const joinsPerAddress = 20
+const (
+	// joinsPerAddress is how many new ones one address may send in joinTTL.
+	joinsPerAddress = 20
+	// joinsAtHome is the room kept, while the window is open, for computers at the same address
+	// as the person who has it open. Nobody elsewhere can use it up.
+	joinsAtHome = 50
+)
 
 type joinRequest struct {
 	ID           uuid.UUID `json:"id"`
@@ -79,8 +84,10 @@ type joins struct {
 	mu        sync.Mutex
 	all       map[uuid.UUID]*joinRequest
 	openUntil time.Time
+	openFrom  string // the address group of the person who has the window open
 	since     time.Time // when the counts below began
 	asks      int
+	home      int
 	from      map[string]int
 }
 
@@ -101,11 +108,17 @@ func (j *joins) sweep(now time.Time) (ranOut []joinRequest) {
 func (j *joins) add(r *joinRequest, now time.Time) bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	limits := joinLimitsFor(now.Before(j.openUntil))
+	open := now.Before(j.openUntil)
+	limits := joinLimitsFor(open)
 	if now.Sub(j.since) > joinTTL {
-		j.since, j.asks, j.from = now, 0, map[string]int{}
+		j.since, j.asks, j.home, j.from = now, 0, 0, map[string]int{}
 	}
 	from := addressGroup(r.IP)
+	if open && from == j.openFrom && !r.ThroughProxy && j.home < joinsAtHome {
+		j.home++
+		j.all[r.ID] = r
+		return true
+	}
 	fromAddress, waiting, silent := 0, 0, 0
 	for _, other := range j.all {
 		switch other.state {
@@ -120,7 +133,11 @@ func (j *joins) add(r *joinRequest, now time.Time) bool {
 			fromAddress++
 		}
 	}
-	if j.asks >= limits.asks || j.from[from] >= joinsPerAddress || fromAddress >= limits.perAddress || waiting >= limits.waiting || silent >= limits.silent {
+	if j.asks >= limits.asks || waiting >= limits.waiting || silent >= limits.silent {
+		return false
+	}
+	// A proxy's address stands for everybody behind it: no limit for one address then.
+	if !r.ThroughProxy && (j.from[from] >= joinsPerAddress || fromAddress >= limits.perAddress) {
 		return false
 	}
 	j.asks++
@@ -238,7 +255,7 @@ func (s *Server) agentAskToJoin(q *request) error {
 		ExpiresAt: now.Add(joinRevealTTL), keyProtection: body.KeyProtection, commitment: commitment, nonce: secure.RandomBytes(32), publicKey: raw,
 		ThroughProxy: q.r.Header.Get("X-Forwarded-For") != "" && s.clientIP(q.r.RemoteAddr, "") == q.ip}
 	if !s.joins.add(r, now) {
-		return &apiError{Status: http.StatusTooManyRequests, Code: "JOIN_FULL", Message: "Too many computers ask right now. Open \"Add device\" on the server's web page, keep it open, and try again.", Retry: time.Minute}
+		return &apiError{Status: http.StatusTooManyRequests, Code: "JOIN_FULL", Message: "Too many computers ask right now. Keep \"Add device\" open on the server's web page and try again in a few minutes.", Retry: time.Minute}
 	}
 	return q.json(http.StatusCreated, map[string]any{"id": r.ID, "nonce": secure.Encode(r.nonce), "expires_at": now.Add(joinTTL)})
 }
@@ -353,7 +370,7 @@ func (s *Server) listJoins(q *request) error {
 	items := []joinRequest{}
 	s.joins.mu.Lock()
 	if q.r.URL.Query().Get("adding") == "true" {
-		s.joins.openUntil = s.now().Add(joinWindow)
+		s.joins.openUntil, s.joins.openFrom = s.now().Add(joinWindow), addressGroup(q.ip)
 	}
 	for _, r := range s.joins.all {
 		if r.state == "waiting" {

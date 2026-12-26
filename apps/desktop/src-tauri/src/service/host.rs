@@ -76,6 +76,8 @@ struct Joining {
     unattended: bool,
     /// It waits for a person who accepts the PC on the server's web page.
     asks: bool,
+    /// The mark its request carries, so that no other request answers for it.
+    request: String,
     /// The code was passed on to the administrator's command.
     told: bool,
     /// The server said yes, and the command was told to ask the person for the last word.
@@ -93,12 +95,13 @@ fn start_join(engine: &Engine, value: &serde_json::Value) -> Option<Joining> {
     let name = value["name"].as_str().unwrap_or_default().to_owned();
     let unattended = value["unattended"].as_bool().unwrap_or(true);
     let asks = !server.contains('#');
+    let request = Uuid::new_v4().simple().to_string();
     if asks {
-        engine.send(Command::AskToJoin { server, name, unattended });
+        engine.send(Command::AskToJoin { server, name, unattended, request: request.clone() });
     } else {
         engine.send(Command::Join { line: server, name, unattended });
     }
-    Some(Joining { since: Instant::now(), unattended, asks, told: false, confirming: false, problem: String::new() })
+    Some(Joining { since: Instant::now(), unattended, asks, request, told: false, confirming: false, problem: String::new() })
 }
 
 fn take_join(folder: &Path, engine: &Engine, waiting: &mut Option<Joining>) {
@@ -115,8 +118,24 @@ fn take_confirm(folder: &Path, engine: &Engine) {
     let word = folder.join("confirm.json");
     let Ok(text) = std::fs::read_to_string(&word) else { return };
     let _ = std::fs::remove_file(&word);
-    let same = serde_json::from_str::<serde_json::Value>(&text).unwrap_or_default()["same"] == true;
-    engine.send(if same { Command::ConfirmAsking } else { Command::StopAsking });
+    let word: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    let code = word["code"].as_str().unwrap_or_default().to_owned();
+    engine.send(if word["same"] == true { Command::ConfirmAsking { code } } else { Command::StopAsking });
+}
+
+/// Asks the person at the terminal. No answer at all is not a no: it says that nobody could be asked.
+pub fn same_code_typed(code: &str) -> Result<bool, String> {
+    println!("{} Type yes:", same_code_question(code));
+    let mut word = String::new();
+    match std::io::stdin().read_line(&mut word) {
+        Ok(read) if read > 0 => Ok(matches!(word.trim().to_ascii_lowercase().as_str(), "yes" | "y")),
+        _ => Err("Nobody could be asked whether the code is the same. Run this in a terminal.".into()),
+    }
+}
+
+/// Over plain http anybody on the network could have said yes in the server's name.
+pub fn same_code_question(code: &str) -> String {
+    format!("The server says yes, but its address has no https. Did you accept this PC on its web page, and was the code there {code}?")
 }
 
 fn answer_join(folder: &Path, value: serde_json::Value) {
@@ -129,14 +148,23 @@ const NO_HTTPS: &str = "Without https this PC is added by an administrator in a 
 
 /// Adds the computer to a server. The helper does it, not the administrator's command:
 /// the computer's key belongs to the service's account. `ask`: the PC is added with
-/// "connect when nobody is here" off. Without `wait` it is done once the PC has asked.
-pub fn join(folder: &Path, server: &str, name: Option<&str>, ask: bool, wait: bool) -> Result<String, String> {
+/// "connect when nobody is here" off. Without `wait` it is done once the PC has asked. `same` puts the
+/// question whether the web page shows this code to the person who runs the command.
+pub fn join(
+    folder: &Path,
+    server: &str,
+    name: Option<&str>,
+    ask: bool,
+    wait: bool,
+    same: impl Fn(&str) -> Result<bool, String>,
+) -> Result<String, String> {
     // Nobody could be asked for the last word there: say so before anything is sent.
     if !wait && !server.contains('#') && server.trim_start().to_ascii_lowercase().starts_with("http://") {
         return Err(NO_HTTPS.into());
     }
     let (request, answer) = (folder.join("join.json"), folder.join("join-result.json"));
     let _ = std::fs::remove_file(&answer);
+    let _ = std::fs::remove_file(folder.join("confirm.json"));
     // "line" is what the service up to 0.10 reads: it can still be the one that runs.
     let text = serde_json::json!({ "server": server, "line": server, "name": name.unwrap_or_default(), "unattended": !ask }).to_string();
     std::fs::write(&request, text).map_err(|e| format!("{}: {e} (run this as an administrator)", request.display()))?;
@@ -154,18 +182,14 @@ pub fn join(folder: &Path, server: &str, name: Option<&str>, ask: bool, wait: bo
                 until = Instant::now() + ASKING_AT_MOST;
                 continue;
             }
-            if value["confirm"].as_bool() == Some(true) {
+            if let Some(code) = value["confirm"].as_str() {
                 if !wait {
                     return Err(NO_HTTPS.into());
                 }
-                // Over plain http anybody on the network could have said yes in the server's name.
-                println!(
-                    "The server says yes, but its address has no https. Does its web page show the same code, and did you accept it there? Type yes:"
-                );
-                let mut word = String::new();
-                let sure =
-                    std::io::stdin().read_line(&mut word).is_ok() && matches!(word.trim().to_ascii_lowercase().as_str(), "yes" | "y");
-                std::fs::write(folder.join("confirm.json"), serde_json::json!({ "same": sure }).to_string()).map_err(|e| e.to_string())?;
+                let word = same(code);
+                let said = serde_json::json!({ "same": matches!(word, Ok(true)), "code": code }).to_string();
+                std::fs::write(folder.join("confirm.json"), said).map_err(|e| e.to_string())?;
+                word?;
                 until = Instant::now() + Duration::from_secs(60);
                 continue;
             }
@@ -309,11 +333,12 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
                 ..
             }) => {
                 // The core goes on with a request that another helper had out: whoever waits for it hears on.
-                if joining.is_none() && asking.is_some() {
+                if let (None, Some(asking)) = (&joining, &asking) {
                     joining = Some(Joining {
                         since: Instant::now(),
                         unattended,
                         asks: true,
+                        request: asking.request.clone(),
                         told: false,
                         confirming: false,
                         problem: String::new(),
@@ -321,9 +346,11 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
                 }
                 if let Some(now) = &mut joining {
                     let over = match &asking {
+                        // Another request than the one it waits for: an older one, or a hand-over's.
+                        Some(asking) if !now.asks || asking.request != now.request => false,
                         Some(asking) => {
                             if asking.confirm && !std::mem::replace(&mut now.confirming, true) {
-                                answer_join(&folder, serde_json::json!({ "confirm": true }));
+                                answer_join(&folder, serde_json::json!({ "confirm": asking.code }));
                             } else if !asking.code.is_empty() && !std::mem::replace(&mut now.told, true) {
                                 answer_join(&folder, serde_json::json!({ "code": asking.code }));
                             }

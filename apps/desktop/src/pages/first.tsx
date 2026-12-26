@@ -33,7 +33,7 @@ export function Waiting({ asking, thisComputer }: { asking: Asking; thisComputer
         <p className="asking-code mono" aria-label={`Code ${asking.code}`}>{asking.code}</p>
         <div className="row end">
           <button className="button secondary" type="button" onClick={stop}>No</button>
-          <button className="button primary" type="button" onClick={() => void send({ cmd: "confirm_asking" })}>Yes, the same code</button>
+          <button className="button primary" type="button" onClick={() => void send({ cmd: "confirm_asking", code: asking.code })}>Yes, the same code</button>
         </div>
       </section>
     );

@@ -399,7 +399,7 @@ fn join(server: &str, name: Option<&str>, ask: bool) -> Result<String, String> {
     if !serving() {
         return Err("Install the service first: sudo remvanta service-install".into());
     }
-    host::join(&state_dir(), server, name, ask, !std::env::args().any(|word| word == super::NO_WAIT))
+    host::join(&state_dir(), server, name, ask, !std::env::args().any(|word| word == super::NO_WAIT), host::same_code_typed)
 }
 
 fn set_unattended(on: bool) -> Result<String, String> {

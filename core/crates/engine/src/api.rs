@@ -52,6 +52,18 @@ impl Api {
         Api { http, base: format!("{}/api/v1", server.trim_end_matches('/')) }
     }
 
+    /// For a server that is not known yet: it goes nowhere but to the address the person typed. A
+    /// redirect could lead from https to an address where anybody can answer.
+    pub fn strict(server: &str) -> Self {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(20))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(concat!("Remvanta/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .expect("the HTTP client");
+        Api { http, ..Api::new(server) }
+    }
+
     pub async fn call(&self, method: &str, path: &str, body: Option<Value>, auth: &Auth) -> Result<Value, ApiError> {
         let method = reqwest::Method::from_bytes(method.as_bytes()).map_err(|_| ApiError::new("BAD_METHOD", "bad method"))?;
         let mut request = self.http.request(method, format!("{}{}", self.base, path));
@@ -69,6 +81,24 @@ impl Api {
             ..ApiError::new("UNREACHABLE", "Cannot reach your server. Check the connection and try again.")
         })?;
         let status = response.status().as_u16();
+        if response.status().is_redirection() {
+            let to = response
+                .headers()
+                .get("location")
+                .and_then(|to| to.to_str().ok())
+                .and_then(|to| to.split("/api/v1").next())
+                .unwrap_or_default();
+            return Err(ApiError {
+                status,
+                ..ApiError::new(
+                    "REDIRECTED",
+                    &format!(
+                        "This address leads to another one{}. Type that address.",
+                        if to.is_empty() { String::new() } else { format!(": {to}") }
+                    ),
+                )
+            });
+        }
         let bytes = response.bytes().await.map_err(|_| ApiError::new("UNREACHABLE", "The connection to your server was lost."))?;
         let value: Value = if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).unwrap_or(Value::Null) };
         if (200..300).contains(&status) {

@@ -255,6 +255,38 @@ func TestAFloodOfRequestsKeepsNobodyOut(t *testing.T) {
 	hn.ask("192.0.2.2", "Next")
 }
 
+func TestTheOwnersOwnNetworkHasRoomOfItsOwn(t *testing.T) {
+	hn := newHarness(t)
+	admin, _, _ := hn.owner() // at 198.51.100.7
+	admin.do("GET", "/join-requests?adding=true", nil, 200)
+	for i := 0; i < joinLimitsFor(true).silent; i++ {
+		hn.ask(fmt.Sprintf("192.0.2.%d", i%200+1), "Flood")
+	}
+	hn.full("203.0.113.5")
+	hn.joinState(hn.ask("198.51.100.7", "At home"), 200)
+	hn.advance(joinWindow + time.Second)
+	hn.full("198.51.100.7")
+}
+
+func TestAProxyThatIsNotTrustedIsNotOneComputer(t *testing.T) {
+	hn := newHarness(t)
+	admin, _, _ := hn.owner()
+	for i := range joinLimitsFor(false).perAddress + 2 {
+		d := &testDevice{}
+		d.key, d.pub = newKey(t)
+		c := hn.client()
+		c.ip, c.header = "172.18.0.1", map[string]string{"X-Forwarded-For": "203.0.113.5"}
+		a := &asking{d: d, secret: secure.RandomBytes(32), ip: c.ip}
+		res := c.do("POST", "/agent/join", hn.askBody(d, a.secret, fmt.Sprint("PC ", i)), 201)
+		a.id = res.body["id"].(string)
+		a.nonce, _ = secure.Decode(res.body["nonce"].(string))
+		hn.joinState(a, 200)
+	}
+	if got := hn.waiting(admin); got[0]["through_proxy"] != true {
+		t.Fatalf("the person is not told that the address is a proxy's: %v", got[0])
+	}
+}
+
 func TestGuessingAtTheCodeIsBounded(t *testing.T) {
 	hn := newHarness(t)
 	// Leaving before the secret was shown frees nothing.
