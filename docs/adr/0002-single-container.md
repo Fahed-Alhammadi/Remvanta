@@ -33,7 +33,8 @@ A user edits two short files, `docker-compose.yaml` and `.env`.
 | 5349 | TCP | TURN over TLS, optional (on when a certificate is in `/certs`) |
 | 49160 to 49179 | UDP | Relayed sessions, one or two ports each |
 
-A deployment used only on a LAN or VPN needs the first row only.
+Changed 2026-12-26 ([0021](0021-one-server-one-page.md)): a deployment used only on a LAN needs 3478 too. A browser hides its address there,
+and without 3478 some connections find no path. Until then this said that the first row was enough.
 
 ## Costs accepted
 

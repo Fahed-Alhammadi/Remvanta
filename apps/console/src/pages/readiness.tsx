@@ -6,13 +6,15 @@ import { listed, missing, remarks } from "../readiness";
 import type { Missing } from "../readiness";
 import { useSession } from "../session";
 import { Badge, Empty, Link, LoadError, PageHead, StaleNote } from "../ui";
+import { AllowFullControl, lackingPolicies } from "./fullcontrol";
 
-export interface Checked { device: Device; missing: Missing[]; remarks: string[] }
+export interface Checked { device: Device; missing: Missing[]; remarks: string[]; policy?: Policy }
 
 /** One computer against the policy of its group. */
 export function check(device: Device, version: string, groups: Group[], policies: Policy[]): Checked {
   const group = groups.find((g) => g.id === device.group_id);
-  return { device, missing: missing(device, { version, policy: policies.find((p) => p.id === group?.policy_id) }), remarks: remarks(device) };
+  const policy = policies.find((p) => p.id === group?.policy_id);
+  return { device, missing: missing(device, { version, policy }), remarks: remarks(device), policy };
 }
 
 /** Every computer with what it lacks. For owners and admins: the policies are part of it, and nobody else may read them. */
@@ -60,6 +62,7 @@ export function Readiness() {
       <nav className="crumbs" aria-label="Breadcrumb"><Link to="/devices">Devices</Link><span aria-hidden="true">/</span><span>Ready to be reached</span></nav>
       <PageHead title="Ready to be reached" sub={all?.length ? `${ready} of ${all.length} ${all.length === 1 ? "computer" : "computers"} can be used from here with nobody there, as far as this server knows.` : "Which computers can be used from here with nobody there."} />
       <StaleNote show={list.stale} retry={list.reload} />
+      <AllowFullControl policies={lackingPolicies(all ?? [])} reload={list.reload} />
       {list.error && !all ? <div className="panel"><LoadError error={list.error} retry={list.reload} /></div>
         : !all ? <div className="panel panel-body" aria-busy="true"><span className="skeleton w2" /></div>
         : all.length === 0 ? <div className="panel"><Empty icon="monitor" title="No devices yet" action={<Link to="/devices" className="button secondary">Go to Devices</Link>}>Add a computer first.</Empty></div>

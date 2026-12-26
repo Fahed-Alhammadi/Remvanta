@@ -45,8 +45,6 @@ const APART: Duration = Duration::from_secs(20 * 60 * 60);
 pub struct Needs {
     /// Connected to its server.
     pub online: bool,
-    /// Its port for direct connections is open.
-    pub listening: bool,
     /// The service has a screen to share.
     pub screen: bool,
 }
@@ -66,9 +64,11 @@ pub struct Works {
     /// Its core runs.
     pub running: bool,
     pub online: bool,
+    /// The same as `online`, set in `to_say` and nowhere else. The versions 0.8 to 0.10 had direct
+    /// connections, and one whose port was open takes no version that does not say this. It stays
+    /// for as long as one of them may still update. `port_taken`, which they also read, is never
+    /// said: they would take it for a yes on a computer that nobody could reach any more.
     pub listening: bool,
-    /// The port for direct connections is held by another program: no version could open it.
-    pub port_taken: bool,
     /// Linux service: what is on the screen now cannot be shared, by any version.
     pub no_screen: bool,
 }
@@ -134,18 +134,13 @@ impl Watch<'_> {
         // Without a screen no version has a helper, and without one none is reached. Then it is
         // only asked to run.
         let online = works.online || works.no_screen;
-        let listening = works.listening || works.port_taken || works.no_screen;
         let ran = *self.ran.get_or_insert(at);
-        if self.needs.online && !online || self.needs.listening && !listening {
+        if self.needs.online && !online {
             self.good = None;
             if at <= ran + self.limits.reach {
                 return Verdict::Wait;
             }
-            return Verdict::Failed(if self.needs.online && !online {
-                "it did not connect to the server"
-            } else {
-                "it did not open the port for direct connections"
-            });
+            return Verdict::Failed("it did not connect to the server");
         }
         let good = *self.good.get_or_insert(at);
         if at >= good + self.limits.steady { Verdict::Works } else { Verdict::Wait }
@@ -455,10 +450,17 @@ pub fn stay_marked(trial: &Path) {
     end_in_time();
 }
 
+/// What is written down. `broken`: how a test makes this version a bad one.
+fn to_say(works: &Works, broken: impl FnOnce(&mut Works)) -> Works {
+    let mut works = works.clone();
+    broken(&mut works);
+    works.listening = works.online;
+    works
+}
+
 /// Says how it stands, in one step, so the reader never finds half a file.
 pub fn tell(trial: &Path, works: &Works) {
-    let mut works = works.clone();
-    crate::hooks::trial_says(&mut works);
+    let works = to_say(works, crate::hooks::trial_says);
     let draft = trial.join("works.new");
     // Windows refuses to replace a file that is being read just then.
     for _ in 0..20 {
@@ -488,14 +490,14 @@ mod tests {
     }
 
     fn works() -> Works {
-        Works { version: "0.8.0".into(), running: true, online: true, listening: true, port_taken: false, no_screen: false }
+        Works { version: "0.8.0".into(), running: true, online: true, ..Works::default() }
     }
 
     fn at(seconds: u64) -> Duration {
         Duration::from_secs(seconds)
     }
 
-    const BOTH: Needs = Needs { online: true, listening: true, screen: true };
+    const BOTH: Needs = Needs { online: true, screen: true };
 
     #[test]
     fn a_version_works_when_what_worked_before_works_for_a_while() {
@@ -530,20 +532,14 @@ mod tests {
 
     #[test]
     fn a_version_that_cannot_be_reached_has_failed_but_only_if_this_computer_was() {
-        for lost in [Works { online: false, ..works() }, Works { listening: false, ..works() }] {
-            let mut watch = watching(BOTH);
-            assert_eq!(watch.look(at(10), true, Some(&lost)), Verdict::Wait);
-            assert_eq!(watch.look(at(100), true, Some(&lost)), Verdict::Wait);
-            assert!(matches!(watch.look(at(101), true, Some(&lost)), Verdict::Failed(_)));
-        }
-        let mut taken = watching(BOTH);
-        let held = Works { listening: false, port_taken: true, ..works() };
-        taken.look(at(5), true, Some(&held));
-        assert_eq!(taken.look(at(25), true, Some(&held)), Verdict::Works, "another program must not keep a version out");
+        let lost = Works { online: false, ..works() };
+        let mut watch = watching(BOTH);
+        assert_eq!(watch.look(at(10), true, Some(&lost)), Verdict::Wait);
+        assert_eq!(watch.look(at(100), true, Some(&lost)), Verdict::Wait);
+        assert!(matches!(watch.look(at(101), true, Some(&lost)), Verdict::Failed(_)));
         let mut offline = watching(Needs::default());
-        let alone = Works { online: false, listening: false, ..works() };
-        offline.look(at(5), true, Some(&alone));
-        assert_eq!(offline.look(at(25), true, Some(&alone)), Verdict::Works, "a repair of the connection must get in");
+        offline.look(at(5), true, Some(&lost));
+        assert_eq!(offline.look(at(25), true, Some(&lost)), Verdict::Works, "a repair of the connection must get in");
     }
 
     #[test]
@@ -566,7 +562,7 @@ mod tests {
 
     #[test]
     fn a_screen_that_went_away_says_nothing_about_the_version() {
-        let gone = Works { online: false, listening: false, no_screen: true, ..works() };
+        let gone = Works { online: false, no_screen: true, ..works() };
         let mut watch = watching(BOTH);
         assert_eq!(watch.look(at(5), true, Some(&gone)), Verdict::Wait);
         assert_eq!(watch.look(at(20), true, Some(&gone)), Verdict::Wait);
@@ -581,6 +577,59 @@ mod tests {
         let mut never = watching(Needs::default());
         never.look(at(5), true, Some(&gone));
         assert_eq!(never.look(at(25), true, Some(&gone)), Verdict::Works, "there was none before either");
+    }
+
+    /// What 0.8 to 0.10 read in `works.json`, and what they ask of it: a copy of their code.
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct OldWorks {
+        version: String,
+        running: bool,
+        online: bool,
+        listening: bool,
+        port_taken: bool,
+        no_screen: bool,
+    }
+
+    /// Whether they take a version that says this. `online`, `listening`: what they do themselves.
+    fn an_old_version_takes(online: bool, listening: bool, said: &str) -> bool {
+        let works: OldWorks = serde_json::from_str(said).unwrap();
+        works.running
+            && works.version == "0.11.0"
+            && (!online || works.online || works.no_screen)
+            && (!listening || works.listening || works.port_taken || works.no_screen)
+    }
+
+    #[test]
+    fn the_versions_with_direct_connections_take_this_one_where_it_is_reached() {
+        let folder = scratch("old");
+        let said = |online: bool| {
+            tell(&folder, &Works { version: "0.11.0".into(), running: true, online, ..Works::default() });
+            std::fs::read_to_string(folder.join("works.json")).unwrap()
+        };
+        let (connected, alone) = (said(true), said(false));
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(an_old_version_takes(true, true, &connected), "its port was open");
+        assert!(an_old_version_takes(true, false, &connected) && an_old_version_takes(false, true, &connected));
+        assert!(!an_old_version_takes(true, false, &alone));
+        assert!(!an_old_version_takes(false, true, &alone), "it was reached by its address only: nobody would reach it any more");
+        assert!(an_old_version_takes(false, false, &alone));
+        for text in [&connected, &alone] {
+            let said: serde_json::Value = serde_json::from_str(text).unwrap();
+            let mut names: Vec<_> = said.as_object().unwrap().keys().cloned().collect();
+            names.sort();
+            assert_eq!(names.join(" "), "listening no_screen online running version");
+            assert_eq!(said["listening"], said["online"]);
+        }
+    }
+
+    #[test]
+    fn a_version_that_is_broken_on_purpose_is_so_for_the_old_ones_too() {
+        let said = to_say(&works(), |works| works.online = false);
+        assert!(!said.online && !said.listening);
+        let said = to_say(&Works { listening: true, online: false, ..works() }, |_| {});
+        assert!(!said.listening, "it follows the connection, whatever was set");
+        assert!(to_say(&works(), |_| {}).listening);
     }
 
     fn tries(tries: u32, last: u64) -> Tries {

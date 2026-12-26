@@ -13,7 +13,6 @@ pub fn status(now: &Standing) -> &'static str {
     match now.kind {
         _ if !now.connected.is_empty() => "Someone is connected to this computer",
         Kind::Connected => "This computer can be reached",
-        _ if now.by_address => "This computer can be reached by its address",
         Kind::Starting => "Starting",
         Kind::NotAdded => "This computer is not added yet",
         Kind::Asking => "Waiting for you to accept this computer",
@@ -85,12 +84,8 @@ mod tests {
         assert_eq!(line(Kind::NotConnected), "Not connected to your server");
         assert_eq!(line(Kind::Connected), "This computer can be reached");
         assert_eq!(line(Kind::ServiceStopped), "The Remvanta service is not running");
-        let by_address = |kind| status(&Standing { kind, by_address: true, ..Standing::default() });
-        assert_eq!(by_address(Kind::NotAdded), "This computer can be reached by its address");
-        assert_eq!(by_address(Kind::NotConnected), "This computer can be reached by its address");
-        assert_eq!(by_address(Kind::Connected), "This computer can be reached");
         for kind in [Kind::Connected, Kind::NotConnected, Kind::NotAdded] {
-            let now = Standing { kind, by_address: true, connected: vec!["Chrome".into()], ..Standing::default() };
+            let now = Standing { kind, connected: vec!["Chrome".into()], ..Standing::default() };
             assert_eq!(status(&now), "Someone is connected to this computer");
         }
     }

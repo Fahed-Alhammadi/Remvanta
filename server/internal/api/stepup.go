@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"io"
 	"net/http"
 	"time"
 
+	"github.com/go-webauthn/webauthn/protocol"
+	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
@@ -19,12 +22,35 @@ import (
 var errStepUp = &apiError{Status: http.StatusForbidden, Code: "STEP_UP_REQUIRED", Message: "Confirm it is you first."}
 
 // requireRecent refuses unless the person proved who they are a short while ago, at sign-in
-// or with POST /auth/step-up. Actions that are hard to undo call it. A desktop app's token
-// never passes: those actions belong in the console.
+// or with one of the /auth/step-up calls. Actions that are hard to undo call it. A desktop
+// app's token never passes: those actions belong in the console.
 func (q *request) requireRecent() error {
 	sess := q.sess
 	if sess == nil || sess.Native || sess.VerifiedAt == nil || q.s.now().Sub(*sess.VerifiedAt) > q.s.set().stepUp() {
 		return errStepUp
+	}
+	return nil
+}
+
+// stillSignedIn locks the person's row and refuses when this sign-in was ended after the
+// request began, by an owner's reset for example. What outlives a sign-in (a password, a
+// passkey, a code for an app) is stored only after this, in the same transaction: a reset
+// that comes later waits for the lock and then ends that too.
+func (q *request) stillSignedIn(tx pgx.Tx) error {
+	if _, err := tx.Exec(q.ctx(), `SELECT 1 FROM users WHERE id=$1 FOR UPDATE`, q.sess.User.ID); err != nil {
+		return err
+	}
+	// A statement of its own, so that it sees what was committed while the lock was awaited.
+	live := `SELECT EXISTS (SELECT 1 FROM web_sessions WHERE id=$1 AND revoked_at IS NULL)`
+	if q.sess.Native {
+		live = `SELECT EXISTS (SELECT 1 FROM app_tokens WHERE family_id=$1 AND revoked_at IS NULL)`
+	}
+	var ok bool
+	if err := tx.QueryRow(q.ctx(), live, q.sess.ID).Scan(&ok); err != nil {
+		return err
+	}
+	if !ok {
+		return errUnauthenticated
 	}
 	return nil
 }
@@ -97,25 +123,120 @@ func (s *Server) stepUp(q *request) error {
 				return err
 			}
 		}
-		entry := q.auditAs(auditEntry{Event: "auth.step_up", Outcome: "failure"})
-		entry.Metadata["method"] = method
-		if ok {
-			entry.Outcome = "success"
-			if _, err := tx.Exec(q.ctx(), `UPDATE web_sessions SET verified_at=$2 WHERE id=$1`, sess.ID, now); err != nil {
-				return err
-			}
-		}
-		return s.audit(q.ctx(), tx, entry)
+		return s.recordStepUp(q, tx, method, ok, now)
 	})
 	if err != nil {
 		return err
 	}
+	return s.answerStepUp(q, key, ok, now)
+}
+
+// recordStepUp stores the outcome of a step-up: the audit line, and the time of the proof when
+// it was one.
+func (s *Server) recordStepUp(q *request, tx pgx.Tx, method string, ok bool, now time.Time) error {
+	entry := q.auditAs(auditEntry{Event: "auth.step_up", Outcome: "failure"})
+	entry.Metadata["method"] = method
+	if ok {
+		entry.Outcome = "success"
+		if _, err := tx.Exec(q.ctx(), `UPDATE web_sessions SET verified_at=$2 WHERE id=$1`, q.sess.ID, now); err != nil {
+			return err
+		}
+	}
+	return s.audit(q.ctx(), tx, entry)
+}
+
+// answerStepUp counts a failure and gives the answer, after the commit.
+func (s *Server) answerStepUp(q *request, key string, ok bool, now time.Time) error {
 	if !ok {
 		s.limiter.fail(key, now)
 		return errBadCredentials
 	}
 	s.limiter.reset(key)
 	return q.json(http.StatusOK, map[string]any{"verified_until": now.Add(s.set().stepUp())})
+}
+
+// passkeyStepUpOptions starts the same proof with one of the person's passkeys.
+func (s *Server) passkeyStepUpOptions(q *request) error {
+	sess := q.sess
+	if sess.Native {
+		return errForbidden
+	}
+	credentials, err := s.credentials(s.db, q, sess.User.ID)
+	if err != nil {
+		return err
+	}
+	if len(credentials) == 0 {
+		return errConflict("NO_PASSKEY", "You have no passkey yet.")
+	}
+	wa, err := s.relyingParty(q)
+	if err != nil {
+		return err
+	}
+	options, data, err := wa.BeginLogin(passkeyUser{user: sess.User, credentials: credentials}, webauthn.WithUserVerification(protocol.VerificationRequired))
+	if err != nil {
+		return err
+	}
+	id, err := s.saveCeremony(q, "step_up", &sess.User.ID, &sess.ID, data)
+	if err != nil {
+		return err
+	}
+	return q.json(http.StatusOK, map[string]any{"ceremony_id": id, "options": options.Response})
+}
+
+// passkeyStepUp finishes it. The ceremony must have been started in this very sign-in. It
+// shares the limit on wrong codes, so a passkey gives nobody more tries.
+func (s *Server) passkeyStepUp(q *request) error {
+	var body struct {
+		CeremonyID string          `json:"ceremony_id"`
+		Credential json.RawMessage `json:"credential"`
+	}
+	if err := q.decode(&body); err != nil {
+		return err
+	}
+	sess, now := q.sess, s.now()
+	if sess.Native {
+		return errForbidden
+	}
+	key := "step-up:" + sess.User.ID.String()
+	if wait, blocked := s.limiter.blocked(key, now); blocked {
+		return errRateLimited(wait)
+	}
+	wa, err := s.relyingParty(q)
+	if err != nil {
+		return err
+	}
+	data, err := s.takeCeremony(q, body.CeremonyID, "step_up", &sess.User.ID, &sess.ID)
+	if err != nil {
+		return err
+	}
+	credentials, err := s.credentials(s.db, q, sess.User.ID)
+	if err != nil {
+		return err
+	}
+	var credential *webauthn.Credential
+	reason := "unreadable"
+	if parsed, err := protocol.ParseCredentialRequestResponseBody(bytes.NewReader(body.Credential)); err == nil {
+		credential, err = wa.ValidateLogin(passkeyUser{user: sess.User, credentials: credentials}, data, parsed)
+		reason = refusedAssertion(credential, err)
+	}
+	err = s.tx(q.ctx(), func(tx pgx.Tx) error {
+		if reason == "" {
+			saved, err := savePasskeyUse(q.ctx(), tx, sess.User.ID, credential, now)
+			if err != nil {
+				return err
+			} else if !saved {
+				reason = "the passkey was removed"
+			}
+		}
+		return s.recordStepUp(q, tx, "passkey", reason == "", now)
+	})
+	if err != nil {
+		return err
+	}
+	if reason != "" {
+		s.log.Info("passkey step-up refused", "request_id", q.id, "reason", reason)
+	}
+	return s.answerStepUp(q, key, reason == "", now)
 }
 
 // ---------------------------------------------------------------- idempotency keys

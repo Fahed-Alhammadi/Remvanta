@@ -4,10 +4,6 @@
 <dict>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Remvanta connects to your Remvanta server, and to the browsers and computers you allow to use this Mac on your local network.</string>
-	<key>NSBonjourServices</key>
-	<array>
-		<string>_remvanta._tcp</string>
-	</array>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Remvanta sends the sound this Mac plays to a person you allowed to hear it during a session.</string>
 	<key>NSDownloadsFolderUsageDescription</key>

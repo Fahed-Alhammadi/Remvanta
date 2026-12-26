@@ -335,6 +335,7 @@ func (s *Server) maintain(ctx context.Context) error {
 			`DELETE FROM idempotency_keys WHERE created_at < $1`,
 			`DELETE FROM webauthn_ceremonies WHERE expires_at < $1`,
 			`DELETE FROM app_codes WHERE expires_at < $1`,
+			`DELETE FROM owner_resets WHERE expires_at < $1`,
 			`DELETE FROM app_tokens WHERE family_expires_at < $1 OR refresh_expires_at < $1 OR revoked_at < $1`,
 		} {
 			if _, err := tx.Exec(ctx, sql, day); err != nil {

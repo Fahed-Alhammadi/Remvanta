@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { ApiError, api, onUnauthenticated, setCsrfToken, signedOutAnyway } from "./api";
 import type { AuthState, ServerInfo } from "./api";
@@ -16,13 +16,15 @@ import { Policies } from "./pages/policies";
 import { Readiness } from "./pages/readiness";
 import { Sessions } from "./pages/sessions";
 import { Settings } from "./pages/settings";
-import { AcceptInvitation, FirstTotpSetup, SignIn, VerifyIdentity } from "./pages/signin";
+import { AcceptInvitation, FirstTotpSetup, ResetOwner, SignIn, VerifyIdentity } from "./pages/signin";
 import { Users } from "./pages/users";
 import { match, navigate, useLocation, useTitle } from "./router";
-import { Session, displayName, navItems, roleNames } from "./session";
+import { Session, displayName, navItems, roleNames, shownNav } from "./session";
 import type { SessionContext } from "./session";
+import { useSimple } from "./simple";
 import { StepUp } from "./stepup";
 import { Button, Dialog, Empty, IconButton, Link, Toasts } from "./ui";
+import { endInAllTabs } from "./viewer/connection";
 
 export function App() {
   const { path } = useLocation();
@@ -30,9 +32,19 @@ export function App() {
   const [auth, setAuth] = useState<AuthState | "signed-out">();
   const [failed, setFailed] = useState<ApiError>();
 
+  /** Who is signed in here. Empty when nobody is. */
+  const person = useRef("");
   const accept = useCallback((state: AuthState) => {
+    person.current = state.user?.id ?? "";
     setCsrfToken(state.csrf_token);
     setAuth(state);
+  }, []);
+  // The server leaves open what this browser controls, so the page ends it, in every tab.
+  const signedOut = useCallback(() => {
+    if (person.current) endInAllTabs(person.current);
+    person.current = "";
+    setCsrfToken(undefined);
+    setAuth("signed-out");
   }, []);
 
   const load = useCallback(async () => {
@@ -51,9 +63,9 @@ export function App() {
   }, [accept]);
 
   useEffect(() => {
-    onUnauthenticated(() => { setCsrfToken(undefined); setAuth("signed-out"); });
+    onUnauthenticated(signedOut);
     void load();
-  }, [load]);
+  }, [load, signedOut]);
 
   // Signed out only when the server said so. If the request did not get through, the session
   // is still open on the server and this browser still has its cookie: say that, and let the
@@ -73,9 +85,8 @@ export function App() {
     }
     setSigningOut(false);
     setSignOutFailed(false);
-    setCsrfToken(undefined);
-    setAuth("signed-out");
-  }, []);
+    signedOut();
+  }, [signedOut]);
   const signOutNote = signOutFailed && (
     <Dialog title="Sign-out could not be confirmed" onClose={() => setSignOutFailed(false)}
       footer={<><Button onClick={() => setSignOutFailed(false)}>Stay signed in</Button><Button variant="primary" busy={signingOut} onClick={() => void signOut()}>Try again</Button></>}>
@@ -84,6 +95,7 @@ export function App() {
   );
 
   if (path === "/invite") return <AcceptInvitation info={info} />;
+  if (path === "/reset") return <ResetOwner info={info} />;
   if (failed) {
     return (
       <main className="auth">
@@ -104,9 +116,16 @@ export function App() {
 function Signed({ info, auth, signOut, refresh }: { info: ServerInfo; auth: AuthState; signOut: () => Promise<void>; refresh: () => Promise<void> }) {
   const user = auth.user!;
   const { path } = useLocation();
+  const isAdmin = user.role === "owner" || user.role === "admin";
+  const { simple, onePerson, showGroups, recheck, unsure } = useSimple(isAdmin);
+  // A look that failed is tried again on the next page.
+  useEffect(() => {
+    if (unsure) recheck();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [path]);
   const context = useMemo<SessionContext>(
-    () => ({ user, info, isAdmin: user.role === "owner" || user.role === "admin", signOut, refresh }),
-    [user, info, signOut, refresh],
+    () => ({ user, info, isAdmin, signOut, refresh, simple, onePerson, showGroups, recheck }),
+    [user, info, isAdmin, signOut, refresh, simple, onePerson, showGroups, recheck],
   );
   return (
     <Session.Provider value={context}>
@@ -120,9 +139,8 @@ function Shell({ context }: { context: SessionContext }) {
   const { path } = useLocation();
   const [navOpen, setNavOpen] = useState(false);
   const { user, info } = context;
-  const items = navItems.filter((i) => i.roles.includes(user.role));
   const section = "/" + (path.split("/")[1] ?? "");
-  const allowed = (to: string) => items.some((i) => i.to === to);
+  const allowed = (to: string) => navItems.some((i) => i.to === to && i.roles.includes(user.role));
 
   let page: ReactNode;
   let title = "Page not found";
@@ -170,7 +188,7 @@ function Shell({ context }: { context: SessionContext }) {
       <aside className="sidebar">
         <Link to="/" className="brand" onNavigate={() => setNavOpen(false)}><Mark />Remvanta</Link>
         <nav className="nav" aria-label="Main">
-          {items.map((i) => (
+          {shownNav(user.role, context.simple).map((i) => (
             <Link key={i.to} to={i.to} current={section === i.to || (i.to === "/devices" && section === "/readiness")} onNavigate={() => setNavOpen(false)}><Icon name={i.icon} size={20} />{i.label}</Link>
           ))}
         </nav>

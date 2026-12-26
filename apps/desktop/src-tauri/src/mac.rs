@@ -60,8 +60,10 @@ impl KeyStore for Enclave {
         key(3, handle, message)
     }
 
-    fn delete(&self, handle: &[u8]) {
+    /// The handle is the key itself, sealed for this Mac: nothing stays behind once the core forgets it.
+    fn delete(&self, handle: &[u8]) -> bool {
         let _ = key(4, handle, &[]);
+        true
     }
 }
 

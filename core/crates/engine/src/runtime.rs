@@ -28,12 +28,6 @@ use crate::{
     audio::AudioMode,
     clipboard::{self, ClipboardMode},
     devkey::Key,
-    direct::{
-        Secret,
-        book::{HandOver, Recent},
-        nearby::Nearby,
-        password::PasswordFile,
-    },
     files::{self, Transfers},
     grant::{Asked, Here, Judged, UNATTENDED_REFUSED, judge, note_answer, note_request, now_unix, unix},
     input::{self, InputEvent, InputMode, InputSink},
@@ -43,14 +37,12 @@ use crate::{
 };
 
 mod asking;
-mod direct;
 mod knock;
 #[cfg(test)]
 mod refused_tests;
 
 pub use asking::Asking;
 pub(crate) use asking::{Kept, needs_confirming};
-use direct::Way;
 
 const APP_CLIENT_ID: &str = "remvanta-desktop";
 const HEARTBEAT: Duration = Duration::from_secs(15);
@@ -141,9 +133,8 @@ pub struct Config {
     /// The computer's secure hardware for the device key, when the app can reach it.
     pub hardware: Option<crate::devkey::Hardware>,
     /// A new version being tried next to the one that is installed, on a copy of its state
-    /// (docs/adr/0019). It signs in and opens its port like any other, but it takes no
-    /// sessions, its port is open to this computer only, and it never makes or removes a key
-    /// in the secure hardware: that key is the installed version's.
+    /// (docs/adr/0019). It signs in like any other, but it takes no sessions, and it never
+    /// makes or removes a key in the secure hardware: that key is the installed version's.
     pub trial: bool,
 }
 
@@ -225,10 +216,6 @@ pub enum Command {
         /// Start without anyone at that computer answering. It must allow that itself.
         #[serde(default)]
         unattended: bool,
-        /// The saved computer of direct connections that is the same one. It is called by its
-        /// address when no connection to the server came about. Never after an answer.
-        #[serde(default)]
-        or_saved: Option<Uuid>,
     },
     /// The person's answer to a `session_requested`.
     Decide {
@@ -307,96 +294,9 @@ pub enum Command {
     SetFiles {
         enabled: bool,
     },
-    /// Whether other computers may connect to this one by its address, with its password and
-    /// without a server. Refused until a password is set. Off ends such sessions.
-    DirectHost {
-        enabled: bool,
-    },
-    /// Set the password for direct connections, ten characters or more. `forget` also removes
-    /// the computers that connect without it.
-    DirectPassword {
-        password: Secret,
-        #[serde(default)]
-        forget: bool,
-    },
-    DirectPort {
-        port: u16,
-    },
-    /// Whether other computers on the network find this one while `direct_host` is on.
-    DirectDiscoverable {
-        enabled: bool,
-    },
-    /// Look for computers on the network for the next half minute. Answered with `direct_found`
-    /// events. Sent again for as long as a person looks at the list.
-    DirectSearch,
-    /// The same as `direct_password` with the password's record (`make_password`) in its
-    /// place. The system service gets it so, from the administrator's program.
-    DirectPasswordFile {
-        file: PasswordFile,
-        #[serde(default)]
-        forget: bool,
-    },
-    /// Answered with `direct_marked` once everything sent before it is done: what was said in
-    /// between is what came of it.
-    DirectMark {
-        id: String,
-    },
-    /// Ask for this program's key for direct connections. Answered with `direct_key`.
-    DirectKey,
-    /// Hand direct connections over to the program on this computer that has this key.
-    /// Answered with `direct_given`.
-    DirectGive {
-        public_key: String,
-    },
-    /// Take over what another program on this computer handed over.
-    DirectTake {
-        given: Box<HandOver>,
-    },
-    /// Connect to a computer by its address and its password. Answered with `session` events,
-    /// or `direct_failed`. The computer is saved, the password is not.
-    DirectConnect {
-        address: String,
-        password: Secret,
-        capabilities: Vec<String>,
-    },
-    /// Connect to a saved computer. No password is needed.
-    DirectOpen {
-        device_id: Uuid,
-        capabilities: Vec<String>,
-    },
-    /// Change a saved computer's name (empty: as it is) and address.
-    DirectSaved {
-        device_id: Uuid,
-        #[serde(default)]
-        name: String,
-        address: String,
-    },
-    /// Remove a saved computer.
-    DirectRemove {
-        device_id: Uuid,
-    },
-    /// Remove a computer that may connect to this one without the password. Ends its session.
-    DirectForget {
-        device_id: Uuid,
-    },
     /// Send the current `state` again.
     State,
     Shutdown,
-}
-
-/// A computer in one of the lists of direct connections.
-#[derive(Debug, Clone, Serialize)]
-pub struct Known {
-    pub device_id: Uuid,
-    pub name: String,
-    pub platform: String,
-    pub address: String,
-    /// Unix seconds; 0 for a computer this one connects to.
-    pub last_used: u64,
-    /// What a computer this one connects to said it runs.
-    pub system: String,
-    /// The computer of this person's server that it has proven to be. Null: not known.
-    pub on_server: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -470,56 +370,6 @@ pub enum Event {
         /// Nobody at the host approved this session: the host's own switch allowed it.
         #[serde(default)]
         unattended: bool,
-        /// "server", or "direct" for a session no server knows of.
-        via: String,
-    },
-    /// Everything about direct connections, after each change.
-    Direct {
-        /// Empty, or why this computer cannot be reached directly: `service` (something else
-        /// shares it) or `wayland`.
-        possible: String,
-        enabled: bool,
-        has_password: bool,
-        port: u16,
-        /// Others on the network may find it.
-        discoverable: bool,
-        listening: bool,
-        /// Empty, or `port_taken`.
-        problem: String,
-        /// Where this computer can be reached.
-        addresses: Vec<String>,
-        /// The computers that may connect without the password.
-        callers: Vec<Known>,
-        /// The computers this one connects to.
-        saved: Vec<Known>,
-        /// Oldest first.
-        recent: Vec<Recent>,
-    },
-    /// The computers found on the network that are not saved, after each change. Their word only:
-    /// nobody proved anything yet.
-    DirectFound {
-        items: Vec<Nearby>,
-        /// Empty, `looking` while the first question is out, or why nobody can be found: `no_network`, or `not_allowed` (macOS).
-        problem: String,
-    },
-    DirectKey {
-        public_key: String,
-    },
-    DirectMarked {
-        id: String,
-    },
-    /// The answer to `direct_give`, for `direct_take`. It holds the password's record: it goes to
-    /// the program that takes over and nowhere else.
-    DirectGiven {
-        given: Box<HandOver>,
-    },
-    /// A direct connection did not come about. `code` as in `contracts/direct.md`.
-    DirectFailed {
-        address: String,
-        device_id: Option<Uuid>,
-        code: String,
-        /// Seconds to wait, for `too_many`.
-        wait: u64,
     },
     /// One file transfer changed. `transfer_id` is `out-N` for a file this device sends and
     /// `in-N` for one it receives; `direction` is `sending` or `receiving`; `state` is
@@ -658,15 +508,10 @@ enum Internal {
     SignedIn(Result<Value, ApiError>),
     /// News of the request with this number to be added.
     Asking(u64, asking::News),
-    /// News from a direct connection.
-    Direct(crate::direct::net::News),
-    /// News from looking for computers on the network.
-    Seen(crate::direct::nearby::Seen),
     Tick,
 }
 
-/// Who this computer is in one session. A server knows it by another id and key than a
-/// computer that connects to it directly.
+/// Who this computer is in one session, as it was when the session began.
 struct Own {
     device_id: Uuid,
     key: Arc<Key>,
@@ -675,7 +520,6 @@ struct Own {
 struct Live {
     role: &'static str,
     own: Own,
-    way: Way,
     grant: Grant,
     peer: wire::Peer,
     peer_key: Vec<u8>,
@@ -724,13 +568,12 @@ struct Live {
 }
 
 impl Live {
-    /// A session that begins. What differs between the ways it can come is set after.
-    fn new(role: &'static str, grant: Grant, peer: wire::Peer, peer_key: Vec<u8>, own: Own, way: Way, own_nonce: [u8; 32]) -> Live {
+    /// A session that begins. What the server said about it is set after.
+    fn new(role: &'static str, grant: Grant, peer: wire::Peer, peer_key: Vec<u8>, own: Own, own_nonce: [u8; 32]) -> Live {
         let now = Instant::now();
         Live {
             role,
             own,
-            way,
             grant,
             peer,
             peer_key,
@@ -778,8 +621,6 @@ struct Core {
     identity: Identity,
     key: Option<Arc<Key>>,
     pins: HashMap<Uuid, Pin>,
-    /// The public keys in the server's last list of computers.
-    server_keys: HashMap<Uuid, String>,
     api: Option<Api>,
     tokens: Option<Tokens>,
     user: Value,
@@ -810,7 +651,6 @@ struct Core {
     /// The local switch for files, for the heartbeat.
     files_on: Arc<std::sync::atomic::AtomicBool>,
     factory: PeerConnectionFactory,
-    direct: direct::Direct,
     asked: Option<asking::Asked>,
     /// How many requests to be added went out: the number tells an old one's news apart.
     asks: u64,
@@ -936,7 +776,6 @@ impl Core {
             api: (!identity.server.is_empty()).then(|| Api::new(&identity.server)),
             key: Key::load(&store, config.hardware.as_ref()).map(Arc::new),
             pins: store.pins(),
-            server_keys: HashMap::new(),
             hosting: config.can_host && !config.trial,
             unattended: Arc::new(std::sync::atomic::AtomicBool::new(
                 config.can_host && identity.unattended && identity.device_id.is_some(),
@@ -962,7 +801,6 @@ impl Core {
             sessions: HashMap::new(),
             pending: HashMap::new(),
             factory: PeerConnectionFactory::default(),
-            direct: Default::default(),
             asked: None,
             asks: 0,
         }
@@ -1021,14 +859,13 @@ impl Core {
 
     /// Makes this a computer that is on no server. The server's address and the person's sign-in stay.
     fn forget_enrollment(&mut self) -> Result<()> {
-        for id in self.server_sessions() {
+        for id in self.session_ids() {
             self.end(id, "unenrolled");
         }
         let forgotten = self.store.forget_device();
         self.identity = self.store.identity();
         self.forget_key();
         self.pins.clear();
-        self.direct_listed(&[]);
         forgotten
     }
 
@@ -1060,29 +897,15 @@ impl Core {
             width: s.size.0,
             height: s.size.1,
             unattended: s.unattended,
-            via: s.way.name().to_owned(),
         });
     }
 
-    /// Whether another computer uses this one over a direct connection.
-    fn hosts_directly(&self) -> bool {
-        self.sessions.values().any(|s| s.role == "host" && s.way.is_direct())
-    }
-
-    /// The sessions that came through the server.
-    fn server_sessions(&self) -> Vec<Uuid> {
-        self.sessions.iter().filter(|(_, s)| !s.way.is_direct()).map(|(id, _)| *id).collect()
+    fn session_ids(&self) -> Vec<Uuid> {
+        self.sessions.keys().copied().collect()
     }
 
     fn send(&self, kind: &str, session_id: Uuid, payload: Value) {
-        let envelope = wire::Envelope::new(kind, Some(session_id), payload);
-        if let Some(Way::Direct { out, .. }) = self.sessions.get(&session_id).map(|s| &s.way) {
-            if direct::allowed(kind) {
-                let _ = out.send(envelope);
-            }
-            return;
-        }
-        self.outbox.send(envelope);
+        self.outbox.send(wire::Envelope::new(kind, Some(session_id), payload));
     }
 
     async fn run(mut self, mut commands: mpsc::UnboundedReceiver<Command>) {
@@ -1094,10 +917,14 @@ impl Core {
                 interval.tick().await;
             }
         });
-        // First, because it may find that this computer is another one by now.
+        // A version that is being tried leaves it: the copy of its key's handle names the installed
+        // version's key.
+        if !self.config.trial {
+            self.store.drop_direct(self.config.hardware.as_ref());
+        }
+        // Before the server is called, because it may find that this computer is another one by now.
         self.go_on_asking();
         self.start_connector();
-        self.direct_start().await;
         if self.store.refresh_token().is_some()
             && let Ok(access) = self.access().await
             && let Some(api) = &self.api
@@ -1109,7 +936,6 @@ impl Core {
                 .unwrap_or(Value::Null);
         }
         self.emit_state();
-        self.emit_direct();
         loop {
             tokio::select! {
                 command = commands.recv() => match command {
@@ -1120,8 +946,7 @@ impl Core {
             }
         }
         // A request to be added stays: the next start goes on with it.
-        let ids: Vec<Uuid> = self.sessions.keys().copied().collect();
-        for id in ids {
+        for id in self.session_ids() {
             self.end(id, "app_closed");
         }
         // Give the last messages a moment to leave before the connection is dropped.
@@ -1223,7 +1048,6 @@ impl Core {
                 let _ = self.store.save_refresh_token(None);
                 self.tokens = None;
                 self.user = Value::Null;
-                self.direct_listed(&[]);
                 self.emit_state();
                 Err(signed_out())
             }
@@ -1244,25 +1068,7 @@ impl Core {
 
     async fn command(&mut self, command: Command) {
         match command {
-            Command::State => {
-                self.emit_state();
-                self.emit_direct();
-            }
-            Command::DirectHost { enabled } => self.direct_host(enabled).await,
-            Command::DirectPassword { password, forget } => self.direct_password(&password.0, forget).await,
-            Command::DirectPasswordFile { file, forget } => self.direct_password_file(file, forget).await,
-            Command::DirectKey => self.direct_key(),
-            Command::DirectMark { id } => self.emit(Event::DirectMarked { id }),
-            Command::DirectGive { public_key } => self.direct_give(&public_key),
-            Command::DirectTake { given } => self.direct_take(*given).await,
-            Command::DirectPort { port } => self.direct_port(port).await,
-            Command::DirectDiscoverable { enabled } => self.direct_discoverable(enabled),
-            Command::DirectSearch => self.direct_search(),
-            Command::DirectConnect { address, password, capabilities } => self.direct_connect(address, password, capabilities),
-            Command::DirectOpen { device_id, capabilities } => self.direct_open(device_id, capabilities),
-            Command::DirectSaved { device_id, name, address } => self.direct_saved(device_id, &name, &address),
-            Command::DirectRemove { device_id } => self.direct_remove(device_id),
-            Command::DirectForget { device_id } => self.direct_forget(device_id),
+            Command::State => self.emit_state(),
             Command::SetServer { url } => drop(self.set_server(&url, "").await),
             Command::Enroll { code, name } => {
                 if let Err(error) = self.enroll(&code, &name).await {
@@ -1306,7 +1112,7 @@ impl Core {
             Command::ForgetServer => {
                 // A later yes must not bring back what the person here removes.
                 self.stop_asking();
-                for id in self.server_sessions() {
+                for id in self.session_ids() {
                     self.end(id, "unenrolled");
                 }
                 if let (Some(api), Ok(access)) = (self.api.clone(), self.access().await) {
@@ -1320,7 +1126,6 @@ impl Core {
                 }
                 self.forget_key();
                 self.pins.clear();
-                self.direct_listed(&[]);
                 self.tokens = None;
                 self.user = Value::Null;
                 self.api = None;
@@ -1386,7 +1191,6 @@ impl Core {
                 let forgotten = self.store.save_refresh_token(None);
                 self.tokens = None;
                 self.user = Value::Null;
-                self.direct_listed(&[]);
                 self.emit_state();
                 if let Err(error) = forgotten {
                     self.error(
@@ -1430,13 +1234,10 @@ impl Core {
                 }
                 match failed {
                     Some(error) => self.api_error(&error, None),
-                    None => {
-                        self.direct_listed(&items);
-                        self.emit(Event::Devices { items: Value::Array(items) });
-                    }
+                    None => self.emit(Event::Devices { items: Value::Array(items) }),
                 }
             }
-            Command::Connect { device_id, capabilities, unattended, or_saved } => {
+            Command::Connect { device_id, capabilities, unattended } => {
                 let mut body = json!({"device_id": device_id, "capabilities": capabilities});
                 if unattended {
                     body["unattended"] = json!(true);
@@ -1459,15 +1260,10 @@ impl Core {
                                 width: 0,
                                 height: 0,
                                 unattended: false,
-                                via: "server".to_owned(),
                             });
                         } else {
                             self.error("BAD_RESPONSE", "The server sent an answer the app could not read.", None);
                         }
-                    }
-                    Err(error) if error.not_sent && or_saved.is_some() => {
-                        log!("the server cannot be reached; the computer is called by its address");
-                        self.direct_open(or_saved.unwrap_or_default(), capabilities);
                     }
                     Err(error) => self.api_error(&error, None),
                 }
@@ -1621,12 +1417,8 @@ impl Core {
                 self.emit_state();
                 // The connection task sees the change within a second and tells the server.
                 if !self.identity.unattended {
-                    let open: Vec<Uuid> = self
-                        .sessions
-                        .iter()
-                        .filter(|(_, s)| s.role == "host" && s.unattended && !s.way.is_direct())
-                        .map(|(id, _)| *id)
-                        .collect();
+                    let open: Vec<Uuid> =
+                        self.sessions.iter().filter(|(_, s)| s.role == "host" && s.unattended).map(|(id, _)| *id).collect();
                     for id in open {
                         self.end(id, "unattended_off");
                     }
@@ -1684,7 +1476,6 @@ impl Core {
             let _ = self.store.forget_device();
             self.forget_key();
             self.pins.clear();
-            self.direct_listed(&[]);
             self.tokens = None;
             self.user = Value::Null;
             self.identity = Identity { no_files: self.identity.no_files, ..Identity::default() };
@@ -1868,16 +1659,8 @@ impl Core {
                 self.emit_state();
             }
             Internal::SignedIn(Err(error)) => self.api_error(&error, None),
-            Internal::Signal(envelope) => {
-                // The server has no say in a session it does not know.
-                let session = envelope.session_id.and_then(|id| self.sessions.get(&id)).map(|s| s.way.is_direct());
-                if direct::routed(session, false, &envelope.kind) {
-                    self.signal(envelope).await;
-                }
-            }
+            Internal::Signal(envelope) => self.signal(envelope).await,
             Internal::Asking(number, news) => self.asking_news(number, news),
-            Internal::Direct(news) => self.direct_news(news).await,
-            Internal::Seen(seen) => self.direct_seen(seen),
             Internal::Rtc(id, event) => self.rtc(id, event).await,
             Internal::File(id, progress) => {
                 if let Some(update) = self.sessions.get_mut(&id).and_then(|s| s.files.as_mut()).and_then(|t| t.progress(progress)) {
@@ -1885,10 +1668,7 @@ impl Core {
                 }
             }
             Internal::Worker(id, update) => self.file_update(id, update),
-            Internal::Tick => {
-                self.tick();
-                self.direct_tick().await;
-            }
+            Internal::Tick => self.tick(),
         }
     }
 
@@ -1935,8 +1715,7 @@ impl Core {
         }
         for id in expired {
             // No renewal reached us in time: stop on our own, whatever the peer does.
-            let direct = self.sessions.get(&id).is_some_and(|s| s.way.is_direct());
-            self.end(id, if direct { "connection_lost" } else { "lease_expired" });
+            self.end(id, "lease_expired");
         }
     }
 
@@ -1956,7 +1735,7 @@ impl Core {
                 let Ok(request) = serde_json::from_value::<wire::SessionRequested>(envelope.payload) else {
                     return;
                 };
-                if !self.hosting || self.hosts_directly() {
+                if !self.hosting {
                     return self.send("session.decision", id, json!({"approve": false}));
                 }
                 // After a reconnect the server asks again before it reads the answer that
@@ -2002,9 +1781,8 @@ impl Core {
                     self.send("session.end", id, payload);
                     return;
                 }
-                // Somebody uses this computer directly, which the server does not know of.
-                // Or this version is only being tried, and the one that is installed is back soon.
-                if authorized.role == "host" && (self.config.trial || self.hosts_directly()) {
+                // This version is only being tried, and the one that is installed is back soon.
+                if authorized.role == "host" && self.config.trial {
                     log!("session {id}: refused, this computer cannot take it now");
                     self.send("session.end", id, json!({"detail": "connection_failed"}));
                     return self.closed.note(id, "connection_failed");
@@ -2038,7 +1816,6 @@ impl Core {
                         width: 0,
                         height: 0,
                         unattended: false,
-                        via: "server".to_owned(),
                     });
                     return;
                 }
@@ -2130,7 +1907,6 @@ impl Core {
                         width: 0,
                         height: 0,
                         unattended: false,
-                        via: "server".to_owned(),
                     });
                 }
             }
@@ -2170,7 +1946,7 @@ impl Core {
         }
         let own = Own { device_id: own, key: self.key.clone().ok_or_else(|| anyhow!("no device key"))? };
         let own_nonce = protocol::random().map_err(|_| anyhow!("no random numbers"))?;
-        let mut live = Live::new(role, grant, authorized.peer, peer_key, own, Way::Server, own_nonce);
+        let mut live = Live::new(role, grant, authorized.peer, peer_key, own, own_nonce);
         live.trust = trust;
         live.user_name = authorized.user.name;
         live.ice_servers = authorized.ice_servers;
@@ -2243,7 +2019,7 @@ impl Core {
             peer_public_key: &s.peer_key,
             own_nonce: s.own_nonce,
             peer_nonce: s.peer_nonce.ok_or_else(|| anyhow!("a description before hello"))?,
-            now: direct::clock(&s.way, now_unix()),
+            now: now_unix(),
         }
         .verify(&description.sdp, &description.binding)?;
 
@@ -2275,7 +2051,6 @@ impl Core {
         // as a record; since 0.3.0 unattended access no longer asks for it.
         if s.role == "host"
             && !s.unattended
-            && !s.way.is_direct()
             && let Some(pin) = self.pins.get_mut(&s.peer.device_id)
             && !pin.hosted
         {
@@ -2738,9 +2513,6 @@ impl Core {
         self.emit_session(id, reason);
         if let Some(s) = self.sessions.get(&id) {
             log!("session {id} ended as {}: {reason} (route {})", s.role, if s.route.is_empty() { "none" } else { s.route });
-            if let (Way::Direct { address, since, .. }, "host") = (&s.way, s.role) {
-                self.direct_note(s.peer.name.clone(), address.clone(), *since, now_unix().saturating_sub(*since), "connected");
-            }
         }
         if self.sessions.remove(&id).is_some() {
             // "ended_here" is this side's word for a person's Stop, which is sent as no detail.

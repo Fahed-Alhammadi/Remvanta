@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -17,8 +18,9 @@ import (
 )
 
 // Passkeys (WebAuthn). A passkey is asked to verify the person (fingerprint, face or PIN),
-// so signing in with one counts as two-step sign-in. Browsers only offer passkeys over
-// HTTPS or on localhost; over plain HTTP on a LAN the console hides them.
+// so signing in with one counts as two-step sign-in, and it can confirm later that it is
+// still the same person. Browsers only offer passkeys over HTTPS or on localhost; over
+// plain HTTP on a LAN the console hides them.
 
 const (
 	ceremonyTTL = 5 * time.Minute
@@ -96,19 +98,22 @@ func (s *Server) credentials(q querier, r *request, userID uuid.UUID) ([]webauth
 	return out, nil
 }
 
-func (s *Server) saveCeremony(q *request, kind string, userID *uuid.UUID, data *webauthn.SessionData) (uuid.UUID, error) {
+// saveCeremony keeps the server's half of a ceremony. userID and webSession say who may finish
+// it, as far as that is known: nobody is signed in when a sign-in starts.
+func (s *Server) saveCeremony(q *request, kind string, userID, webSession *uuid.UUID, data *webauthn.SessionData) (uuid.UUID, error) {
 	raw, err := json.Marshal(data)
 	if err != nil {
 		return uuid.Nil, err
 	}
 	id := uuid.Must(uuid.NewV7())
-	_, err = s.db.Exec(q.ctx(), `INSERT INTO webauthn_ceremonies (id, user_id, kind, data, expires_at) VALUES ($1,$2,$3,$4,$5)`,
-		id, userID, kind, raw, s.now().Add(ceremonyTTL))
+	_, err = s.db.Exec(q.ctx(), `INSERT INTO webauthn_ceremonies (id, user_id, web_session_id, kind, data, expires_at) VALUES ($1,$2,$3,$4,$5,$6)`,
+		id, userID, webSession, kind, raw, s.now().Add(ceremonyTTL))
 	return id, err
 }
 
-// takeCeremony returns a stored ceremony and deletes it, so each can be finished once.
-func (s *Server) takeCeremony(q *request, raw, kind string, userID *uuid.UUID) (webauthn.SessionData, error) {
+// takeCeremony returns a stored ceremony and deletes it, so each can be finished once. It must
+// be of the same kind, person and sign-in as when it was saved.
+func (s *Server) takeCeremony(q *request, raw, kind string, userID, webSession *uuid.UUID) (webauthn.SessionData, error) {
 	var data webauthn.SessionData
 	id, err := uuid.Parse(raw)
 	if err != nil {
@@ -116,7 +121,7 @@ func (s *Server) takeCeremony(q *request, raw, kind string, userID *uuid.UUID) (
 	}
 	var stored []byte
 	err = s.db.QueryRow(q.ctx(), `DELETE FROM webauthn_ceremonies WHERE id=$1 AND kind=$2 AND expires_at > $3
-		AND user_id IS NOT DISTINCT FROM $4 RETURNING data`, id, kind, s.now(), userID).Scan(&stored)
+		AND user_id IS NOT DISTINCT FROM $4 AND web_session_id IS NOT DISTINCT FROM $5 RETURNING data`, id, kind, s.now(), userID, webSession).Scan(&stored)
 	if isNoRows(err) {
 		return data, errField("ceremony_id", "Start again.")
 	} else if err != nil {
@@ -172,7 +177,7 @@ func (s *Server) passkeyRegisterOptions(q *request) error {
 	if err != nil {
 		return err
 	}
-	id, err := s.saveCeremony(q, "register", &q.sess.User.ID, data)
+	id, err := s.saveCeremony(q, "register", &q.sess.User.ID, nil, data)
 	if err != nil {
 		return err
 	}
@@ -199,7 +204,7 @@ func (s *Server) passkeyRegister(q *request) error {
 	if err != nil {
 		return err
 	}
-	data, err := s.takeCeremony(q, body.CeremonyID, "register", &q.sess.User.ID)
+	data, err := s.takeCeremony(q, body.CeremonyID, "register", &q.sess.User.ID, nil)
 	if err != nil {
 		return err
 	}
@@ -218,6 +223,9 @@ func (s *Server) passkeyRegister(q *request) error {
 	}
 	out := passkey{ID: uuid.Must(uuid.NewV7()), Name: name, CreatedAt: s.now()}
 	err = s.tx(q.ctx(), func(tx pgx.Tx) error {
+		if err := q.stillSignedIn(tx); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(q.ctx(), `INSERT INTO passkeys (id, user_id, name, credential_id, credential, created_at) VALUES ($1,$2,$3,$4,$5,$6)`,
 			out.ID, q.sess.User.ID, name, credential.ID, raw, out.CreatedAt); err != nil {
 			if isUnique(err) {
@@ -255,6 +263,31 @@ func (s *Server) deletePasskey(q *request) error {
 	})
 }
 
+// refusedAssertion says why a passkey's answer does not count, or "" when it does. err is what
+// the library found.
+func refusedAssertion(credential *webauthn.Credential, err error) string {
+	switch {
+	case err != nil:
+		return err.Error()
+	case credential.Authenticator.CloneWarning:
+		return "the passkey's counter went backwards"
+	case !credential.Flags.UserVerified:
+		return "the person was not verified"
+	}
+	return ""
+}
+
+// savePasskeyUse stores the passkey's new counter and the time. It gives false when the
+// passkey was removed since it was read: then its answer does not count any more.
+func savePasskeyUse(ctx context.Context, tx pgx.Tx, userID uuid.UUID, credential *webauthn.Credential, now time.Time) (bool, error) {
+	raw, err := json.Marshal(credential)
+	if err != nil {
+		return false, err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE passkeys SET credential=$3, last_used_at=$4 WHERE credential_id=$1 AND user_id=$2`, credential.ID, userID, raw, now)
+	return err == nil && tag.RowsAffected() == 1, err
+}
+
 // passkeySignInOptions starts a sign-in without a username: the passkey itself says who
 // it belongs to.
 func (s *Server) passkeySignInOptions(q *request) error {
@@ -266,7 +299,7 @@ func (s *Server) passkeySignInOptions(q *request) error {
 	if err != nil {
 		return err
 	}
-	id, err := s.saveCeremony(q, "sign_in", nil, data)
+	id, err := s.saveCeremony(q, "sign_in", nil, nil, data)
 	if err != nil {
 		return err
 	}
@@ -298,7 +331,7 @@ func (s *Server) passkeySignIn(q *request) error {
 	if err != nil {
 		return err
 	}
-	data, err := s.takeCeremony(q, body.CeremonyID, "sign_in", nil)
+	data, err := s.takeCeremony(q, body.CeremonyID, "sign_in", nil, nil)
 	if err != nil {
 		return err
 	}
@@ -307,11 +340,10 @@ func (s *Server) passkeySignIn(q *request) error {
 		return refuse("unreadable")
 	}
 	var found user
-	var rowID uuid.UUID
 	_, credential, err := wa.ValidatePasskeyLogin(func(rawID, userHandle []byte) (webauthn.User, error) {
 		var stored []byte
-		u, err := scanUser(s.db.QueryRow(q.ctx(), `SELECT `+userColumns+`, p.id, p.credential FROM passkeys p JOIN users u ON u.id = p.user_id
-			WHERE p.credential_id=$1 AND u.status='active' AND u.tenant_id=$2`, rawID, s.tenantID), &rowID, &stored)
+		u, err := scanUser(s.db.QueryRow(q.ctx(), `SELECT `+userColumns+`, p.credential FROM passkeys p JOIN users u ON u.id = p.user_id
+			WHERE p.credential_id=$1 AND u.status='active' AND u.tenant_id=$2`, rawID, s.tenantID), &stored)
 		if err != nil {
 			return nil, err
 		}
@@ -325,25 +357,17 @@ func (s *Server) passkeySignIn(q *request) error {
 		found = u
 		return passkeyUser{user: u, credentials: []webauthn.Credential{c}}, nil
 	}, data, parsed)
-	if err != nil {
-		return refuse(err.Error())
-	}
-	if credential.Authenticator.CloneWarning {
-		return refuse("the passkey's counter went backwards")
-	}
-	if !credential.Flags.UserVerified {
-		return refuse("the person was not verified")
-	}
-	raw, err := json.Marshal(credential)
-	if err != nil {
-		return err
+	if reason := refusedAssertion(credential, err); reason != "" {
+		return refuse(reason)
 	}
 	token := secure.NewToken()
 	st := s.set()
 	sess := webSession{ID: uuid.Must(uuid.NewV7()), CSRF: secure.NewToken(), User: found, VerifiedAt: &now}
 	err = s.tx(q.ctx(), func(tx pgx.Tx) error {
-		if _, err := tx.Exec(q.ctx(), `UPDATE passkeys SET credential=$2, last_used_at=$3 WHERE id=$1`, rowID, raw, now); err != nil {
+		if saved, err := savePasskeyUse(q.ctx(), tx, found.ID, credential, now); err != nil {
 			return err
+		} else if !saved {
+			return errBadCredentials
 		}
 		if _, err := tx.Exec(q.ctx(), `INSERT INTO web_sessions (id, user_id, token_hash, csrf_token, mfa_pending, created_at, last_seen_at, idle_expires_at, expires_at, ip, user_agent, verified_at)
 			VALUES ($1,$2,$3,$4,false,$5,$5,$6,$7,$8,$9,$5)`, sess.ID, found.ID, secure.HashToken(token), sess.CSRF,
@@ -352,7 +376,9 @@ func (s *Server) passkeySignIn(q *request) error {
 		}
 		return s.finishLogin(q.ctx(), tx, &sess, q.ip, "passkey")
 	})
-	if err != nil {
+	if err == errBadCredentials {
+		return refuse("the passkey was removed")
+	} else if err != nil {
 		return err
 	}
 	s.setCookie(q, token, st.sessionMax())

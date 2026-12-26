@@ -45,9 +45,10 @@ pub enum Word {
     Files(bool),
     /// An administrator lets the service forget its server. It names none.
     Leave,
-    /// An administrator changes direct connections of the service at a terminal: one command a line.
+    /// Direct connections of the service, which are gone: it only says so (`DIRECT_GONE`). An app from
+    /// before 0.11 still asks for it.
     Direct,
-    /// Windows: an administrator lets other computers reach the app, or takes that back.
+    /// Windows: the app's firewall rule for direct connections. The uninstaller takes it back; none is made any more.
     Firewall(bool),
     /// What the installer runs, once, as an administrator: install, and add the PC when
     /// it was given a server.
@@ -58,6 +59,10 @@ pub enum Word {
     /// A service word that cannot be followed: the text says why.
     Wrong(&'static str),
 }
+
+/// The answer to `service-direct`.
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+pub const DIRECT_GONE: &str = "Direct connections were removed in version 0.11. Add this PC to your server in the Remvanta window.";
 
 /// The first word of a service that is being tried, and what it adds to its helper's.
 pub const TRIAL: &str = "service-trial";
@@ -71,12 +76,7 @@ pub fn trial_folder(state: &Path) -> PathBuf {
 /// What the installed service asks of a new version: what its own helper does right now. The
 /// trial must see a helper run (`screen`), also when this one's does not.
 pub fn needs(helper: bool, screen: bool, status: Option<&Status>) -> crate::trial::Needs {
-    let status = status.filter(|_| helper);
-    crate::trial::Needs {
-        online: status.is_some_and(|status| status.online),
-        listening: status.is_some_and(|status| status.direct.as_ref().is_some_and(|direct| direct.listening)),
-        screen,
-    }
+    crate::trial::Needs { online: helper && status.is_some_and(|status| status.online), screen }
 }
 
 /// Whether the installed service knows by now what its helper can do (`trial::settled`). At
@@ -157,21 +157,19 @@ impl<T> Slot<T> {
 /// What a service that is being tried says about itself. Its helper is the host: without one
 /// it runs only where there is no screen to share.
 pub fn works(version: &str, helper: bool, screen: bool, status: Option<&Status>) -> crate::trial::Works {
-    let needs = needs(helper, screen, status);
     crate::trial::Works {
         version: version.into(),
         running: !screen || (helper && status.is_some()),
-        online: needs.online,
-        listening: needs.listening,
-        port_taken: helper && status.is_some_and(|status| status.direct.as_ref().is_some_and(|direct| direct.problem == "port_taken")),
+        online: needs(helper, screen, status).online,
         no_screen: !screen,
+        ..Default::default()
     }
 }
 
 /// Reads the role from the arguments (without the program's own name).
 pub fn word(arguments: &[String]) -> Word {
     // `--ask` and `--server-key=` are options of adding the PC (see `asks` and `server_key`) and
-    // `--talk=` how the app is spoken with (see `direct`): not among the words.
+    // `--talk=` how the app is spoken with (see `talk`): not among the words.
     let rest: Vec<String> = arguments
         .iter()
         .skip(1)
@@ -507,7 +505,7 @@ const NO_SERVICE: &str = "This computer has no Remvanta service.";
 pub fn administer(there: bool, words: &str) -> Result<(), String> {
     #[cfg(any(windows, target_os = "linux"))]
     {
-        system::converse(there, words, |_| Ok(()))
+        system::converse(there, words)
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
@@ -608,7 +606,8 @@ pub fn question_text(user: &str, controller: &str, capabilities: &[String]) -> S
     )
 }
 
-/// What the app on this PC may read about the service, to show it: no secret is in it.
+/// What the app on this PC may read about the service, to show it: no secret is in it. An older app may read
+/// it too, so the fields without a default always stay: with one of them missing it could read nothing.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, Default)]
 pub struct Status {
     pub version: String,
@@ -644,9 +643,6 @@ pub struct Status {
     /// A newer version that was tried on this PC and did not work.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub refused: String,
-    /// Its direct connections, once the helper has said how they stand.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub direct: Option<direct::DirectStatus>,
 }
 
 /// True when an administrator's command carries `--ask`: the PC is added with "connect
@@ -793,21 +789,12 @@ pub mod win;
 pub use linux as system;
 #[cfg(windows)]
 pub use win as system;
-pub mod direct;
-
-/// Opens Windows' firewall for the service. Done when its direct connections are turned on,
-/// not when it is installed: a service that updated itself from an older version gets it too.
-fn let_others_in() {
-    #[cfg(windows)]
-    if let Err(error) = crate::firewall::set(true, &win::installed_exe(), &crate::firewall::rule_name(true, crate::paths::DEV)) {
-        remvanta_engine::note(&format!("the firewall could not be opened for the service: {error}"));
-    }
-}
 #[cfg(any(windows, target_os = "linux"))]
 mod host;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod seat;
+pub mod talk;
 #[cfg(target_os = "linux")]
 mod x11;
 
@@ -851,6 +838,7 @@ mod tests {
         assert!(!settled(true, Some(&known), at_once), "it is still connecting");
         assert!(settled(true, Some(&Status { online: true, ..known.clone() }), at_once));
         assert!(settled(true, Some(&Status { enrolled: false, ..known }), at_once), "on no server");
+        assert!(!works("0.8.0", false, true, Some(&status)).online, "nor is it connected without its helper");
         let nothing = works("0.8.0", false, false, None);
         assert!(nothing.running && nothing.no_screen);
     }
@@ -1040,11 +1028,12 @@ mod tests {
     }
 
     #[test]
-    fn an_administrator_opens_and_closes_the_firewall() {
+    fn the_words_for_direct_connections_are_still_known() {
         assert_eq!(word(&arguments(&["direct-firewall", "open"])), Word::Firewall(true));
         assert_eq!(word(&arguments(&["direct-firewall", "close"])), Word::Firewall(false));
         assert!(matches!(word(&arguments(&["direct-firewall"])), Word::Wrong(_)));
         assert_eq!(word(&arguments(&["service-direct", "--talk=-"])), Word::Direct);
+        assert_eq!(word(&arguments(&["service-direct"])), Word::Direct);
         assert_eq!(word(&arguments(&["service-setup", "--talk=-"])), Word::Setup { server: None, name: None });
     }
 
@@ -1271,6 +1260,63 @@ mod tests {
         assert!(old.device_id.is_none() && old.removed.is_empty() && old.files.is_none());
         let said = serde_json::to_string(&old).unwrap();
         assert!(!said.contains("removed") && !said.contains("device_id"), "{said}");
+    }
+
+    /// Copies of what the installed versions read. An app from before 0.11 may sit next to a newer service.
+    #[test]
+    fn an_older_app_reads_the_status_of_this_service() {
+        #[allow(dead_code)]
+        #[derive(serde::Deserialize)]
+        struct Seven {
+            version: String,
+            enrolled: bool,
+            name: String,
+            server: String,
+            organization: String,
+            online: bool,
+            unattended: bool,
+            verification_code: String,
+            key_protection: String,
+            connected: Vec<String>,
+            #[serde(default)]
+            no_screen: bool,
+            #[serde(default)]
+            direct: Option<Direct>,
+        }
+        #[allow(dead_code)]
+        #[derive(serde::Deserialize)]
+        struct Ten {
+            #[serde(flatten)]
+            as_before: Seven,
+            #[serde(default)]
+            refused: String,
+        }
+        #[allow(dead_code)]
+        #[derive(serde::Deserialize)]
+        struct Direct {
+            enabled: bool,
+            has_password: bool,
+            port: u16,
+        }
+        let full = Status {
+            version: "0.11.0".into(),
+            enrolled: true,
+            device_id: Some(remvanta_engine::Uuid::nil()),
+            files: Some(true),
+            connected: vec!["Mona".into()],
+            problem: "No.".into(),
+            refused: "0.12.0".into(),
+            ..Status::default()
+        };
+        for status in [Status::default(), full] {
+            let said = serde_json::to_string(&status).unwrap();
+            assert!(!said.contains("direct"), "all of it or none: {said}");
+            let seven: Seven = serde_json::from_str(&said).unwrap();
+            assert_eq!((&seven.version, seven.enrolled, &seven.connected), (&status.version, status.enrolled, &status.connected));
+            assert!(seven.direct.is_none());
+            let ten: Ten = serde_json::from_str(&said).unwrap();
+            assert_eq!((&ten.as_before.version, &ten.refused), (&status.version, &status.refused));
+        }
     }
 
     #[test]

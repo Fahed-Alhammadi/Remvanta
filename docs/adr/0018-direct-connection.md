@@ -1,9 +1,10 @@
 # 0018: Two apps reach each other by address and password, with no server
 
-Date: 2026-12-22. Status: accepted. The owner asked for what Remmina does, chose the Remvanta app at both ends
+Date: 2026-12-22. Status: replaced on 2026-12-26 by [0021](0021-one-server-one-page.md): direct connections were removed in 0.11.0.
+Before that: accepted. The owner asked for what Remmina does, chose the Remvanta app at both ends
 and a password for each computer, and approved the design
 ([`docs/superpowers/specs/2026-12-22-direct-connection-design.md`](../superpowers/specs/2026-12-22-direct-connection-design.md)).
-The messages are in [`contracts/direct.md`](../../contracts/direct.md).
+The messages were in `contracts/direct.md`, up to 0.10.0.
 
 ## Decision
 
@@ -61,8 +62,8 @@ unreachable; that and four other faults are fixed. No outside security review ha
 
 `opaque-ke` 4.0.1, the newest stable release, is built on older versions of `curve25519-dalek` and `crypto-bigint` that have
 advisories (RUSTSEC-2026-0620, RUSTSEC-2026-0387). The first needs a nightly compiler, the second concerns curves that are
-not used here, so neither touches this code. The audit ignores exactly these two, with the reasons, in
-[`.cargo/audit.toml`](../../.cargo/audit.toml). They go when `opaque-ke` 5 is released.
+not used here, so neither touches this code. The audit ignored exactly these two, until the library went
+with the direct connections in 0.11.0.
 
 ## Not tested
 

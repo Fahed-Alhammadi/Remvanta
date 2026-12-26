@@ -256,10 +256,7 @@ fn add(app: &AppHandle, server: &str, unattended: bool, wanted: bool) -> Result<
     let words = if there { service::ask_again_arguments } else { service::ask_arguments }(&found.address, unattended, files);
     let words = words.ok_or("The service cannot be given this address. Type only the address of your server.")?;
     let _turn = Turn::take(app, if there { ASKED } else { SETUP })?;
-    if let Some(message) = pipe::set_up(app, there, &words)? {
-        remvanta_engine::note(&message);
-    }
-    Ok(())
+    service::administer(there, &words)
 }
 
 /// Whether the service can take this computer over from the app now.

@@ -4,6 +4,9 @@ Date: 2026-12-24. Status: accepted by the owner on 2026-12-24. It completes [001
 [0016](0016-system-service-on-windows.md) and [0017](0017-system-service-on-linux.md), which left open what
 happens when a new version does not work.
 
+Changed by [0021](0021-one-server-one-page.md): since 0.11.0 there are no direct connections, so only the server counts in points 2 and 4. For the trial
+of versions 0.8 to 0.10 the new version goes on writing `listening`, equal to `online`.
+
 ## Why
 
 A computer nobody sits at installs updates by itself. A version that cannot start there, or cannot reach its

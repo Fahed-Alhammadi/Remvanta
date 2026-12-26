@@ -75,17 +75,22 @@ caps=$(docker exec --user 1234:1234 "$NAME" sh -c "sed -n 's/^CapEff:[[:space:]]
 pass "no capabilities are left after startup"
 
 names=$(docker exec --user 1234:1234 "$NAME" sh -c 'cat /proc/[0-9]*/comm 2>/dev/null')
-for proc in postgres turnserver guacd remvanta; do
+for proc in postgres turnserver remvanta; do
     echo "$names" | grep -qx "$proc" || fail "$proc is not running"
 done
-pass "PostgreSQL, coturn, guacd and the server are running"
+pass "PostgreSQL, coturn and the server are running"
 
-# guacd speaks RDP and VNC for the server and for nobody else: it listens on the container's
-# own loopback address only. Port 4822 is 12D6; 0100007F is 127.0.0.1; state 0A is listening.
+# Up to 0.10 the image also had guacd, which spoke RDP and VNC. Nothing of it may be left. Its
+# port 4822 is 12D6; state 0A is listening.
 listening=$(docker exec --user 1234:1234 "$NAME" sh -c "awk '\$4 == \"0A\" {print \$2}' /proc/net/tcp /proc/net/tcp6 2>/dev/null")
-echo "$listening" | grep -qx '0100007F:12D6' || fail "guacd is not listening on 127.0.0.1:4822"
-[ "$(echo "$listening" | grep -c ':12D6$')" = 1 ] || fail "guacd listens on more than the loopback address: $(echo "$listening" | grep ':12D6$' | tr '\n' ' ')"
-pass "guacd listens inside the container only"
+[ -n "$listening" ] || fail "could not see what listens in the container"
+if echo "$listening" | grep -q ':12D6$'; then
+    fail "something listens on port 4822"
+fi
+if docker exec --user 1234:1234 "$NAME" sh -c 'test -e /opt/guacd || command -v guacd' >/dev/null 2>&1; then
+    fail "guacd is still in the image"
+fi
+pass "nothing of guacd is left in the image"
 
 # The web console is part of the image and is served with the strict content policy.
 page=$(curl -sS -D "$TMP/console-headers" "http://127.0.0.1:$PORT/devices")
@@ -152,6 +157,34 @@ wait_ready
 [ "$(login admin "$PASSWORD")" = "200" ] || fail "the owner cannot sign in after a restart"
 [ "$(login admin another-password-5678)" = "401" ] || fail "a restart with a new password in the environment changed the owner's password"
 pass "a clean stop exits 0, and a restart keeps the data and the owner's password"
+
+# An owner who lost the password: a command on the server prints a link that works once.
+reset_link() { # reset_link <docker exec arguments...>: prints the link's token
+    docker exec "$@" >"$TMP/reset" || fail "remvanta reset-owner failed"
+    sed -n 's,^/reset#,,p' "$TMP/reset"
+}
+use_link() { # use_link <token>: prints the http status
+    curl -sS -o "$TMP/body" -w '%{http_code}' -H 'Content-Type: application/json' \
+        -d "{\"token\":\"$1\",\"password\":\"a-password-after-the-reset\"}" "http://127.0.0.1:$PORT/api/v1/owner-reset"
+}
+first=$(reset_link "$NAME" remvanta reset-owner)
+token=$(reset_link --user 1234:1234 "$NAME" remvanta reset-owner admin)
+if [ -z "$first" ] || [ -z "$token" ]; then
+    fail "reset-owner printed no link: $(cat "$TMP/reset")"
+fi
+if docker exec "$NAME" remvanta reset-owner nobody >/dev/null 2>&1; then
+    fail "reset-owner made a link for someone who is no owner"
+fi
+[ "$(login admin "$PASSWORD")" = "200" ] || fail "the command alone changed the owner's password"
+[ "$(use_link "$first")" = "400" ] || fail "a link still works after a newer one was made"
+[ "$(use_link "$token")" = "204" ] || fail "the link does not work: $(cat "$TMP/body")"
+[ "$(use_link "$token")" = "400" ] || fail "the link works twice"
+[ "$(login admin "$PASSWORD")" = "401" ] || fail "the old password still works after the reset"
+[ "$(login admin a-password-after-the-reset)" = "200" ] || fail "the owner cannot sign in with the new password: $(cat "$TMP/body")"
+if docker logs "$NAME" 2>&1 | grep -qF -e "$first" -e "$token"; then
+    fail "the link is in the log"
+fi
+pass "remvanta reset-owner, as root and as PUID, gives the owner a way back in that works once"
 docker rm -fv "$NAME" >/dev/null
 docker volume rm "$NAME-data" >/dev/null
 
@@ -205,6 +238,16 @@ for part in manifest.json database.dump master.key signing.key turn.secret; do
     grep -q "$part" "$TMP/list" || fail "the backup has no $part"
 done
 pass "a backup is written as the data's owner (mode 600) and can be streamed out"
+# While an update waits, the database is older than the program. The file must say so, else the
+# older version refuses it.
+docker exec --user 1234:1234 "$NAME" psql -h /run/remvanta -U remvanta -d remvanta -qc \
+    "DELETE FROM schema_migrations WHERE version > 11" >/dev/null || fail "could not mark the database as older"
+file=$(docker exec "$NAME" remvanta backup) || fail "remvanta backup failed on an older database"
+for part in "$(docker exec "$NAME" remvanta backup - | tar -xOf - manifest.json)" \
+    "$(docker exec --user 1234:1234 "$NAME" tar -xOf "/data/$file" manifest.json)"; do
+    echo "$part" | grep -q '"schema":11[,}]' || fail "a backup of an older database says: $part"
+done
+pass "a backup names the schema the database has"
 docker rm -fv "$NAME" >/dev/null
 docker volume rm "$NAME-data" >/dev/null
 

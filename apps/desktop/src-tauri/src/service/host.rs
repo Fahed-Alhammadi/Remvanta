@@ -352,9 +352,64 @@ fn leave_wish(folder: &Path, wish: &serde_json::Value, at_most: Duration) -> Res
     Err("The service did not answer. Is someone's session, or the sign-in screen, on this PC's screen?".into())
 }
 
+/// What a change of direct connections left in the computer's folder before 0.11. One of them can hold the
+/// record of a password.
+const LEFT_BY_DIRECT: [&str; 4] = ["direct.json", "direct-answer.json", "direct.new", "direct-answer.new"];
+
+fn drop_left_files(folder: &Path) {
+    for name in LEFT_BY_DIRECT {
+        match std::fs::remove_file(folder.join(name)) {
+            Ok(()) => remvanta_engine::note(&format!("helper: {name} of direct connections is removed")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            // The next start tries it again.
+            Err(error) => remvanta_engine::note(&format!("helper: {name} could not be removed: {error}")),
+        }
+    }
+}
+
+/// Keeps how the core stands. The version comes with it: until then nothing is known, and whoever reads the
+/// status takes one without a version for that. A trial counts as running from there.
+fn hear(status: &mut Status, event: &Event, version: &str) {
+    let Event::State {
+        server,
+        organization,
+        enrolled,
+        device_id,
+        device_name,
+        verification_code,
+        online,
+        unattended,
+        files,
+        key_protection,
+        asking,
+        refused,
+        ..
+    } = event
+    else {
+        return;
+    };
+    *status = Status {
+        version: version.into(),
+        asking: asking.clone(),
+        enrolled: *enrolled,
+        device_id: device_id.filter(|_| *enrolled),
+        removed: refused.clone(),
+        name: device_name.clone(),
+        server: server.clone(),
+        organization: organization.clone(),
+        online: *online,
+        unattended: *unattended,
+        files: Some(*files),
+        verification_code: verification_code.clone(),
+        key_protection: key_protection.clone(),
+        ..std::mem::take(status)
+    };
+}
+
 /// Runs the helper until its service is gone or the core stops. Gives the exit code.
 pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
     let folder = places.folder;
+    let trial = config.trial;
     let (events, received) = mpsc::channel::<Event>();
     let engine = match Engine::start(config, move |event| drop(events.send(event)), None) {
         Ok(engine) => engine,
@@ -362,11 +417,13 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
     };
     let _ = std::fs::remove_file(&places.busy);
     remvanta_engine::note("helper: started");
+    // A version that is being tried leaves everything as it is. After the core's start, which opens the log.
+    if !trial {
+        drop_left_files(&folder);
+    }
     // Set while an administrator's `service-join` waits for its answer.
     let mut joining: Option<Joining> = None;
     let mut before = Before::default();
-    // The same for an administrator's change of direct connections.
-    let mut wishes = super::direct::Wishes::default();
     // Who is connected now, in the order they came: the banner names them.
     let mut connected: Vec<(Uuid, String)> = Vec::new();
     // What the app on this PC is told, and the answers of the person who was asked.
@@ -386,7 +443,6 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
         take_join(&folder, &engine, &mut joining, &mut before, &mut status);
         take_confirm(&folder, &engine);
         take_wish(&folder, &engine);
-        wishes.take(&folder, &engine);
         tell_status(&places.status, &status, &mut told);
         while let Ok((session_id, approve)) = answered.try_recv() {
             if let Some(at) = asked.iter().position(|(id, _)| *id == session_id) {
@@ -409,12 +465,7 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
         }
         let heard = received.recv_timeout(Duration::from_millis(200));
         if let Ok(event) = &heard {
-            wishes.hear(&folder, event);
-            if let Some(direct) = super::direct::DirectStatus::from(event) {
-                status.direct = Some(direct);
-                // It always follows the first state, so now both are known.
-                status.version = places.version.into();
-            }
+            hear(&mut status, event, places.version);
         }
         match heard {
             Ok(Event::Session { session_id, role, state, peer_name, .. }) if role == "host" => {
@@ -445,21 +496,7 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
                     engine.send(Command::Decide { session_id, approve: super::ANSWER_WHEN_ASKED, capabilities: Vec::new() });
                 }
             }
-            Ok(Event::State {
-                server,
-                organization,
-                enrolled,
-                device_id,
-                device_name,
-                verification_code,
-                online,
-                unattended,
-                files,
-                key_protection,
-                asking,
-                refused,
-                ..
-            }) => {
+            Ok(Event::State { enrolled, device_id, device_name, unattended, asking, .. }) => {
                 // The core goes on with a request that another helper had out: whoever waits for it hears on.
                 if let (None, Some(asking)) = (&joining, &asking) {
                     joining = Some(Joining {
@@ -506,21 +543,6 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
                         joining = None;
                     }
                 }
-                status = Status {
-                    asking,
-                    enrolled,
-                    device_id: device_id.filter(|_| enrolled),
-                    removed: refused,
-                    name: device_name,
-                    server,
-                    organization,
-                    online,
-                    unattended,
-                    files: Some(files),
-                    verification_code,
-                    key_protection,
-                    ..status
-                };
             }
             // About a session: it says nothing about the PC being added.
             Ok(Event::Error { session_id: Some(_), .. }) => {}
@@ -576,6 +598,121 @@ mod tests {
         assert!(!added(&joining(Some(old), false, false), Some(old), true));
         assert!(added(&joining(Some(old), false, false), Some(new), true));
         assert!(!added(&joining(None, false, false), Some(new), false), "the switch is not as asked yet");
+    }
+
+    fn state(online: bool) -> Event {
+        Event::State {
+            server: "https://r.example".into(),
+            organization: "Home".into(),
+            enrolled: true,
+            device_id: Some(Uuid::from_u128(1)),
+            device_name: "Den".into(),
+            verification_code: String::new(),
+            signed_in: false,
+            user: serde_json::Value::Null,
+            online,
+            hosting: true,
+            unattended: true,
+            files: false,
+            key_protection: "tpm".into(),
+            log_file: String::new(),
+            refused: String::new(),
+            app_only: None,
+            asking: None,
+        }
+    }
+
+    #[test]
+    fn a_service_that_is_tried_runs_once_its_core_has_said_how_it_stands() {
+        let mut status = Status { refused: "0.9.0".into(), connected: vec!["Mona".into()], ..Status::default() };
+        // As the service's loop reads it: a status without a version is none.
+        let works = |status: &Status| super::super::works("0.11.0", true, true, Some(status).filter(|status| !status.version.is_empty()));
+        assert!(!works(&status).running);
+        hear(&mut status, &Event::Error { code: "OFFLINE".into(), message: "No.".into(), session_id: None }, "0.11.0");
+        assert!(!works(&status).running, "an error says nothing of it");
+        hear(&mut status, &state(false), "0.11.0");
+        assert_eq!((status.version.as_str(), works(&status).running, works(&status).online), ("0.11.0", true, false));
+        hear(&mut status, &state(true), "0.11.0");
+        assert!(works(&status).online);
+        assert_eq!((status.name.as_str(), status.files, status.device_id), ("Den", Some(false), Some(Uuid::from_u128(1))));
+        assert_eq!((status.refused.as_str(), status.connected.len()), ("0.9.0", 1), "what the core does not say stays");
+    }
+
+    /// A seat whose service is gone: the helper starts and ends at once.
+    struct Gone;
+
+    impl Seat for Gone {
+        fn banner(&self, _: Option<String>) {}
+        fn banner_clicked(&self) -> bool {
+            false
+        }
+        fn own_desk(&self) -> bool {
+            false
+        }
+        fn ask(&self, _: Uuid, _: String, _: mpsc::Sender<(Uuid, bool)>) {}
+        fn gone(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn what_direct_connections_left_is_removed_and_nothing_else() {
+        let folder = std::env::temp_dir().join(format!("remvanta-left-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        for name in LEFT_BY_DIRECT.iter().chain(&["identity.json", "set.json"]) {
+            std::fs::write(folder.join(name), "{}").unwrap();
+        }
+        drop_left_files(&folder);
+        drop_left_files(&folder);
+        let mut there: Vec<_> = std::fs::read_dir(&folder).unwrap().map(|file| file.unwrap().file_name()).collect();
+        there.sort();
+        assert_eq!(there, ["identity.json", "set.json"]);
+        std::fs::remove_dir_all(&folder).unwrap();
+
+        // The log says what became of them, and a trial leaves them. This is one test with the part above: all
+        // tests write to one log.
+        use remvanta_engine::{AudioMode, ClipboardMode, InputMode};
+        // A folder of that name cannot be removed as a file, on any system.
+        std::fs::create_dir_all(folder.join("direct.json")).unwrap();
+        std::fs::write(folder.join("direct-answer.json"), "{}").unwrap();
+        let start = |trial| {
+            let config = Config {
+                state_dir: folder.clone(),
+                platform: "linux".into(),
+                os_version: "1".into(),
+                app_version: "0.11.0".into(),
+                computer_name: "Den".into(),
+                can_host: false,
+                input: InputMode::Off,
+                clipboard: ClipboardMode::Off,
+                files_dir: None,
+                files_worker: None,
+                test_pattern: true,
+                fail_capture: false,
+                audio: AudioMode::Off,
+                audio_playout: false,
+                audio_stats: false,
+                update: None,
+                hardware: None,
+                trial,
+            };
+            let places =
+                Places { folder: folder.clone(), busy: folder.join("busy"), status: folder.join("status.json"), version: "0.11.0" };
+            assert_eq!(run(config, places, &Gone), 0);
+            std::fs::read_to_string(folder.join("logs").join("remvanta.log")).unwrap()
+        };
+        // The installed one first: no log is open yet then, as in a helper that has just started.
+        let log = start(false);
+        assert!(log.contains("helper: direct.json could not be removed: "), "{log}");
+        assert!(log.contains("helper: direct-answer.json of direct connections is removed"), "{log}");
+        assert!(!folder.join("direct-answer.json").exists());
+        std::fs::write(folder.join("direct-answer.json"), "{}").unwrap();
+        let tried = start(true);
+        assert!(!tried[log.len()..].contains("direct"), "{tried}");
+        assert!(folder.join("direct-answer.json").exists());
+        // Windows may still hold the log open.
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

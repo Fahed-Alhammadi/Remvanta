@@ -54,7 +54,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::banner::{self, Banner};
-use super::direct;
+use super::talk::{self, Talk};
 use super::{Step, VERSION, Word, host};
 use crate::firewall;
 use crate::paths::DEV;
@@ -112,9 +112,11 @@ pub fn run(word: Word) -> i32 {
         Word::Service | Word::Helper if folder_trusted(&state_dir()).is_err() => 1,
         Word::Service => service(),
         Word::Helper => helper(),
-        Word::Firewall(open) => told(
-            std::env::current_exe().map_err(|e| e.to_string()).and_then(|own| firewall::set(open, &own, &firewall::rule_name(false, DEV))),
-        ),
+        Word::Firewall(true) => told(Err(firewall::NOT_OPENED.into())),
+        Word::Firewall(false) => {
+            firewall::close(&firewall::rule_name(false, DEV));
+            told(Ok("The firewall rule is removed.".into()))
+        }
         Word::Wrong(text) => told(Err(text.into())),
         word => administrator(word),
     }
@@ -127,16 +129,11 @@ fn administrator(word: Word) -> i32 {
     // SAFETY: no arguments to get wrong; without a terminal it does nothing.
     unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    if let Some(name) = direct::talk_name(&arguments) {
+    if let Some(name) = talk::talk_name(&arguments) {
         return match open_talk(&name) {
-            Ok(mut talk) => direct::attend(word, &mut talk, carry, |line| direct::change(&state_dir(), line)),
+            Ok(mut talk) => talk::attend(word, &mut talk, carry),
             Err(error) => told(Err(error)),
         };
-    }
-    if word == Word::Direct {
-        let mut talk = direct::Talk { hears: Box::new(std::io::stdin().lock()), says: Box::new(std::io::stdout()) };
-        direct::serve(&state_dir(), &mut talk);
-        return 0;
     }
     told(carry(word))
 }
@@ -164,6 +161,7 @@ fn carry(word: Word) -> Result<String, String> {
             join(&server, name.as_deref(), asks()).map(|added| format!("{installed}\n{added}"))
         }
         Word::Setup { server: None, .. } => install(),
+        Word::Direct => Err(super::DIRECT_GONE.into()),
         _ => Ok(String::new()),
     }
 }
@@ -174,7 +172,7 @@ fn pipe_path(name: &str) -> String {
 
 /// The administrator's end of the pipe. The app made it and runs with fewer rights, so it
 /// may learn who this program is and nothing more: it cannot act in its name.
-fn open_talk(name: &str) -> Result<direct::Talk, String> {
+fn open_talk(name: &str) -> Result<Talk, String> {
     use std::os::windows::fs::OpenOptionsExt;
     const IDENTIFICATION_ONLY: u32 = 0x0001_0000;
     let pipe = std::fs::OpenOptions::new()
@@ -184,7 +182,7 @@ fn open_talk(name: &str) -> Result<direct::Talk, String> {
         .open(pipe_path(name))
         .map_err(|e| format!("the app does not answer: {e}"))?;
     let says = pipe.try_clone().map_err(|e| e.to_string())?;
-    Ok(direct::Talk { hears: Box::new(std::io::BufReader::new(pipe)), says: Box::new(says) })
+    Ok(Talk { hears: Box::new(std::io::BufReader::new(pipe)), says: Box::new(says) })
 }
 
 /// The app's end of the pipe, made before the administrator's program is started. Only the
@@ -253,15 +251,15 @@ fn wait_for_other_end(pipe: &std::fs::File, at_most: Duration) -> Result<(), Str
 }
 
 /// Waits until the administrator's program is at the other end.
-fn joined(pipe: std::fs::File) -> Result<direct::Talk, String> {
+fn joined(pipe: std::fs::File) -> Result<Talk, String> {
     wait_for_other_end(&pipe, Duration::from_secs(60))?;
     let says = pipe.try_clone().map_err(|e| e.to_string())?;
-    Ok(direct::Talk { hears: Box::new(std::io::BufReader::new(pipe)), says: Box::new(says) })
+    Ok(Talk { hears: Box::new(std::io::BufReader::new(pipe)), says: Box::new(says) })
 }
 
-/// Starts one of the administrator's commands and talks with it. `service`: with the
+/// Starts one of the administrator's commands and hears what came of it. `service`: with the
 /// service's own program, else with this very one. Windows asks for an administrator.
-pub fn converse<T>(service: bool, words: &str, talk: impl FnOnce(&mut direct::Talk) -> Result<T, String>) -> Result<T, String> {
+pub fn converse(service: bool, words: &str) -> Result<(), String> {
     let program = if service { installed_exe() } else { std::env::current_exe().map_err(|e| e.to_string())? };
     let name = remvanta_engine::Uuid::new_v4().simple().to_string();
     let pipe = make_talk(&name)?;
@@ -269,7 +267,7 @@ pub fn converse<T>(service: bool, words: &str, talk: impl FnOnce(&mut direct::Ta
     as_administrator(&program, &format!("{words} --talk={name}"))?;
     let mut both = joined(pipe)?;
     // The first thing it says is whether its own command worked.
-    both.answer().and_then(|_| talk(&mut both))
+    both.answer().map(drop)
 }
 
 /// Whether the web page shows the same code. A terminal does not wait for this program and would take
@@ -682,7 +680,7 @@ fn uninstall() -> Result<String, String> {
         stop_service();
         tool("sc.exe", &["delete", name])?;
     }
-    let _ = firewall::set(false, &installed_exe(), &firewall::rule_name(true, DEV));
+    firewall::close(&firewall::rule_name(true, DEV));
     restore_sas(&state_dir());
     // Its last word would be taken for the next one's.
     if folder_trusted(&state_dir()).is_ok() {
@@ -1638,6 +1636,11 @@ mod tests {
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
+    #[test]
+    fn direct_connections_are_answered_with_a_no() {
+        assert_eq!(carry(Word::Direct), Err(super::super::DIRECT_GONE.into()));
+    }
+
     /// Needs an administrator's rights, as the program at the other end has them.
     #[test]
     fn the_two_ends_of_the_private_pipe_hear_each_other() {
@@ -1660,7 +1663,8 @@ mod tests {
         });
         let mut talk = joined(pipe).unwrap();
         talk.answer().unwrap();
-        assert_eq!(talk.ask(&json!({"cmd": "state"})).unwrap(), "state");
+        talk.say(&json!({"cmd": "state"})).unwrap();
+        assert_eq!(talk.answer().unwrap(), "state");
         assert!(open_talk(&name).is_err(), "a second program is not let in");
         drop(talk);
         other.join().unwrap();

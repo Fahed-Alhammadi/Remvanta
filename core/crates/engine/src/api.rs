@@ -10,8 +10,6 @@ pub struct ApiError {
     pub status: u16,
     pub code: String,
     pub message: String,
-    /// No connection to the server came about, so it cannot have done anything.
-    pub not_sent: bool,
     /// Seconds the server asks to wait (`Retry-After`), when it says so.
     pub retry_after: Option<u64>,
 }
@@ -26,7 +24,7 @@ impl std::error::Error for ApiError {}
 
 impl ApiError {
     pub fn new(code: &str, message: &str) -> Self {
-        ApiError { status: 0, code: code.to_owned(), message: message.to_owned(), not_sent: false, retry_after: None }
+        ApiError { status: 0, code: code.to_owned(), message: message.to_owned(), retry_after: None }
     }
 }
 
@@ -78,10 +76,10 @@ impl Api {
         if let Some(body) = body {
             request = request.json(&body);
         }
-        let response = request.send().await.map_err(|error| ApiError {
-            not_sent: error.is_connect(),
-            ..ApiError::new("UNREACHABLE", "Cannot reach your server. Check the connection and try again.")
-        })?;
+        let response = request
+            .send()
+            .await
+            .map_err(|_| ApiError::new("UNREACHABLE", "Cannot reach your server. Check the connection and try again."))?;
         let status = response.status().as_u16();
         if response.status().is_redirection() {
             let to = response
@@ -112,7 +110,6 @@ impl Api {
             status,
             code: error["code"].as_str().unwrap_or("ERROR").to_owned(),
             message: error["message"].as_str().unwrap_or("Something went wrong.").to_owned(),
-            not_sent: false,
             retry_after,
         })
     }

@@ -40,12 +40,10 @@ Who sends them:
 
 - The app's pages: `state`, `set_server`, `forget_server`, `ask_to_join`, `confirm_asking`, `stop_asking`,
   `unenroll`, `decide`, `end`, `set_unattended`, `set_files`, `sign_out`.
-- The app's Rust code and the system service also: `join`, `handover`, `set_hosting`, `direct_host`, `direct_password_file`,
-  `direct_port`, `direct_discoverable`, `direct_forget`, `direct_key`, `direct_mark`, `direct_give`, `direct_take`.
+- The app's Rust code and the system service also: `join`, `handover`, `set_hosting`.
 - Only the test agent, which also plays the controller: `enroll`, `add_this_device`, `sign_in`, `devices`,
   `connect`, `input`, `verify_peer`, `file_send`, `file_accept`, `file_cancel`, `clipboard_send`,
-  `clipboard_fetch`, `audio_mute`, `display_select`, `update_check`, `update_install`, `update_automatic`,
-  `direct_password`, `direct_search`, `direct_connect`, `direct_open`, `direct_saved`, `direct_remove`.
+  `clipboard_fetch`, `audio_mute`, `display_select`, `update_check`, `update_install`, `update_automatic`.
 
 | Command | Fields | What it does |
 |---|---|---|
@@ -62,7 +60,7 @@ Who sends them:
 | `sign_in` | | Starts sign-in in the browser. Answered with `sign_in_url`. |
 | `sign_out` | | Ends this app's sign-in on the server. |
 | `devices` | | Asks for the device list. Answered with `devices`. |
-| `connect` | `device_id`, `capabilities`, `unattended`, `or_saved` | Asks to see (and control) a device. With `unattended: true` nobody there is asked; see decision record 0008. `or_saved`: the `device_id` in `saved` that is the same computer; it is called by its address when no connection to the server came about, never after an answer. |
+| `connect` | `device_id`, `capabilities`, `unattended` | Asks to see (and control) a device. With `unattended: true` nobody there is asked; see decision record 0008. |
 | `decide` | `session_id`, `approve`, `capabilities` | The host's answer to a request. May allow less than was asked. |
 | `end` | `session_id` | Ends a session, from either side. |
 | `input` | `session_id`, `input` | Mouse and keyboard for the remote computer, see `contracts/control.md`. |
@@ -80,22 +78,7 @@ Who sends them:
 | `display_select` | `session_id`, `display_id` | Controller: shares another of the host's screens (an `id` from the `displays` event). Answered with a `displays` event. |
 | `set_unattended` | `enabled` | Whether this computer may be reached while nobody answers. Off by default, stored on this computer. Turning it off ends unattended sessions. |
 | `set_files` | `enabled` | Whether sessions may pass files and look at the disk at all. On by default, stored on this computer. Turning it off stops what is under way. |
-| `state` | | Asks for a `state` and a `direct` event. |
-| `direct_host` | `enabled` | Whether other computers may use this one by its address and password, with no server (`contracts/direct.md`). Off by default. Turning it off ends such sessions. Errors: `PASSWORD_NEEDED`, `NOT_POSSIBLE`. |
-| `direct_password` | `password`, `forget` | Sets that password, ten characters or more and not one that is tried first. It is not kept and cannot be asked for. `forget` also removes the computers that connect without it. Error `PASSWORD_NOT_SET`. |
-| `direct_port` | `port` | The port to listen on, 47820 unless changed. |
-| `direct_discoverable` | `enabled` | Whether others on the network can find this computer while `direct_host` is on and a password is set. On unless turned off. |
-| `direct_search` | | Looks for computers on the network for the next 30 seconds, answered with `direct_found`. Send it again for as long as a person looks at the list. |
-| `direct_connect` | `address`, `password`, `capabilities` | Connects to a computer by its address for the first time. Answered with `session` events or `direct_failed`. The computer is saved, the password is not. |
-| `direct_open` | `device_id`, `capabilities` | Connects to a saved computer, without a password. When its saved address fails, it is also called where it was found. |
-| `direct_saved` | `device_id`, `name`, `address` | Changes a saved computer. An empty name leaves it as it is. |
-| `direct_remove` | `device_id` | Removes a saved computer. |
-| `direct_password_file` | `file`, `forget` | `direct_password` with the password's record in its place, for the system service. |
-| `direct_key` | | Asks for this program's key for direct connections. Answered with `direct_key`. |
-| `direct_mark` | `id` | Answered with `direct_marked` (`id`) once everything sent before it is done. |
-| `direct_give` | `public_key` | Hands direct connections over to the program on this computer that has that key. Answered with `direct_given`. |
-| `direct_take` | `given` | Takes over what `direct_given` holds. Refused (`NOT_TAKEN`) unless the old key signed for this program's key. |
-| `direct_forget` | `device_id` | Removes a computer that may connect to this one without the password, and ends its session. |
+| `state` | | Asks for a `state` event. |
 
 ## Events (core to app)
 
@@ -108,18 +91,12 @@ Who sends them:
 | `handover` | `join_line`: give it to the program that takes over (`service-setup`). `server_key`: the signing key of that server as this computer has kept it. Give it along, for `join` |
 | `devices` | `items` |
 | `session_requested` | `session_id`, `user_name`, `controller_name`, `controller_platform`, `capabilities`, `expires_at`: show the question. Sent once for a request, also when the connection to the server is made anew before the answer. `controller_platform` is `browser` when the request comes from the web console, which can only watch; say so. |
-| `session` | `session_id`, `role`, `state`, `peer_device_id`, `peer_name`, `verification_code`, `trust`, `key_protection`, `capabilities`, `route`, `reason`, `width`, `height`, `unattended`, `via` (`server`, or `direct` for a session no server knows of) |
+| `session` | `session_id`, `role`, `state`, `peer_device_id`, `peer_name`, `verification_code`, `trust`, `key_protection`, `capabilities`, `route`, `reason`, `width`, `height`, `unattended` |
 | `file` | `session_id`, `transfer_id`, `direction`, `name`, `size`, `done`, `state`, `error`, `path` | One file transfer changed. `transfer_id` is `out-N` (this device sends) or `in-N` (it receives), empty when a file could not even be offered. `state` is `offered`, `active`, `done`, `failed` or `cancelled`. `path` is where a received file was saved. Progress comes at most four times a second. |
 | `clipboard` | `session_id`, `direction`, `bytes`, `error` | One clipboard transfer finished or failed. `direction` is `sent` or `received` on the controller, `written` or `read` on the host. `error` is empty or one of `not_allowed`, `empty`, `not_text`, `too_large`, `busy`, `failed`. The text itself is never in an event. |
 | `update` | `state`, `version`, `notes`, `error`, `automatic` | Where the app's own update stands: `idle`, `checking`, `current` (this is the newest), `downloading`, `ready` (downloaded and its signature checked: offer "Restart to update"; with `refused` true it was tried on this computer and did not work), `trying` (the desktop app tries it, and nobody can connect meanwhile), `installed` (start the app again), `manual` (a newer version exists and this build cannot replace itself: link to the release page), `failed`, `unsupported` (a build without updates). The core never restarts the app. |
 | `audio` | `session_id`, `playing`, `hertz` | Controller, in a session granted `audio`: sound from the other computer started or stopped. `hertz` is the pitch of a steady tone and is there for tests. |
 | `displays` | `session_id`, `displays`, `current` | Controller: the host's screens (`id`, `name`) in its system's order and the `id` of the one that is shared. Comes once after connecting and after each `display_select`. An empty list means the host offers no choice; show a way to choose only when there are two or more. A `name` may be empty: label screens by their place in the list. After a change the `session` event comes again with the new `width` and `height`. |
-| `direct` | `possible`, `enabled`, `has_password`, `port`, `discoverable`, `listening`, `problem`, `addresses`, `callers`, `saved`, `recent`: everything about direct connections, at the start and after each change. `possible` is empty, or why this computer cannot be reached this way: `service` (this program does not share it) or `wayland`. `problem` is empty or `port_taken` (tried again every ten seconds). `callers` may use this computer without the password, `saved` are the ones this computer uses; both hold `device_id`, `name`, `platform`, `address`, `last_used` (Unix seconds, 0 for `saved`) and `system` (what a saved one said it runs). `recent` holds the last 200 connections and wrong passwords, oldest first: `at`, `name`, `address`, `seconds`, `result` (`connected`, `wrong_password`, `too_many`, `not_known` or `busy`). `on_server` in `saved`: the id of the computer of this person's server that it has proven to be, or null; looked at again after each `devices` |
-| `direct_key` | `public_key` |
-| `direct_found` | `items`, `problem`: the computers found on the network that are not saved, after each change and after each `direct_search`. Each has `device_id`, `name`, `platform`, `address`. It is only their word: nothing is proven before a connection. `problem` is empty, `looking` while the first question is out, `no_network`, or `not_allowed` (macOS keeps the app from the local network) |
-| `direct_marked` | `id` |
-| `direct_given` | `given`: goes to the program that takes over and nowhere else; it holds the password's record |
-| `direct_failed` | `address`, `device_id`, `code`, `wait` | A direct connection did not come about. `code`: `bad_address`, `not_own_network`, `no_answer`, `older` or `newer` (the other app is), `wrong_password`, `too_many` (wait `wait` seconds), `not_known` (it wants the password again), `busy`, `changed` (another computer than the one that was saved), `itself` (this computer's own address), `broken`. |
 | `error` | `code`, `message`, `session_id` |
 
 `state` of a session: `requested`, `connecting`, `connected`, `reconnecting`, `ended`.
@@ -159,8 +136,9 @@ a file only the user can read. The apps say which.
 ### The device key in secure hardware
 
 An app that can reach the computer's secure hardware gives the core a key store in `Config.hardware`: the
-trait `KeyStore`, which can make a P-256 key, give its public key, sign with it and delete it. The core then makes the device key there at enrollment and keeps only a
-handle (`device.hwkey`). The store must never ask the person for anything: sessions start while nobody is
+trait `KeyStore`, which can make a P-256 key, give its public key, sign with it and delete it.
+`delete` says whether the key is gone; `false` means that it may still be there. The core then makes the device key
+there at enrollment and keeps only a handle (`device.hwkey`). The store must never ask the person for anything: sessions start while nobody is
 at the computer.
 
 - macOS: the Secure Enclave, through CryptoKit, in the app's small Swift part. The handle is a sealed copy
@@ -204,9 +182,9 @@ copied files leave a device that has to enroll again.
 ## Files in the state folder
 
 `identity.json` (server, device id, name, the switches for unattended access and for files), `asking.json` (a request to be added that is out; it also notes the yes before anything of an old enrollment is replaced and goes last, so that the next start can finish what a stop interrupted), `device.key` (or `device.hwkey`, the handle of a key in secure hardware), `pins.json` (other devices' keys), `refresh.token`.
-`direct/` holds what belongs to direct connections and stays when a server is left: `book.json` (the two switches, the port,
-this computer's own id, the two lists), `device.key` or `device.hwkey` (a key of its own), `password.json` (the password's
-record, not the password), `limits.json` (wrong passwords), `recent.json`.
+`direct/` is from before 0.11, when a computer could be reached without a server. The core removes it at its start, and
+first its key in the secure hardware (`device.hwkey` in it). When that key may still be there, the folder stays and the
+next start tries again. A version that is being tried (decision record 0019) leaves it.
 The folder is mode 0700 and the files 0600.
 
 ## Things found while building it

@@ -1,8 +1,8 @@
 # Peer verification
 
-Status: design, version 1. The server side is implemented (enrollment proof, device sign-in, the signed grant,
-passing `rtc.hello` and the binding between the two ends). The apps, which make and check the binding, are not
-built yet. Not independently reviewed. An outside review is a release gate.
+Status: design, version 1, built on both sides: the core in the app and the service, and the web page. Since 0.11.0 the near end is always a
+browser ([ADR 0021](../adr/0021-one-server-one-page.md)); where this text speaks of an app that controls, only the test agent still does.
+Not independently reviewed. An outside review is a gate for 1.0.
 
 ## The problem
 
@@ -27,7 +27,7 @@ Both mean the same thing: with a browser, or with nobody at the host, the server
   hold P-256 keys; they cannot hold Ed25519 keys.
 - The private key is created in, and never leaves, the system key store: Keychain (Secure Enclave when present)
   on macOS, a TPM-backed CNG key or DPAPI on Windows, TPM or Secret Service on Linux.
-- A device with no hardware key store uses a software key in the system keychain. The app's "This device" screen
+- A device with no hardware key store uses a software key in the system keychain. The computer's page on the server
   says which kind of protection the key has.
 - Public key encoding: the 65-byte uncompressed point (`0x04 || X || Y`), base64url without padding on the wire.
 - Fingerprint: SHA-256 of those 65 bytes.

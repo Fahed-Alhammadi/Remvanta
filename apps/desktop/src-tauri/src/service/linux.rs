@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use remvanta_engine::{AudioMode, ClipboardMode, Config, Front, InputMode, UpdateConfig, Uuid};
 
-use super::direct;
 use super::seat::{self, Change, Facts, Screen};
+use super::talk::{self, Talk};
 use super::{Status, VERSION, Word, host, x11};
 use crate::paths::DEV;
 use crate::trial::{self, Verdict};
@@ -64,7 +64,7 @@ fn unit_file() -> PathBuf {
 pub fn run(word: Word) -> i32 {
     match word {
         Word::App => 0,
-        Word::Firewall(_) => told(Err("This is for Windows. On Linux open the port in your firewall.".into())),
+        Word::Firewall(_) => told(Err("This is for Windows. Remvanta changes no firewall on Linux.".into())),
         Word::Wrong(text) => told(Err(text.into())),
         _ if !is_root() => told(Err("This needs root. Start it with sudo.".into())),
         // Neither role goes on with a folder somebody else may have prepared.
@@ -84,15 +84,11 @@ pub fn run(word: Word) -> i32 {
 /// output, or for a person at a terminal.
 fn administrator(word: Word) -> i32 {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    if let Some(name) = direct::talk_name(&arguments) {
+    if let Some(name) = talk::talk_name(&arguments) {
         return match open_talk(&name) {
-            Ok(mut talk) => direct::attend(word, &mut talk, carry, |line| direct::change(&state_dir(), line)),
+            Ok(mut talk) => talk::attend(word, &mut talk, carry),
             Err(error) => told(Err(error)),
         };
-    }
-    if word == Word::Direct {
-        direct::serve(&state_dir(), &mut stdio());
-        return 0;
     }
     told(carry(word))
 }
@@ -120,22 +116,19 @@ fn carry(word: Word) -> Result<String, String> {
             join(&server, name.as_deref(), asks()).map(|added| format!("{installed}\n{added}"))
         }
         Word::Setup { server: None, .. } => install(),
+        Word::Direct => Err(super::DIRECT_GONE.into()),
         _ => Ok(String::new()),
     }
 }
 
-fn stdio() -> direct::Talk {
-    direct::Talk { hears: Box::new(std::io::stdin().lock()), says: Box::new(std::io::stdout()) }
-}
-
 /// pkexec leaves the program its input and output, and the app is at the other end.
-fn open_talk(_name: &str) -> Result<direct::Talk, String> {
-    Ok(stdio())
+fn open_talk(_name: &str) -> Result<Talk, String> {
+    Ok(Talk { hears: Box::new(std::io::stdin().lock()), says: Box::new(std::io::stdout()) })
 }
 
-/// Starts one of the administrator's commands and talks with it. `service`: with the
+/// Starts one of the administrator's commands and hears what came of it. `service`: with the
 /// service's own program, else with this very one. The system asks for an administrator.
-pub fn converse<T>(service: bool, words: &str, talk: impl FnOnce(&mut direct::Talk) -> Result<T, String>) -> Result<T, String> {
+pub fn converse(service: bool, words: &str) -> Result<(), String> {
     let program = if service {
         let folder = seat::program_dir(DEV);
         seat::program(&folder, folder.join("AppRun").exists())
@@ -147,17 +140,16 @@ pub fn converse<T>(service: bool, words: &str, talk: impl FnOnce(&mut direct::Ta
         format!("This needs an administrator, and this PC has no pkexec to ask one. In a terminal: sudo \"{}\" {words}", program.display())
     })?;
     let (Some(says), Some(hears)) = (asked.stdin.take(), asked.stdout.take()) else { return Err("no way to talk to the program".into()) };
-    let mut both = direct::Talk { hears: Box::new(std::io::BufReader::new(hears)), says: Box::new(says) };
+    let mut both = Talk { hears: Box::new(std::io::BufReader::new(hears)), says: Box::new(says) };
     // The first thing it says is whether its own command worked. When it says nothing at all it
     // may never have run: the system's question was refused.
     let first = both.answer();
-    let silent = first.as_ref().is_err_and(|error| error == direct::STOPPED);
-    let result = first.and_then(|_| talk(&mut both));
+    let silent = first.as_ref().is_err_and(|error| error == talk::STOPPED);
     drop(both);
     let ended = asked.wait().ok().and_then(|status| status.code());
     match seat::refusal(ended).filter(|_| silent) {
         Some(why) => Err(why.into()),
-        None => result,
+        None => first.map(drop),
     }
 }
 
@@ -1181,6 +1173,11 @@ fn helper() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn direct_connections_are_answered_with_a_no() {
+        assert_eq!(carry(Word::Direct), Err(super::super::DIRECT_GONE.into()));
+    }
 
     #[test]
     fn everybody_may_start_the_program_and_only_root_may_change_it() {

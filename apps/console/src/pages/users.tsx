@@ -10,7 +10,7 @@ const roles: Role[] = ["owner", "admin", "technician", "viewer", "auditor"];
 const statusBadge = { active: ["success", "check", "Active"], invited: ["info", "clock", "Invited"], disabled: ["offline", "failed", "Disabled"] } as const;
 
 export function Users() {
-  const { user: me } = useSession();
+  const { user: me, recheck } = useSession();
   const toast = useToast();
   const users = useLoad(() => api.all<User>("/users"), []);
   const [search, setSearch] = useState("");
@@ -73,7 +73,7 @@ export function Users() {
           </div>
         )}
       </div>
-      {inviting && <Invite onClose={() => { setInviting(false); users.reload(); }} />}
+      {inviting && <Invite onClose={() => { setInviting(false); users.reload(); recheck(); }} />}
       {changing && <ChangeRole user={changing} onClose={() => setChanging(undefined)} onSaved={() => { users.reload(); toast("Role changed"); }} />}
       {toggling && (toggling.status === "disabled" ? (
         <Confirm title="Enable account" action="Enable account" onClose={() => setToggling(undefined)}

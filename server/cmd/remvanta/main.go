@@ -6,6 +6,7 @@
 //	remvanta backup [-]   write a backup into the data folder, or to standard output with "-"
 //	remvanta restore <file|->  check a backup and stage it; it is applied at the next start
 //	remvanta restore-apply  used by the start script: apply a staged restore
+//	remvanta reset-owner [username]  print a link that lets an owner set a new password
 //	remvanta version
 package main
 
@@ -59,10 +60,15 @@ func main() {
 			fmt.Fprintln(os.Stderr, "remvanta:", err)
 			os.Exit(1)
 		}
+	case "reset-owner":
+		if err := resetOwnerCommand(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "remvanta:", err)
+			os.Exit(1)
+		}
 	case "version":
 		fmt.Println(api.Version)
 	default:
-		fmt.Fprintln(os.Stderr, "usage: remvanta serve | healthcheck | relay-credentials | backup [-] | restore <file|-> | version")
+		fmt.Fprintln(os.Stderr, "usage: remvanta serve | healthcheck | relay-credentials | backup [-] | restore <file|-> | reset-owner [username] | version")
 		os.Exit(64)
 	}
 }
@@ -95,16 +101,47 @@ func asDataOwner(dir string) error {
 	return nil
 }
 
-func backupCommand(command string, args []string) error {
-	dir := os.Getenv("REMVANTA_DATA_DIR")
-	if dir == "" {
+// dataAccess gives a command the data folder and the database's address, as the user the
+// server runs as.
+func dataAccess() (dir, dbURL string, err error) {
+	if dir = os.Getenv("REMVANTA_DATA_DIR"); dir == "" {
 		dir = "/data"
 	}
-	dbURL := os.Getenv("REMVANTA_DATABASE_URL")
-	if dbURL == "" {
-		return errors.New("REMVANTA_DATABASE_URL is not set")
+	if dbURL = os.Getenv("REMVANTA_DATABASE_URL"); dbURL == "" {
+		return "", "", errors.New("REMVANTA_DATABASE_URL is not set")
 	}
-	if err := asDataOwner(dir); err != nil {
+	return dir, dbURL, asDataOwner(dir)
+}
+
+// resetOwnerCommand prints a link. It changes nothing about the owner: the running server does
+// that when the link is used.
+func resetOwnerCommand(args []string) error {
+	if len(args) > 1 {
+		return errors.New("usage: remvanta reset-owner [username]")
+	}
+	_, dbURL, err := dataAccess()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	token, owner, _, err := api.OwnerResetLink(ctx, dbURL, strings.Join(args, ""), time.Now())
+	if err != nil {
+		return err
+	}
+	address := strings.TrimRight(os.Getenv("REMVANTA_PUBLIC_URL"), "/")
+	fmt.Println("Open this link within 15 minutes. It works once.")
+	if address == "" {
+		fmt.Println("Put your server's address in front of it.")
+	}
+	fmt.Printf("\n%s/reset#%s\n\n", address, token)
+	fmt.Printf("Using it ends every sign-in of %s and removes their passkeys, authenticator and recovery codes. Until then nothing changes.\n", owner)
+	return nil
+}
+
+func backupCommand(command string, args []string) error {
+	dir, dbURL, err := dataAccess()
+	if err != nil {
 		return err
 	}
 	syscall.Umask(0o077)
@@ -112,12 +149,19 @@ func backupCommand(command string, args []string) error {
 	defer stop()
 	switch command {
 	case "backup":
-		if len(args) == 1 && args[0] == "-" {
-			return api.WriteBackup(ctx, dbURL, dir, api.SchemaVersion(), time.Now(), os.Stdout)
-		} else if len(args) != 0 {
+		if len(args) > 1 || len(args) == 1 && args[0] != "-" {
 			return errors.New(`usage: remvanta backup [-]`)
 		}
-		name, err := api.SaveBackup(ctx, dbURL, dir, "manual", time.Now())
+		// What the database has, not what this program knows: before an update has finished, the
+		// older version must still take the file back.
+		schema, err := api.DatabaseSchema(ctx, dbURL)
+		if err != nil {
+			return err
+		}
+		if len(args) == 1 {
+			return api.WriteBackup(ctx, dbURL, dir, schema, time.Now(), os.Stdout)
+		}
+		name, err := api.SaveBackup(ctx, dbURL, dir, "manual", schema, time.Now())
 		if err != nil {
 			return err
 		}
@@ -167,7 +211,9 @@ func serve() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 
-	startCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	// Long, because a new version first makes a backup and then changes the database, and both
+	// take their time when it is large.
+	startCtx, cancel := context.WithTimeout(ctx, time.Hour)
 	server, err := api.New(startCtx, cfg, log)
 	cancel()
 	if err != nil {

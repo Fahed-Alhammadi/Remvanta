@@ -17,14 +17,20 @@ import {
   toBase64Url, verificationCode, verifyDevice, verifyServer,
 } from "./protocol";
 import type { Bytes, Grant } from "./protocol";
+import { LEASE, SILENCE, backWait, inTime, serverAway } from "./reconnect";
 import { store } from "./store";
 import type { Identity } from "./store";
-
 
 export type Phase = "preparing" | "waiting" | "connecting" | "connected" | "reconnecting" | "ended";
 
 export interface SessionState {
+  /** The session's id on the server. Empty until there is one. */
+  id: string;
   phase: Phase;
+  /** `away`: the connection to the server is gone, and the page tries to get it back. The picture may go on. */
+  server: "" | "away";
+  /** An earlier session broke off, and this one takes its place (see connection.ts). */
+  again: boolean;
   peerName: string;
   /** Empty until the host's identity was checked. */
   trust: "" | "verified" | "unverified";
@@ -58,7 +64,7 @@ export interface SessionState {
 
 /** What the page starts from, and what a new try goes back to. */
 export const idle: SessionState = {
-  phase: "preparing", peerName: "", trust: "", code: "", keyProtection: "", route: "", reason: "", message: "", refusal: "", displays: [], currentDisplay: "",
+  id: "", phase: "preparing", server: "", again: false, peerName: "", trust: "", code: "", keyProtection: "", route: "", reason: "", message: "", refusal: "", displays: [], currentDisplay: "",
   unattended: false, control: false, clipboard: false, files: false, browse: false, transfers: [], sound: false,
 };
 
@@ -108,17 +114,31 @@ export class Session {
   private verified = false;
   private earlyIce: RTCIceCandidateInit[] = [];
   private renew?: ReturnType<typeof setInterval>;
+  /** When the server last said that this session may go on, by both of the browser's clocks. */
+  private word?: { wall: number; steady: number };
+  private watch?: ReturnType<typeof setInterval>;
+  /** The page is trying to get back to the server. */
+  private returning = false;
+  /** When it last did. A new connection gets its own time to prove itself. */
+  private back = -Infinity;
+  /** The server's answer that ended it before it began. */
+  failure?: ApiError;
   private over = false;
   private queue: Promise<void> = Promise.resolve();
   private early: Envelope[] = [];
 
-  /** `want` is what to ask for. The server gives what the policy, the role and the computer allow. */
+  /**
+   * `want` is what to ask for. The server gives what the policy, the role and the computer allow.
+   * `alone`: only without asking anyone at the computer. When nothing is said, someone there may be asked.
+   */
   constructor(
     private readonly userId: string, private readonly hostId: string, private readonly want: string[], private readonly onChange: (state: SessionState) => void,
-    private readonly save: (name: string, data: Blob) => void = () => {},
+    private readonly save: (name: string, data: Blob) => void = () => {}, private readonly alone = false,
   ) {}
 
   private set(change: Partial<SessionState>) {
+    // What arrives late never brings an ended session back to the page.
+    if (this.over) return;
     this.state = { ...this.state, ...change };
     this.onChange(this.state);
   }
@@ -127,16 +147,22 @@ export class Session {
   async start(): Promise<void> {
     try {
       this.signingKey = (await api.get<{ signing_key: string }>("/server/info")).signing_key;
-      const token = await this.deviceToken();
-      await this.openSignaling(token);
+      this.identity = await this.ensureIdentity();
+      const token = await this.deviceToken(this.identity);
       if (this.over) return;
-      // `unattended` is left out: the server goes straight in when nobody has to be asked.
-      const session = await request<{ id: string; unattended?: boolean }>("POST", "/sessions", { device_id: this.hostId, capabilities: this.want }, { Authorization: `Bearer ${token}` });
+      await inTime(this.openSignaling(token), 15_000);
+      if (this.over) return;
+      // `unattended` is usually left out: the server goes straight in when nobody has to be asked.
+      const session = await request<{ id: string; unattended?: boolean }>("POST", "/sessions",
+        { device_id: this.hostId, capabilities: this.want, ...(this.alone ? { unattended: true } : {}) }, { Authorization: `Bearer ${token}` });
       this.sessionId = session.id;
-      if (!this.over) this.set({ phase: this.grant ? this.state.phase : "waiting", unattended: session.unattended === true });
+      // The person left while the server was making it: nobody else would end it.
+      if (this.over) return this.endOnServer();
+      this.set({ id: session.id, phase: this.grant ? this.state.phase : "waiting", unattended: session.unattended === true });
       for (const envelope of this.early.splice(0)) this.queue = this.queue.then(() => this.receive(envelope));
     } catch (e) {
       const error = e instanceof ApiError ? e : undefined;
+      this.failure = error;
       this.finish(error ? "refused" : "failed", error?.message ?? "", true, error?.code ?? "");
     }
   }
@@ -158,11 +184,10 @@ export class Session {
   }
 
   /** Proves the key to the server and gets a short-lived device token. */
-  private async deviceToken(): Promise<string> {
-    this.identity = await this.ensureIdentity();
+  private async deviceToken(identity: Identity): Promise<string> {
     const challenge = await api.post<{ challenge_id: string; nonce: string }>("/agent/challenge");
-    const signature = await sign(this.identity.privateKey, deviceAuthMessage(this.identity.deviceId, fromBase64Url(challenge.nonce)));
-    const answer = await api.post<{ token: string }>("/agent/auth", { challenge_id: challenge.challenge_id, device_id: this.identity.deviceId, signature });
+    const signature = await sign(identity.privateKey, deviceAuthMessage(identity.deviceId, fromBase64Url(challenge.nonce)));
+    const answer = await api.post<{ token: string }>("/agent/auth", { challenge_id: challenge.challenge_id, device_id: identity.deviceId, signature });
     return answer.token;
   }
 
@@ -174,6 +199,7 @@ export class Session {
       this.ws = ws;
       let ready = false;
       ws.onmessage = (event) => {
+        if (this.ws !== ws) return;
         let envelope: Envelope;
         try {
           envelope = JSON.parse(String(event.data)) as Envelope;
@@ -190,22 +216,108 @@ export class Session {
       };
       ws.onclose = () => {
         if (!ready) reject(new Error("signaling"));
-        else if (!this.over) void this.lost();
+        else if (this.ws === ws) void this.lost();
       };
     });
   }
 
-  /** The server closed the connection. It does that, without a last message, to a browser that was removed. */
+  /**
+   * The connection to the server is gone. The computer sends its picture directly and may go
+   * on, so the page tries to get back to the same session until its lease is over. Before
+   * there is a picture nothing is worth keeping: what the two sides said meanwhile is lost.
+   */
   private async lost() {
-    let removed = false;
-    try {
-      const mine = await api.get<{ items: { id: string }[] }>("/viewer/devices");
-      removed = !mine.items.some((v) => v.id === this.identity?.deviceId);
-    } catch {
-      // Not reachable: it is a lost connection.
+    if (this.over || this.returning) return;
+    const running = this.state.phase === "connected" || this.state.phase === "reconnecting";
+    this.returning = true;
+    if (running) this.set({ server: "away" });
+    // The server closes the connection, without a last message, to a browser that was removed. Ask at once.
+    let next: () => Promise<void> = () => this.stillKnown();
+    for (let n = 0; !this.over; n++) {
+      try {
+        await next();
+        if (n > 0) {
+          // It may have closed again in the last step, when `lost` did nothing.
+          if (this.ws?.readyState !== WebSocket.OPEN) throw new Error("signaling");
+          this.returning = false;
+          this.back = performance.now();
+          this.set({ server: "" });
+          return;
+        }
+      } catch (e) {
+        if (this.over) return;
+        if (e instanceof Refused) return this.finish(e.reason, "", false);
+        // An answer from the server itself is final: the sign-in is over, or the session is.
+        if (e instanceof ApiError && !serverAway(e)) return this.finish("refused", e.message, true, e.code);
+        this.dropSignaling();
+      }
+      if (!running) return this.finish("connection_lost", "");
+      next = () => this.comeBack();
+      await new Promise((resolve) => setTimeout(resolve, backWait(n)));
     }
-    if (removed) await store.forgetIdentity(this.userId).catch(() => undefined);
-    this.finish(removed ? "device_revoked" : "connection_lost", "", false);
+  }
+
+  /** Refuses when this browser was removed. Only the list itself says so, never a missing answer. */
+  private async stillKnown() {
+    const mine = await inTime(api.get<{ items: { id: string }[] }>("/viewer/devices"));
+    if (mine.items.some((v) => v.id === this.identity?.deviceId)) return;
+    await store.forgetIdentity(this.userId).catch(() => undefined);
+    throw new Refused("device_revoked");
+  }
+
+  /** One try to go on with the same session over a new connection. */
+  private async comeBack() {
+    await this.stillKnown();
+    const identity = this.identity;
+    if (this.over || !identity) return;
+    // A device token is short-lived: the first one may be over by now.
+    const token = await inTime(this.deviceToken(identity));
+    if (this.over) return;
+    await inTime(this.openSignaling(token));
+    // The session may have ended meanwhile, and the message about it is lost.
+    const session = await inTime(api.get<{ state: string; end_reason?: string; end_detail?: string }>(`/sessions/${this.sessionId}`));
+    if (this.over) return;
+    if (!["AUTHORIZED", "NEGOTIATING", "CONNECTED", "RECONNECTING"].includes(session.state)) throw new Refused(finalReason(session.end_reason ?? "ended", session.end_detail));
+    this.send("lease.renew", {});
+    // The server heard nothing of what the connection to the computer did.
+    if (this.pc?.connectionState === "connected") this.send("rtc.state", { state: "connected", route: this.state.route || "direct" });
+    else if (this.state.phase === "reconnecting") this.send("rtc.state", { state: "reconnecting" });
+  }
+
+  /** Leaves a connection to the server that is of no use, without waiting for it to close. */
+  private dropSignaling() {
+    const ws = this.ws;
+    this.ws = undefined;
+    ws?.close();
+  }
+
+  /** How long the server has said nothing about this session. 0 before its first word. */
+  silentFor(): number {
+    if (!this.word) return 0;
+    // One clock stands still while this computer sleeps, the other can be set: the later one counts.
+    return Math.max(Date.now() - this.word.wall, performance.now() - this.word.steady);
+  }
+
+  /** The server said that this session may go on. */
+  private vouched() {
+    if (this.over) return;
+    // After a sleep an old word may be read before the watch has looked. It comes too late.
+    if (this.silentFor() >= LEASE) return this.checkLease();
+    this.word = { wall: Date.now(), steady: performance.now() };
+    clearInterval(this.watch);
+    this.watch = setInterval(() => this.checkLease(), 1000);
+  }
+
+  /** Nothing is shown for longer than the lease after the server's last word. The computer stops then as well. */
+  private checkLease() {
+    if (!this.word) return;
+    const silent = this.silentFor();
+    if (silent >= LEASE) return this.finish("connection_lost", "");
+    // A cut line says nothing for minutes: the connection looks open, and no answer comes.
+    if (silent >= SILENCE && performance.now() - this.back >= SILENCE && !this.returning) {
+      this.dropSignaling();
+      void this.lost();
+    }
   }
 
   private send(type: string, payload: Record<string, unknown>) {
@@ -256,6 +368,9 @@ export class Session {
         case "error":
           if (typeof payload.message === "string") this.finish("refused", payload.message);
           break;
+        case "lease.renewed":
+          this.vouched();
+          break;
       }
     } catch (e) {
       this.finish(e instanceof Refused ? e.reason : "peer_unverified", "");
@@ -265,7 +380,9 @@ export class Session {
   /** The server's grant: checked before anything else happens. */
   private async authorized(a: Authorized) {
     const identity = this.identity;
-    if (!identity || this.grant) return;
+    // It comes again after each new connection to the server. Only the first one is read.
+    if (this.grant) return this.vouched();
+    if (!identity) return;
     const auth = a.authorization;
     const grant: Grant = {
       sessionId: auth.session_id, hostDeviceId: auth.host_device_id, controllerDeviceId: auth.controller_device_id,
@@ -284,12 +401,18 @@ export class Session {
     const pin = await store.pin(this.userId, this.hostId);
     if (pin && !sameBytes(fromBase64Url(pin.key), peerKey)) throw new Refused("peer_unverified");
     if (!pin) await store.savePin(this.userId, this.hostId, a.peer.public_key, false);
+    const code = await verificationCode(peerKey);
+    // The person left meanwhile: nothing may be started that nobody would stop.
+    if (this.over) return;
     this.grant = grant;
     this.peerKey = peerKey;
+    this.vouched();
     this.set({
       phase: "connecting", peerName: a.peer.name, trust: pin?.verified ? "verified" : "unverified",
-      code: await verificationCode(peerKey), keyProtection: a.peer.key_protection, control: grant.capabilities.includes("control"),
+      code, keyProtection: a.peer.key_protection, control: grant.capabilities.includes("control"),
     });
+    // Whoever was told may have ended it.
+    if (this.over) return;
 
     const pc = new RTCPeerConnection({ iceServers: a.ice_servers.map((s) => ({ urls: s.urls, username: s.username, credential: s.credential })) });
     this.pc = pc;
@@ -377,6 +500,8 @@ export class Session {
           if ((stats.get(id ?? "") as { candidateType?: string } | undefined)?.candidateType === "relay") route = "relay";
         }
       });
+      // Both may have changed while the browser counted.
+      if (this.over || pc.connectionState !== "connected") return;
       this.send("rtc.state", { state: "connected", route });
       this.set({ phase: "connected", route });
     } else if (pc.connectionState === "disconnected" && this.state.phase === "connected") {
@@ -453,8 +578,13 @@ export class Session {
   }
 
   /** Ends the session from this side. */
-  end() {
-    this.finish("ended_by_controller", "");
+  end(reason = "ended_by_controller") {
+    this.finish(reason, "");
+  }
+
+  /** For when the signaling cannot carry it. `keepalive`: it is also sent while the page is closing. */
+  private endOnServer() {
+    request("POST", `/sessions/${this.sessionId}/end`, {}, {}, (input, init) => fetch(input, { ...init, keepalive: true })).catch(() => undefined);
   }
 
   /** The computer stops recording what it plays. A new session brings it back. */
@@ -470,17 +600,23 @@ export class Session {
     }
   }
 
+  /** `tell`: the server does not know yet. */
   private finish(reason: string, message: string, tell = true, refusal = "") {
     if (this.over) return;
-    this.over = true;
     this.asked?.done(null);
     this.files?.close();
-    if (tell) this.send("session.end", {});
-    if (this.renew) clearInterval(this.renew);
+    if (tell && this.sessionId) {
+      if (this.ws?.readyState === WebSocket.OPEN) this.send("session.end", {});
+      else this.endOnServer();
+    }
+    clearInterval(this.renew);
+    clearInterval(this.watch);
     this.pc?.close();
     const ws = this.ws;
     // Give the last message a moment to leave before the connection closes.
     if (ws) setTimeout(() => ws.close(), 200);
-    this.set({ phase: "ended", reason, message, refusal, stream: undefined, clipboard: false, files: false, sound: false });
+    this.over = true;
+    this.state = { ...this.state, phase: "ended", server: "", reason, message, refusal, stream: undefined, clipboard: false, files: false, sound: false };
+    this.onChange(this.state);
   }
 }

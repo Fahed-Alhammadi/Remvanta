@@ -26,6 +26,9 @@ func cleanCapabilities(in []string) ([]string, bool) {
 
 // ---------------------------------------------------------------- policies
 
+// Policies, groups and their members decide who reaches which computer, and how. Every change
+// of them needs a fresh proof of who is asking (requireRecent).
+
 type policy struct {
 	ID                       uuid.UUID `json:"id"`
 	Name                     string    `json:"name"`
@@ -47,6 +50,12 @@ func scanPolicy(row pgx.Row) (policy, error) {
 	var p policy
 	return p, row.Scan(&p.ID, &p.Name, &p.Revision, &p.AllowedCapabilities, &p.UnattendedAllowed, &p.BrowserUnattendedAllowed, &p.UnattendedClipboardAllowed,
 		&p.MaxSessionSeconds, &p.ApprovalTimeoutSeconds, &p.GroupCount)
+}
+
+// auditFacts is what the log says about a policy that was made or changed: what it allows now.
+func (p policy) auditFacts() map[string]string {
+	return map[string]string{"policy": p.Name, "revision": strconv.Itoa(p.Revision), "allowed": strings.Join(p.AllowedCapabilities, " "),
+		"unattended": strconv.FormatBool(p.UnattendedAllowed), "unattended_clipboard": strconv.FormatBool(p.UnattendedClipboardAllowed)}
 }
 
 type policyInput struct {
@@ -121,6 +130,9 @@ func (s *Server) createPolicy(q *request) error {
 	if err := in.validate(); err != nil {
 		return err
 	}
+	if err := q.requireRecent(); err != nil {
+		return err
+	}
 	var created policy
 	err := s.tx(q.ctx(), func(tx pgx.Tx) error {
 		var err error
@@ -132,7 +144,7 @@ func (s *Server) createPolicy(q *request) error {
 		} else if err != nil {
 			return err
 		}
-		return s.audit(q.ctx(), tx, q.auditAs(auditEntry{Event: "policy.created", Metadata: map[string]string{"policy": created.Name}}))
+		return s.audit(q.ctx(), tx, q.auditAs(auditEntry{Event: "policy.created", Metadata: created.auditFacts()}))
 	})
 	if err != nil {
 		return err
@@ -159,6 +171,9 @@ func (s *Server) updatePolicy(q *request) error {
 	if err := in.validate(); err != nil {
 		return err
 	}
+	if err := q.requireRecent(); err != nil {
+		return err
+	}
 	var updated policy
 	err = s.inTx(q.ctx(), func(tx pgx.Tx, out *outbox) error {
 		var current int
@@ -183,8 +198,7 @@ func (s *Server) updatePolicy(q *request) error {
 		if err := s.revokeSessions(q.ctx(), tx, out, "policy_changed", `s.policy_id=$2`, id); err != nil {
 			return err
 		}
-		return s.audit(q.ctx(), tx, q.auditAs(auditEntry{Event: "policy.updated",
-			Metadata: map[string]string{"policy": updated.Name, "revision": strconv.Itoa(updated.Revision)}}))
+		return s.audit(q.ctx(), tx, q.auditAs(auditEntry{Event: "policy.updated", Metadata: updated.auditFacts()}))
 	})
 	if err != nil {
 		return err
@@ -280,6 +294,9 @@ func (s *Server) createGroup(q *request) error {
 	if err := in.validate(); err != nil {
 		return err
 	}
+	if err := q.requireRecent(); err != nil {
+		return err
+	}
 	var created group
 	err := s.tx(q.ctx(), func(tx pgx.Tx) error {
 		if err := s.policyExists(q, tx, in.PolicyID); err != nil {
@@ -311,6 +328,9 @@ func (s *Server) updateGroup(q *request) error {
 		return err
 	}
 	if err := in.validate(); err != nil {
+		return err
+	}
+	if err := q.requireRecent(); err != nil {
 		return err
 	}
 	var updated group
@@ -351,6 +371,9 @@ func (s *Server) updateGroup(q *request) error {
 func (s *Server) deleteGroup(q *request) error {
 	id, err := q.pathID()
 	if err != nil {
+		return err
+	}
+	if err := q.requireRecent(); err != nil {
 		return err
 	}
 	if err := s.tx(q.ctx(), func(tx pgx.Tx) error {
@@ -445,6 +468,9 @@ func (s *Server) replaceGroupMembers(q *request) error {
 		}
 		seen[body.Items[i].UserID] = true
 		body.Items[i].Capabilities = caps
+	}
+	if err := q.requireRecent(); err != nil {
+		return err
 	}
 	var members []groupMember
 	err = s.inTx(q.ctx(), func(tx pgx.Tx, out *outbox) error {

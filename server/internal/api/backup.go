@@ -14,18 +14,21 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // A backup is one tar file: the database (pg_dump's custom format) and the server's keys.
 // With both, a new container becomes the old server. The file is as sensitive as the data
 // volume itself and is written for the server's user only.
 //
-// Backups are made by the running server (on a timer, or from the console) and by
-// "remvanta backup". Restoring is "remvanta restore", which only stages the file; the
+// Backups are made by the running server (on a timer, or from the console), by a new version
+// before it changes the database, and by "remvanta backup". Restoring is "remvanta restore", which only stages the file; the
 // start script applies it before the server starts, so nothing reads a half-restored
 // database.
 
@@ -52,8 +55,15 @@ type backupInfo struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+// updateBackup is the kind of backup a new version makes before it changes the database.
+// The newest three are kept.
+const (
+	updateBackup      = "update"
+	updateBackupsKept = 3
+)
+
 // A second backup of the same kind in the same second gets "-2" (and so on) after the time.
-var backupName = regexp.MustCompile(`^remvanta-(auto|manual)-(\d{8}-\d{6})(?:-(\d{1,4}))?\.tar$`)
+var backupName = regexp.MustCompile(`^remvanta-(auto|manual|update)-(\d{8}-\d{6})(?:-(\d{1,4}))?\.tar$`)
 
 // ErrNoBackupTool means pg_dump or pg_restore is not installed. The image has both.
 var ErrNoBackupTool = errors.New("the PostgreSQL client tools are not installed")
@@ -176,10 +186,31 @@ func SchemaVersion() int {
 	return newest
 }
 
+// DatabaseSchema is the number of the newest migration the database at dbURL has. It is behind
+// SchemaVersion while an update waits for its backup, or cannot finish.
+func DatabaseSchema(ctx context.Context, dbURL string) (int, error) {
+	conn, err := pgx.Connect(ctx, dbURL)
+	if err != nil {
+		return 0, fmt.Errorf("database: %w", err)
+	}
+	defer conn.Close(context.WithoutCancel(ctx)) //nolint:errcheck
+	var known bool
+	if err := conn.QueryRow(ctx, `SELECT to_regclass('schema_migrations') IS NOT NULL`).Scan(&known); err != nil {
+		return 0, err
+	}
+	if !known {
+		return SchemaVersion(), nil // nothing in it yet
+	}
+	var have int
+	err = conn.QueryRow(ctx, `SELECT COALESCE(max(version), 0) FROM schema_migrations`).Scan(&have)
+	return have, err
+}
+
 func backupDir(dataDir string) string { return filepath.Join(dataDir, "backups") }
 
-// SaveBackup writes a backup file into the data folder and returns its name.
-func SaveBackup(ctx context.Context, dbURL, dataDir, kind string, now time.Time) (string, error) {
+// SaveBackup writes a backup file into the data folder and returns its name. schema is the
+// number of the newest migration the database has: a server that knows fewer refuses the file.
+func SaveBackup(ctx context.Context, dbURL, dataDir, kind string, schema int, now time.Time) (string, error) {
 	dir := backupDir(dataDir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
@@ -190,7 +221,7 @@ func SaveBackup(ctx context.Context, dbURL, dataDir, kind string, now time.Time)
 		return "", err
 	}
 	defer os.Remove(tmp.Name())
-	err = WriteBackup(ctx, dbURL, dataDir, SchemaVersion(), now, tmp)
+	err = WriteBackup(ctx, dbURL, dataDir, schema, now, tmp)
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
@@ -223,6 +254,37 @@ func SaveBackup(ctx context.Context, dbURL, dataDir, kind string, now time.Time)
 		return name, os.Rename(tmp.Name(), filepath.Join(dir, name))
 	}
 	return "", errors.New("too many backups were made in the same second")
+}
+
+// saveBackup is SaveBackup. A test replaces it where the PostgreSQL tools are missing.
+var saveBackup = SaveBackup
+
+// backupBeforeMigrating saves the database as the version before this one left it, with that
+// version's schema number, so that its image takes the file back. Without this backup the
+// update does not begin: what a migration erases cannot be had back in another way.
+func (s *Server) backupBeforeMigrating(ctx context.Context, have int) (string, error) {
+	s.log.Info("making a backup before the database update", "schema", have)
+	name, err := saveBackup(ctx, s.cfg.DatabaseURL, s.cfg.DataDir, updateBackup, have, s.now())
+	if err != nil {
+		return "", fmt.Errorf("the backup before the database update failed, so nothing was changed: %w", err)
+	}
+	s.log.Info("made a backup before the database update", "file", name)
+	return name, nil
+}
+
+// removeOldBackups removes the backups of one kind beyond the newest ones to keep.
+func removeOldBackups(dataDir, kind string, keep int) error {
+	items, err := listBackupFiles(dataDir)
+	if err != nil {
+		return err
+	}
+	items = slices.DeleteFunc(items, func(b backupInfo) bool { return b.Kind != kind })
+	for _, old := range items[min(len(items), keep):] {
+		if err := os.Remove(filepath.Join(backupDir(dataDir), old.Name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 func listBackupFiles(dataDir string) ([]backupInfo, error) {
@@ -274,7 +336,7 @@ func (s *Server) createBackup(q *request) error {
 	s.backupMu.Lock()
 	defer s.backupMu.Unlock()
 	now := s.now()
-	name, err := SaveBackup(q.ctx(), s.cfg.DatabaseURL, s.cfg.DataDir, "manual", now)
+	name, err := SaveBackup(q.ctx(), s.cfg.DatabaseURL, s.cfg.DataDir, "manual", SchemaVersion(), now)
 	if errors.Is(err, ErrNoBackupTool) {
 		return &apiError{Status: http.StatusServiceUnavailable, Code: "BACKUP_UNAVAILABLE", Message: "This server cannot make backups: the PostgreSQL tools are missing."}
 	} else if err != nil {
@@ -296,7 +358,8 @@ func (s *Server) createBackup(q *request) error {
 }
 
 // automaticBackup makes the daily backup when it is due and removes automatic backups
-// beyond the number to keep. Backups made by hand are never removed.
+// beyond the number to keep. Backups made by hand are never removed, and those made before
+// a database update have a number of their own.
 func (s *Server) automaticBackup(ctx context.Context) error {
 	st := s.set()
 	if !st.Backup.Automatic {
@@ -319,7 +382,7 @@ func (s *Server) automaticBackup(ctx context.Context) error {
 		}
 	}
 	if len(automatic) == 0 || now.Sub(automatic[0].CreatedAt) >= 24*time.Hour {
-		name, err := SaveBackup(ctx, s.cfg.DatabaseURL, s.cfg.DataDir, "auto", now)
+		name, err := SaveBackup(ctx, s.cfg.DatabaseURL, s.cfg.DataDir, "auto", SchemaVersion(), now)
 		if err != nil {
 			if aerr := s.audit(ctx, s.db, auditEntry{Event: "backup.created", Outcome: "failure", ActorName: "server", Metadata: map[string]string{"kind": "auto"}}); aerr != nil {
 				return aerr
@@ -329,12 +392,6 @@ func (s *Server) automaticBackup(ctx context.Context) error {
 		if err := s.audit(ctx, s.db, auditEntry{Event: "backup.created", Outcome: "success", ActorName: "server", Metadata: map[string]string{"file": name, "kind": "auto"}}); err != nil {
 			return err
 		}
-		automatic = append([]backupInfo{{Name: name}}, automatic...)
 	}
-	for _, old := range automatic[min(len(automatic), st.Backup.Keep):] {
-		if err := os.Remove(filepath.Join(backupDir(s.cfg.DataDir), old.Name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
-		}
-	}
-	return nil
+	return removeOldBackups(s.cfg.DataDir, "auto", st.Backup.Keep)
 }

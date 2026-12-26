@@ -149,15 +149,15 @@ containers of their own and remove them afterwards. The pictures of the README a
 
 | Part | Technology |
 |---|---|
-| Server | Go, PostgreSQL 17, coturn, Apache Guacamole's guacd (RDP and VNC) |
+| Server | Go, PostgreSQL 17, coturn |
 | Web console | React, TypeScript, Vite. No interface framework; the console is compiled into the server |
 | Shared core | Rust, libwebrtc |
 | Desktop app | One app for Mac, Windows and Linux: Tauri 2 (Rust) around the core, pages in React and TypeScript drawn by the system's web view. It only shares the computer it runs on. Tauri's updater. A small Swift part on a Mac (Secure Enclave, login item) |
 
 ```
 apps/        console (the web console); desktop (the app for Mac, Windows and Linux)
-contracts/   openapi.yaml (API and signaling messages), control.md (messages between two computers in a
-             session), direct.md (connections without a server) and vectors/ (test vectors)
+contracts/   openapi.yaml (API and signaling messages), control.md (messages between the browser and
+             the computer in a session) and vectors/ (test vectors)
 core/        Rust core: crates/protocol, crates/engine, agent (a command-line device for tests);
              core/proof is the Phase 0 test program
 server/      Go server: cmd/remvanta, internal/api, internal/secure, internal/console (the built console)

@@ -1,24 +1,25 @@
 import { useEffect, useState } from "react";
 import { api, query } from "../api";
-import type { ApiError, Device, Group, Page } from "../api";
-import { browserReach, connectionNames, downloads, platformNames, relativeTime, suggestedDownload } from "../format";
+import type { Device, Group, Page } from "../api";
+import { browserReach, downloads, platformNames, relativeTime, suggestedDownload } from "../format";
 import { useDebounced, useLoad, usePaged } from "../hooks";
 import type { Loaded } from "../hooks";
 import { Icon } from "../icons";
-import { navigate, useQueryState } from "../router";
+import { useQueryState } from "../router";
 import { useSession } from "../session";
-import { Button, CopyButton, DeviceStatusBadge, Dialog, Empty, Field, FormError, Link, LoadError, MoreRows, PageHead, SearchField, Segmented, SkeletonRows, StaleNote, deviceStatusNames, useAction, useToast } from "../ui";
-import { GatewayFields, gatewayBody, gatewayValues, portValid } from "./gatewayform";
+import { Button, CopyButton, DeviceStatusBadge, Dialog, Empty, FormError, Link, LoadError, MoreRows, PageHead, SearchField, SkeletonRows, StaleNote, deviceStatusNames } from "../ui";
+import { AllowFullControl, lackingPolicies } from "./fullcontrol";
 import { JoinCard, JoinsOff, useJoins } from "./joins";
 import { useReadiness } from "./readiness";
 import type { Checked } from "./readiness";
 
 export function Devices() {
-  const { isAdmin, user } = useSession();
+  const { isAdmin, simple, user } = useSession();
   const [params, setParams] = useQueryState();
   const [search, setSearch] = useState(params.get("q") ?? "");
   const q = useDebounced(search);
-  const status = params.get("status") ?? "";
+  // A bookmark may name a status that is gone. The server would refuse it.
+  const status = deviceStatusNames.find(([v]) => v === params.get("status"))?.[0] ?? "";
   const group = params.get("group") ?? "";
   const [adding, setAdding] = useState(false);
   const cannotReach = browserReach(window.isSecureContext, typeof RTCPeerConnection !== "undefined");
@@ -36,7 +37,8 @@ export function Devices() {
   const joins = useJoins(isAdmin && !adding, 5000);
   const filtered = !!(q || status || group);
   const clear = () => { setSearch(""); setParams({ q: "", status: "", group: "" }); };
-  const columns = isAdmin ? 5 : 4;
+  const groupsShown = isAdmin && !simple;
+  const columns = groupsShown ? 5 : 4;
 
   return (
     <>
@@ -47,10 +49,11 @@ export function Devices() {
       {cannotReach && user.role !== "auditor" && <div className="banner warning" role="note">{cannotReach}</div>}
       {joins.data?.items.map((r) => <JoinCard key={r.id} request={r} groups={groups.data ?? []} onDone={() => { joins.reload(); list.reload(); readiness.reload(); }} />)}
       {isAdmin && <ReadyLine readiness={readiness} />}
+      <AllowFullControl policies={lackingPolicies(readiness.data ?? [])} reload={readiness.reload} />
       <div className="panel">
         <div className="filters">
           <SearchField value={search} onChange={setSearch} label="Search device name" />
-          {isAdmin && (
+          {groupsShown && (
             <select className="select auto" aria-label="Group" value={group} onChange={(e) => setParams({ group: e.target.value })}>
               <option value="">All groups</option>
               {(groups.data ?? []).map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
@@ -68,7 +71,7 @@ export function Devices() {
         ) : (
           <div className="table-wrap">
             <table className="cards" aria-busy={list.loading}>
-              <thead><tr><th>Device</th>{isAdmin && <th>Group</th>}<th>Status</th><th>Last seen</th><th className="actions"><span className="sr-only">Open</span></th></tr></thead>
+              <thead><tr><th>Device</th>{groupsShown && <th>Group</th>}<th>Status</th><th>Last seen</th><th className="actions"><span className="sr-only">Open</span></th></tr></thead>
               <tbody>
                 {!list.items ? <SkeletonRows columns={columns} /> : list.items.map((d) => (
                   <tr key={d.id}>
@@ -77,18 +80,17 @@ export function Devices() {
                         <span className="tile"><Icon name={d.platform === "macos" ? "laptop" : "monitor"} /></span>
                         <div className="grow">
                           <Link to={`/devices/${d.id}`} className="link plain primary-text">{d.name}</Link>
-                          <div className="muted small">{d.gateway ? `${connectionNames[d.connection]} to ${d.gateway.host}` : `${platformNames[d.platform]}${d.os_version ? ` ${d.os_version}` : ""}`}</div>
+                          <div className="muted small">{platformNames[d.platform]}{d.os_version ? ` ${d.os_version}` : ""}</div>
                           {user.role !== "auditor" && <div className="muted small">{asked(d)}</div>}
                         </div>
                       </div>
                     </td>
-                    {isAdmin && <td data-label="Group">{groupName.get(d.group_id) ?? ""}</td>}
+                    {groupsShown && <td data-label="Group">{groupName.get(d.group_id) ?? ""}</td>}
                     <td data-label="Status"><DeviceStatusBadge status={d.status} /></td>
-                    <td data-label="Last seen" className="num">{d.gateway ? <span className="muted">Not reported</span> : d.status === "OFFLINE" ? relativeTime(d.last_seen_at) : "Just now"}</td>
+                    <td data-label="Last seen" className="num">{d.status === "OFFLINE" ? relativeTime(d.last_seen_at) : "Just now"}</td>
                     <td className="actions">
                       <span className="row end">
-                        {d.gateway && user.role !== "auditor" && <Link to={`/devices/${d.id}/connect`} className="button primary compact">Connect</Link>}
-                        {!d.gateway && user.role !== "auditor" && d.status !== "OFFLINE" && !cannotReach && (
+                        {user.role !== "auditor" && d.status !== "OFFLINE" && !cannotReach && (
                           <Link to={`/devices/${d.id}/connect`} className="button primary compact">{user.role !== "viewer" && d.control_from_browser ? "Connect" : "Watch"}</Link>
                         )}
                         <Link to={`/devices/${d.id}`} className="button secondary compact">Details</Link>
@@ -124,86 +126,22 @@ function ReadyLine({ readiness }: { readiness: Loaded<Checked[]> }) {
   );
 }
 
-type Kind = "app" | "gateway";
-const kinds: [Kind, string][] = [["app", "Install the Remvanta app"], ["gateway", "By RDP or VNC"]];
-
-/**
- * Adds a computer that runs nothing of ours: the server reaches it by RDP or VNC. It asks
- * for the address and, if it is to be stored, the sign-in.
- */
-function AddGateway({ groups, groupsError, onKind, onClose }: { groups: Group[]; groupsError: ApiError | undefined; onKind: (k: Kind) => void; onClose: () => void }) {
-  const [name, setName] = useState("");
-  const [group, setGroup] = useState("");
-  const [values, setValues] = useState(gatewayValues);
-  const { busy, error, run } = useAction();
-  const toast = useToast();
-  useEffect(() => {
-    if (!group && groups[0]) setGroup(groups[0].id);
-  }, [groups, group]);
-  const add = () => run(async () => {
-    const stored = values.signIn === "store";
-    const made = await api.post<Device>("/devices", {
-      name: name.trim(), group_id: group, connection: values.connection, ...gatewayBody(values),
-      ...(stored ? { username: values.username.trim(), password: values.password } : {}),
-    });
-    toast(`${made.name} added`);
-    onClose();
-    navigate(`/devices/${made.id}`);
-  });
-  const ready = !!name.trim() && !!group && !!values.host.trim() && portValid(values) && (values.signIn !== "store" || !!values.password);
-  return (
-    <Dialog title="Add device" size="wide" onClose={onClose} onSubmit={() => void add()} footer={
-      <><Button onClick={onClose}>Cancel</Button><Button variant="primary" type="submit" busy={busy} disabled={!ready}>Add computer</Button></>
-    }>
-      <div><Segmented label="How the computer is reached" value="gateway" options={kinds} onChange={onKind} /></div>
-      <p className="muted">
-        Nothing is installed on that computer. Your server connects to it with Remote Desktop (RDP) or VNC and shows it in the browser.
-        Nobody there is asked first: who may connect is decided by its group, and each person needs two-step sign-in.
-      </p>
-      <FormError error={error ?? groupsError} />
-      <div className="cap-grid">
-        <Field label="Name" error={error?.fields.name}>
-          <input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={128} required data-autofocus />
-        </Field>
-        <Field label="Group" error={error?.fields.group_id}>
-          <select className="select" value={group} onChange={(e) => setGroup(e.target.value)} required>
-            {groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
-          </select>
-        </Field>
-      </div>
-      <Field label="Type" error={error?.fields.connection}>
-        <select className="select" value={values.connection} onChange={(e) => setValues({ ...values, connection: e.target.value as "rdp" | "vnc" })}>
-          <option value="rdp">RDP: Windows Remote Desktop, or xrdp on Linux</option>
-          <option value="vnc">VNC: a VNC server, or Screen Sharing on a Mac</option>
-        </select>
-      </Field>
-      <GatewayFields values={values} onChange={setValues} error={error} />
-    </Dialog>
-  );
-}
-
-/**
- * Adds a computer. With the Remvanta app: makes a one-time enrollment code that the person
- * types into the app on that computer. By RDP or VNC: see AddGateway.
- */
 /** Whether someone at the computer is asked before a connection, in a few words. */
 export function asked(d: Device): string {
-  return d.gateway || (d.unattended_allowed && d.unattended_enabled) ? "Nobody is asked" : "Someone there is asked";
+  return d.unattended_allowed && d.unattended_enabled ? "Nobody is asked" : "Someone there is asked";
 }
 
+/** Adds a computer: install the app there, type this server's address into it, and accept it here. */
 export function AddDevice({ onClose }: { onClose: () => void }) {
   const { info } = useSession();
   const groups = useLoad(() => api.all<Group>("/groups"), []);
-  const [kind, setKind] = useState<Kind>("app");
-  const joins = useJoins(kind === "app", 2000, true);
-  if (kind === "gateway") return <AddGateway groups={groups.data ?? []} groupsError={groups.error} onKind={setKind} onClose={onClose} />;
+  const joins = useJoins(true, 2000, true);
   const suggested = suggestedDownload(navigator.userAgent);
   // The address the server is known by, which may be another than the one this browser uses.
   const address = joins.data?.address || window.location.origin;
   const onlyHere = /^https?:\/\/(localhost|127\.|\[::1\])/.test(address);
   return (
     <Dialog title="Add device" size="wide" onClose={onClose} footer={<Button onClick={onClose}>Close</Button>}>
-      <div><Segmented label="How the computer is reached" value="app" options={kinds} onChange={setKind} /></div>
       <FormError error={groups.error ?? (joins.data ? undefined : joins.error)} />
       <div className="stack-sm">
         <h3>1. Install Remvanta on that computer</h3>

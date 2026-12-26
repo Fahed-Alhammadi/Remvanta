@@ -167,7 +167,10 @@ func (s *Server) Handler() http.Handler {
 	route("POST /account/totp/confirm", mfaSetup, s.totpConfirm)
 	route("POST /account/password", signedIn, s.changePassword)
 	route("POST /invitations/accept", public, s.acceptInvitation)
+	route("POST /owner-reset", public, s.ownerReset)
 	route("POST /auth/step-up", signedIn, s.stepUp)
+	route("POST /auth/step-up/passkey/options", signedIn, s.passkeyStepUpOptions)
+	route("POST /auth/step-up/passkey", signedIn, s.passkeyStepUp)
 	route("POST /auth/passkey/options", public, s.passkeySignInOptions)
 	route("POST /auth/passkey", public, s.passkeySignIn)
 	route("GET /account/passkeys", signedIn, s.listPasskeys)
@@ -200,7 +203,6 @@ func (s *Server) Handler() http.Handler {
 	route("PUT /groups/{id}/members", signedIn, s.replaceGroupMembers, "owner", "admin")
 
 	route("GET /devices", signedIn, s.listDevices, "owner", "admin", "technician", "viewer")
-	route("POST /devices", signedIn, s.addDevice, "owner", "admin")
 	route("GET /devices/{id}", signedIn, s.getDevice, "owner", "admin", "technician", "viewer")
 	route("PATCH /devices/{id}", signedIn, s.updateDevice, "owner", "admin")
 	route("DELETE /devices/{id}", signedIn, s.revokeDevice, "owner", "admin")
@@ -235,7 +237,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok\n")) }) //nolint:errcheck
 	mux.HandleFunc("GET /readyz", s.ready)
 	mux.Handle("GET /ws/v1", s.signalingRoute())
-	mux.Handle("GET /ws/v1/gateway/{id}", s.wrap(signedIn, []string{"owner", "admin", "technician", "viewer"}, s.gatewayTunnel))
 	mux.Handle("/api/", s.wrap(public, nil, func(*request) error { return errNotFound }))
 	mux.HandleFunc("/", s.serveConsole)
 	return mux
@@ -246,8 +247,8 @@ func (s *Server) Handler() http.Handler {
 func Routes() []string {
 	return []string{
 		"GET /server/info", "POST /auth/login", "POST /auth/mfa", "POST /auth/logout", "GET /me",
-		"POST /account/totp/setup", "POST /account/totp/confirm", "POST /account/password", "POST /invitations/accept",
-		"POST /auth/step-up", "POST /auth/passkey/options", "POST /auth/passkey",
+		"POST /account/totp/setup", "POST /account/totp/confirm", "POST /account/password", "POST /invitations/accept", "POST /owner-reset",
+		"POST /auth/step-up", "POST /auth/step-up/passkey/options", "POST /auth/step-up/passkey", "POST /auth/passkey/options", "POST /auth/passkey",
 		"GET /account/passkeys", "POST /account/passkeys/options", "POST /account/passkeys", "DELETE /account/passkeys/{id}",
 		"GET /account/apps", "DELETE /account/apps/{id}", "POST /apps/authorize", "POST /apps/token",
 		"GET /settings", "PUT /settings/{section}", "GET /backups", "POST /backups",
@@ -255,7 +256,7 @@ func Routes() []string {
 		"GET /policies", "POST /policies", "PATCH /policies/{id}",
 		"GET /groups", "POST /groups", "PATCH /groups/{id}", "DELETE /groups/{id}",
 		"GET /groups/{id}/members", "PUT /groups/{id}/members",
-		"GET /devices", "POST /devices", "GET /devices/{id}", "PATCH /devices/{id}", "DELETE /devices/{id}", "POST /enrollments",
+		"GET /devices", "GET /devices/{id}", "PATCH /devices/{id}", "DELETE /devices/{id}", "POST /enrollments",
 		"GET /viewer/devices", "POST /viewer/devices", "DELETE /viewer/devices/{id}",
 		"POST /agent/challenge", "POST /agent/enroll", "POST /agent/auth", "POST /agent/join", "POST /agent/join/{id}", "POST /agent/join/{id}/leave",
 		"GET /join-requests", "POST /join-requests/{id}/accept", "POST /join-requests/{id}/reject", "POST /agent/heartbeat", "POST /agent/handover",

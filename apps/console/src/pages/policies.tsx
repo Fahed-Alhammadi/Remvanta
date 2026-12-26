@@ -3,6 +3,7 @@ import { api } from "../api";
 import type { Capability, Policy, PolicyInput } from "../api";
 import { capabilityNames, capabilityOrder } from "../format";
 import { useLoad } from "../hooks";
+import { useSession } from "../session";
 import { Badge, Button, Check, Dialog, Empty, Field, FormError, LoadError, PageHead, SkeletonRows, StaleNote, useAction, useToast } from "../ui";
 
 const capabilityHelp: Record<Capability, string> = {
@@ -17,6 +18,7 @@ const capabilityHelp: Record<Capability, string> = {
 
 export function Policies() {
   const toast = useToast();
+  const { recheck } = useSession();
   const policies = useLoad(() => api.all<Policy>("/policies"), []);
   const [editing, setEditing] = useState<Policy | "new">();
   return (
@@ -49,7 +51,7 @@ export function Policies() {
         )}
       </div>
       {editing && <EditPolicy policy={editing === "new" ? undefined : editing} onClose={() => setEditing(undefined)}
-        onSaved={(created) => { policies.reload(); toast(created ? "Policy created" : "Policy saved"); }} onStale={policies.reload} />}
+        onSaved={(created) => { policies.reload(); recheck(); toast(created ? "Policy created" : "Policy saved"); }} onStale={policies.reload} />}
     </>
   );
 }
@@ -111,7 +113,7 @@ function EditPolicy({ policy, onClose, onSaved, onStale }: { policy?: Policy; on
       <fieldset className="stack-sm fieldset">
         <legend className="label">Unattended access</legend>
         <Check label="Allow sessions that nobody at the device answers"
-          hint="Computers reached by RDP or VNC need this, because nobody there is asked. For a computer with the Remvanta app it also has to be turned on at that computer, by someone sitting at it. The person who connects always needs two-step sign-in."
+          hint={"It also has to be turned on at each computer, with \"Allow access to this computer\". The person who connects always needs two-step sign-in."}
           checked={unattended} onChange={setUnattended} />
         <Check label="Let those sessions use the clipboard"
           hint="On by default. Nobody is at the device to see its clipboard being read. Turn this off to keep the clipboard for sessions a person approves. It only matters when the clipboard is allowed above."

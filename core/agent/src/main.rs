@@ -46,12 +46,8 @@
 //! `--test-pattern` sends a drawn picture instead of the real screen, so no permission is
 //! needed and nothing private is shown.
 //!
-//! Without a server: `host --direct [--direct-password-file FILE] [--direct-port N]` lets
-//! others in by its address, `connect --direct ADDRESS --direct-password-file FILE` uses it the
-//! first time and `connect --direct ADDRESS` after that. `host --commands FILE` carries out
-//! the commands it finds in FILE while it runs, and `tell JSON` gives one command. `find [NAME]`
-//! waits until a computer (or that one) is found on the network, and `connect --direct --look` looks
-//! around first, for a saved computer that has a new address.
+//! `host --commands FILE` carries out the commands it finds in FILE while it runs, and
+//! `tell JSON` gives one command.
 //!
 //! Every event is printed as one line of JSON. `host` runs until it is stopped. `connect`
 //! ends the session after N frames and exits 0, or exits 1 if the session fails.
@@ -94,12 +90,6 @@ fn main() -> Result<()> {
     let clipboard_file = take("--clipboard-file");
     let (files_dir, send_file, offer_file) = (take("--files-dir"), take("--send-file"), take("--offer-file"));
     let platform = take("--platform");
-    // Direct connections: the password comes from a file, never from the command line.
-    let direct_password = take("--direct-password-file")
-        .map(std::fs::read_to_string)
-        .transpose()?
-        .map(|text| remvanta_engine::Secret(text.trim_end_matches(['\r', '\n']).to_owned()));
-    let direct_port: Option<u16> = take("--direct-port").map(|v| v.parse()).transpose()?;
     // A host does the commands (docs/core-interface.md, one JSON a line) it finds in this file.
     let commands = take("--commands").map(PathBuf::from);
     let mut flag = |name: &str| args.iter().position(|a| a == name).map(|at| args.remove(at)).is_some();
@@ -107,11 +97,9 @@ fn main() -> Result<()> {
         (flag("--approve"), flag("--control"), flag("--test-pattern"), flag("--system-input"), flag("--unattended"));
     let (clipboard_send, clipboard_fetch, receive_file) = (flag("--clipboard-send"), flag("--clipboard-fetch"), flag("--receive-file"));
     let (audio, audio_tone, hear) = (flag("--audio"), flag("--audio-tone"), flag("--hear"));
-    let (fail_capture, ask, direct, look) = (flag("--fail-capture"), flag("--ask"), flag("--direct"), flag("--look"));
-    let action = args
-        .first()
-        .cloned()
-        .context("an action is required: server, enroll, join, sign-in, devices, find, host, connect or capture-check")?;
+    let (fail_capture, ask) = (flag("--fail-capture"), flag("--ask"));
+    let action =
+        args.first().cloned().context("an action is required: server, enroll, join, sign-in, devices, host, connect or capture-check")?;
     if action == "capture-check" {
         // Says what screen capture gives on this computer, without any server.
         let pick = args.get(1).and_then(|n| n.parse::<usize>().ok());
@@ -207,9 +195,6 @@ fn main() -> Result<()> {
             let event = events.recv_timeout(left).map_err(|_| anyhow!("timed out waiting for {what}"))?;
             if let Event::Error { code, message, .. } = &event {
                 bail!("{code}: {message}");
-            }
-            if let Event::DirectFailed { code, .. } = &event {
-                bail!("DIRECT_{}", code.to_uppercase());
             }
             if let Some(result) = pick(&event) {
                 return result;
@@ -373,33 +358,10 @@ fn main() -> Result<()> {
             engine.send(Command::Devices);
             wait("the device list", 30, Box::new(|e| matches!(e, Event::Devices { .. }).then_some(Ok(()))))
         }
-        "find" => {
-            // Looks for computers on the network, or for one with this name.
-            engine.send(Command::DirectSearch);
-            let name = args.get(1).cloned();
-            let wanted = move |items: &[remvanta_engine::Nearby]| match &name {
-                Some(name) => items.iter().any(|one| one.name == *name),
-                None => !items.is_empty(),
-            };
-            wait(
-                "a computer on this network",
-                15,
-                Box::new(move |e| matches!(e, Event::DirectFound { items, .. } if wanted(items)).then_some(Ok(()))),
-            )
-        }
         "host" => {
             // Runs until it is stopped from outside. With --approve it says yes to
             // everything, which only a test may do.
             engine.send(Command::SetUnattended { enabled: unattended });
-            if direct {
-                if let Some(port) = direct_port {
-                    engine.send(Command::DirectPort { port });
-                }
-                if let Some(password) = direct_password {
-                    engine.send(Command::DirectPassword { password, forget: false });
-                }
-                engine.send(Command::DirectHost { enabled: true });
-            }
             loop {
                 if let Some(text) = commands.as_ref().and_then(|file| std::fs::read_to_string(file).ok()) {
                     let _ = commands.as_ref().map(std::fs::remove_file);
@@ -429,10 +391,8 @@ fn main() -> Result<()> {
             }
         }
         "connect" => {
-            let to = args.get(1).context("connect DEVICE_ID, or --direct ADDRESS")?.clone();
-            if !direct {
-                wait("the server connection", 30, Box::new(online))?;
-            }
+            let device_id = Uuid::parse_str(args.get(1).context("connect DEVICE_ID")?)?;
+            wait("the server connection", 30, Box::new(online))?;
             let mut capabilities = vec!["view".to_owned()];
             if control || keys.is_some() {
                 capabilities.push("control".into());
@@ -446,33 +406,7 @@ fn main() -> Result<()> {
             if hear {
                 capabilities.push("audio".into());
             }
-            if !direct {
-                engine.send(Command::Connect { device_id: Uuid::parse_str(&to)?, capabilities, unattended, or_saved: None });
-            } else if let Some(password) = direct_password {
-                engine.send(Command::DirectConnect { address: to, password, capabilities });
-            } else {
-                // Saved earlier under this address: no password.
-                let saved: Arc<Mutex<Option<Uuid>>> = Arc::default();
-                let found = saved.clone();
-                wait(
-                    "the saved computers",
-                    10,
-                    Box::new(move |e| match e {
-                        Event::Direct { saved, .. } => {
-                            *found.lock().expect("saved") = saved.iter().find(|s| s.address == to).map(|s| s.device_id);
-                            Some(Ok(()))
-                        }
-                        _ => None,
-                    }),
-                )?;
-                if look {
-                    // As with the app's page open: a saved computer may have a new address.
-                    engine.send(Command::DirectSearch);
-                    std::thread::sleep(Duration::from_secs(3));
-                }
-                let device_id = saved.lock().expect("saved").context("no computer is saved under this address")?;
-                engine.send(Command::DirectOpen { device_id, capabilities });
-            }
+            engine.send(Command::Connect { device_id, capabilities, unattended });
             let session: Arc<Mutex<Option<Uuid>>> = Arc::default();
             let found = session.clone();
             let wants_sound = hear;

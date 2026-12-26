@@ -75,15 +75,12 @@ pub struct Standing {
     pub no_service_why: &'static str,
     /// `setup` while the service is being set up, `asked` while an administrator is asked for something else.
     pub busy: &'static str,
-    /// Others can reach this computer in some way, so the app starts with it. None: not known yet.
+    /// Others can reach this computer, so the app starts with it. None: not known yet.
     #[serde(skip)]
     pub reached: Option<bool>,
     /// This app shares the computer, and it is used with nobody at it to press a button.
     #[serde(skip)]
     pub far: bool,
-    /// Its port for direct connections is open.
-    #[serde(skip)]
-    pub by_address: bool,
 }
 
 /// What this app's own core last said.
@@ -104,27 +101,10 @@ pub struct App {
     pub files: bool,
     pub refused: String,
     pub asking: Option<Asking>,
-    /// Its direct connections are turned on, whether or not they work right now. None until the
-    /// core has said so, which it does right after its first state.
-    pub direct: Option<bool>,
-    /// Others can reach it by the computer's address right now.
-    pub listening: bool,
     /// An older version kept the sign-in of a person.
     pub signed_in: bool,
     /// The server has said who that person is.
     pub user_known: bool,
-}
-
-impl App {
-    /// Whether others reach this computer through the app at all: then it starts with the computer.
-    fn reached(&self) -> Option<bool> {
-        if self.enrolled { Some(true) } else { self.direct }
-    }
-
-    /// Whether it is used with nobody at it to press a button.
-    fn far(&self) -> bool {
-        self.unattended || self.direct == Some(true)
-    }
 }
 
 /// Whether the service runs.
@@ -177,14 +157,9 @@ fn known(status: Option<&Status>) -> Option<&Status> {
 pub fn app_shares(installed: bool, status: Option<&Status>, noted: bool) -> bool {
     match known(status) {
         _ if !installed => true,
-        Some(status) => !serves(status),
+        Some(status) => !status.enrolled,
         None => !noted,
     }
-}
-
-/// Whether a service that says this is reached by others, in one way or the other.
-fn serves(status: &Status) -> bool {
-    status.enrolled || status.direct.as_ref().is_some_and(|direct| direct.enabled)
 }
 
 pub fn stand(facts: &Facts) -> Standing {
@@ -193,7 +168,7 @@ pub fn stand(facts: &Facts) -> Standing {
     let runs = facts.service.as_ref().is_some_and(|service| service.life == Life::Runs);
     let base = Standing {
         service_version: said.map(|status| status.version.clone()).unwrap_or_default(),
-        can_have_service: facts.lacks.is_empty() && (facts.shares || said.is_some_and(|status| !status.enrolled)),
+        can_have_service: facts.lacks.is_empty() && facts.shares,
         no_service_why: if facts.shares { facts.lacks } else { "" },
         ..Standing::default()
     };
@@ -212,9 +187,8 @@ pub fn stand(facts: &Facts) -> Standing {
             files: status.files,
             asking: Some(asking.clone()),
             // Until the yes the app goes on with what it does.
-            reached: if facts.shares { app.and_then(App::reached) } else { Some(true) },
-            far: app.is_some_and(App::far),
-            by_address: app.is_some_and(|app| app.listening),
+            reached: if facts.shares { app.map(|app| app.enrolled) } else { Some(true) },
+            far: app.is_some_and(|app| app.unattended),
             connected: facts.connected.clone(),
             ..base
         };
@@ -249,8 +223,7 @@ pub fn stand(facts: &Facts) -> Standing {
                 connected: facts.connected.clone(),
                 // The app is where this is noticed and repaired.
                 reached: Some(true),
-                far: app.far(),
-                by_address: app.listening,
+                far: app.unattended,
                 ..theirs
             };
         }
@@ -275,9 +248,8 @@ pub fn stand(facts: &Facts) -> Standing {
         // Also under "Add this PC again", where the service may have asked in vain.
         problem: said.filter(|_| matches!(kind, Kind::NotAdded | Kind::Removed)).map(|status| status.problem.clone()).unwrap_or_default(),
         connected: facts.connected.clone(),
-        reached: app.reached(),
-        far: app.far(),
-        by_address: app.listening,
+        reached: Some(app.enrolled),
+        far: app.unattended,
         ..base
     }
 }
@@ -317,7 +289,6 @@ fn by_service(facts: &Facts, base: Standing) -> Standing {
         // The app is where a stopped service is noticed and repaired, and it updates itself only
         // while it runs. While nothing is known the entry stays as it is.
         reached: (said.is_some() || !facts.shares).then_some(true),
-        by_address: runs && status.direct.as_ref().is_some_and(|direct| direct.listening),
         ..base
     }
 }
@@ -400,7 +371,7 @@ fn write_note(folder: &Path, name: &str, text: Option<&str>) {
 fn keep_mark(folder: &Path, installed: bool, status: Option<&Status>) {
     let wanted = match known(status) {
         _ if !installed => false,
-        Some(status) => serves(status),
+        Some(status) => status.enrolled,
         None => return,
     };
     if wanted != marked(folder) {
@@ -508,7 +479,6 @@ impl Eyes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::direct::DirectStatus;
 
     /// The app is added, connected and shares the computer.
     fn app() -> App {
@@ -519,13 +489,12 @@ mod tests {
             online: true,
             unattended: true,
             files: true,
-            direct: Some(false),
             ..App::default()
         }
     }
 
     fn not_added() -> App {
-        App { direct: Some(false), files: true, ..App::default() }
+        App { files: true, ..App::default() }
     }
 
     /// The service says that it shares the computer.
@@ -567,7 +536,6 @@ mod tests {
 
     #[test]
     fn the_app_shares_until_the_service_really_does() {
-        let direct = |enabled| Status { direct: Some(DirectStatus { enabled, ..DirectStatus::default() }), ..set_up() };
         for (installed, status, mark, shares, why) in [
             (false, None, false, true, "no service"),
             (false, Some(added()), true, true, "it is gone, and left its last word behind"),
@@ -575,8 +543,6 @@ mod tests {
             (true, Some(Status { online: false, ..added() }), false, false, "added, and the server is away"),
             (true, Some(set_up()), false, true, "it was set up and never added"),
             (true, Some(set_up()), true, true, "it was added once and says that it is not any more"),
-            (true, Some(direct(true)), false, false, "it is reached by its address"),
-            (true, Some(direct(false)), false, true, "that is turned off"),
             (true, None, false, true, "it has never said anything"),
             (true, None, true, false, "the computer has just started"),
             (true, Some(Status::default()), true, false, "its helper has just started, or the app was handed over"),
@@ -605,8 +571,7 @@ mod tests {
         assert!(!marked(&folder), "the service is gone");
         // Whatever makes the service the one that shares also leaves the note: else the app would
         // share for a moment each time the helper starts again.
-        let by_address = Status { direct: Some(DirectStatus { enabled: true, ..DirectStatus::default() }), ..set_up() };
-        for status in [added(), by_address, set_up()] {
+        for status in [added(), set_up()] {
             keep_mark(&folder, true, Some(&status));
             let shares = app_shares(true, Some(&status), marked(&folder));
             assert_eq!(app_shares(true, Some(&Status::default()), marked(&folder)), shares, "{status:?}");
@@ -793,7 +758,7 @@ mod tests {
         for mark in [true, false] {
             let now = standing(Some(app()), service(Life::Stopped, Some(Status { connected: vec!["Mona".into()], ..added() })), mark);
             assert_eq!((now.kind, now.by_service, now.online), (Kind::ServiceStopped, true, false));
-            assert_eq!((now.after_restart, now.connected.len(), now.by_address), (AfterRestart::No, 0, false));
+            assert_eq!((now.after_restart, now.connected.len()), (AfterRestart::No, 0));
             assert_eq!(now.name, "Den PC");
         }
         // Linux after a restart: the file is gone too.
@@ -843,29 +808,32 @@ mod tests {
     }
 
     #[test]
-    fn a_service_that_is_only_reached_by_its_address_can_be_added() {
-        let direct = DirectStatus { enabled: true, listening: true, ..DirectStatus::default() };
-        let now = standing(Some(not_added()), service(Life::Runs, Some(Status { direct: Some(direct), ..set_up() })), false);
-        assert_eq!((now.kind, now.by_service, now.can_have_service, now.by_address), (Kind::NotAdded, true, true, true));
+    fn an_older_service_that_is_only_reached_by_its_address_shares_nothing_here() {
+        let old = r#"{"version":"0.10.0","enrolled":false,"name":"","server":"","organization":"","online":false,"unattended":true,
+            "verification_code":"","key_protection":"","connected":[],"direct":{"enabled":true,"has_password":true,"port":47820,
+            "discoverable":true,"listening":true,"problem":"","addresses":[],"callers":[]}}"#;
+        let old: Status = serde_json::from_str(old).unwrap();
+        assert!(app_shares(true, Some(&old), true));
+        let now = standing(Some(not_added()), service(Life::Runs, Some(old)), true);
+        assert_eq!((now.kind, now.by_service, now.can_have_service), (Kind::NotAdded, false, true), "the window offers to add the PC");
+        assert_eq!((now.service_version.as_str(), now.reached), ("0.10.0", Some(false)));
     }
 
     #[test]
-    fn the_app_starts_with_the_computer_once_others_reach_it_either_way() {
-        let reached = |app| standing(Some(app), None, false).reached;
-        assert_eq!(reached(app()), Some(true));
-        assert_eq!(reached(App { direct: Some(true), ..not_added() }), Some(true));
-        assert_eq!(reached(not_added()), Some(false));
-        // Until the core has said both, nothing is changed: an entry is not taken away and put
+    fn the_app_starts_with_the_computer_once_it_is_added() {
+        let reached = |app| standing(app, None, false).reached;
+        assert_eq!(reached(Some(app())), Some(true));
+        assert_eq!(reached(Some(not_added())), Some(false));
+        // Until the core has said so, nothing is changed: an entry is not taken away and put
         // back at every start.
-        assert_eq!(reached(App { direct: None, ..not_added() }), None);
-        assert_eq!(standing(None, None, false).reached, None);
+        assert_eq!(reached(None), None);
     }
 
     #[test]
-    fn a_computer_used_with_nobody_there_is_one_either_way() {
+    fn a_computer_used_with_nobody_there() {
         let far = |app| standing(Some(app), None, false).far;
         assert!(far(app()));
-        assert!(far(App { direct: Some(true), ..not_added() }));
+        assert!(!far(not_added()));
         assert!(!far(App { unattended: false, ..app() }));
     }
 

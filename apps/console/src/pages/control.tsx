@@ -4,8 +4,10 @@ import { allowAccess, whyAsked } from "../readiness";
 import { navigate, useTitle } from "../router";
 import { useSession } from "../session";
 import { Badge, Button, CopyButton, Link, PageHead, RouteBadge, useToast } from "../ui";
+import { Connection } from "../viewer/connection";
 import { displayLabel } from "../viewer/displays";
 import { chord, keyMessage, keysToSend, pictureBox, pointerMessage, wheelMessage } from "../viewer/input";
+import { lockKeyboard, unlockKeyboard } from "../viewer/keyboard";
 import { Session, idle } from "../viewer/session";
 import type { SessionState } from "../viewer/session";
 import { FilesPanel, saveHere } from "./files";
@@ -28,18 +30,27 @@ const endings: Record<string, [string, string]> = {
   unattended_refused: ["That computer refused the connection", "Nobody there approved it, and it does not let you in without that. Its log file says why."],
   app_closed: ["The app on that computer was closed", "Remvanta was closed there, which ends every session."],
   unenrolled: ["That computer was removed from the server", "It no longer belongs to this server."],
-  policy_changed: ["The rules changed", "The group or its policy was changed while you were connected."],
+  policy_changed: ["The rules changed", "The server's rule for that computer was changed while you were connected."],
+  user_changed: ["Your account changed", "Your account on this server was changed, which ends its open sessions."],
+  membership_changed: ["The rules changed", "What you may do on that computer was changed while you were connected."],
+  negotiation_timeout: ["The connection could not be made", "The two sides did not find each other in time."],
+  reconnect_timeout: ["The connection was interrupted", "It did not come back in time."],
+  ended_by_admin: ["The session was ended", "An owner or admin of this server stopped it."],
+  other_tab: ["You connected in another tab", "This browser can use one computer at a time, so the session in this tab ended."],
+  signed_out: ["You signed out", "Signing out ends the sessions in this browser."],
   unknown: ["The session ended", "That computer gave a reason this version does not know."],
 };
 
-/** What the server said when it refused the request, by its code. */
+/** Why there is no session, by the server's code. The first two are the page's own: the server said nothing. */
 const refusals: Record<string, [string, string]> = {
+  UNREACHABLE: ["Your server cannot be reached", "Check that it is running and that this computer is online, then connect again."],
+  BAD_RESPONSE: ["Your server cannot be reached", "Something in front of it answered instead. Check that the server is running, then connect again."],
   OFFLINE: ["That computer is offline", "It is switched off, asleep, or Remvanta is not running on it."],
   BUSY: ["Someone is already connected", "One person at a time can use a computer."],
   MFA_REQUIRED: ["Turn on two-step sign-in first", "Connecting when nobody is there needs it. You set it up on your Account page."],
-  STEP_UP_REQUIRED: ["Confirm that it is you", "Sign out and in again with your second step, then connect."],
+  STEP_UP_REQUIRED: ["Confirm that it is you", "Press Connect again and use your passkey or a code."],
   UNATTENDED_OFF: ["Unattended access is off on that computer", "Someone there has to turn it on."],
-  UNATTENDED_NOT_ALLOWED: ["The policy does not allow this", "The policy of that computer's group does not let anyone connect when nobody is there."],
+  UNATTENDED_NOT_ALLOWED: ["The server's rule does not allow this", "It does not let anyone connect to that computer when nobody is there."],
   UPDATE_REQUIRED: ["Update Remvanta on that computer", "Its version is too old to be used from a browser when nobody is there."],
 };
 
@@ -62,10 +73,14 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
   const [showFiles, setShowFiles] = useState(false);
   // Sound is asked for only when the person wants it: a computer starts recording what it plays for it.
   const [sound, setSound] = useState(() => localStorage.getItem(SOUND) === "on");
-  const session = useRef<Session | undefined>(undefined);
+  const [full, setFull] = useState(false);
+  const [locked, setLocked] = useState(false);
+  const connection = useRef<Connection | undefined>(undefined);
+  const panel = useRef<HTMLElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const stop = useRef<HTMLButtonElement>(null);
+  const barStop = useRef<HTMLButtonElement>(null);
   const toast = useToast();
   const name = state.peerName || device.name;
   const sendKeys = keysToSend(device.platform, device.os_version);
@@ -76,13 +91,15 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
   useEffect(() => {
     setState(idle);
     setRemoteText("");
-    const s = new Session(user.id, id, ["view", ...(mayControl ? ["control", "clipboard", "files", "browse"] : []), ...(localStorage.getItem(SOUND) === "on" ? ["audio"] : [])], setState, saveHere);
-    session.current = s;
-    void s.start();
+    const c = new Connection(user.id, (onChange, again) => new Session(user.id, id,
+      ["view", ...(mayControl ? ["control", "clipboard", "files", "browse"] : []), ...(localStorage.getItem(SOUND) === "on" ? ["audio"] : [])], onChange, saveHere, again), setState);
+    connection.current = c;
+    c.start();
     // Leaving the page ends the session: a screen is never left streaming to a closed page.
-    const leave = () => s.end();
+    // It also stops a page that waits to connect again.
+    const leave = () => c.end();
     window.addEventListener("pagehide", leave);
-    return () => { window.removeEventListener("pagehide", leave); s.end(); };
+    return () => { window.removeEventListener("pagehide", leave); c.end(); };
   }, [user.id, id, attempt, mayControl]);
 
   useEffect(() => {
@@ -99,7 +116,7 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
     setSound(on);
     // This session has no sound: a new one asks for it.
     if (on && !state.sound) setAttempt(attempt + 1);
-    if (!on) session.current?.noSound();
+    if (!on) connection.current?.session?.noSound();
   };
 
   const live = state.phase === "connected" || state.phase === "reconnecting";
@@ -109,7 +126,7 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
   useEffect(() => {
     const box = stage.current;
     const picture = video.current;
-    const s = session.current;
+    const s = connection.current?.session;
     if (!controlling || !box || !picture || !s) return;
     const where = () => pictureBox(picture.getBoundingClientRect(), picture.videoWidth, picture.videoHeight);
     // One move for each picture the browser draws is as much as anyone can see.
@@ -155,6 +172,8 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
     box.addEventListener("keyup", key);
     box.addEventListener("blur", blur);
     box.addEventListener("focus", focus);
+    // It kept the focus while the session before broke off: the person goes on typing there.
+    if (document.activeElement === box && document.hasFocus()) focus();
     return () => {
       for (const type of ["pointermove", "pointerdown", "pointerup"] as const) picture.removeEventListener(type, pointer);
       picture.removeEventListener("wheel", wheel);
@@ -167,36 +186,62 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
       s.release();
       setTyping(false);
     };
-  }, [controlling]);
+  }, [controlling, state.id]);
 
-  // When the keyboard comes back from the remote screen, it lands on Disconnect.
+  // Full screen takes the whole panel, so that its bar stays: the way out is always in sight.
+  useEffect(() => {
+    const changed = () => setFull(!!panel.current && document.fullscreenElement === panel.current);
+    document.addEventListener("fullscreenchange", changed);
+    return () => document.removeEventListener("fullscreenchange", changed);
+  }, []);
+  const leaveFull = () => { if (document.fullscreenElement) void document.exitFullscreen().catch(() => {}); };
+  useEffect(() => { if (full && controlling) stage.current?.focus({ preventScroll: true }); }, [full, controlling]);
+  // What is left when it is over is on the page, not in the picture.
+  useEffect(() => { if (full && state.phase === "ended") leaveFull(); }, [full, state.phase]);
+
+  // The keys the browser keeps for itself, only while the person types on that computer.
+  // `typing` ends when the screen loses the keyboard, also to another window.
+  useEffect(() => {
+    if (!full || !typing) return;
+    let here = true;
+    void lockKeyboard().then((got) => { if (here) setLocked(got); });
+    return () => { here = false; unlockKeyboard(); setLocked(false); };
+  }, [full, typing]);
+
+  // When the person takes the keyboard back from the remote screen, it lands on Disconnect. Not
+  // when the session broke off: the next key of a running text would press the button.
   const wasTyping = useRef(false);
   useEffect(() => {
-    if (wasTyping.current && !typing && document.activeElement === document.body) stop.current?.focus();
+    if (wasTyping.current && !typing && controlling && document.activeElement === document.body) (barStop.current ?? stop.current)?.focus();
     wasTyping.current = typing;
   }, [typing]);
 
   const refusal = state.refusal ? refusals[state.refusal] : undefined;
-  const ending = refusal ?? endings[state.reason] ?? ["The session ended", state.message || "It ended before the screen could be shown."];
+  const ending = refusal ?? endings[state.reason]
+    ?? ["The session ended", state.refusal && state.message ? `The server said: ${state.message}` : state.message || "It ended before the screen could be shown."];
   // Where the switch for that is depends on the version of the app there.
   const where = state.refusal === "UNATTENDED_OFF" ? allowAccess(device) : !refusal && state.reason === "approval_timeout" ? whyAsked(device, user) : "";
   const waiting: Record<string, [string, string]> = {
     preparing: ["Getting this browser ready", "It proves to your server which browser this is."],
     waiting: state.unattended
-      ? ["Connecting", "Nobody at that computer is asked. Being in its group lets you in."]
+      ? ["Connecting", "Nobody at that computer is asked."]
       : ["Waiting for someone at that computer", `The person there sees your name and that you are asking to ${mayControl ? "use" : "watch"} it.`],
     connecting: ["Connecting", "That computer's identity is being checked before anything is shown."],
     connected: ["Waiting for the first picture", ""],
     reconnecting: ["Reconnecting", "The picture will come back when the connection does."],
   };
 
+  const note = state.again ? ["Connecting again", "The connection was interrupted."] : waiting[state.phase];
+  const broken = live && (state.phase === "reconnecting" || state.server === "away");
+  const stopWord = live ? "Disconnect" : state.again ? "Stop" : "Cancel";
+
   const fetchText = async () => {
-    const answer = await session.current?.fetchClipboard();
+    const answer = await connection.current?.session?.fetchClipboard();
     if (answer && "text" in answer) setRemoteText(answer.text);
     else toast(clipboardErrors[answer?.error ?? ""] ?? "That computer's clipboard could not be read.");
   };
   const sendText = async (text: string) => {
-    const answer = await session.current?.sendClipboard(text);
+    const answer = await connection.current?.session?.sendClipboard(text);
     toast(answer === "ok" ? "The text is on that computer's clipboard. Paste it there." : clipboardErrors[answer ?? ""] ?? "The text could not be sent.");
   };
   const sub = !mayControl
@@ -211,74 +256,80 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
       <PageHead title={name} sub={sub}>
         {state.phase === "ended"
           ? <Button variant="primary" icon="refresh" onClick={() => setAttempt(attempt + 1)}>Connect again</Button>
-          : <button ref={stop} type="button" className="button secondary" onClick={() => session.current?.end()}>{live ? "Disconnect" : "Cancel"}</button>}
+          : <button ref={stop} type="button" className="button secondary" onClick={() => connection.current?.end()}>{stopWord}</button>}
       </PageHead>
 
-      <section className="panel" aria-label="The computer's screen">
+      <section ref={panel} className={`panel screen-panel${broken ? " broken" : ""}`} aria-label="The computer's screen">
         <div className="panel-head">
           <div className="grow row-wrap" role="status">
-            {state.trust === "verified" && <Badge tone="success" icon="check">Encrypted · Verified device</Badge>}
-            {state.trust === "unverified" && <Badge tone="warning" icon="alert">Encrypted · Not yet verified</Badge>}
+            {/* First, and in full screen instead of the trust: the bar cuts off what has no room. */}
+            {state.phase === "reconnecting" && <Badge tone="warning" icon="refresh">Reconnecting</Badge>}
+            {live && state.server === "away" && <Badge tone="warning" icon="refresh">Server away, reconnecting</Badge>}
+            {!(full && broken) && state.trust === "verified" && <Badge tone="success" icon="check">Encrypted · Verified device</Badge>}
+            {!(full && broken) && state.trust === "unverified" && <Badge tone="warning" icon="alert">Encrypted · Not yet verified</Badge>}
             {state.trust === "" && state.phase !== "ended" && <Badge tone="neutral" icon="clock">Not connected yet</Badge>}
             {state.phase === "ended" && <Badge tone="neutral" icon="stop">Not connected</Badge>}
-            {live && !state.control && <Badge tone="neutral" icon="info">View only</Badge>}
-            {live && state.route && <RouteBadge route={state.route} />}
+            {live && !full && !state.control && <Badge tone="neutral" icon="info">View only</Badge>}
+            {live && !full && state.route && <RouteBadge route={state.route} />}
+            {full && locked && <span className="small muted">Hold Escape to leave full screen.</span>}
             {live && typing && <Badge tone="info" icon="info">Your keyboard is on that computer</Badge>}
-            {state.phase === "reconnecting" && <Badge tone="warning" icon="refresh">Reconnecting</Badge>}
           </div>
           {live && state.displays.length > 1 && (
-            <select className="select auto" aria-label="Screen" value={state.currentDisplay} onChange={(e) => session.current?.selectDisplay(e.target.value)}>
+            <select className="select auto" aria-label="Screen" value={state.currentDisplay} onChange={(e) => connection.current?.session?.selectDisplay(e.target.value)}>
               {state.displays.map((d, i) => <option key={d.id} value={d.id}>{displayLabel(d, i + 1)}</option>)}
             </select>
           )}
           {controlling && (
             <select className="select auto" aria-label="Send keys" value="" onChange={(e) => {
               const keys = sendKeys.find(([label]) => label === e.target.value)?.[1];
-              for (const message of keys ? chord(keys) : []) session.current?.input(message);
+              for (const message of keys ? chord(keys) : []) connection.current?.session?.input(message);
             }}>
               <option value="">Send keys</option>
               {sendKeys.map(([label]) => <option key={label} value={label}>{label}</option>)}
             </select>
           )}
-          {live && state.clipboard && <Button compact icon="clipboard" onClick={() => setPasting(true)}>Send text</Button>}
-          {live && state.clipboard && <Button compact onClick={() => void fetchText()}>Get its clipboard</Button>}
-          {live && state.files && <Button compact icon="folder" aria-pressed={showFiles} onClick={() => setShowFiles(!showFiles)}>Files</Button>}
-          {live && device.capabilities.includes("audio") && <Button compact aria-pressed={sound && state.sound} onClick={switchSound}>{sound && state.sound ? "Sound off" : "Sound on"}</Button>}
-          {live && <Button compact onClick={() => void stage.current?.requestFullscreen?.().catch(() => {})}>Full screen</Button>}
+          {live && !full && state.clipboard && <Button compact icon="clipboard" onClick={() => setPasting(true)}>Send text</Button>}
+          {live && !full && state.clipboard && <Button compact onClick={() => void fetchText()}>Get its clipboard</Button>}
+          {live && !full && state.files && <Button compact icon="folder" aria-pressed={showFiles} onClick={() => setShowFiles(!showFiles)}>Files</Button>}
+          {live && !full && device.capabilities.includes("audio") && <Button compact aria-pressed={sound && state.sound} onClick={switchSound}>{sound && state.sound ? "Sound off" : "Sound on"}</Button>}
+          {live && !full && <Button compact onClick={() => void panel.current?.requestFullscreen?.().catch(() => {})}>Full screen</Button>}
+          {full && state.phase !== "ended" && <button ref={barStop} type="button" className="button secondary compact" onClick={() => connection.current?.end()}>{stopWord}</button>}
+          {full && <Button compact onClick={leaveFull}>Leave full screen</Button>}
         </div>
         {live && remoteText && (
           <div className="panel-body">
             <div className="banner info"><span className="grow">The text from that computer's clipboard is ready.</span><CopyButton value={remoteText} label="Copy that text here" /></div>
           </div>
         )}
+        {/* It can always hold the focus, so that a session that breaks off does not lose it. Keys do nothing there then. */}
         <div ref={stage} className={`stage screen${controlling ? " control" : ""}`}
-          {...(controlling ? { tabIndex: 0, role: "application", "aria-label": `Screen of ${name}. Keys typed here go to that computer. Press Control, Alt and Shift together to get your keyboard back.` } : {})}>
+          tabIndex={controlling ? 0 : -1}
+          {...(controlling ? { role: "application", "aria-label": `Screen of ${name}. Keys typed here go to that computer. Press Control, Alt and Shift together to get your keyboard back.` } : {})}>
           <video ref={video} className={live && state.stream ? "" : "hidden"} autoPlay playsInline muted aria-label={`Screen of ${name}`} />
           {state.phase === "ended" ? (
             <div className="stage-note" role="status">
               <h2>{ending[0]}</h2>
               <p>{ending[1]}{where && ` ${where}`}</p>
-              {state.refusal && !refusal && state.message && <p className="small">The server said: {state.message}</p>}
               {state.refusal === "MFA_REQUIRED"
                 ? <Link to="/account" className="button secondary">Open your Account page</Link>
                 : <Button onClick={() => navigate(`/devices/${id}`)}>Back to the device</Button>}
             </div>
           ) : !(live && state.stream) && (
             <div className="stage-note" role="status" aria-busy="true">
-              <h2>{waiting[state.phase]![0]}</h2>
-              {waiting[state.phase]![1] && <p>{waiting[state.phase]![1]}</p>}
+              <h2>{note?.[0]}</h2>
+              {note?.[1] && <p>{note[1]}</p>}
             </div>
           )}
         </div>
-        {controlling && (
+        {controlling && !full && (
           <p className="panel-body muted small">
             Click the screen to type on that computer. Press Ctrl+Alt+Shift together to get your keyboard back.
           </p>
         )}
       </section>
 
-      {live && state.files && showFiles && session.current?.files && (
-        <FilesPanel key={attempt} files={session.current.files} transfers={state.transfers} browse={state.browse} onClose={() => setShowFiles(false)} />
+      {live && state.files && showFiles && connection.current?.session?.files && (
+        <FilesPanel key={state.id} files={connection.current.session.files} transfers={state.transfers} browse={state.browse} onClose={() => setShowFiles(false)} />
       )}
 
       {state.trust !== "" && state.phase !== "ended" && (
@@ -294,7 +345,7 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
                   The connection is encrypted and this browser will refuse a different key from now on. To be sure it is the right computer,
                   compare this code once with the one Remvanta shows on that computer.
                 </p>
-                <div><Button onClick={() => void session.current?.markVerified()}>The codes match</Button></div>
+                <div><Button onClick={() => void connection.current?.session?.markVerified()}>The codes match</Button></div>
               </>
             )}
             {state.keyProtection === "software" && <p className="muted small">That computer keeps its key in software, not in secure hardware.</p>}

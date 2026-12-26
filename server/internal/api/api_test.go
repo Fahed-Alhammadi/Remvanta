@@ -75,6 +75,12 @@ var contract = func() *openapi3.T {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
+	return startHarness(t, emptyDatabase(t))
+}
+
+// emptyDatabase wipes the test database and gives the configuration of a server on it.
+func emptyDatabase(t *testing.T) Config {
+	t.Helper()
 	url := os.Getenv("REMVANTA_TEST_DATABASE_URL")
 	if url == "" {
 		if os.Getenv("CI") != "" {
@@ -91,14 +97,18 @@ func newHarness(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	conn.Close(ctx)
-
-	cfg := Config{DatabaseURL: url, DataDir: t.TempDir(), Organization: "Test Org", AdminUsername: "owner", AdminPassword: ownerPassword,
+	return Config{DatabaseURL: url, DataDir: t.TempDir(), Organization: "Test Org", AdminUsername: "owner", AdminPassword: ownerPassword,
 		PasswordParams: secure.PasswordParams{MemoryKiB: 64, Time: 1, Threads: 1}}
+}
+
+// startHarness starts a server on the database as it is.
+func startHarness(t *testing.T, cfg Config) *harness {
+	t.Helper()
 	var logs io.Writer = io.Discard
 	if os.Getenv("REMVANTA_TEST_LOG") != "" {
 		logs = os.Stderr
 	}
-	s, err := New(ctx, cfg, slog.New(slog.NewTextHandler(logs, nil)))
+	s, err := New(context.Background(), cfg, slog.New(slog.NewTextHandler(logs, nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,6 +259,15 @@ func (hn *harness) member(admin *client, name, role string) (*client, string) {
 	c := hn.client()
 	c.do("POST", "/auth/login", map[string]any{"identifier": name, "password": name + "-password-123"}, 200)
 	return c, id
+}
+
+// withTOTP sets up two-step sign-in for a member and gives a fresh proof.
+func (hn *harness) withTOTP(c *client) string {
+	hn.t.Helper()
+	secret := c.do("POST", "/account/totp/setup", nil, 200).body["secret"].(string)
+	c.do("POST", "/account/totp/confirm", map[string]any{"code": hn.totp(secret)}, 200)
+	hn.stepUp(c, secret)
+	return secret
 }
 
 type testDevice struct {
@@ -1419,7 +1438,7 @@ func TestAppOnlyEntriesAreLeftOutOfListsAndCounts(t *testing.T) {
 		}
 	}
 	owner.do("GET", "/devices?app_only=maybe", nil, 400)
-	if got := counted(); got != "map[busy:0 gateway:0 needs_permission:0 offline:1 online:0] 1" {
+	if got := counted(); got != "map[busy:0 needs_permission:0 offline:1 online:0] 1" {
 		t.Fatalf("counts: %s", got)
 	}
 	// It is hidden, not refused: its page answers and it stays signed in.
@@ -1438,7 +1457,7 @@ func TestAppOnlyEntriesAreLeftOutOfListsAndCounts(t *testing.T) {
 	if got := ids(owner, ""); got != app.id {
 		t.Fatalf("after the service's entry was removed the list has %q", got)
 	}
-	if got := counted(); got != "map[busy:0 gateway:0 needs_permission:0 offline:0 online:1] 1" {
+	if got := counted(); got != "map[busy:0 needs_permission:0 offline:0 online:1] 1" {
 		t.Fatalf("counts afterwards: %s", got)
 	}
 }

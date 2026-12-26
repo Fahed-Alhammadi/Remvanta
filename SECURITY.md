@@ -42,15 +42,14 @@ In scope:
 - Connecting with nobody there without being in the computer's group, without two-step sign-in, against a
   policy or a computer's switch that is off, or with a forged or replayed statement of who the user is.
 - A browser session doing more than its grant: input in a view-only session, the clipboard without the right.
-- Direct connections without a server: getting in without the password or a known key, learning anything about the
-  password from either side, getting around the limits on wrong ones, access that goes on after it was taken back, or
-  a computer that takes connections from the internet.
+- Asking and accepting: a computer that is added without Accept, a code that is copied from another request, a flood that pushes out a request
+  that waits, or a request that learns anything about the server before it is accepted.
 - Sign-in, MFA, enrollment, device identity and peer verification.
 - Access to devices, sessions or audit data outside a user's role or group.
 - The relay being used to reach addresses it should not reach.
-- RDP and VNC through the server: reaching a computer without the rights for it, reading a stored sign-in,
-  a browser sending guacd something its session does not allow, or making the server connect to itself.
-- File transfer writing outside the chosen folder.
+- Files: reaching more than the person signed in at the computer may open, a path or link that leads the service there, files while the
+  screen is locked, or a file's name in a log.
+- The link of `remvanta reset-owner`: used twice, too late, or guessed.
 - Update and installer signature checks.
 
 Out of scope:
@@ -62,22 +61,21 @@ Out of scope:
 
 ## Running Remvanta safely
 
-Remvanta is a first preview. No independent security audit has been done.
+Remvanta is a preview. No independent security audit has been done.
 
 - Put the server behind a reverse proxy with HTTPS before using it over the internet.
 - Keep the server and the apps on the latest release.
 - Use a long owner password, and keep the recovery codes somewhere safe.
-- Give each person the lowest role that does the job, and two-step sign-in. Since 0.3.0 everyone in a
-  computer's group can use it with nobody there, when the group's policy allows unattended access and the
-  computer's own switch is on. Put a computer in a group with only the people who should reach it.
-- Direct connections are off until you turn them on. Use the password the app suggests, never forward port 47820 from
-  the internet, and turn them off on a laptop that you take to other people's networks when you do not need them.
-  While they are on, everyone on the same network can see the computer's name and address, unless you turn off **Let others on this network find it**.
+- Whoever gets into your account, with the second step, can use every computer whose switch is on, and its files. Use a passkey or the
+  authenticator app on a device that you lock.
+- Turn off **Allow new computers to ask** in Settings when all your computers are added. Accept a computer only when it shows the same code.
+- Turn off "Whoever connects can use my files" on a computer whose files should stay there.
+- If several people use the server, give each the lowest role that does the job, and two-step sign-in. Everyone in a computer's group can use it with
+  nobody there, when the group's policy allows it and the computer's own switch is on.
 - With nobody there, a computer trusts your server about who is asking. Someone who takes over the server
   can use every computer whose switch is on. Protect the server as you would the computers themselves.
 - On a computer that other people use, keep its switch off, so that someone there is asked each time.
-- Computers reached by RDP or VNC: nobody there is asked, and your server sees those sessions. Put them in a
-  group of their own, with only the people who need them. Use "Ask each time" when the sign-in should not be
-  stored. Keep RDP and VNC ports closed to the internet; only your server needs to reach them.
-- Treat a backup file like a password: it holds the server's keys.
+- Anyone who may run commands in the server's container can make a link that takes over the owner's account. That is meant for a lost password: keep
+  the server's machine to yourself.
+- Treat a backup file like a password: it holds the server's keys. One made before 0.11.0 can also hold stored RDP and VNC sign-ins.
 - Use Remvanta only on computers you own or are authorized to manage.

@@ -1,0 +1,115 @@
+// One computer on the page, over one session or several. A session that broke off is followed
+// by a new one, when nobody at the computer has to be asked for it. See reconnect.ts.
+
+import { api } from "../api";
+import { AGAIN_EVERY, AGAIN_FOR, HELD, LEASE, inTime, interrupted, tryAgain } from "./reconnect";
+import { idle } from "./session";
+import type { Session, SessionState } from "./session";
+
+/** What the tabs of one browser tell each other. The word is also the reason why a session ends. */
+type Word = "other_tab" | "signed_out";
+const words: unknown[] = ["other_tab", "signed_out"] satisfies Word[];
+
+const tabs = (userId: string) => new BroadcastChannel(`remvanta.viewer.${userId}`);
+
+/** Ends what this person controls in any tab of this browser. For signing out: the server leaves such sessions open. */
+export function endInAllTabs(userId: string) {
+  const channel = tabs(userId);
+  channel.postMessage("signed_out" satisfies Word);
+  channel.close();
+}
+
+export class Connection {
+  /** The session of now. The one before stays here until the next one starts. */
+  session?: Session;
+  private over = false;
+  private state: SessionState = idle;
+  /** No new try after this moment. 0 until something broke off. */
+  private until = 0;
+  /** When the session of now was connected first. */
+  private since = 0;
+  private timer?: ReturnType<typeof setTimeout>;
+  private readonly tabs: BroadcastChannel;
+
+  /** `make` gives a new session. `again`: it takes the place of one that broke off. */
+  constructor(
+    userId: string, private readonly make: (onChange: (state: SessionState) => void, again: boolean) => Session,
+    private readonly onChange: (state: SessionState) => void,
+  ) {
+    // The server knows a browser once, so the tabs would take the connection from each other
+    // for ever, each coming back by itself. The tab where a person connected last has it.
+    this.tabs = tabs(userId);
+    this.tabs.onmessage = (event: MessageEvent) => { if (words.includes(event.data)) this.end(event.data as Word); };
+  }
+
+  start() {
+    this.tabs.postMessage("other_tab" satisfies Word);
+    this.open(false);
+  }
+
+  /** Ends it for good, also while the page waits to connect again. */
+  end(reason = "ended_by_controller") {
+    if (this.over) return;
+    this.session?.end(reason);
+    // Between two sessions there is none that could say so.
+    if (!this.over) this.stop({ ...this.state, phase: "ended", again: false, reason, message: "", refusal: "" });
+  }
+
+  private set(state: SessionState) {
+    this.state = state;
+    this.onChange(state);
+  }
+
+  private stop(state: SessionState) {
+    this.over = true;
+    clearTimeout(this.timer);
+    this.tabs.close();
+    this.set(state);
+  }
+
+  private open(again: boolean) {
+    this.since = 0;
+    const session: Session = this.make((state) => { if (this.session === session && !this.over) this.changed(session, state); }, again);
+    this.session = session;
+    // A request that hangs, or a computer that slept meanwhile, must not start a session long after the interruption.
+    if (again) this.timer = setTimeout(() => { if (this.session === session && this.late()) session.end("connection_lost"); }, this.until - Date.now());
+    void session.start();
+  }
+
+  /** The time for new tries is over, and this one is not connected yet. */
+  private late(): boolean {
+    return this.until > 0 && !this.since && Date.now() >= this.until;
+  }
+
+  private changed(session: Session, state: SessionState) {
+    if (state.phase !== "ended") {
+      if (this.late()) return session.end("connection_lost");
+      if (state.phase === "connected") this.since ||= Date.now();
+      return this.set({ ...state, again: !this.since && this.until > 0 });
+    }
+    clearTimeout(this.timer);
+    const now = Date.now();
+    let wait = AGAIN_EVERY;
+    if (this.since) {
+      // Never when a person was asked: a question would come up at that computer by itself.
+      if (!state.unattended || !interrupted(state.reason)) return this.stop(state);
+      // One that breaks off again and again does not get the full time each time.
+      // It counts from the server's last word: after a long sleep a computer is not shown again by itself.
+      if (!this.until || now - this.since >= HELD) this.until = now + Math.min(AGAIN_FOR, LEASE + AGAIN_FOR - session.silentFor());
+      wait = 0;
+    } else if (!this.until || !tryAgain(state.reason, session.failure)) {
+      return this.stop(state);
+    }
+    if (now + wait >= this.until) return this.stop(state);
+    this.set({ ...idle, peerName: state.peerName || this.state.peerName, unattended: true, again: true });
+    void this.next(state, wait);
+  }
+
+  /** The old session is ended first: a computer has one at a time, and this one may still be open on the server. */
+  private async next(old: SessionState, wait: number) {
+    if (old.id) await inTime(api.post(`/sessions/${old.id}/end`)).catch(() => undefined);
+    if (this.over) return;
+    // Looked at again when it is time: this computer may have slept while it waited.
+    this.timer = setTimeout(() => { if (Date.now() < this.until) this.open(true); else this.stop(old); }, wait);
+  }
+}

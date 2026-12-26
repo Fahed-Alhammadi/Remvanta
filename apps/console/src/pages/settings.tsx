@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { ApiError, api } from "../api";
-import type { BackupList, Overview, Settings as AllSettings } from "../api";
+import type { Backup, BackupList, Overview, Settings as AllSettings } from "../api";
 import { dateTime, fileSize } from "../format";
 import { useLoad } from "../hooks";
 import { useSession } from "../session";
@@ -11,7 +11,7 @@ type Section = keyof AllSettings;
 
 /** How this server behaves. A change is in force as soon as it is saved; nothing restarts. */
 export function Settings() {
-  const { info, refresh } = useSession();
+  const { info, refresh, onePerson, simple, showGroups } = useSession();
   const settings = useLoad(() => api.get<AllSettings>("/settings"), []);
   const overview = useLoad(() => api.get<Overview>("/overview"), []);
   const relay = overview.data?.health?.relay;
@@ -91,6 +91,15 @@ export function Settings() {
           </SectionForm>
         </>
       )}
+      {onePerson && (
+        <section className="panel" aria-labelledby="settings-many">
+          <div className="panel-head"><h2 id="settings-many" className="grow">Groups and users</h2></div>
+          <div className="panel-body stack-sm">
+            <p>{simple ? "One person uses this server, so groups, users and policies are hidden." : "One person uses this server. Groups, users and policies are shown in this browser."}</p>
+            <div><button type="button" className="link" onClick={() => showGroups(simple)}>{simple ? "Show groups and users" : "Hide groups and users"}</button></div>
+          </div>
+        </section>
+      )}
     </>
   );
 }
@@ -159,6 +168,8 @@ function Keep({ label, unit, min, value, error, onChange }: { label: string; uni
   );
 }
 
+const backupKinds: Record<Backup["kind"], string> = { auto: "Daily", manual: "By hand", update: "Before an update" };
+
 function Backups() {
   const { user } = useSession();
   const toast = useToast();
@@ -190,7 +201,7 @@ function Backups() {
                 <tr key={b.name}>
                   <td className="mono">{b.name}</td>
                   <td className="num">{dateTime(b.created_at)}</td>
-                  <td>{b.kind === "auto" ? "Daily" : "By hand"}</td>
+                  <td>{backupKinds[b.kind]}</td>
                   <td className="num">{fileSize(b.size_bytes)}</td>
                 </tr>
               ))}

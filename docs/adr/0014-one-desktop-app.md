@@ -9,6 +9,9 @@ Changed 2026-12-21: the owner confirmed that no Mac runs an app before 0.4.0, so
 `appcast.xml` and the app no longer carries the Sparkle key. What point 6 and "What it costs" say about the
 Sparkle feed is history. The zip stays as the Mac download.
 
+Changed 2026-12-26 by [0021](0021-one-server-one-page.md): since 0.11.0 the app only shares the computer it runs on. The remote picture in
+the app (point 3) is gone.
+
 ## Decision
 
 1. **One app, `apps/desktop`, for all three systems.** It is a Tauri 2 program in Rust. Its windows are web

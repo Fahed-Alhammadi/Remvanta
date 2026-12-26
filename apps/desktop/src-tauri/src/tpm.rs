@@ -55,6 +55,7 @@ mod system {
 
     use remvanta_engine::{Hardware, KeyStore};
     use sha2::{Digest, Sha256};
+    use windows_sys::Win32::Foundation::NTE_BAD_KEYSET;
     use windows_sys::Win32::Security::Cryptography::{
         BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom, NCryptCreatePersistedKey, NCryptDeleteKey, NCryptExportKey, NCryptFinalizeKey,
         NCryptFreeObject, NCryptOpenKey, NCryptOpenStorageProvider, NCryptSetProperty, NCryptSignHash,
@@ -96,11 +97,12 @@ mod system {
         (status == 0 && provider != 0).then_some(Held(provider))
     }
 
-    fn open(provider: &Held, name: &str) -> Option<Held> {
+    /// An error is Windows' own number for it. `NTE_BAD_KEYSET`: there is no such key.
+    fn open(provider: &Held, name: &str) -> Result<Held, i32> {
         let mut key = 0usize;
         // SAFETY: as above; the key is opened for this user account.
         let status = unsafe { NCryptOpenKey(provider.0, &mut key, wide(name).as_ptr(), 0, 0) };
-        (status == 0 && key != 0).then_some(Held(key))
+        if status == 0 && key != 0 { Ok(Held(key)) } else { Err(status) }
     }
 
     fn set(key: &Held, property: &str, value: u32) -> bool {
@@ -133,7 +135,7 @@ mod system {
         }
 
         fn public_key(&self, handle: &[u8]) -> Option<Vec<u8>> {
-            let key = open(&provider()?, own_name(handle, self.prefix)?)?;
+            let key = open(&provider()?, own_name(handle, self.prefix)?).ok()?;
             let mut blob = [0u8; 72];
             let mut written = 0u32;
             // SAFETY: at most 72 bytes are written to `blob`.
@@ -143,7 +145,7 @@ mod system {
         }
 
         fn sign(&self, handle: &[u8], message: &[u8]) -> Option<Vec<u8>> {
-            let key = open(&provider()?, own_name(handle, self.prefix)?)?;
+            let key = open(&provider()?, own_name(handle, self.prefix)?).ok()?;
             let hash = Sha256::digest(message);
             let mut signature = [0u8; 64];
             let mut written = 0u32;
@@ -153,15 +155,18 @@ mod system {
             (status == 0 && written == 64).then(|| signature.to_vec())
         }
 
-        fn delete(&self, handle: &[u8]) {
-            let Some(name) = own_name(handle, self.prefix) else { return };
-            let Some(provider) = provider() else { return };
-            if let Some(mut key) = open(&provider, name) {
-                // SAFETY: the key is open. When it is removed, Windows gives the value back itself.
-                if unsafe { NCryptDeleteKey(key.0, 0) } == 0 {
-                    key.0 = 0;
-                }
+        fn delete(&self, handle: &[u8]) -> bool {
+            let (Some(name), Some(provider)) = (own_name(handle, self.prefix), provider()) else { return false };
+            let mut key = match open(&provider, name) {
+                Ok(key) => key,
+                Err(status) => return status == NTE_BAD_KEYSET,
+            };
+            // SAFETY: the key is open. When it is removed, Windows gives the value back itself.
+            let gone = unsafe { NCryptDeleteKey(key.0, 0) } == 0;
+            if gone {
+                key.0 = 0;
             }
+            gone
         }
     }
 }
@@ -231,11 +236,14 @@ mod tests {
         let other = remvanta_protocol::verify_signature(&public, b"another message", &remvanta_protocol::encode(&signature));
         // Opened again by its name alone, as after a restart of the app.
         let again = Tpm { prefix: "Remvanta Test device key " }.public_key(name.as_bytes());
-        store.delete(&handle);
+        let gone = store.delete(&handle);
         assert!(checked.is_ok());
         assert!(other.is_err());
         assert_eq!(again, Some(public));
+        assert!(gone);
         assert_eq!(store.public_key(&handle), None, "the key is gone after delete");
+        assert!(store.delete(&handle), "there is no such key any more, which Windows says");
+        assert!(!store.delete(b"Some other key"), "not this app's to remove");
     }
 
     /// A key that something else made the way the app before 0.4.0 did (the test on the

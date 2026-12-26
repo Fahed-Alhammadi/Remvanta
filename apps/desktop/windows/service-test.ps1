@@ -14,8 +14,7 @@
 #   pwsh apps\desktop\windows\service-test.ps1 again          waits until the server passed the open request on again
 #   pwsh apps\desktop\windows\service-test.ps1 yes            presses Yes in the question on the desktop
 #   pwsh apps\desktop\windows\service-test.ps1 asked          checks that the yes let the session in and no second question came
-#   pwsh apps\desktop\windows\service-test.ps1 direct <password>  lets others in by this PC's address, prints it
-#   pwsh apps\desktop\windows\service-test.ps1 directdone <password>  checks what the direct sessions left
+#   pwsh apps\desktop\windows\service-test.ps1 olddirect|nodirect  an older version: direct connections on, and gone after its update
 #   pwsh apps\desktop\windows\service-test.ps1 updates <key>     broken versions and a good one offered to the service
 #   pwsh apps\desktop\windows\service-test.ps1 appupdates <key>  the same for the app, and an installer that cannot go on
 #   pwsh apps\desktop\windows\service-test.ps1 remove        uninstalls and removes all of it
@@ -23,7 +22,7 @@
 # The steps that look at the desktop use the GUI helper of the test PC (C:\tools\gui-helper)
 # and hold C:\work\_gui.lock from install to remove.
 param(
-    [Parameter(Mandatory, Position = 0)][ValidateSet('install', 'device', 'session', 'name', 'shot', 'known', 'transfer', 'browsed', 'status', 'switch', 'question', 'again', 'yes', 'asked', 'direct', 'directdone', 'updates', 'appupdates', 'remove')][string]$Step,
+    [Parameter(Mandatory, Position = 0)][ValidateSet('install', 'device', 'session', 'name', 'shot', 'known', 'transfer', 'browsed', 'status', 'switch', 'question', 'again', 'yes', 'asked', 'olddirect', 'nodirect', 'updates', 'appupdates', 'remove')][string]$Step,
     [Parameter(Position = 1)][string]$Line = '',
     [Parameter(Position = 2)][string]$Name = ''
 )
@@ -88,10 +87,13 @@ switch ($Step) {
         Set-Content $lock 'Remvanta: system service test'
         $setup = Get-ChildItem (Join-Path $PSScriptRoot "..\build\$installer") -ErrorAction SilentlyContinue |
             Where-Object Name -NotLike '*-99.*' | Sort-Object LastWriteTime | Select-Object -Last 1
+        $option = "/SERVER=$Line"
+        # An older release: its option for the same was /LINE=.
+        if ($env:REMVANTA_TEST_OLD) { $setup = Get-Item $env:REMVANTA_TEST_OLD; $option = "/LINE=$Line" }
         if (-not $setup) { Fail 'build it first: pwsh apps\desktop\build.ps1 -Configuration Debug -Installer' }
         New-Item -ItemType Directory -Force $notes | Out-Null
         Set-Content (Join-Path $notes 'service-test-sas.txt') (Sas)
-        $run = Start-Process $setup.FullName -ArgumentList "/S /SERVICE /SERVER=$Line" -Wait -PassThru
+        $run = Start-Process $setup.FullName -ArgumentList "/S /SERVICE $option" -Wait -PassThru
         if ($run.ExitCode -ne 0) { Fail "the installer ended with $($run.ExitCode)" }
         $identity = Join-Path $state 'identity.json'
         for ($i = 0; $i -lt 60 -and -not ((Test-Path $identity) -and (Get-Content $identity -Raw) -match 'device_id'); $i++) { Start-Sleep -Milliseconds 500 }
@@ -259,34 +261,22 @@ if ("$window" -eq 'none') { 'none' } else { 'second' }
         if ("$left" -notmatch 'none') { Fail "a second question for the same request: $left" }
         Ok "the person's yes let the session in, and a reconnect meanwhile did not ask a second time"
     }
-    'direct' {
-        # The lines the app says to the administrator's program, given to it as its input.
+    'olddirect' {
+        # The service of a version before 0.11 also lets others in by address: the check it makes of a new version is then stricter.
         $words = Join-Path $notes 'direct-words.txt'
         $answers = Join-Path $notes 'direct-answers.txt'
-        try {
-            Set-Content $words -Value "{`"cmd`":`"direct_password`",`"password`":`"$Line`"}", '{"cmd":"direct_host","enabled":true}'
-            $done = Start-Process $program -ArgumentList 'service-direct' -RedirectStandardInput $words -RedirectStandardOutput $answers -Wait -PassThru -WindowStyle Hidden
-            $said = @(Get-Content $answers)
-        } finally { Remove-Item $words, $answers -ErrorAction SilentlyContinue }
-        if ($done.ExitCode -ne 0 -or @($said | Where-Object { $_ -match '"ok":true' }).Count -ne 2) { Fail "the password and the switch were not taken: $said" }
-        for ($i = 0; $i -lt 20; $i++) {
-            $direct = (Get-Content $statusFile -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json).direct
-            if ($direct.listening) { break }
-            Start-Sleep -Milliseconds 500
-        }
-        if (-not $direct.listening) { Fail 'the status does not say that this PC can be reached directly' }
-        $rule = Get-NetFirewallRule -DisplayName "$app Service direct connection" -ErrorAction SilentlyContinue
-        if (-not $rule -or $rule.Action -ne 'Allow') { Fail 'there is no firewall rule for the service' }
-        $from = @(($rule | Get-NetFirewallAddressFilter).RemoteAddress)
-        if ($from -contains 'Any' -or $from.Count -lt 6) { Fail "the firewall rule lets in more than the own network: $from" }
-        Write-Output "address=$($direct.addresses | Where-Object { $_ -match '^\d+\.' } | Select-Object -First 1)"
+        Set-Content $words -Value '{"cmd":"direct_password","password":"meadow-lamp-river"}', '{"cmd":"direct_host","enabled":true}'
+        Start-Process $program -ArgumentList 'service-direct' -RedirectStandardInput $words -RedirectStandardOutput $answers -Wait -WindowStyle Hidden
+        Remove-Item $words, $answers -ErrorAction SilentlyContinue
+        if (-not (Wait-For 20 { (Get-Content $statusFile -Raw | ConvertFrom-Json).direct.listening })) { Fail 'the old service does not listen for direct connections' }
+        if (-not (Test-Path (Join-Path $state 'direct\device.hwkey'))) { Fail 'the old service keeps no key for direct connections in the TPM' }
+        Ok 'the old service lets others in by its address too'
     }
-    'directdone' {
-        $status = Get-Content $statusFile -Raw
-        if (@(($status | ConvertFrom-Json).direct.callers).Count -ne 1) { Fail 'the list does not hold the one computer that connected' }
-        if (Get-ChildItem $state -Recurse -File | Select-String -SimpleMatch $Line -List) { Fail 'the password is written on this PC' }
-        if (-not (Test-Path (Join-Path $state 'direct\device.hwkey'))) { Fail 'the key for direct connections is not in the TPM' }
-        Ok 'the PC knows the computer that connected, its key is in the TPM, and the password is in no file'
+    'nodirect' {
+        if (-not (Wait-For 20 { -not (Test-Path (Join-Path $state 'direct')) })) { Fail 'what direct connections kept is still there' }
+        if ((Get-Content $statusFile -Raw) -match '"direct"') { Fail 'the status still speaks of direct connections' }
+        if (Get-NetTCPConnection -LocalPort 47820 -State Listen -ErrorAction SilentlyContinue) { Fail 'the port of direct connections is still open' }
+        Ok 'what direct connections kept is gone, with its key in the TPM, and the port is closed'
     }
     'updates' {
         # The service, offered versions that are broken on purpose (src-tauri/src/hooks.rs) and then a good one.
@@ -295,7 +285,7 @@ if ("$window" -eq 'none') { 'none' } else { 'second' }
         $serviceLog = Join-Path $own 'logs\remvanta.log'
         $status = { try { Get-Content $statusFile -Raw -ErrorAction Stop | ConvertFrom-Json } catch { $null } }
         $before = & $status
-        $files = 'identity.json', 'device.hwkey', 'direct\device.hwkey', 'direct\password.json' | ForEach-Object { Join-Path $state $_ }
+        $files = 'identity.json', 'device.hwkey' | ForEach-Object { Join-Path $state $_ }
         $saved = $files | ForEach-Object { Hash $_ }
         $programBefore = Hash $program
         $feed = Start-Feed
@@ -310,13 +300,13 @@ if ("$window" -eq 'none') { 'none' } else { 'second' }
                 if (-not (Wait-For 100 { (Get-Content $serviceLog | Select-Object -Skip $from) -match '99.0.0 does not work on this computer and is not installed' })) {
                     Fail "a broken version ($broken) was not found to be broken: $(Get-Content $serviceLog -Tail 4)"
                 }
-                if (-not (Wait-For 30 { $now = & $status; $now.online -and $now.version -eq $before.version -and $now.direct.listening })) { Fail "after a broken version ($broken) the PC is not reached as before" }
+                if (-not (Wait-For 30 { $now = & $status; $now.online -and $now.version -eq $before.version })) { Fail "after a broken version ($broken) the PC is not reached as before" }
                 if ((Hash $program) -ne $programBefore) { Fail "a broken version ($broken) was put in place" }
                 if (Compare-Object $saved ($files | ForEach-Object { Hash $_ })) { Fail "the trial of a broken version ($broken) changed what the PC saved" }
                 if (-not (Wait-For 20 { -not (Test-Path (Join-Path $own 'trial')) -and -not (Test-Path ($program -replace 'exe$', 'new.exe')) })) { Fail "the trial of a broken version ($broken) left something behind" }
             }
             Ok 'versions that end at once, have no working helper or do not connect are not installed, and the PC is reached as before'
-            if (-not (Wait-For 120 { $now = & $status; $now.online -and $now.version -eq '99.0.0' -and $now.direct.listening })) { Fail "the good version was not installed: $(Get-Content $serviceLog -Tail 4)" }
+            if (-not (Wait-For 120 { $now = & $status; $now.online -and $now.version -eq '99.0.0' })) { Fail "the good version was not installed: $(Get-Content $serviceLog -Tail 4)" }
             if (Compare-Object $saved ($files | ForEach-Object { Hash $_ })) { Fail 'the update changed what the PC saved' }
             if (-not (Wait-For 10 { -not (Test-Path (Join-Path $own 'trial.json')) -and -not (Test-Path ($program -replace 'exe$', 'old.exe')) })) { Fail 'the update left something behind' }
             Ok 'a version that works was tried, put in place and started; the PC is connected and still the same computer'
@@ -378,7 +368,7 @@ if ("$window" -eq 'none') { 'none' } else { 'second' }
     'remove' {
         Stop-TestApp
         Remove-Item -Recurse -Force (Join-Path $notes 'feed') -ErrorAction SilentlyContinue
-        $keys = @('device.hwkey', 'direct\device.hwkey' | ForEach-Object { Join-Path $state $_ } | Where-Object { Test-Path $_ } | ForEach-Object { (Get-Content $_ -Raw).Trim() })
+        $keys = @('device.hwkey' | ForEach-Object { Join-Path $state $_ } | Where-Object { Test-Path $_ } | ForEach-Object { (Get-Content $_ -Raw).Trim() })
         $uninstall = Join-Path $installed 'uninstall.exe'
         if (Test-Path $uninstall) {
             # _?= makes the uninstaller wait instead of working from a copy.

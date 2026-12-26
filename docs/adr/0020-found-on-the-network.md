@@ -1,8 +1,9 @@
 # 0020: Computers on one network find each other
 
-Date: 2026-12-26. Status: accepted. The owner asked for it and approved the design
+Date: 2026-12-26. Status: replaced on 2026-12-26 by [0021](0021-one-server-one-page.md): finding computers on the network was removed in 0.11.0.
+Before that: accepted. The owner asked for it and approved the design
 ([`docs/superpowers/specs/2026-12-26-found-on-the-network-design.md`](../superpowers/specs/2026-12-26-found-on-the-network-design.md)).
-It adds to [0018](0018-direct-connection.md). What is sent is in [`contracts/direct.md`](../../contracts/direct.md).
+It adds to [0018](0018-direct-connection.md). What was sent is in `contracts/direct.md`, up to 0.10.0.
 
 ## Decision
 

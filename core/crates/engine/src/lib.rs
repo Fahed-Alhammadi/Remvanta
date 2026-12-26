@@ -13,7 +13,6 @@ pub mod audio;
 pub mod capture;
 pub mod clipboard;
 mod devkey;
-mod direct;
 mod disk;
 mod ending;
 pub mod files;
@@ -42,15 +41,9 @@ pub use audio::AudioMode;
 pub use clipboard::ClipboardMode;
 pub use clipboard::set_gate as set_clipboard_gate;
 pub use devkey::{Hardware, KeyStore};
-pub use direct::{
-    Secret,
-    book::{HandOver, Recent},
-    nearby::Nearby,
-    password::{PasswordFile, make as make_password},
-};
 pub use input::{InputEvent, InputMode};
 pub use look::{LookFailed, ServerFound, look_at_server};
-pub use runtime::{Asking, Command, Config, Engine, Event, Frame, FrameSink, Known};
+pub use runtime::{Asking, Command, Config, Engine, Event, Frame, FrameSink};
 pub use store::copy_identity;
 pub use update::UpdateConfig;
 pub use worker::{FilesWorker, Front, Inside, Running, Worker, serve as serve_files};

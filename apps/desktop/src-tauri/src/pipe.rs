@@ -26,8 +26,6 @@ pub struct Pipe {
     track: Mutex<Track>,
     /// What the core last said about this computer. None until it has.
     said: Mutex<Option<App>>,
-    /// Who waits for the direct connections this app hands over to the service.
-    given: Mutex<Option<std::sync::mpsc::Sender<serde_json::Value>>>,
     /// Who waits for the server's line with which the service takes this computer over.
     line: Mutex<Option<Sender<Result<Line, String>>>>,
 }
@@ -92,13 +90,12 @@ impl Pipe {
 
     /// This computer is on a server, or the core has not said yet how it stands.
     pub fn added(&self) -> bool {
-        self.said().is_none_or(|said| said.enrolled || said.direct.is_none())
+        self.said().is_none_or(|said| said.enrolled)
     }
 
     /// What works on this computer right now: a new version must be able to do the same.
     pub fn needs(&self) -> trial::Needs {
-        let said = self.said().unwrap_or_default();
-        trial::Needs { online: said.online, listening: said.listening, screen: false }
+        trial::Needs { online: self.said().is_some_and(|said| said.online), screen: false }
     }
 
     /// For work that would lose its way if the core were started again in between. Waits for one
@@ -287,20 +284,22 @@ pub fn try_out(app: &AppHandle, folder: PathBuf) -> Result<TriedCore, String> {
     std::thread::spawn(move || {
         let mut works = trial::Works { version, ..Default::default() };
         while let Ok(event) = heard.recv() {
-            match event {
-                Event::State { online, .. } => works.online = online,
-                // It always follows the state, so now both are known.
-                Event::Direct { listening, problem, .. } => {
-                    (works.running, works.listening, works.port_taken) = (true, listening, problem == "port_taken");
-                }
-                _ => continue,
+            if stands(&mut works, &event) {
+                trial::tell(&folder, &works);
             }
-            trial::tell(&folder, &works);
         }
         // The core has ended although nobody stopped it.
         std::process::exit(1);
     });
     Ok(TriedCore { _engine: Mutex::new(engine) })
+}
+
+/// The core of a trial runs once it has said how it stands, which it does right after its start and
+/// each time the connection comes or goes. True: that is worth telling.
+fn stands(works: &mut trial::Works, event: &Event) -> bool {
+    let Event::State { online, .. } = event else { return false };
+    (works.running, works.online) = (true, *online);
+    true
 }
 
 /// Keeps the core of a trial running for as long as the app does.
@@ -323,9 +322,7 @@ pub fn take_over(app: &AppHandle) -> Result<(), String> {
     // A PC whose person is asked for each connection stays that way.
     let words =
         service::take_over_arguments(&line, &server_key, said.unattended, said.files).ok_or("The server's line could not be used.")?;
-    if let Some(message) = set_up(app, false, &words)? {
-        remvanta_engine::note(&message);
-    }
+    service::administer(false, &words)?;
     // The service has used the line: from now on the server lets nobody connect to this app.
     pipe.handed_over();
     standing::note_hand_over(app.state::<Shell>().state_dir(), said.device_id);
@@ -348,70 +345,6 @@ pub fn take_over(_app: &AppHandle) -> Result<(), String> {
     service::administer(false, "service-setup")
 }
 
-/// Sets the system service up, from this very program. With a line that hands this computer over it also gets
-/// the direct connections this app had, in the one question an administrator is asked. The other computers
-/// notice nothing: the app's key signs that the service's key takes its place. `there`: the service
-/// is set up already, and its own program is used.
-///
-/// An error: the service has not been given this computer. A text: it was, but the direct
-/// connections did not move. They end then: once the service shares this computer, this app's port is closed.
-#[cfg(any(windows, target_os = "linux"))]
-pub fn set_up(app: &AppHandle, there: bool, words: &str) -> Result<Option<String>, String> {
-    let direct = app.state::<Pipe>().said().is_some_and(|said| said.direct == Some(true));
-    service::system::converse(there, words, |talk| {
-        Ok(match direct {
-            false => None,
-            true if service::hands_over(words) => hand_over(app, talk).err(),
-            true => Some(not_moved("it asks to be added by itself.")),
-        })
-    })
-}
-
-#[cfg(not(any(windows, target_os = "linux")))]
-pub fn set_up(_app: &AppHandle, there: bool, words: &str) -> Result<Option<String>, String> {
-    service::administer(there, words).map(|()| None)
-}
-
-#[cfg(any(windows, target_os = "linux"))]
-fn not_moved(why: &str) -> String {
-    format!("The direct connections were not moved to the service. Once it shares this computer, nobody reaches it by its address: {why}")
-}
-
-#[cfg(any(windows, target_os = "linux"))]
-fn hand_over(app: &AppHandle, talk: &mut crate::service::direct::Talk) -> Result<(), String> {
-    use serde_json::json;
-    let failed = not_moved;
-    let key = talk.ask(&json!({ "cmd": "direct_key" })).map_err(|e| failed(&e))?;
-    let key = key["public_key"].as_str().ok_or_else(|| failed("it gave no key."))?.to_owned();
-    let pipe = app.state::<Pipe>();
-    let (sender, given) = std::sync::mpsc::channel();
-    if let Ok(mut slot) = pipe.given.lock() {
-        *slot = Some(sender);
-    }
-    pipe.send(Command::DirectGive { public_key: key });
-    let given = given.recv_timeout(std::time::Duration::from_secs(15)).map_err(|_| failed("this app did not give them."))?;
-    // Closed here first: both programs want the same port.
-    let listening = pipe.said().is_some_and(|said| said.listening);
-    if listening {
-        pipe.send(Command::DirectHost { enabled: false });
-        std::thread::sleep(std::time::Duration::from_millis(500));
-    }
-    match talk.ask(&json!({ "cmd": "direct_take", "given": given })) {
-        Ok(_) => {
-            // From now on they are the service's, also if it is removed one day.
-            pipe.send(Command::DirectHost { enabled: false });
-            Ok(())
-        }
-        Err(error) => {
-            // Until the service shares this computer they go on here.
-            if listening {
-                pipe.send(Command::DirectHost { enabled: true });
-            }
-            Err(failed(&error))
-        }
-    }
-}
-
 /// Starts the core. Every event goes to the pages as the Tauri event `core`.
 pub fn start(app: &AppHandle) -> Result<(), String> {
     let host = shares(app.state::<Shell>().state_dir());
@@ -424,13 +357,6 @@ fn begin(app: &AppHandle, host: bool) -> Result<Engine, String> {
     let config = config(app, app.state::<Shell>().state_dir().to_owned(), host);
     let handle = app.clone();
     let events = move |event: Event| {
-        // For the service, and for no page: it holds the password's record.
-        if let Event::DirectGiven { given } = &event {
-            if let Some(waits) = handle.state::<Pipe>().given.lock().ok().and_then(|mut slot| slot.take()) {
-                let _ = waits.send(serde_json::to_value(given).unwrap_or_default());
-            }
-            return;
-        }
         // The person here did not ask for this and can do nothing about it.
         if let Event::Error { code, message, .. } = &event
             && code.starts_with("SIGN_OUT_")
@@ -453,7 +379,7 @@ fn begin(app: &AppHandle, host: bool) -> Result<Engine, String> {
         }
         let actions = handle.state::<Pipe>().track.lock().map(|mut track| track.apply(&json)).unwrap_or_default();
         let _ = handle.emit("core", json);
-        if matches!(event, Event::State { .. } | Event::Session { .. } | Event::Direct { .. }) {
+        if matches!(event, Event::State { .. } | Event::Session { .. }) {
             handle.state::<Shell>().nudge();
         }
         if matches!(event, Event::Session { .. }) && !handle.state::<Pipe>().busy() {
@@ -473,49 +399,40 @@ fn begin(app: &AppHandle, host: bool) -> Result<Engine, String> {
 
 /// Keeps what an event says about this computer.
 fn hear(said: &mut Option<App>, event: &Event) {
-    match event {
-        Event::State {
-            server,
-            enrolled,
-            device_id,
-            device_name,
-            signed_in,
-            user,
-            online,
-            unattended,
-            files,
-            asking,
-            refused,
-            app_only,
-            ..
-        } => {
-            let before = said.take().unwrap_or_default();
-            *said = Some(App {
-                enrolled: *enrolled,
-                device_id: device_id.filter(|_| *enrolled),
-                app_only: *app_only,
-                old_word: before.old_word && *online,
-                name: device_name.clone(),
-                server: server.clone(),
-                online: *online,
-                unattended: *enrolled && *unattended,
-                files: *files,
-                refused: refused.clone(),
-                asking: asking.clone(),
-                signed_in: *signed_in,
-                user_known: !user.is_null(),
-                direct: before.direct,
-                listening: before.listening,
-            });
-        }
-        // It always follows a state.
-        Event::Direct { enabled, listening, .. } => {
-            if let Some(said) = said {
-                (said.direct, said.listening) = (Some(*enabled), *listening);
-            }
-        }
-        _ => {}
-    }
+    let Event::State {
+        server,
+        enrolled,
+        device_id,
+        device_name,
+        signed_in,
+        user,
+        online,
+        unattended,
+        files,
+        asking,
+        refused,
+        app_only,
+        ..
+    } = event
+    else {
+        return;
+    };
+    let before = said.take().unwrap_or_default();
+    *said = Some(App {
+        enrolled: *enrolled,
+        device_id: device_id.filter(|_| *enrolled),
+        app_only: *app_only,
+        old_word: before.old_word && *online,
+        name: device_name.clone(),
+        server: server.clone(),
+        online: *online,
+        unattended: *enrolled && *unattended,
+        files: *files,
+        refused: refused.clone(),
+        asking: asking.clone(),
+        signed_in: *signed_in,
+        user_known: !user.is_null(),
+    });
 }
 
 /// What the window may ask of the core. Tests of a development build may ask anything.
@@ -592,13 +509,17 @@ mod tests {
             r#"{"cmd":"devices"}"#.into(),
             r#"{"cmd":"set_hosting","enabled":true}"#.into(),
             format!(r#"{{"cmd":"connect","device_id":"{id}","capabilities":["view"]}}"#),
-            r#"{"cmd":"direct_host","enabled":true}"#.into(),
-            r#"{"cmd":"direct_password","password":"meadow-lamp-river"}"#.into(),
-            r#"{"cmd":"direct_give","public_key":"x"}"#.into(),
             r#"{"cmd":"shutdown"}"#.into(),
         ] {
             assert!(!asked(&no), "{no}");
             assert!(may_ask(&serde_json::from_str(&no).expect(&no), true), "a test may: {no}");
+        }
+    }
+
+    #[test]
+    fn a_direct_connection_is_nothing_the_core_knows() {
+        for gone in [r#"{"cmd":"direct_host","enabled":true}"#, r#"{"cmd":"direct_password","password":"meadow-lamp-river"}"#] {
+            assert!(serde_json::from_str::<Command>(gone).is_err(), "{gone}");
         }
     }
 
@@ -638,30 +559,51 @@ mod tests {
         assert_eq!(heard.recv().unwrap(), Ok(line), "with the key this app knows the server by");
     }
 
+    fn state(enrolled: bool, online: bool, app_only: Option<bool>) -> Event {
+        Event::State {
+            server: "https://r.example".into(),
+            organization: String::new(),
+            enrolled,
+            device_id: Some(remvanta_engine::Uuid::from_u128(1)),
+            device_name: "Den".into(),
+            verification_code: String::new(),
+            signed_in: false,
+            user: serde_json::Value::Null,
+            online,
+            hosting: true,
+            unattended: false,
+            files: true,
+            key_protection: String::new(),
+            log_file: String::new(),
+            refused: String::new(),
+            app_only,
+            asking: None,
+        }
+    }
+
+    #[test]
+    fn a_version_that_is_tried_runs_from_the_first_word_about_how_it_stands() {
+        let mut works = trial::Works::default();
+        let other = Event::Error { code: "OFFLINE".into(), message: "No.".into(), session_id: None };
+        assert!(!stands(&mut works, &other) && !works.running, "an error says nothing of it");
+        assert!(stands(&mut works, &state(true, false, None)));
+        assert_eq!((works.running, works.online), (true, false));
+        assert!(stands(&mut works, &state(true, true, None)) && works.online);
+        assert!(stands(&mut works, &state(true, false, None)) && !works.online, "the connection is gone again");
+    }
+
+    #[test]
+    fn a_computer_on_no_server_is_not_added() {
+        let pipe = Pipe::default();
+        hear(&mut pipe.said.lock().unwrap(), &state(false, false, None));
+        assert!(!pipe.added() && !pipe.needs().online);
+        hear(&mut pipe.said.lock().unwrap(), &state(true, true, None));
+        assert!(pipe.added() && pipe.needs().online);
+    }
+
     #[test]
     fn what_the_server_keeps_the_app_as_is_heard() {
         let id = "00000000-0000-0000-0000-000000000001";
-        let state = |enrolled: bool, online: bool, app_only: Option<bool>| -> Event {
-            Event::State {
-                server: "https://r.example".into(),
-                organization: String::new(),
-                enrolled,
-                device_id: Some(id.parse().unwrap()),
-                device_name: "Den".into(),
-                verification_code: String::new(),
-                signed_in: false,
-                user: serde_json::Value::Null,
-                online,
-                hosting: true,
-                unattended: false,
-                files: true,
-                key_protection: String::new(),
-                log_file: String::new(),
-                refused: String::new(),
-                app_only,
-                asking: None,
-            }
-        };
         let mut said = None;
         hear(&mut said, &state(true, true, Some(true)));
         let app = said.clone().unwrap();

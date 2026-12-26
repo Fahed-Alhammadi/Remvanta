@@ -277,6 +277,17 @@ test("app computers are controlled from the browser, with nobody there", async (
   }), { timeout: 30_000 }).toBe(440);
   await page.getByRole("button", { name: "Sound off" }).click();
   expect(await page.locator("video").evaluate((v: HTMLVideoElement) => v.muted)).toBe(true);
+  // ---- full screen: the whole panel, so that the way out and the way to stop stay in sight
+  const panel = page.getByRole("region", { name: "The computer's screen" });
+  await panel.getByRole("button", { name: "Full screen", exact: true }).click();
+  await expect(panel.getByRole("button", { name: "Leave full screen" })).toBeVisible();
+  expect(await page.evaluate(() => document.fullscreenElement?.classList.contains("screen-panel"))).toBe(true);
+  await expect(panel.getByRole("button", { name: "Disconnect" })).toBeVisible();
+  await expect(panel.getByLabel("Send keys")).toBeVisible();
+  await panel.getByRole("button", { name: "Leave full screen" }).click();
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement)).toBeNull();
+  await expect(panel.getByRole("button", { name: "Full screen", exact: true })).toBeVisible();
+
   // The session list and the audit log both say that nobody answered.
   const list = await page.context().newPage();
   watch(list);
@@ -308,7 +319,9 @@ test("app computers are controlled from the browser, with nobody there", async (
   await expect(page.getByRole("heading", { name: "You disconnected" })).toBeVisible();
 
   // ---- a technician: outside the group she sees nothing; inside it she connects the same way
-  await page.getByRole("link", { name: "Users" }).click();
+  // The link to this page is hidden while one person uses the server. The page is not.
+  await expect(page.getByRole("link", { name: "Users" })).toHaveCount(0);
+  await page.goto("/users");
   await page.getByRole("button", { name: "Invite user" }).click();
   let dialog = page.getByRole("dialog", { name: "Invite user" });
   await dialog.getByLabel("Username").fill("aisha");

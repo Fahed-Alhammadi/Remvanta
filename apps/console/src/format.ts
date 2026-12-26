@@ -39,6 +39,9 @@ const eventNames: Record<string, string> = {
   "auth.login": "Signed in",
   "auth.logout": "Signed out",
   "auth.login_failed": "Sign-in failed",
+  "auth.step_up": "Identity confirmed again",
+  "owner.reset_link": "Reset link made for an owner",
+  "owner.reset": "Owner reset",
   "device.join_left": "Computer took its request back",
   "device.join_accepted": "Computer accepted",
   "device.join_rejected": "Computer rejected",
@@ -64,10 +67,7 @@ export function initials(name: string): string {
   return (first + second).toUpperCase();
 }
 
-export const platformNames: Record<string, string> = { macos: "macOS", windows: "Windows", linux: "Linux", browser: "Web browser", other: "No app" };
-
-/** How a computer is reached, as a short label. */
-export const connectionNames: Record<string, string> = { app: "Remvanta app", rdp: "RDP", vnc: "VNC" };
+export const platformNames: Record<string, string> = { macos: "macOS", windows: "Windows", linux: "Linux", browser: "Web browser" };
 
 export const capabilityNames: Record<string, string> = {
   view: "View screen", control: "Control keyboard and mouse", clipboard: "Clipboard text",

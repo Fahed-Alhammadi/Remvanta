@@ -17,8 +17,6 @@ pub enum Action {
 #[derive(Default)]
 pub struct Track {
     state: Option<String>,
-    /// What the core last said about direct connections.
-    direct: Option<String>,
     /// The last error that belongs to no session, until the main page has taken it.
     error: Option<String>,
     /// The main page listens. It is hidden when it is closed, and hears everything from then on.
@@ -48,7 +46,6 @@ impl Track {
                 }
             }
             "error" if id.is_empty() && !self.listens => self.error = Some(json.to_owned()),
-            "direct" => self.direct = Some(json.to_owned()),
             "session_requested" if !id.is_empty() => {
                 if self.requests.insert(id.clone(), json.to_owned()).is_none() {
                     actions.push(Action::OpenQuestion(id));
@@ -128,7 +125,7 @@ impl Track {
 
     /// The events that bring a newly opened window up to date, oldest kind first.
     pub fn replay(&self) -> Vec<String> {
-        self.state.iter().chain(&self.direct).chain(self.requests.values()).chain(self.sessions.values()).cloned().collect()
+        self.state.iter().chain(self.requests.values()).chain(self.sessions.values()).cloned().collect()
     }
 }
 
@@ -275,15 +272,6 @@ mod tests {
         assert_eq!(track.banner_gone(), [Action::ShowBanner]);
         track.apply(&session("s1", "host", "ended"));
         assert_eq!(track.banner_gone(), []);
-    }
-
-    #[test]
-    fn a_window_that_opens_late_learns_of_direct_connections() {
-        let mut track = Track::default();
-        track.apply(&json!({"event": "direct", "enabled": false}).to_string());
-        let last = json!({"event": "direct", "enabled": true}).to_string();
-        assert!(track.apply(&last).is_empty());
-        assert_eq!(track.replay(), [last]);
     }
 
     #[test]

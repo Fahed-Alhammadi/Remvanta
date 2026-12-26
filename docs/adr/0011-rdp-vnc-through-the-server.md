@@ -1,6 +1,7 @@
 # 0011: Computers without the app are reached by RDP or VNC through the server
 
-Date: 2026-12-20. Status: accepted (part 2 of the browser-first design the owner approved on 2026-12-20,
+Date: 2026-12-20. Status: replaced on 2026-12-26 by [0021](0021-one-server-one-page.md): RDP and VNC were removed in 0.11.0.
+Before that: accepted (part 2 of the browser-first design the owner approved on 2026-12-20,
 `docs/superpowers/specs/2026-12-20-browser-first-design.md`; built on the owner's word "continue with the
 RDP/VNC part").
 

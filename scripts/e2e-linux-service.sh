@@ -20,9 +20,7 @@
 #      restarts meanwhile the question does not show twice.
 #   6. A program a normal user names like an X server does not take the screen away, nor
 #      does a link of that name to a system program that becomes root.
-#   8. Direct connections, with the words the app says to the administrator's program: a
-#      password alone lets another computer in at the sign-in screen. The service takes over
-#      from an app, and a computer that knew the app gets in with no password. (Done before 7.)
+#   8. What direct connections kept on the PC before 0.11 is removed. (Done before 7.)
 #   7. When the screen goes, the helper stops and the app is told; when it is back, so is
 #      the helper. When the service stops, its helper ends by itself.
 #
@@ -299,42 +297,16 @@ a grep -q no_screen "$STATUS" && fail "the service lost its screen to a pretend 
 a sh -c 'kill "$(cat /tmp/fake.pid)" "$(cat /tmp/link.pid)" '"$LINKED"' 2>/dev/null' || true
 pass "a program a normal user names like an X server does not take the screen away, nor does a link to one that becomes root"
 
-# 8. Direct connections, by the PC's address.
-IP=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NAME\").IPAddress}}" "$A")
-B_IP=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$NAME\").IPAddress}}" "$B")
-# One command of the core on each line, as the app says them; the answers come back.
-admin() { docker exec -i "$A" "$APP" service-direct; }
-if printf '{"cmd":"state"}\n' | docker exec -i -u tester "$A" "$APP" service-direct 2>/dev/null | grep -q '"ok":true'; then fail "a normal user changed the service's direct connections"; fi
-SAID=$(printf '%s\n' '{"cmd":"direct_password","password":"meadow-lamp-river"}' '{"cmd":"direct_host","enabled":true}' '{"cmd":"set_unattended","enabled":false}' | admin)
-[ "$(echo "$SAID" | grep -c '"ok":true')" = 2 ] || fail "the password and the switch were not taken: $(echo "$SAID" | cut -c1-300)"
-echo "$SAID" | tail -1 | grep -q '"ok":false' || fail "another setting could be changed this way"
-within 10 a grep -q '"listening":true' "$STATUS" || fail "the status does not say that the PC can be reached directly"
-desk greeter no
-b sh -c 'echo meadow-lamp-river > /work/word'
-b timeout 30 "$AGENT" --state /work/finder find 2>/dev/null | grep -q "\"address\":\"$IP\"" || fail "the PC is not found on the network at its sign-in screen"
-b sh -c "timeout 60 $AGENT --state /work/visitor connect --direct $IP --direct-password-file /work/word --frames 5 > /work/direct.log 2>&1" ||
-    fail "the PC cannot be reached directly at its sign-in screen: $(b sh -c 'grep -v OpenH264 /work/direct.log | tail -2' | cut -c1-300)"
-b sh -c "timeout 60 $AGENT --state /work/visitor connect --direct $IP --frames 5 > /work/direct.log 2>&1" || fail "the second time a password is needed"
-# An app that had direct connections of its own, and a computer that knew it.
-docker exec -d "$B" sh -c "echo \$\$ > /work/before.pid; exec $AGENT --state /work/before host --direct --direct-password-file /work/word --test-pattern > /work/before.log 2>&1"
-within 20 b grep -q '"listening":true' /work/before.log || fail "the app of before did not start"
-b sh -c "timeout 60 $AGENT --state /work/friend connect --direct $B_IP --direct-password-file /work/word --frames 5 > /work/friend.log 2>&1" || fail "the app of before was not reached"
-# shellcheck disable=SC2016  # the container's shell expands this, not this one
-b sh -c 'kill "$(cat /work/before.pid)"'
-# Asked while the helper is only starting, as right after the setup: the answer is still the key.
+# 8. What direct connections left behind (they were removed in 0.11) goes when the helper starts, and the word for them
+# answers no: older apps may still say it.
+SAID=$(a "$APP" service-direct 2>&1 </dev/null) && fail "service-direct still does something: $SAID"
+echo "$SAID" | grep -q "removed in version 0.11" || fail "service-direct does not say what became of direct connections: $SAID"
+a sh -c "mkdir -p $STATE/direct && echo '{}' > $STATE/direct/book.json && echo secret > $STATE/direct/password.json && echo '{}' > $STATE/direct.json"
 a sh -c "kill \$(pgrep -f '$APP helper' | head -1)"
-KEY=$(echo '{"cmd":"direct_key"}' | admin | sed -n 's/.*"public_key":"\([^"]*\)".*/\1/p')
-[ -n "$KEY" ] || fail "the service gave no key"
-GIVEN=$(b "$AGENT" --state /work/before tell "{\"cmd\":\"direct_give\",\"public_key\":\"$KEY\"}" 2>/dev/null | sed -n 's/^{"event":"direct_given","given":\(.*\)}$/\1/p')
-[ -n "$GIVEN" ] || fail "the app handed nothing over"
-echo "{\"cmd\":\"direct_take\",\"given\":$GIVEN}" | admin | grep -q '"ok":true' || fail "the service did not take over"
-APP_ID=$(b sed -n 's/^  "device_id": "\([0-9a-f-]*\)".*/\1/p' /work/before/direct/book.json)
-b "$AGENT" --state /work/friend tell "{\"cmd\":\"direct_saved\",\"device_id\":\"$APP_ID\",\"address\":\"$IP\"}" >/dev/null 2>&1
-b sh -c "timeout 60 $AGENT --state /work/friend connect --direct $IP --frames 5 > /work/friend.log 2>&1" ||
-    fail "a computer that knew the app was not let in by the service: $(b sh -c 'grep -v OpenH264 /work/friend.log | tail -2' | cut -c1-300)"
-a grep -q "192.168\|$B_IP" "$STATUS" && fail "the status shows other computers' addresses"
-a sh -c "grep -rqF meadow-lamp-river $STATE /run/remvanta-dev /work/service.log" && fail "the password is written somewhere on the PC"
-pass "the service is reached by address and password at the sign-in screen, and took over from an app without the other computer noticing"
+within 30 a sh -c "! test -e $STATE/direct && ! test -e $STATE/direct.json" || fail "what direct connections kept is still on the PC: $(a ls $STATE)"
+within 30 a grep -q '"online":true' "$STATUS" || fail "the PC is not connected after the clean-up"
+a grep -q '"direct"' "$STATUS" && fail "the status still speaks of direct connections"
+pass "what direct connections kept on the PC is removed, and nothing answers for them any more"
 
 # 7. The screen goes and comes back; then the service stops.
 # shellcheck disable=SC2016  # the container's shell expands this, not this one

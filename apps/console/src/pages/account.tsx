@@ -159,7 +159,7 @@ function Passkeys() {
         {available && <Button icon="plus" onClick={() => setAdding(true)}>Add a passkey</Button>}
       </div>
       <div className="panel-body stack-sm">
-        <p>A passkey signs you in with this device's fingerprint, face or PIN, with no password and no code. It only works on this server's own address.</p>
+        <p>A passkey signs you in with this device's fingerprint, face or PIN, with no password and no code. It also confirms that it is you before a risky change or a connection. It only works on this server's own address.</p>
         {!available && <p className="muted small">Browsers allow passkeys only over HTTPS. Open the console at an https:// address to add or use one.</p>}
       </div>
       {items.length > 0 && (

@@ -5,6 +5,9 @@ his own, mostly at home; he will not walk to one to accept; a computer is added 
 everyone in that group uses it. Replaces rule 4 of [0008](0008-unattended-access.md) (a known controller) and
 its "three separate yeses" title.
 
+Changed by [0021](0021-one-server-one-page.md): since 0.11.0 there is no pasted line (rule 2). A computer asks, and is accepted on the web page.
+The box "It can be reached when nobody is here" is ticked on the computer, and accepting cannot turn it on.
+
 ## Decision
 
 A session that nobody at the host answers starts when all of these hold:

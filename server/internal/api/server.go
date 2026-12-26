@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -59,7 +60,6 @@ type Config struct {
 	TrustedProxies []netip.Prefix
 	RelayHost      string // optional: the name or address endpoints use to reach the relay
 	RelayTLS       bool   // the relay also listens with TLS on 5349 (set by docker/run.sh when it has a certificate)
-	Guacd          string // where guacd listens: it speaks RDP and VNC for the server. In the image, the container's loopback.
 	PasswordParams secure.PasswordParams
 }
 
@@ -73,7 +73,6 @@ func ConfigFromEnv() (Config, error) {
 		Organization:   envOr("REMVANTA_ORGANIZATION", "Remvanta"),
 		RelayHost:      os.Getenv("REMVANTA_RELAY_HOST"),
 		RelayTLS:       os.Getenv("REMVANTA_RELAY_TLS") == "1",
-		Guacd:          envOr("REMVANTA_GUACD", "127.0.0.1:4822"),
 		AdminUsername:  strings.ToLower(strings.TrimSpace(os.Getenv("REMVANTA_ADMIN_USERNAME"))),
 		AdminPassword:  os.Getenv("REMVANTA_ADMIN_PASSWORD"),
 		PasswordParams: secure.DefaultPasswordParams,
@@ -111,7 +110,6 @@ type Server struct {
 	tenantID uuid.UUID
 	limiter  *limiter
 	hub      *hub
-	tunnels  *tunnels
 	joins    joins
 	console  fs.FS
 	relayUp  func(context.Context) bool
@@ -124,8 +122,6 @@ type Server struct {
 	signingKey ed25519.PrivateKey
 	turnSecret []byte
 	now        func() time.Time
-	// reach finds which of a computer's addresses answers on a port. Tests replace it.
-	reach func(ctx context.Context, addrs []netip.Addr, port int) (netip.Addr, error)
 	// dummyHash is verified when a sign-in names an unknown user, so that case takes as
 	// long as a wrong password and the two cannot be told apart by timing.
 	dummyHash string
@@ -147,7 +143,7 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("database: %w", err)
 	}
-	s := &Server{cfg: cfg, db: pool, log: log, hub: newHub(), tunnels: newTunnels(), joins: joins{all: map[uuid.UUID]*joinRequest{}}, now: time.Now, reach: reachTCP,
+	s := &Server{cfg: cfg, db: pool, log: log, hub: newHub(), joins: joins{all: map[uuid.UUID]*joinRequest{}}, now: time.Now,
 		console: console.Files(), relayUp: (&relayProbe{}).check}
 	defaults := s.defaultSettings()
 	s.settings.Store(&defaults)
@@ -155,10 +151,6 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*Server, error) {
 		st := s.set()
 		return st.Security.SignInAttempts, time.Duration(st.Security.SignInWindowMinutes) * time.Minute
 	})
-	if err := s.migrate(ctx); err != nil {
-		pool.Close()
-		return nil, fmt.Errorf("migrations: %w", err)
-	}
 	key, err := loadOrCreateKey(filepath.Join(cfg.DataDir, "secrets", "master.key"))
 	if err != nil {
 		pool.Close()
@@ -180,19 +172,26 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*Server, error) {
 		pool.Close()
 		return nil, err
 	}
+	// After the keys: the backup before a database update holds them too.
+	backup, err := s.migrate(ctx)
+	if err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("migrations: %w", err)
+	}
 	s.dummyHash = secure.HashPassword(secure.NewToken(), cfg.PasswordParams)
 	if err := s.bootstrap(ctx); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("first start: %w", err)
 	}
+	if backup != "" {
+		if err := s.audit(ctx, s.db, auditEntry{Event: "backup.created", Outcome: "success", ActorName: "server", Metadata: map[string]string{"file": backup, "kind": updateBackup}}); err != nil {
+			pool.Close()
+			return nil, err
+		}
+	}
 	if err := s.loadSettings(ctx, s.db); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("settings: %w", err)
-	}
-	// Connections through the gateway that a stopped server left open in the database.
-	if err := s.endOrphanTunnels(ctx); err != nil {
-		pool.Close()
-		return nil, fmt.Errorf("sessions: %w", err)
 	}
 	// Started on a restored database and its keys: the restore is done, the old database can go.
 	if err := ConfirmRestore(ctx, cfg.DatabaseURL, cfg.DataDir); err != nil {
@@ -250,60 +249,110 @@ func loadOrCreateText(path string) ([]byte, error) {
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
 
+// migration is one of the embedded SQL files. Its number is its key in schema_migrations.
+type migration struct {
+	version int
+	name    string
+}
+
+func allMigrations() ([]migration, error) {
+	entries, err := migrationFiles.ReadDir("migrations")
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	out := make([]migration, 0, len(entries))
+	for _, entry := range entries {
+		version, err := strconv.Atoi(strings.SplitN(entry.Name(), "_", 2)[0])
+		if err != nil {
+			return nil, fmt.Errorf("migration %s: name must start with a number", entry.Name())
+		}
+		out = append(out, migration{version, entry.Name()})
+	}
+	return out, nil
+}
+
 // migrate applies the SQL files that have not run yet, in order, each in its own
-// transaction. An advisory lock keeps two servers from migrating at once.
-func (s *Server) migrate(ctx context.Context) error {
+// transaction. A database that is in use is backed up first; the name of that backup is
+// returned. An advisory lock keeps two servers from migrating at once.
+func (s *Server) migrate(ctx context.Context) (backup string, err error) {
 	conn, err := s.db.Acquire(ctx)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer conn.Release()
 	const lockID = 7366826 // arbitrary, fixed
 	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1)", lockID); err != nil {
-		return err
+		return "", err
 	}
 	defer conn.Exec(context.WithoutCancel(ctx), "SELECT pg_advisory_unlock($1)", lockID) //nolint:errcheck
 	if _, err := conn.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version integer PRIMARY KEY, name text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
-		return err
+		return "", err
 	}
-	entries, err := migrationFiles.ReadDir("migrations")
+	rows, err := conn.Query(ctx, "SELECT version FROM schema_migrations")
+	if err != nil {
+		return "", err
+	}
+	done, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil {
+		return "", err
+	}
+	all, err := allMigrations()
+	if err != nil {
+		return "", err
+	}
+	pending := slices.DeleteFunc(all, func(m migration) bool { return slices.Contains(done, m.version) })
+	if len(pending) == 0 {
+		return "", nil
+	}
+	if len(done) > 0 {
+		if backup, err = s.backupBeforeMigrating(ctx, slices.Max(done)); err != nil {
+			return "", err
+		}
+	}
+	for i, m := range pending {
+		if err := s.applyMigration(ctx, conn, m); err != nil {
+			// Nothing was changed yet, so this backup says nothing new. A server that is
+			// started again and again must not fill the disk with them. After a commit without an
+			// answer nobody knows: then it stays.
+			if i == 0 && backup != "" && !errors.Is(err, errCommitUnclear) {
+				os.Remove(filepath.Join(backupDir(s.cfg.DataDir), backup)) //nolint:errcheck
+			}
+			return "", err
+		}
+		s.log.Info("applied migration", "name", m.name)
+	}
+	// Only now: a failed update must not push out the backup from before it.
+	if backup != "" {
+		if err := removeOldBackups(s.cfg.DataDir, updateBackup, updateBackupsKept); err != nil {
+			s.log.Warn("old backups were not removed", "error", err.Error())
+		}
+	}
+	return backup, nil
+}
+
+// errCommitUnclear: the commit failed, and the database may have carried it out all the same.
+var errCommitUnclear = errors.New("the commit was not confirmed")
+
+func (s *Server) applyMigration(ctx context.Context, conn *pgxpool.Conn, m migration) error {
+	sql, err := migrationFiles.ReadFile("migrations/" + m.name)
 	if err != nil {
 		return err
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
-	for _, entry := range entries {
-		version, err := strconv.Atoi(strings.SplitN(entry.Name(), "_", 2)[0])
-		if err != nil {
-			return fmt.Errorf("migration %s: name must start with a number", entry.Name())
-		}
-		var done bool
-		if err := conn.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version=$1)", version).Scan(&done); err != nil {
-			return err
-		}
-		if done {
-			continue
-		}
-		sql, err := migrationFiles.ReadFile("migrations/" + entry.Name())
-		if err != nil {
-			return err
-		}
-		tx, err := conn.Begin(ctx)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, string(sql)); err != nil {
-			tx.Rollback(ctx) //nolint:errcheck
-			return fmt.Errorf("migration %s: %w", entry.Name(), err)
-		}
-		if _, err := tx.Exec(ctx, "INSERT INTO schema_migrations (version, name) VALUES ($1, $2)", version, entry.Name()); err != nil {
-			tx.Rollback(ctx) //nolint:errcheck
-			return err
-		}
-		if err := tx.Commit(ctx); err != nil {
-			return err
-		}
-		s.log.Info("applied migration", "name", entry.Name())
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
+	if _, err := tx.Exec(ctx, string(sql)); err != nil {
+		return fmt.Errorf("migration %s: %w", m.name, err)
+	}
+	if _, err := tx.Exec(ctx, "INSERT INTO schema_migrations (version, name) VALUES ($1, $2)", m.version, m.name); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("migration %s: %w: %w", m.name, errCommitUnclear, err)
 	}
 	return nil
 }

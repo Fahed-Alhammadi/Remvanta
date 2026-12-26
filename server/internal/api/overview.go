@@ -19,8 +19,7 @@ const deviceBusySQL = `EXISTS (SELECT 1 FROM sessions x WHERE x.host_device_id =
 // placeholder of the time before which a last heartbeat means offline. A test checks that
 // the two agree.
 func deviceStatusSQL(cutoff string) string {
-	return `(CASE WHEN d.connection <> 'app' THEN (CASE WHEN ` + deviceBusySQL + ` THEN 'BUSY' ELSE 'GATEWAY' END)
-		WHEN d.last_seen_at IS NULL OR d.last_seen_at < ` + cutoff + ` THEN 'OFFLINE'
+	return `(CASE WHEN d.last_seen_at IS NULL OR d.last_seen_at < ` + cutoff + ` THEN 'OFFLINE'
 		WHEN ` + deviceBusySQL + ` THEN 'BUSY'
 		WHEN d.readiness->>'screen' = 'denied' THEN 'NEEDS_PERMISSION' ELSE 'ONLINE' END)`
 }
@@ -31,8 +30,6 @@ type overview struct {
 		Busy            int `json:"busy"`
 		NeedsPermission int `json:"needs_permission"`
 		Offline         int `json:"offline"`
-		// Reached by RDP or VNC through the server: they report nothing, so they are neither.
-		Gateway int `json:"gateway"`
 	} `json:"devices"`
 	Sessions struct {
 		Active  int `json:"active"`
@@ -73,8 +70,6 @@ func (s *Server) getOverview(q *request) error {
 			o.Devices.Busy = n
 		case "NEEDS_PERMISSION":
 			o.Devices.NeedsPermission = n
-		case "GATEWAY":
-			o.Devices.Gateway = n
 		default:
 			o.Devices.Offline = n
 		}

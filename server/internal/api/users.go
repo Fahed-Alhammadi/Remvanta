@@ -84,6 +84,11 @@ func (s *Server) inviteUser(q *request) error {
 	if body.Role == "owner" && q.sess.User.Role != "owner" {
 		return errForbidden
 	}
+	// The answer holds the invitation. Without a fresh proof a stolen browser session could
+	// become a new owner, who then gives every proof with a second step of their own.
+	if err := q.requireRecent(); err != nil {
+		return err
+	}
 	token, expires := secure.NewToken(), s.now().Add(invitationTTL)
 	var created user
 	err := s.tx(q.ctx(), func(tx pgx.Tx) error {

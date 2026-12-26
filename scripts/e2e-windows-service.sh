@@ -42,7 +42,11 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 pass() { echo "ok: $*"; }
 # REMVANTA_E2E_RELEASE=1 tests the release build (build.ps1 -Configuration Release -Installer).
 RELEASE=${REMVANTA_E2E_RELEASE:-0}
-windows() { ssh "$WINDOWS" "\$env:REMVANTA_TEST_RELEASE='$RELEASE'; pwsh -NoProfile -File C:\\work\\Remvanta\\apps\\desktop\\windows\\service-test.ps1 $*"; }
+# REMVANTA_E2E_OLD=<installer on the PC>: the development installer of an OLDER release, for example
+# C:\work\Remvanta-old\apps\desktop\build\Remvanta-Dev-0.10.0-x64-Setup.exe. That version is set up, with direct connections
+# on, and then takes the version 99.0.0 of this folder: the service and the app beside it. The other steps are left out.
+OLD=${REMVANTA_E2E_OLD:-}
+windows() { ssh "$WINDOWS" "\$env:REMVANTA_TEST_RELEASE='$RELEASE'; \$env:REMVANTA_TEST_OLD='$OLD'; pwsh -NoProfile -File C:\\work\\Remvanta\\apps\\desktop\\windows\\service-test.ps1 $*"; }
 
 # REMVANTA_E2E_SHOT_NAME=<name>, with REMVANTA_E2E_SHOTS=1: for the picture the PC is added by
 # this name in place of the address (one marked line in the PC's hosts file, taken out after).
@@ -125,6 +129,11 @@ pass "the service has the PC's name and group, and the app there stays added as 
 DEVICE=$(windows device | tr -d '\r\n')
 [ -n "$DEVICE" ] || fail "the Windows PC has no device id"
 
+reach() { ssh "$LINUX" "docker exec $NAME-b sh -c 'timeout 60 /target/debug/remvanta-agent --state /work/controller connect $DEVICE --unattended --frames 5 > /work/reach.log 2>&1'"; }
+if [ -n "$OLD" ]; then
+    reach || fail "the old version cannot be reached"
+    windows olddirect || fail "direct connections of the old version"
+else
 # Ctrl+Alt+Del, a look, Escape, then a click on the banner at the top of the screen. The
 # banner ends the session, so the agent must report that the host ended it.
 KEYS="ControlLeft+AltLeft+Delete,wait:3000,Escape,wait:1500,click:0.5:0.02,wait:4000"
@@ -191,20 +200,7 @@ windows asked || fail "the answer"
 windows switch on || fail "the switch back"
 windows status on || fail "the service's state after the switch back"
 
-# Reached by its address and a password, with no server in between, through Windows' own
-# firewall. The second time no password is needed.
-WORD="meadow-$(od -An -N6 -tx1 /dev/urandom | tr -d ' \n')"
-SAID=$(windows direct "$WORD" | tr -d '\r') || fail "direct connections: $SAID"
-PC=$(echo "$SAID" | sed -n 's/^address=//p')
-[ -n "$PC" ] || fail "the PC gave no address: $SAID"
-near() { ssh "$LINUX" "docker exec $NAME-b sh -c 'timeout 60 /target/debug/remvanta-agent --state /work/direct connect --direct $PC $1 --frames 5 > /work/direct.log 2>&1'"; }
-ssh "$LINUX" "docker exec $NAME-b sh -c 'echo $WORD > /work/word; echo not-$WORD > /work/wrong'"
-ssh "$LINUX" "docker exec $NAME-b timeout 30 /target/debug/remvanta-agent --state /work/finder find" 2>/dev/null | grep -q "\"address\":\"$PC\"" || fail "the PC is not found on the network"
-if near "--direct-password-file /work/wrong"; then fail "a wrong password let the other computer in"; fi
-near "--direct-password-file /work/word" || fail "the PC cannot be reached by its address: $(ssh "$LINUX" "docker exec $NAME-b sh -c 'grep -v OpenH264 /work/direct.log | tail -2'" | cut -c1-300)"
-near "" || fail "the second time a password is needed"
-windows directdone "$WORD" || fail "what the direct sessions left"
-pass "the PC is reached by its address and password through Windows' firewall, and then without the password"
+fi # not an old version
 
 # New versions, for the service and for the app: broken ones are not installed, a good one is.
 # The installer of the test version goes to the Linux machine to be signed with a key made
@@ -233,6 +229,11 @@ REMOTE
     scp -q "$FEED/latest.json" "$FEED/$SETUP" "$WINDOWS:C:/work/Remvanta/_vm/feed/"
     rm -rf "$FEED"
     windows updates "'$PUBLIC'" || fail "updates of the service"
+    if [ -n "$OLD" ]; then
+        windows nodirect || fail "what direct connections left"
+        reach || fail "the PC cannot be reached after its service took the new version"
+        pass "the service of the old version took the new one, and the PC is reached as before"
+    fi
     windows appupdates "'$PUBLIC'" || fail "updates of the app"
 fi
 windows remove || fail "removing it left something"

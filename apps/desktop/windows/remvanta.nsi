@@ -387,7 +387,7 @@ Section "Uninstall"
       Abort "Nothing was removed."
     ${EndIf}
   ${EndIf}
-  ; The firewall rule for direct connections, if this PC ever had one. Reading the list needs
+  ; The firewall rule for direct connections of versions before 0.11, if there is one. Reading the list needs
   ; no administrator; removing a rule does.
   ${If} ${FileExists} "$INSTDIR\${EXE}"
     nsExec::ExecToStack '"$SYSDIR\netsh.exe" advfirewall firewall show rule name="${APP} direct connection"'

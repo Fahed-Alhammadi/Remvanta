@@ -181,6 +181,15 @@ func (s *Server) login(q *request) error {
 	}
 	sess.VerifiedAt = verified
 	err = s.tx(q.ctx(), func(tx pgx.Tx) error {
+		// Checking the password took a while. If it was changed meanwhile, the sign-ins made
+		// with the old one were just ended, and this must not become one more.
+		var current *string
+		if err := tx.QueryRow(q.ctx(), `SELECT password_hash FROM users WHERE id=$1 FOR UPDATE`, u.ID).Scan(&current); err != nil {
+			return err
+		}
+		if current == nil || *current != *hash {
+			return errBadCredentials
+		}
 		if _, err := tx.Exec(q.ctx(), `INSERT INTO web_sessions (id, user_id, token_hash, csrf_token, mfa_pending, created_at, last_seen_at, idle_expires_at, expires_at, ip, user_agent, verified_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11)`, sess.ID, u.ID, secure.HashToken(token), sess.CSRF, sess.MFAPending,
 			now, now.Add(idle), now.Add(st.sessionMax()), q.ip, truncate(q.r.UserAgent(), 256), verified); err != nil {
@@ -367,8 +376,15 @@ func (s *Server) changePassword(q *request) error {
 	}
 	newHash := secure.HashPassword(body.New, s.cfg.PasswordParams)
 	if err := s.tx(q.ctx(), func(tx pgx.Tx) error {
-		if _, err := tx.Exec(q.ctx(), `UPDATE users SET password_hash=$2, updated_at=$3 WHERE id=$1`, q.sess.User.ID, newHash, s.now()); err != nil {
+		if err := q.stillSignedIn(tx); err != nil {
 			return err
+		}
+		// Only in place of the password that was checked above.
+		tag, err := tx.Exec(q.ctx(), `UPDATE users SET password_hash=$2, updated_at=$3 WHERE id=$1 AND password_hash=$4`, q.sess.User.ID, newHash, s.now(), *hash)
+		if err != nil {
+			return err
+		} else if tag.RowsAffected() == 0 {
+			return errField("current_password", "That password is not correct.")
 		}
 		if _, err := tx.Exec(q.ctx(), `UPDATE web_sessions SET revoked_at=$3 WHERE user_id=$1 AND id<>$2 AND revoked_at IS NULL`,
 			q.sess.User.ID, q.sess.ID, s.now()); err != nil {

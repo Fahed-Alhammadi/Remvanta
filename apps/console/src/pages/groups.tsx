@@ -3,11 +3,12 @@ import { api } from "../api";
 import type { Capability, Group, GroupMember, Policy, User } from "../api";
 import { capabilityNames, capabilityOrder } from "../format";
 import { useLoad } from "../hooks";
-import { displayName, roleNames } from "../session";
+import { displayName, roleNames, useSession } from "../session";
 import { Button, Check, Confirm, Dialog, Empty, Field, FormError, Link, LoadError, Menu, PageHead, SearchField, SkeletonRows, StaleNote, useAction, useToast } from "../ui";
 
 export function Groups() {
   const toast = useToast();
+  const { recheck } = useSession();
   const groups = useLoad(() => api.all<Group>("/groups"), []);
   const policies = useLoad(() => api.all<Policy>("/policies"), []);
   const [search, setSearch] = useState("");
@@ -53,11 +54,11 @@ export function Groups() {
         )}
       </div>
       {editing && <EditGroup group={editing === "new" ? undefined : editing} policies={policies.data ?? []} onClose={() => setEditing(undefined)}
-        onSaved={(created) => { groups.reload(); toast(created ? "Group created" : "Changes saved"); }} />}
+        onSaved={(created) => { groups.reload(); recheck(); toast(created ? "Group created" : "Changes saved"); }} />}
       {members && <Members group={members} onClose={() => setMembers(undefined)} onSaved={() => { groups.reload(); toast("Members saved"); }} />}
       {deleting && (
         <Confirm title="Delete group" action="Delete group" danger onClose={() => setDeleting(undefined)}
-          onConfirm={async () => { await api.delete(`/groups/${deleting.id}`); groups.reload(); toast("Group deleted"); }}>
+          onConfirm={async () => { await api.delete(`/groups/${deleting.id}`); groups.reload(); recheck(); toast("Group deleted"); }}>
           Delete <strong>{deleting.name}</strong>? Its members lose nothing else, but the group cannot be brought back.
         </Confirm>
       )}

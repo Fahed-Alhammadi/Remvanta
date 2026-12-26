@@ -12,8 +12,9 @@
 # The AppImage that was made from it before (Remvanta-Dev-0.10.0-x86_64.AppImage) does as well.
 # (A released program cannot be used: only development builds take a test's feed and key.)
 #
-# Two computers for each old version: one that is on a server, and one that others also reach
-# by its address (the old version then asks the new one to open its port too). Needs Docker, Go
+# Three computers for each old version: one that is on a server; one that others also reach by its address (the
+# old version then asks the new one to open its port, which 0.11 does not have any more, and the new one must still go in); and
+# one that is on no server and only reached by its address, which must keep its old version. Needs Docker, Go
 # and openssl, the server image and the test agent (core/build.sh). Starts containers named
 # remvanta-e2e-upgrade*, publishes nothing, and removes them. It never reads Keys/.
 set -eu
@@ -124,8 +125,9 @@ is_new() { [ "$(on_disk)" = "$NEW_SUM" ]; }
 heard() { a grep -q "$1" /work/state/logs/remvanta.log; }
 reach() { b timeout 60 "$AGENT" --state /work/controller connect "$DEVICE" --unattended --frames 10; }
 
-# One computer: the old version is added and takes the new one by itself.
-upgrade() { # old version, "" or "direct"
+PORT_OPEN='grep -qi ":BACC .* 0A " /proc/net/tcp /proc/net/tcp6'
+# A computer with an old version that looks for nothing yet.
+computer() { # old version
     docker rm -fv "$A" >/dev/null 2>&1 || true
     docker run -d --name "$A" --network "$NAME" remvanta-appimage-test sh -c '
         mkdir -p /work/run /work/state /work/app /work/feed && chmod 700 /work/run
@@ -136,12 +138,17 @@ upgrade() { # old version, "" or "direct"
     a chmod -R a+rwX /work/app
     # Not before it stands as it should: a version that finds an update at once would skip the test.
     a sh -c 'echo "{\"automatic_updates\":false}" > /work/state/app.json'
+}
+
+# The old version is added to the server and takes the new one by itself.
+upgrade() { # old version, "" or "direct"
+    computer "$1"
     commands="{\"cmd\":\"join\",\"line\":\"$URL#$(owner code)\",\"name\":\"PC from $1 $2\",\"unattended\":true}"
     [ -z "$2" ] || commands="$commands,{\"cmd\":\"direct_password\",\"password\":\"meadow-lamp-river\"},{\"cmd\":\"direct_host\",\"enabled\":true}"
     app_start -e REMVANTA_COMMANDS="[$commands]"
     within 90 a grep -q '"device_id": *"' /work/state/identity.json || fail "version $1 was not added to the server"
     DEVICE=$(a sed -n 's/.*"device_id": *"\([0-9a-f-]*\)".*/\1/p' /work/state/identity.json)
-    [ -z "$2" ] || within 30 a sh -c 'grep -qi ":BACC " /proc/net/tcp /proc/net/tcp6' || fail "version $1 did not open its port"
+    [ -z "$2" ] || within 30 a sh -c "$PORT_OPEN" || fail "version $1 did not open its port"
     within 60 reach || fail "version $1 could not be reached before the update"
     sleep 5
     app_stop
@@ -158,9 +165,28 @@ upgrade() { # old version, "" or "direct"
     app_start
     within 90 reach || fail "after the update from $1 and a restart nobody can reach the computer"
     app_stop
+    # Direct connections went with 0.11, and what they kept with them.
+    if a test -e /work/state/direct; then fail "what direct connections kept is still there after the update from $1"; fi
     pass "version $1${2:+ with an open port} took the new version by itself, and the computer is reached as before, also after a restart"
 }
+# A computer that is on no server and is only reached by its address: the new version has no such way in, so the old one
+# must stay, with its port open.
+alone() { # old version
+    computer "$1"
+    app_start -e REMVANTA_COMMANDS='[{"cmd":"direct_password","password":"meadow-lamp-river"},{"cmd":"direct_host","enabled":true}]'
+    within 60 a sh -c "$PORT_OPEN" || fail "version $1 did not open its port"
+    sleep 3
+    app_stop
+    a sh -c ': > /work/state/logs/remvanta.log; echo "{}" > /work/state/app.json'
+    app_start
+    within 300 heard "99.0.0 does not work on this computer and is not installed" || fail "version $1 took a version with which nobody can reach the computer"
+    if is_new; then fail "version $1 was replaced although the computer cannot be reached with the new one"; fi
+    within 90 a sh -c "$PORT_OPEN" || fail "version $1 does not wait for callers any more"
+    app_stop
+    pass "version $1 on no server, reached only by its address, stays as it is"
+}
 for folder in "$@"; do
+    alone "$(version_of "$folder")"
     upgrade "$(version_of "$folder")" ""
     upgrade "$(version_of "$folder")" direct
 done

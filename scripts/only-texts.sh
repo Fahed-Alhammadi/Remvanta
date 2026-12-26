@@ -35,7 +35,7 @@ expect false README.md
 expect false docs/guides/install.md Website/index.html screenshots/web/01-sign-in.png .github/ISSUE_TEMPLATE/bug_report.yml
 expect true README.md core/Cargo.toml
 expect true ""
-for one in CHANGELOG.md LICENSE Dockerfile contracts/direct.md .github/workflows/ci.yml scripts/smoke.sh apps/desktop/README.md something-new; do
+for one in CHANGELOG.md LICENSE Dockerfile contracts/control.md .github/workflows/ci.yml scripts/smoke.sh apps/desktop/README.md something-new; do
     expect true "$one"
 done
 echo "ok: texts and code are told apart"

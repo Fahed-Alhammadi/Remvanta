@@ -24,8 +24,9 @@ pub trait KeyStore: Send + Sync {
     fn public_key(&self, handle: &[u8]) -> Option<Vec<u8>>;
     /// ECDSA over SHA-256 of the message, as 64 bytes: r then s.
     fn sign(&self, handle: &[u8], message: &[u8]) -> Option<Vec<u8>>;
-    /// Removes the key. A handle that is only a sealed copy has nothing to remove.
-    fn delete(&self, handle: &[u8]);
+    /// Removes the key. True: it is gone, or there is nothing to remove, as with a handle that is
+    /// only a sealed copy. False: it may still be there.
+    fn delete(&self, handle: &[u8]) -> bool;
 }
 
 /// The app's key store, as the engine's configuration carries it.
@@ -60,7 +61,9 @@ impl KeyStore for ReadOnly {
         self.0.sign(handle, message)
     }
 
-    fn delete(&self, _handle: &[u8]) {}
+    fn delete(&self, _handle: &[u8]) -> bool {
+        false
+    }
 }
 
 pub(crate) enum Key {
@@ -180,13 +183,15 @@ pub(crate) mod tests {
     pub struct Fake {
         keys: Mutex<Vec<Option<DeviceKey>>>,
         pub broken: bool,
+        /// It does not answer when a key is to be removed.
+        pub silent: bool,
     }
 
     impl Fake {
         /// The hardware as it is now.
         pub fn copy(&self) -> Fake {
             let copy = |key: &Option<DeviceKey>| key.as_ref().map(|key| DeviceKey::from_bytes(&key.to_bytes()).unwrap());
-            Fake { keys: Mutex::new(self.keys.lock().unwrap().iter().map(copy).collect()), broken: self.broken }
+            Fake { keys: Mutex::new(self.keys.lock().unwrap().iter().map(copy).collect()), broken: self.broken, silent: self.silent }
         }
     }
 
@@ -208,10 +213,14 @@ pub(crate) mod tests {
             protocol::decode(&key.sign(message)).ok()
         }
 
-        fn delete(&self, handle: &[u8]) {
+        fn delete(&self, handle: &[u8]) -> bool {
+            if self.silent {
+                return false;
+            }
             if let Some(slot) = handle.first().and_then(|i| self.keys.lock().unwrap().get_mut(*i as usize).map(|s| s.take())) {
                 drop(slot);
             }
+            true
         }
     }
 

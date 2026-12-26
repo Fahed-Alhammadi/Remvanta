@@ -238,6 +238,27 @@ func main() {
 		if res.StatusCode != 200 {
 			fail(fmt.Errorf("the app refused the code: %s", res.Status))
 		}
+	case "call":
+		// One call of the API as the owner: METHOD PATH [JSON]. Prints the answer.
+		var body any
+		if flag.NArg() > 3 {
+			if err := json.Unmarshal([]byte(flag.Arg(3)), &body); err != nil {
+				fail(err)
+			}
+		}
+		status, out, err := call(flag.Arg(1), flag.Arg(2), body)
+		if err == nil && status == http.StatusForbidden {
+			must("POST", "/auth/step-up", map[string]any{"code": freshCode()}, 200)
+			status, out, err = call(flag.Arg(1), flag.Arg(2), body)
+		}
+		if err != nil {
+			fail(err)
+		}
+		raw, _ := json.Marshal(out)
+		fmt.Println(string(raw))
+		if status >= 400 {
+			fail(fmt.Errorf("status %d", status))
+		}
 	case "revoke":
 		recent("DELETE", "/devices/"+flag.Arg(1), nil, 204)
 	default:

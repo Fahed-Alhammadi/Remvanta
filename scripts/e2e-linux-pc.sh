@@ -370,13 +370,16 @@ pc "sudo test ! -e $STATE/service/trial.json && test ! -e /opt/remvanta-dev-serv
 pass "with a text terminal in front the new version waited for the screen"
 pass "the service found version 99.0.0, checked it, tried it, put it in place and started again as it; the PC is still the same computer"
 
+# Somebody signs in once more, for the steps in the window (7): the PC was started again since.
+reach signin2 --keys KeyT,KeyE,KeyS,KeyT,KeyE,KeyR,Enter,wait:2500,KeyT,KeyE,KeyS,KeyT,KeyP,KeyC,Enter,wait:20000 --frames 5 || fail "signing in from far did not go through: $(said signin2)"
+
 # 6. Removing it.
 REMOVED=$(pc "sudo /opt/remvanta-dev-service/AppRun service-uninstall 2>&1") || fail "the service was not removed: $REMOVED"
 pc "! test -e /etc/systemd/system/$UNIT.service && ! test -e /opt/remvanta-dev-service && ! pgrep -f 'remvanta (service|helper)' >/dev/null" ||
     fail "removing the service left something: $(pc "ls /etc/systemd/system/$UNIT.service /opt 2>&1; pgrep -af remvanta" | tr '\n' ' ')"
 pass "removing the service leaves no unit, no program and no process"
 
-# 7. A person does it in the window. Somebody has to be signed in for that.
+# 7. A person does it in the window.
 signed_in() { pc "loginctl list-sessions --no-legend | grep tester | grep -q seat0"; }
 signed_in || fail "nobody is signed in at the PC any more"
 press() { # the name of a control

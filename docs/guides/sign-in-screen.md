@@ -13,7 +13,7 @@ Set it up in one of these ways. Each needs an administrator of the PC once.
 - **A new PC:** install Remvanta, open it, type your server's address and leave "Also after a restart and when locked" ticked. Windows
   asks for an administrator. Then accept the PC on the server's web page when it shows the same code. Without the window, in PowerShell opened as administrator, in the folder with
   the installer: `.\Remvanta-VERSION-x64-Setup.exe /S /SERVICE /SERVER=https://remote.example.com`. VERSION is the number in the
-  file's name. This needs a server with https; without it use "By hand", which asks you to compare the code.
+  file's name. The command shows no code: open Remvanta on that PC, its window shows the code and that it waits. This needs a server with https; without it use "By hand", which asks you to compare the code.
 - **A PC the app has already added:** open Remvanta on it and choose **Set up the service**. Windows asks for an administrator. The PC keeps
   its name and its group, and nothing has to be accepted again.
 - **A server without https:** the app adds the PC first, because you have to compare the code there. Then choose **Set up the service**.
@@ -24,7 +24,7 @@ Set it up in one of these ways. Each needs an administrator of the PC once.
   `C:\Users\USER_NAME\AppData\Local\Programs\Remvanta`.
 
 <p align="center">
-  <img src="../../screenshots/desktop/windows/01-service-this-pc.png" width="520" alt="The Remvanta app on a Windows PC that the service shares: the PC's name, the server it is connected to, its verification code, the service's version, and the switch for connecting when nobody is here">
+  <img src="../../screenshots/desktop/windows/01-service-this-pc.png" width="520" alt="The window of Remvanta on a Windows PC that the service shares: connected to its server, works after a restart and when locked, and the switches for access and for files">
 </p>
 
 The picture is from a test PC, added to a test server.
@@ -36,7 +36,8 @@ What to know:
 - With the switch off, the person signed in is asked for each connection. At the sign-in screen and the
   lock screen nobody can answer, so nobody can connect then.
 - A banner is at the top of the screen while someone is connected. A click on it ends the connection.
-- Received files go to `C:\Users\Public\Downloads`. Clipboard text goes to the person signed in; at the
+- A file you send goes into the folder you see on the web page. Only when the policy allows sending files but not looking through them does it go to
+  `C:\Users\Public\Downloads`. Clipboard text goes to the person signed in; at the
   lock screen and the sign-in screen the clipboard is shut.
 - Where the service is set up, the service shares the PC and the app is only its window. If the service stops, the window says so and has a
   button that repairs it.
@@ -45,8 +46,8 @@ What to know:
 - Uninstalling Remvanta removes the service. Windows asks for an administrator; without that yes nothing is removed. By hand, in PowerShell opened as administrator:
   `& "$env:LOCALAPPDATA\Programs\Remvanta\Remvanta.exe" service-uninstall`.
 - The service runs as the system, and so does the part of it that shows the screen. Someone who may connect
-  to the PC can therefore answer Windows' administrator questions on it. Put only people you trust with
-  the whole PC in its group. See [`docs/adr/0016-system-service-on-windows.md`](../adr/0016-system-service-on-windows.md).
+  to the PC can therefore answer Windows' administrator questions on it. Give only people you trust with
+  the whole PC access to it. See [`docs/adr/0016-system-service-on-windows.md`](../adr/0016-system-service-on-windows.md).
 - Tested on one Windows 11 test machine with development builds, by a script. Not tested: a real sign-in
   screen and lock screen, typing a password there, Windows' administrator question answered by a person.
 
@@ -88,15 +89,16 @@ What to know:
   screen nobody can answer, so nobody can connect then.
 - A banner is at the top of the screen while someone is connected. A click on it ends the connection.
   Names in it show Latin letters only.
-- Received files go to `/srv/remvanta/`, which every user of the PC can read. Clipboard text goes to the
+- A file you send goes into the folder you see on the web page. Only when the policy allows sending files but not looking through them does it go to
+  `/srv/remvanta/`, which every user of the PC can read. Clipboard text goes to the
   person signed in; at the sign-in screen and at a lock screen that tells the system it is locked, the
   clipboard is shut.
 - No sound from a PC that the service shares.
 - The service keeps itself up to date from the same signed releases, when nobody is connected.
 - Remove it with `sudo /opt/remvanta-service/AppRun service-uninstall`. The PC's identity stays in
   `/var/lib/remvanta/` and received files stay; the command says so.
-- The service runs as root, and so does the part of it that shows the screen. Put only people you trust
-  with the whole PC in its group. See
+- The service runs as root, and so does the part of it that shows the screen. Give only people you trust
+  with the whole PC access to it. See
   [`docs/adr/0017-system-service-on-linux.md`](../adr/0017-system-service-on-linux.md).
 - With GNOME's sign-in screen on X11, signing in moves to another screen, so the connection ends there.
   Connect again to reach the desktop. With LightDM the same connection carries on.
@@ -107,6 +109,6 @@ What to know:
 
 ## A Mac at its login window
 
-Not possible yet. A Mac needs its person signed in and the app running. For a Mac nobody visits, turn on
+Not possible yet. A Mac needs its person signed in and the app running. Until 0.10.0 VNC was a way around; it was removed in 0.11.0. For a Mac nobody visits, turn on
 automatic login in System Settings (it is not offered while FileVault is on). What it would take is written
 in [`docs/adr/0017-system-service-on-linux.md`](../adr/0017-system-service-on-linux.md).

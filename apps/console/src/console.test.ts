@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { ApiError, onStepUp, onUnauthenticated, query, request, setCsrfToken, signedOutAnyway } from "./api";
+import type { Role } from "./api";
 import { dateTime, duration, eventLabel, fileSize, initials, rangeStart, relativeTime } from "./format";
 import { toBytes, toText } from "./passkey";
 import { match } from "./router";
-import { navItems } from "./session";
+import { navItems, shownNav } from "./session";
 
 const failure = (p: Promise<unknown>): Promise<ApiError> =>
   p.then(() => { throw new Error("expected a failure"); }, (e: unknown) => e as ApiError);
@@ -103,6 +104,12 @@ describe("routing", () => {
     expect(pages("technician")).toEqual(["Overview", "Devices", "Sessions"]);
     expect(pages("viewer")).toEqual(["Overview", "Devices", "Sessions"]);
     expect(pages("auditor")).toEqual(["Overview", "Sessions", "Audit log"]);
+  });
+  it("leaves out groups, users and policies while one person uses the server", () => {
+    const links = (role: Role, simple: boolean) => shownNav(role, simple).map((i) => i.label);
+    expect(links("owner", true)).toEqual(["Overview", "Devices", "Sessions", "Audit log", "Settings"]);
+    expect(links("owner", false)).toEqual(["Overview", "Devices", "Groups", "Sessions", "Users", "Policies", "Audit log", "Settings"]);
+    expect(links("technician", false)).toEqual(["Overview", "Devices", "Sessions"]);
   });
 });
 

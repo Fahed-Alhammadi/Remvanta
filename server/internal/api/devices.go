@@ -38,11 +38,10 @@ type device struct {
 	KeyFingerprint   string    `json:"key_fingerprint,omitempty"`
 	VerificationCode string    `json:"verification_code,omitempty"`
 	KeyProtection    string    `json:"key_protection,omitempty"`
-	// Connection is how the computer is reached: "app" (the Remvanta app runs on it), or "rdp"
-	// or "vnc" (through this server, with nothing of ours on it). Gateway is set for the last two.
-	Connection        string       `json:"connection"`
-	Gateway           *gatewayInfo `json:"gateway,omitempty"`
-	UnattendedEnabled bool         `json:"unattended_enabled"`
+	// Connection is always "app". Up to 0.10 there were computers reached by RDP or VNC, and a
+	// browser tab opened before the update takes a computer without this word for one of them.
+	Connection        string `json:"connection"`
+	UnattendedEnabled bool   `json:"unattended_enabled"`
 	// UnattendedAllowed is the policy's side of it, and ControlFromBrowser whether the app
 	// there is new enough for a browser to control it. With all three a group member is
 	// let in with nobody asked.
@@ -61,21 +60,13 @@ type device struct {
 
 const deviceColumns = `d.id, d.name, d.group_id, d.platform, d.os_version, d.agent_version, d.public_key, COALESCE(d.key_protection, ''),
 	d.unattended_enabled, d.capabilities, d.readiness, d.last_seen_at, d.created_at,
-	` + deviceBusySQL + `, d.connection, COALESCE(d.gateway_host, ''), COALESCE(d.gateway_port, 0), d.gateway_options, d.gateway_secret IS NOT NULL,
+	` + deviceBusySQL + `, d.connection,
 	COALESCE((SELECT p.unattended_allowed FROM groups g JOIN policies p ON p.id = g.policy_id WHERE g.id = d.group_id), false),
 	d.app_only, d.handover_from`
 
 // deviceStatus is worked out from the last heartbeat and from whether the device is
 // hosting a session right now.
-func deviceStatus(connection string, lastSeen *time.Time, r *readiness, busy bool, now time.Time) string {
-	// A computer reached through the server reports nothing: whether it is switched on is
-	// only known when someone connects.
-	if connection != "app" {
-		if busy {
-			return "BUSY"
-		}
-		return "GATEWAY"
-	}
+func deviceStatus(lastSeen *time.Time, r *readiness, busy bool, now time.Time) string {
 	if lastSeen == nil || now.Sub(*lastSeen) > offlineAfter {
 		return "OFFLINE"
 	}
@@ -90,20 +81,11 @@ func deviceStatus(connection string, lastSeen *time.Time, r *readiness, busy boo
 
 func (s *Server) scanDevice(row pgx.Row) (device, error) {
 	var d device
-	var key, ready, options []byte
-	var busy, stored bool
-	var host string
-	var port int
+	var key, ready []byte
+	var busy bool
 	if err := row.Scan(&d.ID, &d.Name, &d.GroupID, &d.Platform, &d.OSVersion, &d.AgentVersion, &key, &d.KeyProtection,
-		&d.UnattendedEnabled, &d.Capabilities, &ready, &d.LastSeenAt, &d.CreatedAt, &busy, &d.Connection, &host, &port, &options, &stored, &d.UnattendedAllowed, &d.AppOnly, &d.HandoverFrom); err != nil {
+		&d.UnattendedEnabled, &d.Capabilities, &ready, &d.LastSeenAt, &d.CreatedAt, &busy, &d.Connection, &d.UnattendedAllowed, &d.AppOnly, &d.HandoverFrom); err != nil {
 		return d, err
-	}
-	if d.Connection != "app" {
-		g, err := gatewayInfoOf(d.Connection, host, port, options, stored)
-		if err != nil {
-			return d, err
-		}
-		d.Gateway = g
 	}
 	if ready != nil {
 		d.Readiness = &readiness{}
@@ -117,8 +99,8 @@ func (s *Server) scanDevice(row pgx.Row) (device, error) {
 	if key != nil {
 		d.PublicKey, d.KeyFingerprint, d.VerificationCode = secure.Encode(key), secure.Fingerprint(key), secure.VerificationCode(key)
 	}
-	d.ControlFromBrowser = d.Connection == "app" && versionAtLeast(d.AgentVersion, browserControlSince)
-	d.Status = deviceStatus(d.Connection, d.LastSeenAt, d.Readiness, busy, s.now())
+	d.ControlFromBrowser = versionAtLeast(d.AgentVersion, browserControlSince)
+	d.Status = deviceStatus(d.LastSeenAt, d.Readiness, busy, s.now())
 	return d, nil
 }
 
@@ -126,7 +108,9 @@ func (s *Server) scanDevice(row pgx.Row) (device, error) {
 // devices of groups they are a member of.
 func seesAllDevices(role string) bool { return role == "owner" || role == "admin" }
 
-const deviceVisible = ` AND d.tenant_id=$1 AND d.revoked_at IS NULL AND d.platform <> 'browser'
+// A computer reached by RDP or VNC can still be there: added by an older image that ran again
+// on this database. No app runs on it, so it is no device here.
+const deviceVisible = ` AND d.tenant_id=$1 AND d.revoked_at IS NULL AND d.platform <> 'browser' AND d.connection = 'app'
 	AND ($2 OR EXISTS (SELECT 1 FROM group_members m WHERE m.group_id = d.group_id AND m.user_id = $3))`
 
 func (s *Server) listDevices(q *request) error {
@@ -145,7 +129,7 @@ func (s *Server) listDevices(q *request) error {
 	var status *string
 	if raw := q.r.URL.Query().Get("status"); raw != "" {
 		switch raw {
-		case "ONLINE", "OFFLINE", "BUSY", "NEEDS_PERMISSION", "GATEWAY":
+		case "ONLINE", "OFFLINE", "BUSY", "NEEDS_PERMISSION":
 			status = &raw
 		default:
 			return errField("status", "Not a known status.")
@@ -212,8 +196,6 @@ func (s *Server) updateDevice(q *request) error {
 	var body struct {
 		Name    *string    `json:"name"`
 		GroupID *uuid.UUID `json:"group_id"`
-		gatewayInput
-		Credentials *gatewaySecret `json:"credentials"`
 	}
 	if err := q.decode(&body); err != nil {
 		return err
@@ -250,9 +232,6 @@ func (s *Server) updateDevice(q *request) error {
 		// hidden, so nobody could move it.
 		if _, err := tx.Exec(q.ctx(), `UPDATE devices a SET group_id=pc.group_id
 			FROM devices pc WHERE pc.id=$1 AND a.id=pc.handover_from AND a.app_only AND a.revoked_at IS NULL`, id); err != nil {
-			return err
-		}
-		if err := s.updateGateway(q, tx, current, body.gatewayInput, body.Credentials, meta); err != nil {
 			return err
 		}
 		if updated, err = s.visibleDevice(q, tx, id, ""); err != nil {
@@ -712,5 +691,5 @@ func (s *Server) agentHeartbeat(q *request) error {
 	}); err != nil {
 		return err
 	}
-	return q.json(http.StatusOK, map[string]any{"status": deviceStatus("app", &now, body.Readiness, busy, now), "next_heartbeat_seconds": int(heartbeatInterval.Seconds())})
+	return q.json(http.StatusOK, map[string]any{"status": deviceStatus(&now, body.Readiness, busy, now), "next_heartbeat_seconds": int(heartbeatInterval.Seconds())})
 }

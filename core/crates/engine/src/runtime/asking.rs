@@ -460,7 +460,7 @@ impl Core {
         // A server that was set up anew has another signing key: it is a new server, whatever its address.
         let new_server = self.identity.server != identity.server || self.identity.signing_key != identity.signing_key;
         self.keep_device(&key, &identity, new_server)?;
-        for id in self.server_sessions() {
+        for id in self.session_ids() {
             self.end(id, "unenrolled");
         }
         if new_server {
@@ -468,7 +468,6 @@ impl Core {
             self.user = Value::Null;
         }
         self.forget_pins();
-        self.direct_listed(&[]);
         let old = self.key.take().filter(|old| old.public_key() != key.public_key());
         self.api = Some(Api::new(server));
         self.use_device(key, identity);

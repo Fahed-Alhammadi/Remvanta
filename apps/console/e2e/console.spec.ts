@@ -1,10 +1,11 @@
 // One journey through the console on a real server: first sign-in, two-step setup, policy,
 // group, devices (simulated), an invited user, a live session, the audit log, dark mode, a
-// phone-sized window, then settings, a backup, a passkey and a desktop app's sign-in. The steps share one server, so they run in order in one test.
+// phone-sized window, then settings, a backup, full control, a passkey, a desktop app's sign-in and an
+// owner's way back in. The steps share one server, so they run in order in one test.
 // Connecting to a computer from the browser has its own test: control.spec.ts.
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { spawn } from "node:child_process";
+import { execSync, spawn } from "node:child_process";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -15,6 +16,8 @@ const password = process.env.REMVANTA_E2E_PASSWORD!;
 const simBinary = process.env.REMVANTA_E2E_SIM!;
 const work = process.env.REMVANTA_E2E_WORK!;
 const baseURL = process.env.REMVANTA_E2E_URL!;
+/** Prints the link for an owner who lost the password. The command runs where the server runs, so the script that started it says how. */
+const resetOwner = process.env.REMVANTA_E2E_RESET ?? (process.env.REMVANTA_E2E_IMAGE ? "docker exec remvanta-e2e remvanta reset-owner" : "");
 const shots = process.env.REMVANTA_SCREENSHOTS ? join(import.meta.dirname, "..", "..", "..", "screenshots", "web") : "";
 
 /** RFC 6238 code for a base32 secret. offset moves forward by whole 30-second steps. */
@@ -71,6 +74,7 @@ async function add(page: Page, name: string, group: string, args: string[], pict
 }
 
 test("the console, from first sign-in to a live session", async ({ page, browser }) => {
+  if (!resetOwner) throw new Error("REMVANTA_E2E_RESET is not set: give the command that runs `remvanta reset-owner` against this server");
   const problems: string[] = [];
   // The journey causes refusals on purpose (a wrong password, a taken name). The browser logs
   // each as a failed request; anything else, such as a blocked script or style, is a problem.
@@ -107,6 +111,14 @@ test("the console, from first sign-in to a live session", async ({ page, browser
   // ---- the address asked for before signing in is where we land
   await expect(page.getByRole("heading", { name: "Devices", level: 1 })).toBeVisible();
   await expect(page.getByRole("heading", { name: "No devices yet" })).toBeVisible();
+
+  // ---- one person, one group, one policy that allows everything: the rest is hidden until it is asked for
+  const links = page.getByRole("navigation", { name: "Main" }).getByRole("link");
+  await expect(links).toHaveText(["Overview", "Devices", "Sessions", "Audit log", "Settings"]);
+  await expect(page.getByLabel("Group")).toHaveCount(0);
+  await page.getByRole("link", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "Show groups and users" }).click();
+  await expect(links).toHaveText(["Overview", "Devices", "Groups", "Sessions", "Users", "Policies", "Audit log", "Settings"]);
 
   // ---- a policy and a group
   await page.getByRole("link", { name: "Policies" }).click();
@@ -393,6 +405,20 @@ test("the console, from first sign-in to a live session", async ({ page, browser
   await expect(backups.getByRole("row").filter({ hasText: /remvanta-manual-\d{8}-\d{6}\.tar/ })).toBeVisible();
   await shot(page, "11-settings");
 
+  // ---- one button allows full control, for the one policy that lacks something
+  await page.goto("/readiness");
+  await expect(page.getByText('The policy "Support" does not allow: sending files, looking through its files, sound and connecting with nobody there.')).toBeVisible();
+  await page.getByRole("button", { name: "Allow full control of your computers" }).click();
+  dialog = page.getByRole("dialog", { name: "Allow full control of your computers" });
+  await expect(dialog).toContainText('This changes the policy "Support" and nothing else.');
+  await expect(dialog).toContainText("that switch is on the computer itself");
+  await dialog.getByRole("button", { name: "Allow", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Allow full control of your computers" })).toHaveCount(0);
+  await expect(about("Mac mini").getByText("Ready", { exact: true })).toBeVisible();
+  const support = ((await (await page.request.get("/api/v1/policies")).json()) as { items: { name: string; unattended_allowed: boolean; allowed_capabilities: string[]; max_session_seconds: number }[] }).items.find((p) => p.name === "Support")!;
+  expect([support.unattended_allowed, support.max_session_seconds]).toEqual([true, 120 * 60]);
+  expect([...support.allowed_capabilities].sort()).toEqual(["audio", "browse", "clipboard", "control", "files", "view"]);
+
   // ---- a passkey, kept by a virtual authenticator that stands in for Touch ID or a phone
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("WebAuthn.enable");
@@ -408,7 +434,7 @@ test("the console, from first sign-in to a live session", async ({ page, browser
   await expect(page.getByRole("status").getByText("Passkey added")).toBeVisible();
   await expect(passkeys.getByRole("listitem").filter({ hasText: "Test key" })).toContainText("Not used yet.");
 
-  // ---- a risky change after the proof of identity has gone stale asks for a code first.
+  // ---- a risky change after the proof of identity has gone stale asks for a new one first.
   // The shortest time that can be set is a minute, so the test waits a minute.
   await page.getByRole("link", { name: "Settings" }).click();
   const security = page.getByRole("region", { name: "Sign-in and sessions" });
@@ -438,8 +464,8 @@ test("the console, from first sign-in to a live session", async ({ page, browser
   await dialog.getByLabel("Code from your authenticator app").fill("000000");
   await dialog.getByRole("button", { name: "Confirm" }).click();
   await expect(dialog.getByRole("alert")).toBeVisible();
-  await dialog.getByLabel("Code from your authenticator app").fill(totp(secret));
-  await dialog.getByRole("button", { name: "Confirm" }).click();
+  // The passkey does it with one press. That a code does it too is part of control.spec.ts.
+  await dialog.getByRole("button", { name: "Use a passkey" }).click();
   await expect(page.getByRole("heading", { name: "You can close this tab" })).toBeVisible();
   expect(callback?.searchParams.get("state")).toBe("state-123");
   const exchange = (body: object) => fetch(baseURL + "/api/v1/apps/token", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -478,6 +504,40 @@ test("the console, from first sign-in to a live session", async ({ page, browser
   await page.getByRole("dialog", { name: "Remove this passkey?" }).getByRole("button", { name: "Remove passkey" }).click();
   await expect(page.getByRole("status").getByText("Passkey removed")).toBeVisible();
   await expect(page.getByRole("region", { name: "Passkeys" }).getByRole("listitem")).toHaveCount(0);
+
+  // ---- an owner who lost everything: a link from the server's own command, good once
+  const printed = execSync(resetOwner, { encoding: "utf8" });
+  const token = printed.match(/\/reset#([\w-]+)/)?.[1];
+  expect(token).toBeTruthy();
+  const lost = await browser.newContext({ baseURL });
+  const back = await lost.newPage();
+  await back.goto(`/reset#${token}`);
+  await expect(back.getByRole("heading", { name: "Set a new password" })).toBeVisible();
+  expect(back.url()).not.toContain("#");
+  await back.getByLabel("New password", { exact: true }).fill("a-long-password-made-anew");
+  await back.getByLabel("New password again").fill("a-long-password-made-anew");
+  await back.getByRole("button", { name: "Set password" }).click();
+  await expect(back.getByRole("heading", { name: "Your password is set" })).toBeVisible();
+  // Every sign-in of that owner is over, and the link is spent.
+  await page.goto("/devices");
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  const spent = await back.request.post("/api/v1/owner-reset", { headers: { Origin: baseURL }, data: { token, password: "one-more-long-password" } });
+  expect(spent.status()).toBe(400);
+  // The authenticator of before is gone too: a new one is set up. The computers are still there.
+  await back.getByRole("button", { name: "Go to sign in" }).click();
+  await back.getByLabel("Username or email").fill("admin");
+  await back.getByLabel("Password").fill("a-long-password-made-anew");
+  await back.getByRole("button", { name: "Sign in" }).click();
+  await expect(back.getByRole("heading", { name: "Set up two-step sign-in" })).toBeVisible();
+  const newSecret = (await back.locator(".secret .value").textContent())!;
+  expect(newSecret).not.toBe(secret);
+  await back.getByLabel("Code from your authenticator app").fill(totp(newSecret));
+  await back.getByRole("button", { name: "Turn on two-step sign-in" }).click();
+  await back.getByLabel("I have saved these codes").check();
+  await back.getByRole("button", { name: "Continue to the console" }).click();
+  await back.goto("/devices");
+  await expect(back.getByRole("row").filter({ hasText: "Office PC" })).toBeVisible();
+  await lost.close();
 
   await techContext.close();
   // The strict content policy must not have blocked anything, and nothing may have thrown.

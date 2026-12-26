@@ -16,6 +16,8 @@ use remvanta_protocol::DeviceKey;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::devkey::Hardware;
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Identity {
     /// The server's address, without a trailing slash.
@@ -82,20 +84,26 @@ impl Store {
         })
     }
 
-    /// What belongs to direct connections: a folder of its own, with a key of its own, that
-    /// leaving a server does not touch.
-    pub fn direct(&self) -> Result<Store> {
-        Store::open(&self.dir.join("direct"))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn folder(&self) -> &Path {
-        &self.dir
-    }
-
-    /// Whether direct connections were ever used here.
-    pub fn has_direct(&self) -> bool {
-        self.dir.join("direct").is_dir()
+    /// Removes what direct connections kept here. They are gone since 0.11, and their folder holds a
+    /// password's record and a key of its own. The key goes first: without the folder nobody could name
+    /// it any more. What does not work now is tried again at the next start. Never in a trial.
+    pub(crate) fn drop_direct(&self, hardware: Option<&Hardware>) {
+        let dir = self.dir.join("direct");
+        if !dir.is_dir() {
+            return;
+        }
+        let key_gone = match fs::read(dir.join("device.hwkey")) {
+            Ok(handle) => handle.is_empty() || hardware.is_some_and(|store| store.0.delete(&handle)),
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        };
+        if !key_gone {
+            log!("the key of direct connections could not be removed; the next start tries again");
+            return;
+        }
+        match fs::remove_dir_all(&dir) {
+            Ok(()) => log!("direct connections are gone: what they kept on this computer is removed"),
+            Err(error) => log!("what direct connections kept could not be removed; the next start tries again: {error}"),
+        }
     }
 
     pub(crate) fn read(&self, name: &str) -> Option<Vec<u8>> {
@@ -244,29 +252,25 @@ impl Store {
     }
 }
 
-/// Copies who this computer is and its direct connections from one state folder to another,
-/// for a new version that is tried before it is installed. The person's sign-in stays
-/// behind: its token works once, and the installed version would lose it.
+/// Copies who this computer is from one state folder to another, for a new version that is
+/// tried before it is installed. The person's sign-in stays behind: its token works once,
+/// and the installed version would lose it.
 pub fn copy_identity(from: &Path, to: &Path) -> Result<()> {
-    fn copy(from: &Store, to: &Store, names: &[&str]) -> Result<()> {
-        for name in names {
-            if let Some(bytes) = from.read(name) {
-                to.write(name, &bytes)?;
-            }
-        }
-        Ok(())
-    }
     let (from, to) = (Store::open(from)?, Store::open(to)?);
-    copy(&from, &to, &["identity.json", "device.key", "device.hwkey", "pins.json"])?;
-    if from.has_direct() {
-        copy(&from.direct()?, &to.direct()?, &["book.json", "password.json", "device.key", "device.hwkey"])?;
+    for name in ["identity.json", "device.key", "device.hwkey", "pins.json"] {
+        if let Some(bytes) = from.read(name) {
+            to.write(name, &bytes)?;
+        }
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
+    use crate::devkey::{KeyStore, tests::Fake};
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("remvanta-store-{name}-{}", Uuid::new_v4()));
@@ -299,16 +303,104 @@ mod tests {
         store.save_identity(&Identity { device_name: "Office PC".into(), ..Default::default() }).unwrap();
         store.save_hardware_key(b"handle").unwrap();
         store.save_refresh_token(Some("secret")).unwrap();
-        store.direct().unwrap().write("book.json", b"{}").unwrap();
+        fs::create_dir(from.join("direct")).unwrap();
+        fs::write(from.join("direct/device.hwkey"), b"other").unwrap();
         copy_identity(&from, &to).unwrap();
         let copy = Store::open(&to).unwrap();
         assert_eq!(copy.identity().device_name, "Office PC");
         assert_eq!(copy.hardware_key().as_deref(), Some(&b"handle"[..]));
-        assert_eq!(copy.direct().unwrap().read("book.json").as_deref(), Some(&b"{}"[..]));
+        assert!(!to.join("direct").exists(), "what is left of direct connections is not copied");
         assert!(copy.refresh_token().is_none());
         assert_eq!(store.refresh_token().as_deref(), Some("secret"));
         fs::remove_dir_all(&from).unwrap();
         fs::remove_dir_all(&to).unwrap();
+    }
+
+    /// A folder as direct connections left it, with this handle of a key.
+    fn with_direct(name: &str, handle: Option<&[u8]>) -> (PathBuf, Store) {
+        let dir = scratch(name);
+        fs::create_dir(dir.join("direct")).unwrap();
+        for file in ["book.json", "password.json", "recent.json"] {
+            fs::write(dir.join("direct").join(file), b"{}").unwrap();
+        }
+        if let Some(handle) = handle {
+            fs::write(dir.join("direct/device.hwkey"), handle).unwrap();
+        }
+        let store = Store::open(&dir).unwrap();
+        (dir, store)
+    }
+
+    #[test]
+    fn what_direct_connections_kept_goes_and_nothing_else() {
+        let fake = Arc::new(Fake::default());
+        let (own, other) = (fake.create().unwrap(), fake.create().unwrap());
+        let (dir, store) = with_direct("direct", Some(&other));
+        store.save_hardware_key(&own).unwrap();
+        store.save_identity(&Identity { device_name: "Office PC".into(), ..Default::default() }).unwrap();
+
+        store.drop_direct(Some(&Hardware(fake.clone())));
+        assert!(!dir.join("direct").exists());
+        assert!(fake.public_key(&other).is_none(), "its key is gone too");
+        assert!(fake.public_key(&own).is_some(), "the key for the server stays");
+        assert_eq!(store.hardware_key(), Some(own));
+        assert_eq!(store.identity().device_name, "Office PC");
+        // The next start finds nothing to do.
+        store.drop_direct(Some(&Hardware(fake)));
+        fs::remove_dir_all(&dir).unwrap();
+
+        // A key in a file goes with the folder.
+        let (dir, store) = with_direct("direct-file", None);
+        fs::write(dir.join("direct/device.key"), b"key").unwrap();
+        store.drop_direct(None);
+        assert!(!dir.join("direct").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Sees whether the folder is still there when its key is removed.
+    struct Watching(PathBuf, std::sync::atomic::AtomicBool);
+
+    impl KeyStore for Watching {
+        fn create(&self) -> Option<Vec<u8>> {
+            None
+        }
+        fn public_key(&self, _handle: &[u8]) -> Option<Vec<u8>> {
+            None
+        }
+        fn sign(&self, _handle: &[u8], _message: &[u8]) -> Option<Vec<u8>> {
+            None
+        }
+        fn delete(&self, handle: &[u8]) -> bool {
+            let there = handle == b"handle" && self.0.join("direct/device.hwkey").exists();
+            self.1.store(there, std::sync::atomic::Ordering::Relaxed);
+            true
+        }
+    }
+
+    #[test]
+    fn the_key_of_direct_connections_goes_before_the_folder_that_names_it() {
+        let (dir, store) = with_direct("direct-order", Some(b"handle"));
+        let watching = Arc::new(Watching(dir.clone(), Default::default()));
+        store.drop_direct(Some(&Hardware(watching.clone())));
+        assert!(watching.1.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(!dir.join("direct").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_key_that_may_still_be_there_keeps_the_folder_for_the_next_start() {
+        let mut silent = Fake::default();
+        silent.silent = true;
+        let silent = Hardware(Arc::new(silent));
+        // No answer, a trial's key store, and no key store at all.
+        for hardware in [Some(silent.clone()), Some(Hardware(Arc::new(Fake::default())).read_only()), None] {
+            let (dir, store) = with_direct("direct-silent", Some(&[0]));
+            store.drop_direct(hardware.as_ref());
+            assert!(dir.join("direct/device.hwkey").exists());
+            assert!(dir.join("direct/book.json").exists());
+            store.drop_direct(Some(&Hardware(Arc::new(Fake::default()))));
+            assert!(!dir.join("direct").exists(), "the next start removes it");
+            fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[test]

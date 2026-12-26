@@ -819,3 +819,26 @@ fn a_join_from_an_older_program_names_no_key() {
     let command = serde_json::from_value(json!({"cmd": "join", "line": "https://remote.example#CODE"})).unwrap();
     assert!(matches!(command, Command::Join { server_key, unattended: true, .. } if server_key.is_empty()));
 }
+
+/// What direct connections left behind goes at a start. A version that is being tried works on a copy,
+/// whose handle names the installed version's key: it leaves all of it.
+#[test]
+fn only_an_installed_version_removes_what_direct_connections_kept() {
+    use crate::devkey::KeyStore as _;
+    for trial in [true, false] {
+        let dir = std::env::temp_dir().join(format!("remvanta-direct-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("direct")).unwrap();
+        let fake = Arc::new(Fake::default());
+        let handle = fake.create().unwrap();
+        std::fs::write(dir.join("direct/device.hwkey"), &handle).unwrap();
+        std::fs::write(dir.join("direct/book.json"), b"{}").unwrap();
+
+        let core = Running::with(Config { trial, ..config(&dir, Some(Hardware(fake.clone()))) });
+        core.until("the first state", |seen| seen.ok());
+        core.engine.shutdown();
+        assert_eq!(dir.join("direct/device.hwkey").exists(), trial);
+        assert_eq!(dir.join("direct/book.json").exists(), trial);
+        assert_eq!(fake.public_key(&handle).is_some(), trial);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

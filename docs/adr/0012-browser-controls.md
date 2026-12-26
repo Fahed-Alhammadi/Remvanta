@@ -2,6 +2,7 @@
 
 Date: 2026-12-20. Status: accepted (part 3 of the browser-first design the owner approved on 2026-12-20,
 `docs/superpowers/specs/2026-12-20-browser-first-design.md`). Replaces [0009](0009-browser-viewer.md).
+Changed by [0021](0021-one-server-one-page.md): since 0.11.0 a browser may have files and sound too, and it is the only way to control a computer.
 
 ## Why
 

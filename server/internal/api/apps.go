@@ -94,6 +94,9 @@ func (s *Server) appAuthorize(q *request) error {
 	}
 	code := secure.NewToken()
 	err := s.tx(q.ctx(), func(tx pgx.Tx) error {
+		if err := q.stillSignedIn(tx); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(q.ctx(), `INSERT INTO app_codes (code_hash, user_id, code_challenge, redirect_uri, app_name, expires_at) VALUES ($1,$2,$3,$4,$5,$6)`,
 			secure.HashToken(code), q.sess.User.ID, body.CodeChallenge, body.RedirectURI, name, s.now().Add(appCodeTTL)); err != nil {
 			return err
@@ -152,35 +155,37 @@ func (s *Server) appToken(q *request) error {
 		return errRateLimited(wait)
 	}
 	var out appTokens
-	var reused bool
-	var userID uuid.UUID
-	var app string
-	if body.GrantType == "authorization_code" {
-		// Deleting the row is what makes a code work once. It is deleted on its own, before
-		// anything is checked, so a wrong guess at the verifier spends the code as well.
-		var challenge, redirect string
-		err := s.db.QueryRow(q.ctx(), `DELETE FROM app_codes c USING users u WHERE c.code_hash=$1 AND c.expires_at > $2
-			AND u.id = c.user_id AND u.status='active' RETURNING c.user_id, c.code_challenge, c.redirect_uri, c.app_name`,
-			secure.HashToken(body.Code), now).Scan(&userID, &challenge, &redirect, &app)
-		if err != nil && !isNoRows(err) {
-			return err
-		}
-		sum := sha256.Sum256([]byte(body.CodeVerifier))
-		if err != nil || body.ClientID != appClientID || redirect != body.RedirectURI || len(body.CodeVerifier) < 43 || len(body.CodeVerifier) > 128 ||
-			!secure.Equal([]byte(base64.RawURLEncoding.EncodeToString(sum[:])), []byte(challenge)) {
-			s.limiter.fail(key, now)
-			return errBadGrant
-		}
-	}
+	var refused bool // the answer is a refusal, and what was stored about it stays
 	err := s.tx(q.ctx(), func(tx pgx.Tx) error {
 		switch body.GrantType {
 		case "authorization_code":
-			var err error
-			if out, err = s.issueTokens(q.ctx(), tx, uuid.Must(uuid.NewV7()), userID, app, q.ip, now, now.Add(appFamilyTTL)); err != nil {
+			// The person's row is locked before the code is taken. A reset of that person either
+			// comes first and has removed the code, or waits and then ends the new sign-in.
+			hash := secure.HashToken(body.Code)
+			var userID uuid.UUID
+			var name, challenge, redirect, app string
+			err := tx.QueryRow(q.ctx(), `SELECT id, username FROM users WHERE id=(SELECT user_id FROM app_codes WHERE code_hash=$1) AND status='active' FOR SHARE`,
+				hash).Scan(&userID, &name)
+			if isNoRows(err) {
+				return errBadGrant
+			} else if err != nil {
 				return err
 			}
-			var name string
-			if err := tx.QueryRow(q.ctx(), `SELECT username FROM users WHERE id=$1`, userID).Scan(&name); err != nil {
+			// Deleting the row is what makes a code work once.
+			err = tx.QueryRow(q.ctx(), `DELETE FROM app_codes WHERE code_hash=$1 AND expires_at > $2 RETURNING code_challenge, redirect_uri, app_name`,
+				hash, now).Scan(&challenge, &redirect, &app)
+			if isNoRows(err) {
+				return errBadGrant
+			} else if err != nil {
+				return err
+			}
+			sum := sha256.Sum256([]byte(body.CodeVerifier))
+			if body.ClientID != appClientID || redirect != body.RedirectURI || len(body.CodeVerifier) < 43 || len(body.CodeVerifier) > 128 ||
+				!secure.Equal([]byte(base64.RawURLEncoding.EncodeToString(sum[:])), []byte(challenge)) {
+				refused = true // no error, so that a wrong guess at the verifier spends the code as well
+				return nil
+			}
+			if out, err = s.issueTokens(q.ctx(), tx, uuid.Must(uuid.NewV7()), userID, app, q.ip, now, now.Add(appFamilyTTL)); err != nil {
 				return err
 			}
 			return s.audit(q.ctx(), tx, auditEntry{Event: "auth.login", Outcome: "success", ActorID: &userID, ActorName: name,
@@ -204,7 +209,7 @@ func (s *Server) appToken(q *request) error {
 			if used != nil {
 				// A refresh token is used once. Seeing it again means a copy exists, so
 				// every token of this sign-in stops working.
-				reused = true
+				refused = true
 				if _, err := tx.Exec(q.ctx(), `UPDATE app_tokens SET revoked_at=$2 WHERE family_id=$1 AND revoked_at IS NULL`, family, now); err != nil {
 					return err
 				}
@@ -219,13 +224,13 @@ func (s *Server) appToken(q *request) error {
 		}
 		return errField("grant_type", "Use authorization_code or refresh_token.")
 	})
-	if err == errBadGrant || reused {
+	if err == errBadGrant || refused {
 		s.limiter.fail(key, now)
 	}
 	if err != nil {
 		return err
 	}
-	if reused {
+	if refused {
 		return errBadGrant
 	}
 	return q.json(http.StatusOK, out)

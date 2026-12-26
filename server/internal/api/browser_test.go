@@ -194,6 +194,7 @@ func TestGroupMembersConnectUnattended(t *testing.T) {
 	end(res.body["id"].(string))
 
 	// Someone who is not in the group does not see the computer at all.
+	w.hn.stepUp(w.owner, w.secret) // people and members change only with a fresh proof
 	other, _ := w.hn.member(w.owner, "guest", "technician")
 	w.hn.withTOTP(other)
 	w.registerBrowser(other, "Guest's browser")

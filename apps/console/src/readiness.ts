@@ -1,11 +1,10 @@
 // Whether a computer can be reached with nobody there, worked out from what the server knows
 // about it. Nothing is guessed: what cannot be known is a remark.
 import type { Device, Policy, User } from "./api";
-import { connectionNames } from "./format";
 import { SERVICE_MARK } from "./viewer/input";
 
 export interface Missing {
-  code: "no_app" | "never_seen" | "only_connects" | "offline" | "old_version" | "screen" | "control" | "wayland" | "no_service" | "switch_off" | "rule_asks" | "rule_rights" | "rule_unknown";
+  code: "never_seen" | "only_connects" | "offline" | "old_version" | "screen" | "control" | "wayland" | "no_service" | "switch_off" | "rule_asks" | "rule_rights" | "rule_unknown";
   title: string;
   /** What to do about it. */
   fix: string;
@@ -49,6 +48,9 @@ export function allowAccess(d: Device): string {
 
 const LET_POLICY = "Edit the policy and turn on \"Allow sessions that nobody at the device answers\".";
 
+/** The button beside this list. See pages/fullcontrol.tsx. */
+const FULL_CONTROL = "\"Allow full control of your computers\"";
+
 /** After a request that nobody there answered: what made that computer ask, and where to change it. Nothing when no reason is known. */
 export function whyAsked(d: Device, user: Pick<User, "mfa_enabled">): string {
   const said: string[] = [];
@@ -66,10 +68,6 @@ export function listed(devices: Device[]): Device[] {
 
 /** Everything known that stands in the way. The policy is the one of the computer's group; without it that part was not checked. */
 export function missing(d: Device, server: { version: string; policy?: Policy }): Missing[] {
-  if (d.connection !== "app") {
-    return [{ code: "no_app", on: "computer", title: `It is reached by ${connectionNames[d.connection] ?? "RDP or VNC"}, without the Remvanta app`,
-      fix: "A later version of Remvanta will no longer offer this. Install the app on the computer and add it here." }];
-  }
   if (!d.last_seen_at) {
     return [{ code: "never_seen", on: "computer", title: "It has not connected yet", fix: "Start Remvanta on the computer and check that it can reach this server." }];
   }
@@ -115,7 +113,7 @@ export function missing(d: Device, server: { version: string; policy?: Policy })
     found.push({ code: "switch_off", on: "computer", title: "It lets nobody connect while nobody is there", fix: allowAccess(d) });
   }
   if (d.unattended_allowed === false) {
-    found.push({ code: "rule_asks", on: "server", title: "Its group's policy wants a person there to say yes", fix: LET_POLICY });
+    found.push({ code: "rule_asks", on: "server", title: "Its group's policy wants a person there to say yes", fix: `Press ${FULL_CONTROL}, or edit the policy and turn on "Allow sessions that nobody at the device answers".` });
   }
   const p = server.policy;
   if (!p) {
@@ -125,7 +123,7 @@ export function missing(d: Device, server: { version: string; policy?: Policy })
     if (!p.allowed_capabilities.includes("control")) lacks.push("mouse and keyboard");
     if (!p.allowed_capabilities.includes("clipboard") || !p.unattended_clipboard_allowed) lacks.push("clipboard text");
     if (lacks.length) {
-      found.push({ code: "rule_rights", on: "server", title: `Its group's policy does not allow ${lacks.join(" and ")}`, fix: `Edit the policy "${p.name}" and allow it.` });
+      found.push({ code: "rule_rights", on: "server", title: `Its group's policy does not allow ${lacks.join(" and ")}`, fix: `Press ${FULL_CONTROL}, or edit the policy "${p.name}" and allow it.` });
     }
   }
   return found;
@@ -133,7 +131,7 @@ export function missing(d: Device, server: { version: string; policy?: Policy })
 
 /** What to know about a computer that is no reason against it. */
 export function remarks(d: Device): string[] {
-  if (d.connection !== "app" || !d.last_seen_at || (d.readiness?.screen === "unknown" && d.capabilities.length === 0)) return [];
+  if (!d.last_seen_at || (d.readiness?.screen === "unknown" && d.capabilities.length === 0)) return [];
   const said: string[] = [];
   if (d.platform === "macos") said.push("After a restart someone has to sign in there before it can be reached, and \"Start Remvanta when I sign in to this computer\" must be on in its Settings. This page cannot see that switch.");
   if (d.platform === "linux" && hasService(d)) said.push("This is about the screen it shows now. If its sign-in screen uses Wayland, it cannot be reached after a restart: try one.");

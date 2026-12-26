@@ -124,7 +124,9 @@ h3 { font-size: 14px; line-height: 22px; font-weight: 600; }
 .badge.danger { background: var(--danger-bg); color: var(--danger); }
 .badge.info { background: var(--info-bg); color: var(--info); }
 .badge.offline { background: var(--offline-bg); color: var(--offline); }
-:root:not([data-theme="dark"]) .badge.offline { color: #4b5563; }
+/* Darker in light only. The system's dark setting counts too, unless the person chose light. */
+:root[data-theme="light"] .badge.offline { color: #4b5563; }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .badge.offline { color: #4b5563; } }
 
 /* ---------------------------------------------------------------- panels and tables */
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-panel); min-width: 0; }
@@ -219,7 +221,7 @@ dialog[open] { display: flex; flex-direction: column; }
   .topbar { padding: 0 16px; }
   .topbar .menu-button { display: inline-flex; }
   .content { padding: 20px 16px; }
-  .counts, .counts.five { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .counts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .split { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 600px) {
@@ -259,6 +261,8 @@ dialog[open] { display: flex; flex-direction: column; }
 .transfer progress { width: 120px; }
 .transfer .bad { color: var(--danger); }
 .break { overflow-wrap: anywhere; }
+.banner.allow { flex-wrap: wrap; align-items: center; }
+.banner.allow > .grow { flex: 1 1 260px; }
 .lacks { display: grid; gap: 10px; }
 .lacks li { display: grid; gap: 2px; }
 .lacks .primary-text { font-weight: 600; }
@@ -278,22 +282,25 @@ dialog[open] { display: flex; flex-direction: column; }
 .stage video.hidden { display: none; }
 /* A computer with the Remvanta app: the picture is a video, and the stage takes the keyboard while it is controlled. */
 .stage.screen:focus-visible { outline-offset: -2px; }
-.stage.screen:fullscreen { border-radius: 0; }
-.stage.screen:fullscreen video { height: 100vh; max-height: 100vh; }
 .stage.screen.control video { touch-action: none; }
 .stage-note { display: grid; justify-items: center; gap: 8px; padding: 48px 24px; text-align: center; color: #c6ccd4; }
 .stage-note h2 { font-size: 18px; line-height: 26px; color: #ffffff; }
 .stage-note p { max-width: 52ch; }
-.stage-note .button { margin-top: 8px; }
-/* A computer reached by RDP or VNC: the stage has a fixed room, and the remote picture is fitted into it. */
-.stage.remote { height: max(360px, calc(100vh - 300px)); }
-.stage.remote:fullscreen { height: 100vh; border-radius: 0; }
-.stage.remote:focus-visible { outline-offset: -2px; }
-.stage.remote .remote-display { display: none; }
-.stage.remote.live .remote-display { display: block; }
-/* The remote computer draws its own pointer. */
-.stage.remote.live.control .remote-display { cursor: none; }
+.stage-note .button { margin-top: 8px; color: var(--text); }
 .textarea { height: auto; min-height: 120px; padding: 10px 12px; resize: vertical; }
-.address-grid { grid-template-columns: minmax(0, 3fr) minmax(0, 1fr); align-items: start; }
-.counts.five { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .verify-code { font-size: 18px; letter-spacing: 0.04em; }
+
+/* The screen of a computer in full screen: one line on top, and the picture takes the rest. */
+.screen-panel:fullscreen { display: flex; flex-direction: column; border: 0; border-radius: 0; }
+.screen-panel:fullscreen .panel-head { min-height: 44px; padding: 3px 12px; }
+.screen-panel:fullscreen .panel-head .row-wrap { max-height: 26px; row-gap: 12px; overflow: hidden; }
+.screen-panel:fullscreen .panel-head .button { flex: none; }
+.screen-panel:fullscreen .panel-head .select { height: 36px; }
+/* A narrow bar has room for its buttons only. That the connection is broken gets a line of its own,
+   below the bar: the buttons must not move under a finger. */
+@media (max-width: 860px) {
+  .screen-panel.broken:fullscreen .panel-head { position: relative; justify-content: flex-end; margin-bottom: 30px; }
+  .screen-panel.broken:fullscreen .panel-head .row-wrap { position: absolute; top: calc(100% + 1px); left: 0; right: 0; max-height: 30px; padding: 3px 12px; }
+}
+.screen-panel:fullscreen .stage { flex: 1; min-height: 0; border-radius: 0; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.screen-panel:fullscreen .stage video { height: 100%; max-height: 100%; }

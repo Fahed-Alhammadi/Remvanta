@@ -42,6 +42,14 @@ describe("what a computer lacks to be reached with nobody there", () => {
     expect(missing(good, { version: "0.10.0", ...only(["view", "control"]) })[0]!.title).not.toContain("keyboard");
     expect(codes({}, only(["view", "control", "clipboard"], { unattended_clipboard_allowed: false }))).toEqual(["rule_rights"]);
     expect(codes({}, { policy: undefined })).toEqual(["rule_unknown"]);
+    // Files and sound are said beside the list, with the button that allows them. A computer can be used without them.
+    expect(codes({}, only(["view", "control", "clipboard"]))).toEqual([]);
+  });
+
+  it("names the button that puts the rule right", () => {
+    const strict = missing({ ...good, unattended_allowed: false }, { version: "0.10.0", policy: { ...policy, allowed_capabilities: ["view"] } });
+    expect(strict.map((m) => m.code)).toEqual(["rule_asks", "rule_rights"]);
+    for (const m of strict) expect(m.fix).toContain('Press "Allow full control of your computers"');
   });
 
   it("asks a Mac for no service, and says what a restart means there", () => {
@@ -58,9 +66,8 @@ describe("what a computer lacks to be reached with nobody there", () => {
     expect(codes({ platform: "linux", os_version: "Debian 13 (service)", readiness: { screen: "granted", control: "unknown", audio: "unknown" } })).toEqual([]);
   });
 
-  it("says one thing about a computer that never reported, or that has no app", () => {
+  it("says one thing about a computer that never reported", () => {
     expect(codes({ last_seen_at: undefined, unattended_enabled: false, status: "OFFLINE", readiness: undefined, agent_version: "" })).toEqual(["never_seen"]);
-    expect(codes({ connection: "rdp", platform: "other", last_seen_at: undefined, unattended_enabled: false })).toEqual(["no_app"]);
   });
 
   it("calls no app old when the server or the app has no release number", () => {

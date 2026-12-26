@@ -25,6 +25,13 @@ function AuthCard({ info, title, children, wide }: { info?: ServerInfo; title: s
   );
 }
 
+/** For whoever lost the password or the second step. The owner's command replaces both. */
+function WayBackIn() {
+  return (
+    <p className="auth-foot">Lost your password or your second step? Ask an owner of this server to invite you again. If you are the owner, run "<span className="mono">docker exec remvanta remvanta reset-owner</span>" on the server.</p>
+  );
+}
+
 export function SignIn({ info, onState }: { info: ServerInfo; onState: (s: AuthState) => void }) {
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
@@ -56,7 +63,7 @@ export function SignIn({ info, onState }: { info: ServerInfo; onState: (s: AuthS
         <Button variant="primary" type="submit" busy={busy && !withPasskey} disabled={!identifier || !password || busy}>Sign in</Button>
         {passkeysAvailable() && <Button icon="lock" busy={withPasskey} disabled={busy} onClick={() => void passkey()}>Use a passkey</Button>}
       </form>
-      <p className="auth-foot">Forgot your password? Ask an owner of this server to invite you again.</p>
+      <WayBackIn />
     </AuthCard>
   );
 }
@@ -91,6 +98,7 @@ export function VerifyIdentity({ info, onState, onCancel }: { info: ServerInfo; 
           <button type="button" className="link right" onClick={onCancel}>Cancel</button>
         </div>
       </form>
+      <WayBackIn />
     </AuthCard>
   );
 }
@@ -213,6 +221,72 @@ export function AcceptInvitation({ info }: { info?: ServerInfo }) {
     <AuthCard info={info} title="Choose a password">
       <form onSubmit={submit}>
         <FormError error={error} />
+        <Field label="New password" hint="At least 12 characters." error={error?.fields.password}>
+          <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" minLength={12} autoFocus />
+        </Field>
+        <Field label="New password again" error={mismatch ? "The two passwords are not the same." : undefined}>
+          <input className="input" type="password" value={again} onChange={(e) => setAgain(e.target.value)} autoComplete="new-password" aria-invalid={mismatch} />
+        </Field>
+        <Button variant="primary" type="submit" busy={busy} disabled={password.length < 12 || password !== again}>Set password</Button>
+      </form>
+    </AuthCard>
+  );
+}
+
+/**
+ * Opened from the link that `remvanta reset-owner` prints on the server. As with an invitation the token is after the #.
+ * It is taken out of the address at once, so it does not stay in the browser's history.
+ */
+export function ResetOwner({ info }: { info?: ServerInfo }) {
+  const [token, setToken] = useState(() => window.location.hash.slice(1));
+  const [password, setPassword] = useState("");
+  const [again, setAgain] = useState("");
+  const [done, setDone] = useState(false);
+  const { busy, error, run, clear } = useAction();
+  const mismatch = again !== "" && again !== password;
+  useEffect(() => {
+    const take = () => {
+      const given = window.location.hash.slice(1);
+      if (!given) return;
+      setToken(given);
+      window.history.replaceState(null, "", "/reset");
+    };
+    take();
+    // A newer link opened in the same tab changes only what is after the #, which loads nothing.
+    const renewed = () => { take(); clear(); };
+    window.addEventListener("hashchange", renewed);
+    return () => window.removeEventListener("hashchange", renewed);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const submit = (e: FormEvent) => {
+    e.preventDefault();
+    void run(async () => {
+      await api.post("/owner-reset", { token, password });
+      setDone(true);
+    });
+  };
+  if (done) {
+    return (
+      <AuthCard info={info} title="Your password is set">
+        <p>Sign in with your username and the new password. Then you set up your second step.</p>
+        {/* A full load: whoever was signed in here before is signed out now. */}
+        <Button variant="primary" onClick={() => window.location.assign("/")}>Go to sign in</Button>
+      </AuthCard>
+    );
+  }
+  if (token.length < 20) {
+    return (
+      <AuthCard info={info} title="This link is not complete">
+        <p>Open the full link that the server printed. For a new one, run the command again.</p>
+        <Button onClick={() => window.location.assign("/")}>Go to sign in</Button>
+      </AuthCard>
+    );
+  }
+  return (
+    <AuthCard info={info} title="Set a new password">
+      <form onSubmit={submit}>
+        <p>This signs you out everywhere and removes your passkeys, authenticator and recovery codes. You set up a new second step next.</p>
+        <FormError error={error && !error.fields.password ? error : undefined} />
         <Field label="New password" hint="At least 12 characters." error={error?.fields.password}>
           <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" minLength={12} autoFocus />
         </Field>

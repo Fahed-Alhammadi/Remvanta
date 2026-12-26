@@ -13,13 +13,14 @@ Settings has a second switch under "Update automatically": **Install updates wit
 - **On:** the app puts the downloaded version in place and starts again by itself.
 
 Until a person touches the switch it follows the computer's use: on when "People in this computer's group can
-connect when nobody is here" is on for an added computer, off otherwise. A computer someone works at is not
+connect when nobody is here" is on for an added computer (since 0.11.0 the switch
+is called "Allow access to this computer"), off otherwise. A computer someone works at is not
 restarted under them unless they say so.
 
 The rules, which hold on every system:
 
-1. Never while someone is connected to this computer, is asking for it, or while this computer controls
-   another one. The version waits and goes in when the last session has ended.
+1. Never while someone is connected to this computer, or is asking for it. (Until 0.11.0 also: while this computer controls
+   another one.) The version waits and goes in when the last session has ended.
 2. The download is checked against the project's update key first, exactly as for a pressed restart.
 3. The app comes back with a window only when one was open. On Windows the installer shows nothing.
 4. A version is tried on the computer first, and one that does not work there is not installed

@@ -9,17 +9,17 @@ import { displayName, useSession } from "../session";
 import { Badge, Button, Check, CopyButton, Dialog, Empty, LoadError, MoreRows, PageHead, SkeletonRows, StaleNote } from "../ui";
 
 const events = [
-  "auth.login", "auth.mfa", "account.mfa_enabled", "account.password_changed",
+  "auth.login", "auth.mfa", "auth.step_up", "account.mfa_enabled", "account.password_changed",
   "viewer.registered", "session.requested", "session.unattended", "session.approved", "session.clipboard", "session.file", "session.declined", "session.connected", "session.ended", "session.expired", "session.failed", "session.revoked",
   "device.enrolled", "device.updated", "device.revoked", "enrollment.created",
   "group.created", "group.updated", "group.deleted", "group.members_changed", "policy.created", "policy.updated",
-  "user.invited", "user.invitation_accepted", "user.updated", "audit.exported", "owner.created",
+  "user.invited", "user.invitation_accepted", "user.updated", "audit.exported", "owner.created", "owner.reset_link", "owner.reset",
 ];
 const ranges: [string, string][] = [["today", "Today"], ["7d", "Last 7 days"], ["30d", "Last 30 days"], ["all", "All time"]];
 const outcomes = { success: ["success", "check", "Success"], failure: ["danger", "failed", "Failed"], denied: ["warning", "alert", "Denied"] } as const;
 
 export function Audit() {
-  const { isAdmin } = useSession();
+  const { isAdmin, simple } = useSession();
   const [params, setParams] = useQueryState();
   const range = params.get("range") ?? "7d";
   const event = params.get("event") ?? "";
@@ -52,7 +52,7 @@ export function Audit() {
           <select className="select auto" aria-label="Outcome" value={outcome} onChange={(e) => setParams({ outcome: e.target.value })}>
             <option value="">All outcomes</option><option value="success">Success</option><option value="failure">Failed</option><option value="denied">Denied</option>
           </select>
-          {isAdmin && (
+          {isAdmin && !simple && (
             <select className="select auto" aria-label="User" value={actor} onChange={(e) => setParams({ actor: e.target.value })}>
               <option value="">All users</option>
               {(users.data ?? []).map((u) => <option key={u.id} value={u.id}>{displayName(u)}</option>)}
