@@ -75,6 +75,6 @@ const pair = (file, height, parts) => draw(`<div id="c" style="width: 1192px; pa
     style="position: absolute; width: ${width}px; left: ${-left}px; top: ${-top}px"></div></div>`).join('')}
 </div>`, file)
 await pair('decide.png', 262, [['screenshots/desktop/linux/04-this-computer.png', 740, 98, 320, 180], ['screenshots/desktop/linux/05-request.png', 460, -42, 4]])
-await pair('direct.png', 246, [['screenshots/desktop/linux/09-direct-this-computer.png', 740, 98, 92], ['screenshots/desktop/linux/10-direct-computers.png', 740, 98, 46]])
+await pair('direct.png', 246, [['screenshots/desktop/linux/09-direct-this-computer.png', 740, 98, 92], ['screenshots/desktop/linux/11-direct-found.png', 740, 98, 46]])
 
 await browser.close()

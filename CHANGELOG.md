@@ -4,6 +4,8 @@ Newest first.
 
 ## Unreleased
 
+## 0.10.0 (2026-12-26)
+
 **Computers on your network find each other.**
 
 **Before you update:** a computer with direct connections on now shows its name to its network, so that others can find it. They still need its

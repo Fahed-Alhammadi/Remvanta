@@ -29,7 +29,7 @@ wherever you are, without walking over to click "Accept", and without a company 
 computer once. After that you open it from a browser or from the app, and a computer with the app always shows
 that you are there.
 
-> **Status:** 0.9.0 is a preview for testing. One person has used it between two real computers over the internet, for
+> **Status:** 0.10.0 is a preview for testing. One person has used it between two real computers over the internet, for
 > about ten minutes, and no independent security review has been done. Do not rely on it for important computers yet.
 > [What has been tested](docs/tested.md) says exactly what was tried and what was not.
 
@@ -121,9 +121,9 @@ it on your network: choose **Connect** and type that password. [The guide](docs/
 
 ### Connect without a server
 
-<img src="docs/assets/direct.png" alt="Two parts of the app: direct connections turned on with an address and a password, and a saved computer with its Connect button" width="100%">
+<img src="docs/assets/direct.png" alt="Two parts of the app: direct connections turned on with an address and a password, and a computer that was found on the network with its Connect button" width="100%">
 
-- Type an address and a password once. After that, one click
+- Computers on your network find each other. Type the password once; after that, one click
 - A computer that is on your server too stays one entry. The address is used when the server is away
 - On your own network or over a VPN, with no account and no internet
 - Off until you turn it on. Addresses on the internet are refused
@@ -207,7 +207,7 @@ docker exec remvanta remvanta backup - > remvanta-backup.tar
 
 </details>
 
-The pictures show version 0.9.0, with simulated devices and test computers. [More screenshots](docs/screenshots.md)
+The pictures show version 0.10.0, with simulated devices and test computers. [More screenshots](docs/screenshots.md)
 
 ## Development
 

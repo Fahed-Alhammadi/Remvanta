@@ -6,6 +6,7 @@ on:
   pull_request:
   schedule:
     - cron: "17 3 * * 1" # weekly dependency audit
+  workflow_dispatch: # by hand: everything runs, for a release whose last commit changed only texts
 
 permissions:
   contents: read
@@ -15,6 +16,43 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # A change of only texts, the website or pictures proves nothing in the builds and tests: they are
+  # skipped then. A skipped job is no proof: a release needs a run in which they ran.
+  changes:
+    name: What changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # which commit passed last
+    outputs:
+      code: ${{ steps.look.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: sh scripts/only-texts.sh --test
+      - id: look
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A push is compared with the last commit that passed, not with the one before it: that one's
+          # run may have failed, or been cancelled by this push.
+          case "$EVENT" in
+            pull_request) BEFORE="$BASE" ;;
+            push) BEFORE="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=$GITHUB_REF_NAME&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // ""' || true)" ;;
+            *) BEFORE="" ;;
+          esac
+          code="code=true"
+          # Not known (by hand, on a schedule, a first push): everything runs.
+          if [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            code="$(git diff --name-only --no-renames "$BEFORE" HEAD | sh scripts/only-texts.sh)"
+          fi
+          echo "$code" | tee -a "$GITHUB_OUTPUT"
+
   docs:
     name: Docs
     runs-on: ubuntu-latest
@@ -28,6 +66,8 @@ jobs:
 
   server:
     name: Server
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -62,6 +102,8 @@ jobs:
 
   console:
     name: Web console
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     defaults:
@@ -87,6 +129,8 @@ jobs:
 
   image:
     name: Image
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -124,6 +168,8 @@ jobs:
 
   proof:
     name: Core proof (macOS)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: macos-latest
     timeout-minutes: 30
     defaults:
@@ -141,6 +187,8 @@ jobs:
 
   core:
     name: Core (Rust)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: macos-latest
     timeout-minutes: 45
     defaults:
@@ -159,6 +207,8 @@ jobs:
 
   desktop-macos:
     name: Desktop app on a Mac (build, checks and the Mac-only code)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # Xcode 27 is required; macos-latest only has Xcode 26.
     runs-on: xcode-27
     timeout-minutes: 90
@@ -186,6 +236,8 @@ jobs:
 
   desktop-app:
     name: Desktop app on Linux (build, checks and end-to-end tests)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -216,6 +268,8 @@ jobs:
 
   desktop-windows:
     name: Desktop app on Windows (build, installer and first start)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # Builds the app and its installer on Windows, as the release does, then installs it
     # and checks that its first page appears. No session is tried here.
     runs-on: windows-latest
@@ -247,6 +301,8 @@ jobs:
 
   core-linux:
     name: Core on Linux (the test agent, a browser controlling it, the core's updater)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -280,6 +336,8 @@ jobs:
 
   core-windows:
     name: Core on Windows (tests)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     # Paths, file locks and line endings differ on Windows; the core's tests run there too.
     runs-on: windows-latest
     timeout-minutes: 60
@@ -299,6 +357,8 @@ jobs:
 
   audit:
     name: Dependency audit
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
