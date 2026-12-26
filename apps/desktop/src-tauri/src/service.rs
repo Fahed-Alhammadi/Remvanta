@@ -45,7 +45,7 @@ pub enum Word {
     Files(bool),
     /// An administrator lets the service forget its server. It names none.
     Leave,
-    /// An administrator changes direct connections of the service: one command a line.
+    /// An administrator changes direct connections of the service at a terminal: one command a line.
     Direct,
     /// Windows: an administrator lets other computers reach the app, or takes that back.
     Firewall(bool),
@@ -170,15 +170,21 @@ pub fn works(version: &str, helper: bool, screen: bool, status: Option<&Status>)
 
 /// Reads the role from the arguments (without the program's own name).
 pub fn word(arguments: &[String]) -> Word {
-    // `--ask` is an option of adding the PC (see `asks`) and `--talk=` how the app is spoken
-    // with (see `direct`): not among the words.
+    // `--ask` and `--server-key=` are options of adding the PC (see `asks` and `server_key`) and
+    // `--talk=` how the app is spoken with (see `direct`): not among the words.
     let rest: Vec<String> = arguments
         .iter()
         .skip(1)
-        .filter(|argument| *argument != "--ask" && *argument != NO_FILES && *argument != NO_WAIT && !argument.starts_with("--talk="))
+        .filter(|argument| *argument != "--ask" && *argument != NO_FILES && *argument != NO_WAIT)
+        .filter(|argument| !argument.starts_with("--talk=") && !argument.starts_with(SERVER_KEY))
         .cloned()
         .collect();
     let rest = rest.as_slice();
+    // A key that cannot be followed is never left out: it says which server is the right one.
+    let keys: Vec<&str> = arguments.iter().filter_map(|argument| argument.strip_prefix(SERVER_KEY)).collect();
+    if !keys.is_empty() && !(keys.len() == 1 && is_key(keys[0]) && rest.first().is_some_and(|server| hands_over(server))) {
+        return Word::Wrong("--server-key= takes the key of the server, once, and only with an address that has a code.");
+    }
     match arguments.first().map(String::as_str) {
         Some("service") => Word::Service,
         Some("helper") => Word::Helper,
@@ -187,7 +193,7 @@ pub fn word(arguments: &[String]) -> Word {
         Some("service-uninstall") => Word::Uninstall,
         Some("service-join") => match rest {
             [server] if names_a_server(server) => Word::Join { server: server.clone(), name: None },
-            [server, name] if names_a_server(server) && !name.trim().is_empty() => {
+            [server, name] if names_a_server(server) && !name.trim().is_empty() && !name.starts_with("--") => {
                 Word::Join { server: server.clone(), name: Some(name.clone()) }
             }
             _ => Word::Wrong("usage: remvanta service-join <your server's address> [name]"),
@@ -216,7 +222,7 @@ pub fn word(arguments: &[String]) -> Word {
             [] => Word::Setup { server: None, name: None },
             [server] if server.trim().is_empty() => Word::Setup { server: None, name: None },
             [server] if names_a_server(server) => Word::Setup { server: Some(server.clone()), name: None },
-            [server, name] if names_a_server(server) => {
+            [server, name] if names_a_server(server) && !name.starts_with("--") => {
                 Word::Setup { server: Some(server.clone()), name: Some(name.clone()).filter(|name| !name.trim().is_empty()) }
             }
             _ => Word::Wrong("usage: remvanta service-setup [<your server's address> [name]]"),
@@ -236,12 +242,46 @@ pub const NO_HTTPS: &str = "Without https this PC is added by an administrator i
 /// service that was set up for nothing would only be in the way. `wait`: whoever runs the command
 /// waits for the answer, and can be asked for the last word.
 pub fn can_be_asked(server: &str, wait: bool) -> Result<(), String> {
-    let plain = !server.contains('#') && server.trim_start().to_ascii_lowercase().starts_with("http://");
+    let plain = !hands_over(server) && server.trim_start().to_ascii_lowercase().starts_with("http://");
     if plain && !wait { Err(NO_HTTPS.into()) } else { Ok(()) }
 }
 
 /// The PC is added with files turned off, as the app that hands it over had them.
 pub const NO_FILES: &str = "--no-files";
+
+/// The signing key the server must show: the one the app that hands its PC over knows. Over plain http
+/// nothing else says that it is the same server.
+const SERVER_KEY: &str = "--server-key=";
+
+/// The key on an administrator's command line, or empty.
+pub fn server_key(arguments: &[String]) -> &str {
+    arguments.iter().find_map(|argument| argument.strip_prefix(SERVER_KEY)).unwrap_or_default()
+}
+
+fn is_key(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '-' | '_' | '='))
+}
+
+/// Whether an address has a code behind it: with one an app hands its own PC over.
+pub fn hands_over(server: &str) -> bool {
+    server.contains('#')
+}
+
+/// Whether an identity that a removed service left here has to go before the service is set up for `server`.
+/// The identity stays when a service is removed, so that it can come back as the same PC. But set up for
+/// another server, or in the place of the app's own entry, it would be refused because the PC is "already added",
+/// and the app would stop sharing the PC for a service that is somewhere else.
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
+pub fn left_behind(identity: &str, server: &str) -> bool {
+    let identity: serde_json::Value = serde_json::from_str(identity).unwrap_or_default();
+    let plain = |address: &str| address.trim().trim_end_matches('/').to_ascii_lowercase();
+    // A bare name means https, as for the core.
+    let same = |address: &str| {
+        let kept = plain(identity["server"].as_str().unwrap_or_default());
+        kept == plain(address) || kept == format!("https://{}", plain(address))
+    };
+    identity["device_id"].is_string() && (hands_over(server) || !same(server))
+}
 
 /// Whether a word can be a server's address, so that a mistyped option is not taken for one.
 /// The core checks the address itself.
@@ -428,6 +468,22 @@ const FIRST_THAT_ASKS: &str = "0.11.0";
 /// version does, also while that still carries the number of the last release.
 pub fn knows_asking(version: &str, own: &str) -> bool {
     version == own || crate::trial::at_least(version, FIRST_THAT_ASKS)
+}
+
+/// Whether the service's own program repairs it. Only an administrator can change that one, so it goes before
+/// this app's. `there`: the version its file says, if there is one. One of this program's own version counts, as in `knows_asking`.
+pub fn repairs_itself(there: Option<&str>, own: &str) -> bool {
+    let at_least = crate::trial::at_least;
+    there.is_some_and(|there| at_least(there, FIRST_THAT_ASKS) || (at_least(there, own) && at_least(own, there)))
+}
+
+/// Lets an administrator start the service again, or set it up again where it is gone.
+pub fn repair() -> Result<(), String> {
+    #[cfg(any(windows, target_os = "linux"))]
+    let there = system::installed_version();
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let there: Option<String> = None;
+    administer(repairs_itself(there.as_deref(), VERSION), "service-setup")
 }
 
 /// Whether the service can be told now to forget its server. An older program takes the word for a start of
@@ -636,14 +692,20 @@ fn wish(capability: &str) -> Option<&'static str> {
 }
 
 /// What the app starts as an administrator to let the service take the PC over: the
-/// setup step with the line the server gave. None for a line that is not one word, which
-/// could smuggle another option in.
-pub fn take_over_arguments(line: &str, unattended: bool, files: bool) -> Option<String> {
+/// setup step with the line the server gave, and the key this app knows that server by. None for a line
+/// that is not one word, which could smuggle another option in, and for a server without https whose key
+/// is not known.
+pub fn take_over_arguments(line: &str, key: &str, unattended: bool, files: bool) -> Option<String> {
     let (address, code) = line.split_once('#')?;
     let plain = |text: &str| !text.is_empty() && text.chars().all(|c| c.is_ascii_graphic() && c != '"' && c != '#');
     let web = address.starts_with("https://") || address.starts_with("http://");
+    let key = match key {
+        "" if address.starts_with("https://") => String::new(),
+        key if is_key(key) => format!(" {SERVER_KEY}{key}"),
+        _ => return None,
+    };
     (web && plain(address) && plain(code))
-        .then(|| format!("service-setup {line}{}{}", if unattended { "" } else { " --ask" }, if files { "" } else { " --no-files" }))
+        .then(|| format!("service-setup {line}{key}{}{}", if unattended { "" } else { " --ask" }, if files { "" } else { " --no-files" }))
 }
 
 /// What the app starts as an administrator to set the service up and let it ask this server to add
@@ -1010,9 +1072,17 @@ mod tests {
     #[test]
     fn the_app_hands_the_servers_line_to_the_setup_step() {
         assert_eq!(
-            take_over_arguments("https://remote.example.com#ABCD-EFGH", true, true).as_deref(),
+            take_over_arguments("https://remote.example.com#ABCD-EFGH", "", true, true).as_deref(),
             Some("service-setup https://remote.example.com#ABCD-EFGH")
         );
+        assert_eq!(
+            take_over_arguments("http://192.168.1.20:8080#ABCD", "q-_+/9=", true, false).as_deref(),
+            Some("service-setup http://192.168.1.20:8080#ABCD --server-key=q-_+/9= --no-files")
+        );
+        assert_eq!(take_over_arguments("http://192.168.1.20:8080#ABCD", "", true, true), None, "nothing says that it is the same server");
+        for bad in ["a b", "a\"", "a#", " "] {
+            assert_eq!(take_over_arguments("https://r.example#AB", bad, true, true), None, "{bad:?}");
+        }
         for bad in [
             "",
             "https://a.example#X /SERVICE",
@@ -1021,8 +1091,53 @@ mod tests {
             "service-uninstall#x",
             "https://a.example#X\ty",
         ] {
-            assert_eq!(take_over_arguments(bad, true, true), None, "{bad:?}");
+            assert_eq!(take_over_arguments(bad, "", true, true), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn every_option_the_app_gives_is_known_and_none_becomes_the_name() {
+        let line = "https://r.example#AB";
+        let read = |said: Option<String>| word(&said.unwrap().split_whitespace().map(str::to_owned).collect::<Vec<_>>());
+        for (unattended, files) in [(true, true), (false, true), (true, false), (false, false)] {
+            let setup = |server: &str| Word::Setup { server: Some(server.into()), name: None };
+            assert_eq!(read(take_over_arguments(line, "Ab_1", unattended, files)), setup(line));
+            assert_eq!(read(ask_arguments("https://r.example", unattended, files)), setup("https://r.example"));
+            let join = Word::Join { server: "https://r.example".into(), name: None };
+            assert_eq!(read(ask_again_arguments("https://r.example", unattended, files)), join);
+        }
+        for first in ["service-setup", "service-join"] {
+            assert!(matches!(word(&arguments(&[first, line, "--no-file"])), Word::Wrong(_)), "a mistyped option is no name");
+        }
+    }
+
+    #[test]
+    fn the_key_of_the_server_is_followed_or_the_command_is_refused() {
+        let line = "http://r.example#AB";
+        let given = arguments(&["service-join", line, "Front desk", "--server-key=Ab_1"]);
+        assert_eq!(word(&given), Word::Join { server: line.into(), name: Some("Front desk".into()) });
+        assert_eq!(server_key(&given), "Ab_1");
+        assert_eq!(server_key(&arguments(&["service-join", line])), "");
+        for wrong in [
+            &["service-join", line, "--server-key="][..],
+            &["service-setup", line, "--server-key=a b"],
+            &["service-setup", line, "--server-key=a", "--server-key=b"],
+            &["service-setup", line, "--server-key", "a"],
+            &["service-setup", line, "--server-key"],
+            &["service-setup", "https://r.example", "--server-key=a"],
+            &["service-setup", "--server-key=a"],
+        ] {
+            assert!(matches!(word(&arguments(wrong)), Word::Wrong(_)), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn a_service_is_repaired_with_its_own_program_where_that_can() {
+        assert!(repairs_itself(Some("0.11.0"), "0.12.0") && repairs_itself(Some("0.12.0.0"), "0.11.0"));
+        assert!(repairs_itself(Some("0.10.0.0"), "0.10.0"), "a build of this version before its release");
+        assert!(
+            !repairs_itself(Some("0.10.0"), "0.11.0") && !repairs_itself(None, "0.11.0") && !repairs_itself(Some("nonsense"), "0.11.0")
+        );
     }
 
     #[test]
@@ -1161,7 +1276,7 @@ mod tests {
     #[test]
     fn a_pc_whose_person_is_asked_stays_that_way_when_the_service_takes_over() {
         assert_eq!(
-            take_over_arguments("https://r.example#AB", false, false).as_deref(),
+            take_over_arguments("https://r.example#AB", "", false, false).as_deref(),
             Some("service-setup https://r.example#AB --ask --no-files")
         );
         let asked = arguments(&["service-setup", "https://r.example#AB", "--ask"]);
@@ -1228,5 +1343,16 @@ mod tests {
     #[test]
     fn with_nobody_to_ask_a_request_that_needs_a_yes_is_refused() {
         assert!(!ANSWER_WHEN_ASKED);
+    }
+
+    #[test]
+    fn what_a_removed_service_left_makes_room_for_another_server_only() {
+        let kept = r#"{"server":"https://a.example","device_id":"01a2b3c4-0000-7000-8000-000000000001"}"#;
+        assert!(left_behind(kept, "https://b.example"));
+        assert!(left_behind(kept, "https://a.example#ABCD-EFGH"), "the app hands its own entry over");
+        assert!(!left_behind(kept, "https://a.example/"), "it comes back as the same PC");
+        assert!(!left_behind(kept, "A.example"));
+        assert!(!left_behind(r#"{"server":"https://a.example","device_id":null}"#, "https://b.example"), "on no server");
+        assert!(!left_behind("", "https://b.example"), "never set up here");
     }
 }

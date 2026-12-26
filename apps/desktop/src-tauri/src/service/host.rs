@@ -74,6 +74,12 @@ pub fn write_status(file: &Path, status: &Status) -> bool {
     std::fs::write(&draft, serde_json::to_vec(status).unwrap_or_default()).is_ok() && std::fs::rename(&draft, file).is_ok()
 }
 
+/// Writes a file in one step: whoever looks for it finds all of it or nothing.
+fn put(file: &Path, text: &str) -> std::io::Result<()> {
+    let draft = file.with_extension("new");
+    std::fs::write(&draft, text).and_then(|()| std::fs::rename(&draft, file))
+}
+
 fn tell_status(file: &Path, status: &Status, told: &mut Option<Status>) {
     if told.as_ref() != Some(status) && write_status(file, status) {
         *told = Some(status.clone());
@@ -114,26 +120,39 @@ fn asked_server(wish: &serde_json::Value) -> Option<&str> {
     wish["server"].as_str().or_else(|| wish["line"].as_str())
 }
 
-fn start_join(engine: &Engine, value: &serde_json::Value, was: Option<Uuid>) -> Option<Joining> {
+/// What the core is told to do for a request. `mark`: what an asking one carries.
+fn join_command(value: &serde_json::Value, mark: &str) -> Option<Command> {
     let server = asked_server(value)?.to_owned();
     let name = value["name"].as_str().unwrap_or_default().to_owned();
     let unattended = value["unattended"].as_bool().unwrap_or(true);
-    let asks = !server.contains('#');
-    // Before the PC can be reached at all.
-    if value["files"] == false {
+    Some(if super::hands_over(&server) {
+        // An app from before 0.11 names no key.
+        let server_key = value["server_key"].as_str().unwrap_or_default().to_owned();
+        Command::Join { line: server, name, unattended, server_key }
+    } else {
+        Command::AskToJoin { server, name, unattended, request: mark.to_owned() }
+    })
+}
+
+fn start_join(engine: &Engine, value: &serde_json::Value, was: Option<Uuid>, works: bool) -> Option<Joining> {
+    let request = Uuid::new_v4().simple().to_string();
+    let command = join_command(value, &request)?;
+    let (asks, unattended) = match &command {
+        Command::AskToJoin { unattended, .. } => (true, *unattended),
+        Command::Join { unattended, .. } => (false, *unattended),
+        _ => return None,
+    };
+    // Before the PC can be reached at all. Not on one that is added and works: there the request is refused, and
+    // nothing may change.
+    if value["files"] == false && !works {
         engine.send(Command::SetFiles { enabled: false });
     }
-    let request = Uuid::new_v4().simple().to_string();
-    if asks {
-        engine.send(Command::AskToJoin { server, name, unattended, request: request.clone() });
-    } else {
-        engine.send(Command::Join { line: server, name, unattended });
-    }
+    engine.send(command);
     Some(Joining { since: Instant::now(), was, unattended, asks, request, told: false, confirming: false, problem: String::new() })
 }
 
-/// A PC that is added may ask again only once its server has refused it, and a helper that has
-/// just started does not know that yet. The request waits for it.
+/// A PC that is added may be added anew only once its server has refused it or keeps it as an app only,
+/// and a helper that has just started does not know that yet. The request waits for it.
 #[derive(Default)]
 struct Before {
     since: Option<Instant>,
@@ -143,9 +162,8 @@ impl Before {
     /// A server that knows no reason is believed after its third no, which takes about 40 seconds.
     const AT_MOST: Duration = Duration::from_secs(45);
 
-    /// `asks`: with an address. A line with a code is taken whatever the old server says.
-    fn waits(&mut self, asks: bool, status: &Status, now: Instant) -> bool {
-        let known = !status.version.is_empty() && (!asks || !status.enrolled || status.online || !status.removed.is_empty());
+    fn waits(&mut self, status: &Status, now: Instant) -> bool {
+        let known = !status.version.is_empty() && (!status.enrolled || status.online || !status.removed.is_empty());
         if known || now.duration_since(*self.since.get_or_insert(now)) >= Self::AT_MOST {
             self.since = None;
             return false;
@@ -163,11 +181,11 @@ fn take_join(folder: &Path, engine: &Engine, waiting: &mut Option<Joining>, befo
     // What came of the last try counts no more.
     status.problem = String::new();
     let wish: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-    if before.waits(asked_server(&wish).is_some_and(|server| !server.contains('#')), status, Instant::now()) {
+    if before.waits(status, Instant::now()) {
         return;
     }
     let _ = std::fs::remove_file(&request);
-    if let Some(joining) = start_join(engine, &wish, status.device_id) {
+    if let Some(joining) = start_join(engine, &wish, status.device_id, status.enrolled && status.removed.is_empty()) {
         *waiting = Some(joining);
     }
 }
@@ -198,9 +216,14 @@ pub fn same_code_question(code: &str) -> String {
 }
 
 fn answer_join(folder: &Path, value: serde_json::Value) {
-    // In one step: the command that waits must not find half an answer.
-    let (draft, answer) = (folder.join("join-result.new"), folder.join("join-result.json"));
-    let _ = std::fs::write(&draft, value.to_string()).and_then(|()| std::fs::rename(&draft, &answer));
+    let _ = put(&folder.join("join-result.json"), &value.to_string());
+}
+
+/// What an administrator's command leaves for the helper to add the PC. `arguments`: the command's own.
+fn join_request(server: &str, name: Option<&str>, ask: bool, arguments: &[String]) -> serde_json::Value {
+    // "line" is what the service up to 0.10 reads: it can still be the one that runs.
+    serde_json::json!({ "server": server, "line": server, "name": name.unwrap_or_default(), "unattended": !ask,
+        "files": !arguments.iter().any(|word| word == super::NO_FILES), "server_key": super::server_key(arguments) })
 }
 
 /// Adds the computer to a server. The helper does it, not the administrator's command:
@@ -219,11 +242,8 @@ pub fn join(
     let (request, answer) = (folder.join("join.json"), folder.join("join-result.json"));
     let _ = std::fs::remove_file(&answer);
     let _ = std::fs::remove_file(folder.join("confirm.json"));
-    // "line" is what the service up to 0.10 reads: it can still be the one that runs.
-    let text = serde_json::json!({ "server": server, "line": server, "name": name.unwrap_or_default(), "unattended": !ask,
-        "files": !std::env::args().any(|word| word == super::NO_FILES) })
-    .to_string();
-    std::fs::write(&request, text).map_err(|e| format!("{}: {e} (run this as an administrator)", request.display()))?;
+    let wish = join_request(server, name, ask, &std::env::args().collect::<Vec<_>>());
+    put(&request, &wish.to_string()).map_err(|e| format!("{}: {e} (run this as an administrator)", request.display()))?;
     // The helper may first have to hear whether the server still knows this PC (`Before`).
     let mut until = Instant::now() + Before::AT_MOST + Duration::from_secs(45);
     while Instant::now() < until {
@@ -245,7 +265,7 @@ pub fn join(
                 }
                 let word = same(code);
                 let said = serde_json::json!({ "same": matches!(word, Ok(true)), "code": code }).to_string();
-                std::fs::write(folder.join("confirm.json"), said).map_err(|e| e.to_string())?;
+                put(&folder.join("confirm.json"), &said).map_err(|e| e.to_string())?;
                 word?;
                 until = Instant::now() + Duration::from_secs(60);
                 continue;
@@ -262,9 +282,20 @@ pub fn join(
 }
 
 /// One of the administrator's switches: `unattended` ("connect when nobody is here") or `files`. The
-/// helper holds the PC's identity, so the wish is left for it, as with adding the PC.
-pub fn set(folder: &Path, what: &str, on: bool) -> Result<String, String> {
-    leave_wish(folder, &serde_json::json!({ what: on }), Duration::from_secs(15))?;
+/// helper holds the PC's identity, so the wish is left for it, as with adding the PC. `stands`: whether the
+/// helper says that the switch is as asked. `at_most`: how long each of the two steps may take.
+pub fn set(folder: &Path, what: &str, on: bool, stands: impl Fn() -> bool, at_most: Duration) -> Result<String, String> {
+    let failed = folder.join(NOT_KEPT);
+    let _ = std::fs::remove_file(&failed);
+    leave_wish(folder, &serde_json::json!({ what: on }), at_most)?;
+    if !comes_true(stands, at_most) {
+        return Err("The service does not say that the switch has changed. Its log may say why.".into());
+    }
+    // The core says that first, and then how it stands now.
+    if let Ok(why) = std::fs::read_to_string(&failed) {
+        let _ = std::fs::remove_file(&failed);
+        return Err(format!("The switch could not be saved, so it may be as before after a restart. {why}"));
+    }
     Ok(match (what, on) {
         ("files", true) => "Whoever connects can use the files of the person signed in here.",
         ("files", false) => "Nobody who connects can use files on this PC.",
@@ -274,16 +305,34 @@ pub fn set(folder: &Path, what: &str, on: bool) -> Result<String, String> {
     .into())
 }
 
+/// Where the helper says that a switch could not be saved.
+const NOT_KEPT: &str = "set-failed";
+
+/// Whether the service says that one of the switches is so. Without a version it has not said anything yet.
+pub fn stands(status: Option<&Status>, what: &str, on: bool) -> bool {
+    status.filter(|status| !status.version.is_empty()).is_some_and(|status| match what {
+        "files" => status.files == Some(on),
+        _ => status.unattended == on,
+    })
+}
+
+fn comes_true(so: impl Fn() -> bool, at_most: Duration) -> bool {
+    let started = Instant::now();
+    while !so() {
+        if started.elapsed() > at_most {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
+
 /// Lets the PC forget its server. `added`: whether the helper still says that it is on one. `at_most`: how long
 /// each of the two steps may take.
 pub fn leave(folder: &Path, added: impl Fn() -> bool, at_most: Duration) -> Result<String, String> {
     leave_wish(folder, &serde_json::json!({ "leave": true }), at_most)?;
-    let started = Instant::now();
-    while added() {
-        if started.elapsed() > at_most {
-            return Err("The service still says that this PC is added. Its log may say why.".into());
-        }
-        std::thread::sleep(Duration::from_millis(100));
+    if !comes_true(|| !added(), at_most) {
+        return Err("The service still says that this PC is added. Its log may say why.".into());
     }
     Ok("This PC has forgotten its server. Its entry on the server's web page has to be removed there.".into())
 }
@@ -291,7 +340,7 @@ pub fn leave(folder: &Path, added: impl Fn() -> bool, at_most: Duration) -> Resu
 /// Leaves a request for the helper, and waits until it has taken it.
 fn leave_wish(folder: &Path, wish: &serde_json::Value, at_most: Duration) -> Result<(), String> {
     let file = folder.join("set.json");
-    std::fs::write(&file, wish.to_string()).map_err(|e| format!("{}: {e} (run this as an administrator)", file.display()))?;
+    put(&file, &wish.to_string()).map_err(|e| format!("{}: {e} (run this as an administrator)", file.display()))?;
     let started = Instant::now();
     while started.elapsed() < at_most {
         if !file.exists() {
@@ -475,7 +524,10 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
             }
             // About a session: it says nothing about the PC being added.
             Ok(Event::Error { session_id: Some(_), .. }) => {}
-            Ok(Event::Error { message, .. }) => {
+            Ok(Event::Error { code, message, .. }) => {
+                if code == "STORAGE" {
+                    let _ = put(&folder.join(NOT_KEPT), &message);
+                }
                 if let Some(now) = &mut joining {
                     if now.asks {
                         // The state that follows tells whether that was the end of it.
@@ -544,10 +596,11 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let wish = folder.join("set.json");
         let short = Duration::from_millis(300);
+        assert!(set(&folder, "files", false, || true, short).unwrap_err().contains("did not answer"));
         assert!(leave(&folder, || false, short).unwrap_err().contains("did not answer"), "no helper took it");
         assert!(!wish.exists(), "and none takes it later");
         // A helper that takes the wish, as this one's loop does.
-        let helper = |answer: bool| {
+        let taking = |command: &dyn Fn() -> Result<String, String>| {
             let taken = std::thread::spawn({
                 let wish = wish.clone();
                 move || {
@@ -556,29 +609,99 @@ mod tests {
                     }
                 }
             });
-            let done = leave(&folder, || answer, Duration::from_secs(2));
+            let done = command();
             taken.join().unwrap();
             done
         };
-        assert!(helper(false).is_ok());
-        assert!(helper(true).unwrap_err().contains("still says"));
+        let long = Duration::from_secs(2);
+        assert!(taking(&|| leave(&folder, || false, long)).is_ok());
+        assert!(taking(&|| leave(&folder, || true, long)).unwrap_err().contains("still says"));
+        // A switch, too, is done only when the service says so: that the wish was taken is not enough.
+        assert!(taking(&|| set(&folder, "unattended", false, || true, long)).unwrap().contains("Nobody connects"));
+        assert!(taking(&|| set(&folder, "unattended", false, || false, long)).unwrap_err().contains("does not say"));
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_switch_is_as_the_status_of_a_service_that_has_spoken_says() {
+        let said = Status { version: "0.11.0".into(), unattended: true, files: Some(false), ..Status::default() };
+        assert!(stands(Some(&said), "unattended", true) && !stands(Some(&said), "unattended", false));
+        assert!(stands(Some(&said), "files", false) && !stands(Some(&said), "files", true));
+        assert!(!stands(None, "unattended", false));
+        assert!(!stands(Some(&Status::default()), "unattended", false), "its helper has just started");
+    }
+
+    #[test]
+    fn nobody_finds_half_a_file() {
+        use std::io::Read;
+        let file = std::env::temp_dir().join(format!("remvanta-put-{}.json", std::process::id()));
+        put(&file, "first").unwrap();
+        // Whoever reads just now goes on with the whole of the old one.
+        let mut reader = std::fs::File::open(&file).unwrap();
+        put(&file, "second").unwrap();
+        let mut text = String::new();
+        reader.read_to_string(&mut text).unwrap();
+        assert_eq!((text.as_str(), std::fs::read_to_string(&file).unwrap().as_str()), ("first", "second"));
+        drop(reader);
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn the_key_of_a_hand_over_reaches_the_core() {
+        let words = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
+        let line = "http://r.example#AB";
+        let given = join_request(line, None, true, &words(&["service-setup", line, "--server-key=Ab_1", "--ask"]));
+        let Some(Command::Join { line: to, server_key, unattended, .. }) = join_command(&given, "m") else { panic!("{given}") };
+        assert_eq!((to.as_str(), server_key.as_str(), unattended), (line, "Ab_1", false));
+        // What an app before 0.11 leaves.
+        let old = serde_json::json!({ "line": line, "name": "Den", "unattended": true });
+        let Some(Command::Join { name, server_key, .. }) = join_command(&old, "m") else { panic!("{old}") };
+        assert_eq!((name.as_str(), server_key.as_str()), ("Den", ""));
+        let asks = join_request("https://r.example", Some("Den"), false, &words(&["service-join", "https://r.example"]));
+        assert!(matches!(join_command(&asks, "m"), Some(Command::AskToJoin { request, .. }) if request == "m"));
+        assert!(join_command(&serde_json::Value::Null, "m").is_none());
     }
 
     #[test]
     fn a_request_waits_until_it_is_known_whether_the_server_still_knows_the_pc() {
         let start = Instant::now();
         let said = Status { version: "0.11.0".into(), enrolled: true, ..Status::default() };
-        let waits = |status: &Status| Before::default().waits(true, status, start);
+        let waits = |status: &Status| Before::default().waits(status, start);
         assert!(waits(&Status::default()), "the core has said nothing yet");
         assert!(waits(&said));
         assert!(!waits(&Status { online: true, ..said.clone() }), "it is told that it is added already");
         assert!(!waits(&Status { removed: "removed".into(), ..said.clone() }));
         assert!(!waits(&Status { enrolled: false, ..said.clone() }));
-        assert!(!Before::default().waits(false, &said, start), "a line with a code");
         let mut before = Before::default();
-        assert!(before.waits(true, &said, start));
-        assert!(before.waits(true, &said, start + Duration::from_secs(40)));
-        assert!(!before.waits(true, &said, start + Before::AT_MOST), "and not for ever");
+        assert!(before.waits(&said, start));
+        assert!(before.waits(&said, start + Duration::from_secs(40)));
+        assert!(!before.waits(&said, start + Before::AT_MOST), "and not for ever");
+    }
+
+    #[test]
+    fn a_switch_that_could_not_be_saved_is_told() {
+        let folder = std::env::temp_dir().join(format!("remvanta-not-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let helper = |why: Option<&'static str>| {
+            let folder = folder.clone();
+            std::thread::spawn(move || {
+                while !folder.join("set.json").exists() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                if let Some(why) = why {
+                    put(&folder.join(NOT_KEPT), why).unwrap();
+                }
+                std::fs::remove_file(folder.join("set.json")).unwrap();
+            })
+        };
+        let at_most = Duration::from_secs(5);
+        let there = helper(Some("The disk is full."));
+        assert!(set(&folder, "unattended", false, || true, at_most).unwrap_err().contains("The disk is full."));
+        there.join().unwrap();
+        // The next one is judged by itself.
+        let there = helper(None);
+        assert!(set(&folder, "unattended", false, || true, at_most).is_ok());
+        there.join().unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

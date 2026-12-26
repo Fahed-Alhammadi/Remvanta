@@ -52,7 +52,7 @@ Who sends them:
 | `set_server` | `url` | Checks the address and remembers the server and its signing key. Another server than before also takes an open request of `ask_to_join` back. |
 | `forget_server` | | Ends sessions, signs out, forgets the enrollment and the server, and takes an open request of `ask_to_join` back. |
 | `enroll` | `code`, `name` | Adds this installation with a one-time code. Makes the device key. |
-| `join` | `line`, `name`, `unattended` | Adds this computer with an address and a code in one line (`<server address>#<one-time code>`), as the server gives for a hand-over: does what `set_server` and `enroll` do, then turns the unattended switch on unless `unattended` is `false`. `name` may be empty (the computer's own name). Errors: `BAD_LINE`, and those of `set_server` and `enroll`. |
+| `join` | `line`, `name`, `unattended`, `server_key` (may be left out) | Adds this computer with an address and a code in one line (`<server address>#<one-time code>`), as the server gives for a hand-over: does what `set_server` and `enroll` do, then turns the unattended switch on unless `unattended` is `false`. `name` may be empty (the computer's own name). `server_key` is the one from the event `handover`: when the server shows another signing key, the error is `SERVER_KEY_CHANGED`, the code is not sent and nothing changes. Without it nothing says over plain http that it is the same server. A computer that is added already is refused with `ALREADY_ADDED` under the same rule as in `ask_to_join`; after a start the core knows only after the first sign-ins that the server refuses it. Errors: `BAD_LINE`, `ALREADY_ADDED`, and those of `set_server` and `enroll`. |
 | `ask_to_join` | `server`, `name`, `unattended`, `request` (comes back in `asking`) | Asks that server to add this computer; an owner or admin accepts it in the console. `https://` may be left out. While it waits, `state` has `asking`. It ends with a `state` that says `enrolled`, or an `error` (`ALREADY_ADDED`, `CANNOT_HOST`, `SERVER_TOO_OLD`, `JOIN_OFF`, `JOIN_FULL`, `JOIN_REJECTED`, `JOIN_GONE`, `JOIN_TIMEOUT`, `REDIRECTED`, and those of `set_server`) and a `state` without `asking`. The request is kept: a core that is started again goes on with it. A computer that is added already may ask only while `refused` in `state` is not empty or `app_only` is true, else `ALREADY_ADDED`. Until the yes it keeps its id, key and server; the yes replaces them, also at another server. When the new ones cannot be saved it says `STORE`, keeps the old ones and the person's sign-in, and tells the server. If the old ones cannot be put back either, the yes stays valid: the server is not told, and the next start or the next `ask_to_join` (to whatever server) takes it over. |
 | `confirm_asking` | `code` | The person here compared the codes. Only when `asking.confirm` is true. |
 | `stop_asking` | | Takes the request back. |
@@ -105,7 +105,7 @@ Who sends them:
 |---|---|
 | `state` | `server`, `organization`, `enrolled`, `device_id`, `device_name`, `verification_code`, `signed_in`, `user`, `online`, `hosting`, `unattended`, `files` (the switch of `set_files`), `key_protection`, `log_file`, `refused` and `app_only` (see below), `asking` (null, or `server`, `code` to compare, and `confirm`: the server says yes over plain http and the person here has the last word) |
 | `sign_in_url` | `url`: open it in the browser |
-| `handover` | `join_line`: give it to the program that takes over (`service-setup` on Windows) |
+| `handover` | `join_line`: give it to the program that takes over (`service-setup`). `server_key`: the signing key of that server as this computer has kept it. Give it along, for `join` |
 | `devices` | `items` |
 | `session_requested` | `session_id`, `user_name`, `controller_name`, `controller_platform`, `capabilities`, `expires_at`: show the question. Sent once for a request, also when the connection to the server is made anew before the answer. `controller_platform` is `browser` when the request comes from the web console, which can only watch; say so. |
 | `session` | `session_id`, `role`, `state`, `peer_device_id`, `peer_name`, `verification_code`, `trust`, `key_protection`, `capabilities`, `route`, `reason`, `width`, `height`, `unattended`, `via` (`server`, or `direct` for a session no server knows of) |
@@ -127,9 +127,10 @@ Who sends them:
 `refused` in `state` says that the server does not let this computer sign in. `removed`: the server says that it
 was removed there (its code `DEVICE_REMOVED`). `unknown`: refused three times in a row, and the server does not say
 why; it may have been restored from an older backup. Empty otherwise, and again after a sign-in that works or a new
-enrollment. The core forgets nothing because of it. It goes on trying, but more and more rarely: after 2 seconds, 30
-seconds, 5 minutes, 15 minutes, and then every 30 minutes, each up to a fifth longer. The server counts refused
-sign-ins by address, so one refused computer could keep out the others behind the same address. When the server says
+enrollment. The core forgets nothing because of it. It goes on trying, but more rarely: after 2 seconds, 30
+seconds, and then every 5 minutes, each up to a fifth longer. It is never longer, because a refusal does not prove
+that the real server said it. A server before 0.11 counts every refused sign-in by address, so there several refused
+computers can keep out the others behind the same address. When the server says
 "too many tries" (429), the core waits as long as it asks for (`Retry-After`, else a minute), but 5 minutes at most and also up to a fifth
 longer, and that is no refusal.
 A server that cannot be reached is tried again after 30 seconds at most.

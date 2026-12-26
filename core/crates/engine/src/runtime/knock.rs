@@ -1,8 +1,10 @@
 //! When this computer comes back to the server after a connection to it ended.
 //!
-//! The server counts refused sign-ins by address, and shuts the door for every computer behind that
-//! address when there are too many. So a computer the server does not want comes back more and more
-//! rarely. It never stops for good: a server that was restored from a backup may know it again.
+//! A computer the server does not want comes back more rarely, but every five minutes at least: a
+//! server that was restored from a backup may know it again, and a refusal proves nothing about who
+//! said it, so a false one must not keep a computer away for long. A server from 0.11 on does not count
+//! computers it removed or does not know. An older one counts every refused sign-in by address, and
+//! shuts the door for every computer behind that address when there are too many.
 
 use std::time::Duration;
 
@@ -15,13 +17,7 @@ use crate::api::ApiError;
 /// The longest wait between two tries when the server cannot be reached.
 const AWAY: Duration = Duration::from_secs(30);
 /// The wait after the first, second, ... refused sign-in. The last one stays.
-const REFUSED: [Duration; 5] = [
-    Duration::from_secs(2),
-    Duration::from_secs(30),
-    Duration::from_secs(5 * 60),
-    Duration::from_secs(15 * 60),
-    Duration::from_secs(30 * 60),
-];
+const REFUSED: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(30), Duration::from_secs(5 * 60)];
 /// The wait after "too many tries" when the server does not say how long.
 const BUSY: Duration = Duration::from_secs(60);
 /// The longest wait after it, whatever the server says. Asking while the address is shut costs nothing
@@ -105,16 +101,16 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_computer_comes_back_more_and_more_rarely() {
+    fn a_refused_computer_comes_back_more_rarely_but_every_five_minutes() {
         let mut wait = Duration::from_secs(1);
-        for (refusals, expected) in [(1, 2), (2, 30), (3, 300), (4, 900), (5, 1800), (6, 1800), (u32::MAX, 1800)] {
+        for (refusals, expected) in [(1, 2), (2, 30), (3, 300), (4, 300), (u32::MAX, 300)] {
             wait = next_wait(wait, Ended::Refused, refusals);
             assert_eq!(seconds(wait), expected, "refusal {refusals}");
         }
         // The server is away for a moment: that is tried again soon, and the count goes on after it.
         wait = next_wait(wait, Ended::Failed, 6);
         assert_eq!(seconds(wait), 30);
-        assert_eq!(seconds(next_wait(wait, Ended::Refused, 7)), 1800);
+        assert_eq!(seconds(next_wait(wait, Ended::Refused, 7)), 300);
     }
 
     #[test]

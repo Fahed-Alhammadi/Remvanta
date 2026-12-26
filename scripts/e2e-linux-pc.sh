@@ -17,6 +17,10 @@
 #   5. The service finds a newer version on a feed made for this run, checks it, puts it in
 #      place and starts again as it; the PC is still the same computer.
 #   6. Removing the service leaves no unit and no program behind.
+#   7. A person does it all in the window: the address, the code, one click for the service with the
+#      administrator's question (a rule of the test answers it), the switch with a yes and with a no,
+#      and removing the PC. And a service that is installed but was never added does not take the PC
+#      off the air.
 #
 # By hand, before a release: it needs /dev/kvm (x86_64), Docker, Go and openssl, and the
 # internet the first time (Debian's cloud image and the desktop's packages; both are kept
@@ -39,7 +43,7 @@ STATUS=/run/remvanta-dev/status.json
 UNIT=remvanta-dev
 PORT=18096
 # Changing what the prepared PC holds? Change this name, so it is prepared afresh.
-PREPARED=prepared-5.qcow2
+PREPARED=prepared-6.qcow2
 CLOUD=https://cloud.debian.org/images/cloud/trixie/latest
 WORK=$(mktemp -d)
 [ -c /dev/kvm ] || { echo "this test needs /dev/kvm" >&2; exit 1; }
@@ -145,7 +149,7 @@ users:
     ssh_authorized_keys:
       - $(cat key.pub)
 package_update: true
-packages: [lightdm, lightdm-gtk-greeter, xserver-xorg, xfce4-session, xfwm4, xfdesktop4, xfce4-panel, xfce4-terminal, dbus-x11, fuse3, xclip, python3, x11-utils, xdotool]
+packages: [lightdm, lightdm-gtk-greeter, xserver-xorg, xfce4-session, xfwm4, xfdesktop4, xfce4-panel, xfce4-terminal, dbus-x11, fuse3, xclip, python3, x11-utils, xdotool, pkexec]
 runcmd:
   - systemctl set-default graphical.target
 power_state:
@@ -256,10 +260,18 @@ pass "a browser opens the files of the person signed in, sends one, and gets now
 # 3c. The app's window on that PC, as the person signed in there sees it: it shows what the service
 # says, offers no second way to add the PC, and says so when the service does not run.
 on_page() { pc "grep -qF '$1' /tmp/page.txt"; }
-docker exec -d "$VM" pc-ssh "export DISPLAY=:0 XAUTHORITY=/home/tester/.Xauthority XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
-    WEBKIT_DISABLE_COMPOSITING_MODE=1 REMVANTA_WINDOW_DUMP=/tmp/page.txt; exec ./Remvanta.AppImage >/tmp/app.log 2>&1"
+DESK="export DISPLAY=:0 XAUTHORITY=/home/tester/.Xauthority XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus"
+app_start() {
+    pc "rm -f /tmp/page.txt"
+    docker exec -d "$VM" pc-ssh "$DESK WEBKIT_DISABLE_COMPOSITING_MODE=1 REMVANTA_WINDOW_DUMP=/tmp/page.txt; exec ./Remvanta.AppImage >/tmp/app.log 2>&1"
+}
+app_stop() {
+    pc "pkill -u tester -x 'remvanta|AppRun.wrapped'" || true
+    sleep 2
+}
+app_start
 within 60 on_page "PC in the den is connected to $NAME" || fail "the window does not show the PC the service shares: $(pc 'cat /tmp/page.txt; tail -3 /tmp/app.log' | head -20)"
-on_page "Works after a restart and when locked" && on_page "Yes" || fail "the window does not say that the PC works after a restart: $(pc 'cat /tmp/page.txt' | head -20)"
+pc "grep -qx Yes /tmp/page.txt" || fail "the window does not say that the PC works after a restart: $(pc 'cat /tmp/page.txt' | head -20)"
 if on_page 'control "Connect"'; then fail "the window asks for a server although the service shares the PC"; fi
 if on_page 'control "Set up the service"'; then fail "the window offers a service that is there"; fi
 reach window --frames 30 --snapshot /work/shots/04-window.png || fail "the PC cannot be reached while its window is open: $(said window)"
@@ -272,7 +284,7 @@ pass "the app's window shows what the service says, and offers the repair while 
 
 # Removed on the web page: the PC notices, and asks again without forgetting itself first.
 owner revoke "$DEVICE" >/dev/null || fail "the owner could not remove the PC"
-within 60 on_page 'control "Add this PC again"' || fail "the window does not say that the PC was removed: $(pc 'cat /tmp/page.txt' | head -20)"
+within 60 on_page 'control "Add this computer again"' || fail "the window does not say that the PC was removed: $(pc 'cat /tmp/page.txt' | head -20)"
 pc "echo yes | sudo /opt/remvanta-dev-service/AppRun service-join '$URL' 'PC in the den' 2>&1" >"$WORK/again.log" &
 owner accept 'PC in the den' >/dev/null || fail "the removed PC did not ask again: $(cat "$WORK/again.log")"
 wait $! || fail "the removed PC was not added again: $(cat "$WORK/again.log")"
@@ -281,7 +293,7 @@ DEVICE=$(pc "sudo sed -n 's/.*\"device_id\" *: *\"\\([^\"]*\\)\".*/\\1/p' $STATE
 [ -n "$DEVICE" ] && [ "$DEVICE" != "$WAS" ] || fail "the PC has no new id after it was added again"
 within 60 on_page "PC in the den is connected to $NAME" || fail "the window does not show the PC that was added again"
 reach again --frames 10 || fail "the PC cannot be reached after it was added again: $(said again)"
-pc "pkill -u tester -x 'remvanta|AppRun.wrapped'" || true
+app_stop
 pass "a PC that was removed on the web page says so, asks again and is reached again"
 
 # 4. A restart. Nobody signs in; the PC must be back by itself.
@@ -363,5 +375,88 @@ REMOVED=$(pc "sudo /opt/remvanta-dev-service/AppRun service-uninstall 2>&1") || 
 pc "! test -e /etc/systemd/system/$UNIT.service && ! test -e /opt/remvanta-dev-service && ! pgrep -f 'remvanta (service|helper)' >/dev/null" ||
     fail "removing the service left something: $(pc "ls /etc/systemd/system/$UNIT.service /opt 2>&1; pgrep -af remvanta" | tr '\n' ' ')"
 pass "removing the service leaves no unit, no program and no process"
+
+# 7. A person does it in the window. Somebody has to be signed in for that.
+signed_in() { pc "loginctl list-sessions --no-legend | grep tester | grep -q seat0"; }
+signed_in || fail "nobody is signed in at the PC any more"
+press() { # the name of a control
+    within 20 on_page "control \"$1\"" || fail "the window has no \"$1\": $(pc 'cat /tmp/page.txt' | head -20)"
+    pc "$DESK; set -- \$(sed -n 's/^control \"$1\" \([0-9]*\) \([0-9]*\)\$/\1 \2/p' /tmp/page.txt | head -1); id=\$(xdotool search --onlyvisible --name '^Remvanta Dev\$' | tail -1)
+        xdotool windowactivate --sync \$id mousemove --window \$id \$1 \$2 click 1"
+}
+# Who may be an administrator: the test's rule answers the system's question.
+administrator() { # YES or NO
+    pc "echo 'polkit.addRule(function(action, subject) { if (action.id == \"org.freedesktop.policykit.exec\") return polkit.Result.$1; });' | sudo tee /etc/polkit-1/rules.d/49-test.rules >/dev/null; sudo systemctl restart polkit"
+    sleep 1
+}
+the_id() { pc "sudo sed -n 's/.*\"device_id\" *: *\"\\([^\"]*\\)\".*/\\1/p' '$1'"; }
+page_now() { pc "grep -v '^control' /tmp/page.txt" | tr '\n' ' ' | cut -c1-400; }
+owner revoke "$DEVICE" >/dev/null
+pc "sudo rm -rf $STATE; rm -rf /home/tester/.local/share/Remvanta*"
+MINE="/home/tester/.local/share/Remvanta/Remvanta Dev/identity.json"
+administrator YES
+app_start
+within 60 on_page 'control "Connect"' || fail "the first page did not appear: $(page_now)"
+pc "$DESK; id=\$(xdotool search --onlyvisible --name '^Remvanta Dev\$' | tail -1); xdotool windowactivate --sync \$id mousemove --window \$id 280 223 click 1 type --delay 20 '$URL'"
+press "Connect"
+CODE=$(owner accept) || fail "the app did not ask: $(page_now)"
+within 20 on_page "Did you accept" || fail "without https the app does not ask again: $(page_now)"
+on_page "$CODE" || fail "the app shows another code than the server ($CODE): $(page_now)"
+press "Yes, the same code"
+within 30 on_page "is connected to" || fail "the PC was not added: $(page_now)"
+DEVICE=$(the_id "$MINE")
+reach byapp --frames 5 || fail "the PC the app added cannot be reached: $(said byapp)"
+pass "a person added the PC in the window"
+
+# A service that is there but on no server: the app goes on sharing, also after its next start.
+app_stop
+pc "sudo ./Remvanta.AppImage service-setup 2>&1" >/dev/null || fail "the service could not be installed alone"
+app_start
+within 60 on_page "is connected to" || fail "a service that was never added took the PC off the air: $(page_now)"
+within 30 on_page 'control "Finish setting up the service"' || fail "the window does not offer to finish the service: $(page_now)"
+reach alone --frames 5 || fail "a service that was never added took the PC off the air: $(said alone)"
+pass "a service that is installed but never added does not take the PC off the air"
+
+administrator NO
+press "Finish setting up the service"
+within 30 on_page "administrator" || fail "a refused question is not told: $(page_now)"
+sleep 3
+reach refused --frames 5 || fail "after a refused question the PC cannot be reached: $(said refused)"
+administrator YES
+press "Finish setting up the service"
+within 60 pc "grep -qx Yes /tmp/page.txt" || fail "the service did not take the PC over: $(page_now)"
+DEVICE=$(the_id "$STATE/identity.json")
+reach byservice --frames 5 || fail "the PC the service took over cannot be reached: $(said byservice)"
+[ "$(owner devices | grep -c '|pc$')" = 2 ] || fail "the PC is not on the list once: $(owner devices | tr '\n' ' ')"
+pass "with the administrator's no nothing changes; with a yes the service takes the PC over, and it is on the list once"
+
+press "Allow access to this computer"
+within 20 pc "sudo grep -q '\"unattended\":false' $STATUS" || fail "the switch did not turn access off"
+administrator NO
+sleep 2
+press "Allow access to this computer"
+within 20 on_page "Nothing was changed" || fail "the refused switch is not told: $(page_now)"
+pc "sudo grep -q '\"unattended\":false' $STATUS" || fail "a refused question changed the switch"
+administrator YES
+press "Allow access to this computer"
+within 20 pc "sudo grep -q '\"unattended\":true' $STATUS" || fail "the switch did not turn access on"
+pass "the switch asks an administrator each time, and a no changes nothing"
+
+# Uninstalled behind the app's back: its own entry cannot be connected to any more, so it says so, and the
+# repair brings the same PC back.
+pc "sudo /opt/remvanta-dev-service/AppRun service-uninstall" >/dev/null 2>&1 || fail "the service was not removed"
+within 40 on_page 'control "Repair the service"' || fail "the window does not notice that the service is gone: $(page_now)"
+press "Repair the service"
+within 90 pc "grep -qx Yes /tmp/page.txt" || fail "the repair did not bring the service back: $(page_now)"
+[ "$(the_id "$STATE/identity.json")" = "$DEVICE" ] || fail "the repaired PC is another computer"
+reach repaired --frames 5 || fail "the repaired PC cannot be reached: $(said repaired)"
+pass "a service that was uninstalled is noticed, and the repair brings the same PC back"
+
+press "Settings"
+press "Remove this computer"
+press "Remove"
+within 40 on_page 'control "Connect"' || fail "after removing the PC the window does not ask for a server: $(page_now)"
+pc "sudo grep -q '\"enrolled\":false' $STATUS" || fail "the service still has its server"
+pass "the PC is removed from its server in the window, also with the service"
 
 echo "all checks passed"

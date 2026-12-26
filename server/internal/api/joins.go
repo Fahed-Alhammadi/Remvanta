@@ -88,6 +88,7 @@ type joins struct {
 	since     time.Time // when the counts below began
 	asks      int
 	home      int
+	proxied   int
 	from      map[string]int
 }
 
@@ -111,7 +112,7 @@ func (j *joins) add(r *joinRequest, now time.Time) bool {
 	open := now.Before(j.openUntil)
 	limits := joinLimitsFor(open)
 	if now.Sub(j.since) > joinTTL {
-		j.since, j.asks, j.home, j.from = now, 0, 0, map[string]int{}
+		j.since, j.asks, j.home, j.proxied, j.from = now, 0, 0, 0, map[string]int{}
 	}
 	from := addressGroup(r.IP)
 	if open && from == j.openFrom && !r.ThroughProxy && j.home < joinsAtHome {
@@ -119,7 +120,7 @@ func (j *joins) add(r *joinRequest, now time.Time) bool {
 		j.all[r.ID] = r
 		return true
 	}
-	fromAddress, waiting, silent := 0, 0, 0
+	fromAddress, proxied, waiting, silent := 0, 0, 0, 0
 	for _, other := range j.all {
 		switch other.state {
 		case "":
@@ -132,12 +133,21 @@ func (j *joins) add(r *joinRequest, now time.Time) bool {
 		if addressGroup(other.IP) == from {
 			fromAddress++
 		}
+		if other.ThroughProxy {
+			proxied++
+		}
 	}
 	if j.asks >= limits.asks || waiting >= limits.waiting || silent >= limits.silent {
 		return false
 	}
-	// A proxy's address stands for everybody behind it: no limit for one address then.
-	if !r.ThroughProxy && (j.from[from] >= joinsPerAddress || fromAddress >= limits.perAddress) {
+	if r.ThroughProxy {
+		// A proxy's address stands for everybody behind it: no limit for one address then. But
+		// anybody can look like a proxy, so all of these together get half of the room.
+		if j.proxied >= limits.asks/2 || proxied >= limits.waiting/2 {
+			return false
+		}
+		j.proxied++
+	} else if j.from[from] >= joinsPerAddress || fromAddress >= limits.perAddress {
 		return false
 	}
 	j.asks++

@@ -29,7 +29,14 @@ pub struct Pipe {
     /// Who waits for the direct connections this app hands over to the service.
     given: Mutex<Option<std::sync::mpsc::Sender<serde_json::Value>>>,
     /// Who waits for the server's line with which the service takes this computer over.
-    line: Mutex<Option<Sender<Result<String, String>>>>,
+    line: Mutex<Option<Sender<Result<Line, String>>>>,
+}
+
+/// The server's line for a hand-over, and the key this app knows that server by.
+#[derive(Debug, Clone, PartialEq)]
+struct Line {
+    line: String,
+    server_key: String,
 }
 
 #[derive(Default)]
@@ -120,9 +127,9 @@ impl Pipe {
 
     /// What the core said when it was asked for the server's line. An error that comes meanwhile is the
     /// answer too. True: somebody waited for it.
-    fn line_is(&self, line: Result<&str, &str>) -> bool {
+    fn line_is(&self, line: Result<Line, String>) -> bool {
         let waits = self.line.lock().ok().and_then(|mut slot| slot.take());
-        waits.is_some_and(|waits| waits.send(line.map(str::to_owned).map_err(str::to_owned)).is_ok())
+        waits.is_some_and(|waits| waits.send(line).is_ok())
     }
 
     /// Starts the core again when it should share this computer and does not, or the other way
@@ -169,7 +176,7 @@ impl Pipe {
 
     /// Asks the server for the line with which the service takes this computer's place.
     #[cfg(any(windows, target_os = "linux"))]
-    fn ask_for_the_line(&self) -> Result<String, String> {
+    fn ask_for_the_line(&self) -> Result<Line, String> {
         let (sender, heard) = std::sync::mpsc::channel();
         if let Ok(mut slot) = self.line.lock() {
             *slot = Some(sender);
@@ -312,9 +319,10 @@ pub fn take_over(app: &AppHandle) -> Result<(), String> {
     // What is left of a service that is gone counts for nothing.
     let before = service::seen().and_then(|seen| seen.status);
     let said = pipe.said().ok_or(NO_CORE)?;
-    let line = pipe.ask_for_the_line()?;
+    let Line { line, server_key } = pipe.ask_for_the_line()?;
     // A PC whose person is asked for each connection stays that way.
-    let words = service::take_over_arguments(&line, said.unattended, said.files).ok_or("The server's line could not be used.")?;
+    let words =
+        service::take_over_arguments(&line, &server_key, said.unattended, said.files).ok_or("The server's line could not be used.")?;
     if let Some(message) = set_up(app, false, &words)? {
         remvanta_engine::note(&message);
     }
@@ -340,9 +348,9 @@ pub fn take_over(_app: &AppHandle) -> Result<(), String> {
     service::administer(false, "service-setup")
 }
 
-/// Sets the system service up, from this very program, and hands it the direct connections
-/// this app had, in the one question an administrator is asked. The other computers notice
-/// nothing: the app's key signs that the service's key takes its place. `there`: the service
+/// Sets the system service up, from this very program. With a line that hands this computer over it also gets
+/// the direct connections this app had, in the one question an administrator is asked. The other computers
+/// notice nothing: the app's key signs that the service's key takes its place. `there`: the service
 /// is set up already, and its own program is used.
 ///
 /// An error: the service has not been given this computer. A text: it was, but the direct
@@ -350,7 +358,13 @@ pub fn take_over(_app: &AppHandle) -> Result<(), String> {
 #[cfg(any(windows, target_os = "linux"))]
 pub fn set_up(app: &AppHandle, there: bool, words: &str) -> Result<Option<String>, String> {
     let direct = app.state::<Pipe>().said().is_some_and(|said| said.direct == Some(true));
-    service::system::converse(there, words, |talk| Ok(if direct { hand_over(app, talk).err() } else { None }))
+    service::system::converse(there, words, |talk| {
+        Ok(match direct {
+            false => None,
+            true if service::hands_over(words) => hand_over(app, talk).err(),
+            true => Some(not_moved("it asks to be added by itself.")),
+        })
+    })
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -359,13 +373,14 @@ pub fn set_up(_app: &AppHandle, there: bool, words: &str) -> Result<Option<Strin
 }
 
 #[cfg(any(windows, target_os = "linux"))]
+fn not_moved(why: &str) -> String {
+    format!("The direct connections were not moved to the service. Once it shares this computer, nobody reaches it by its address: {why}")
+}
+
+#[cfg(any(windows, target_os = "linux"))]
 fn hand_over(app: &AppHandle, talk: &mut crate::service::direct::Talk) -> Result<(), String> {
     use serde_json::json;
-    let failed = |why: &str| {
-        format!(
-            "The direct connections were not moved to the service. Once it shares this computer, nobody reaches it by its address: {why}"
-        )
-    };
+    let failed = not_moved;
     let key = talk.ask(&json!({ "cmd": "direct_key" })).map_err(|e| failed(&e))?;
     let key = key["public_key"].as_str().ok_or_else(|| failed("it gave no key."))?.to_owned();
     let pipe = app.state::<Pipe>();
@@ -423,13 +438,13 @@ fn begin(app: &AppHandle, host: bool) -> Result<Engine, String> {
             return remvanta_engine::note(message);
         }
         if let Event::Error { message, session_id: None, .. } = &event
-            && handle.state::<Pipe>().line_is(Err(message))
+            && handle.state::<Pipe>().line_is(Err(message.clone()))
         {
             return;
         }
         // For no page either: a computer can be added with it.
-        if let Event::Handover { join_line } = &event {
-            handle.state::<Pipe>().line_is(Ok(join_line));
+        if let Event::Handover { join_line, server_key } = event {
+            handle.state::<Pipe>().line_is(Ok(Line { line: join_line, server_key }));
             return;
         }
         let Ok(json) = serde_json::to_string(&event) else { return };
@@ -610,12 +625,17 @@ mod tests {
     #[test]
     fn the_servers_line_goes_to_who_waits_for_it_and_only_once() {
         let pipe = Pipe::default();
-        assert!(!pipe.line_is(Err("No.")), "an error nobody waits for is the pages'");
+        assert!(!pipe.line_is(Err("No.".into())), "an error nobody waits for is the pages'");
         let (sender, heard) = std::sync::mpsc::channel();
         *pipe.line.lock().unwrap() = Some(sender);
-        assert!(pipe.line_is(Err("The server is away.")));
+        assert!(pipe.line_is(Err("The server is away.".into())));
         assert_eq!(heard.recv().unwrap(), Err("The server is away.".into()));
-        assert!(!pipe.line_is(Ok("https://r.example#CODE")));
+        let line = Line { line: "https://r.example#CODE".into(), server_key: "key".into() };
+        assert!(!pipe.line_is(Ok(line.clone())));
+        let (sender, heard) = std::sync::mpsc::channel();
+        *pipe.line.lock().unwrap() = Some(sender);
+        assert!(pipe.line_is(Ok(line.clone())));
+        assert_eq!(heard.recv().unwrap(), Ok(line), "with the key this app knows the server by");
     }
 
     #[test]

@@ -58,6 +58,8 @@ fn server(script: &Arc<Mutex<Script>>) -> TestServer {
                 Answer::error(401, script.refuses)
             }
             "/agent/heartbeat" => Answer::ok(json!({})),
+            "/agent/enroll" => Answer::ok(json!({"device": {"id": script.gives, "name": "Office PC"}})),
+            "/agent/handover" => Answer::ok(json!({"code": "ONE-CODE"})),
             "/agent/join" => Answer::ok(json!({"id": request, "nonce": protocol::encode(&[9; 32])})),
             path if path == format!("/agent/join/{request}/leave") => Answer::ok(Value::Null),
             path if path == format!("/agent/join/{request}") => {
@@ -154,6 +156,15 @@ impl Running {
         self.engine.send(Command::AskToJoin { server: server.into(), name: String::new(), unattended: true, request: String::new() });
     }
 
+    fn join(&self, server: &str, server_key: &str) {
+        self.engine.send(Command::Join {
+            line: format!("{server}#ONE-CODE"),
+            name: String::new(),
+            unattended: true,
+            server_key: server_key.into(),
+        });
+    }
+
     fn code(&self) -> (String, Seen) {
         self.until("the code", |seen| {
             let seen = seen.expect("no error");
@@ -208,6 +219,10 @@ impl Added {
     fn kept(&self) -> (Vec<u8>, Vec<u8>) {
         let store = Store::open(&self.dir).unwrap();
         (store.read("identity.json").unwrap(), store.read("device.key").unwrap())
+    }
+
+    fn enrolled_here(&self) -> bool {
+        self.server.asked().iter().any(|path| path.ends_with("/agent/enroll"))
     }
 
     fn sign_ins(&self) -> usize {
@@ -706,4 +721,101 @@ fn a_server_that_does_not_say_app_only_is_not_taken_for_a_no() {
     core.until("a real no", |seen| seen.ok().filter(|seen| seen.app_only == Some(false)));
     core.ask(&added.server.address);
     core.failed("ALREADY_ADDED");
+}
+
+#[test]
+fn a_hand_over_names_the_key_of_the_server_it_is_for() {
+    let added = Added::new("");
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let (tell, events) = std::sync::mpsc::channel();
+    let tell = Mutex::new(tell);
+    let store = Store::open(&added.dir).unwrap();
+    runtime.block_on(async {
+        let mut core = Core::new(config(&added.dir, None), store, Arc::new(move |event| drop(tell.lock().unwrap().send(event))), None);
+        core.device_token = Some("a-token".into());
+        // Somebody in between shows another key by now: the one this computer enrolled with counts.
+        added.change(|script| script.signing_key = "bmV3");
+        core.command(Command::Handover).await;
+    });
+    let given = events.try_iter().find_map(|event| match event {
+        Event::Handover { join_line, server_key } => Some((join_line, server_key)),
+        _ => None,
+    });
+    assert_eq!(given, Some((format!("{}#ONE-CODE", added.server.address), "b2xk".to_owned())));
+}
+
+#[test]
+fn a_hand_over_is_only_taken_from_the_server_with_the_key_it_names() {
+    let added = Added::new("");
+    let new = added.script.lock().unwrap().gives;
+    let dir = added.dir.join("service");
+    let core = Running::start(&dir);
+    core.join(&added.server.address, "bmV3");
+    core.failed("SERVER_KEY_CHANGED");
+    let seen = core.until("the end of it", |seen| seen.ok());
+    assert_eq!((seen.device, seen.server.as_str()), (None, ""));
+    assert!(!added.enrolled_here(), "the code is not given away");
+    core.join(&added.server.address, "b2xk");
+    let seen = core.until("the place", |seen| seen.expect("no error").into_new(added.device));
+    assert_eq!((seen.device, seen.unattended), (Some(new), true));
+}
+
+#[test]
+fn a_hand_over_with_a_wrong_key_changes_nothing_on_a_refused_computer() {
+    let (old, other) = (Added::new("DEVICE_REMOVED"), Added::new(""));
+    let before = old.kept();
+    let core = Running::start(&old.dir);
+    core.refused("removed");
+    // At its own server, and at another one.
+    for server in [&old, &other] {
+        core.join(&server.server.address, "bmV3");
+        core.failed("SERVER_KEY_CHANGED");
+        assert!(!server.enrolled_here());
+        assert_eq!(old.kept(), before);
+    }
+    // No key is named, and its own server shows another one than before.
+    old.change(|script| script.signing_key = "bmV3");
+    core.join(&old.server.address, "");
+    core.failed("SERVER_KEY_CHANGED");
+    core.engine.shutdown();
+    assert!(!old.enrolled_here());
+    assert_eq!(old.kept(), before);
+}
+
+#[test]
+fn a_line_with_a_code_is_refused_on_a_computer_that_is_added() {
+    let (added, other) = (Added::new(""), Added::new(""));
+    let before = added.kept();
+    let core = Running::start(&added.dir);
+    for server in [&added, &other] {
+        core.join(&server.server.address, "");
+        core.failed("ALREADY_ADDED");
+        assert!(!server.enrolled_here());
+    }
+    core.engine.shutdown();
+    assert_eq!(added.kept(), before);
+}
+
+#[test]
+fn a_line_with_a_code_is_taken_when_the_server_refuses_the_computer_or_keeps_only_the_app() {
+    for app_only in [false, true] {
+        let added = Added::new(if app_only { "" } else { "DEVICE_REMOVED" });
+        added.change(|script| script.app_only = app_only.then_some(true));
+        let new = added.script.lock().unwrap().gives;
+        let core = Running::start(&added.dir);
+        core.until("its server's word", |seen| {
+            let seen = seen.expect("no error");
+            (seen.refused == "removed" || seen.app_only == Some(true)).then_some(())
+        });
+        core.join(&added.server.address, "b2xk");
+        let seen = core.until("the place", |seen| seen.expect("no error").into_new(added.device));
+        assert_eq!(seen.device, Some(new), "app only: {app_only}");
+    }
+}
+
+#[test]
+fn a_join_from_an_older_program_names_no_key() {
+    let command = serde_json::from_value(json!({"cmd": "join", "line": "https://remote.example#CODE"})).unwrap();
+    assert!(matches!(command, Command::Join { server_key, unattended: true, .. } if server_key.is_empty()));
 }

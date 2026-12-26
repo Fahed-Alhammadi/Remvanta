@@ -559,7 +559,10 @@ func (s *Server) agentEnroll(q *request) error {
 // A removed device that proves its key is told that it was removed. It is not counted
 // against its address: apps up to 0.10 ask again every 30 seconds for ever, which would lock
 // out every other computer behind the same address. Nor is a device this server does not know:
-// after a restored backup several computers of one home would shut each other out.
+// after a restored backup several computers of one home would shut each other out. Nor is a
+// challenge that is not there, which proves nothing and guesses nothing.
+// The limit only answers failures: a right signature always gets in, or anybody behind the
+// same address could keep every computer there from signing in.
 func (s *Server) agentAuth(q *request) error {
 	var body struct {
 		ChallengeID uuid.UUID `json:"challenge_id"`
@@ -569,12 +572,8 @@ func (s *Server) agentAuth(q *request) error {
 	if err := q.decode(&body); err != nil {
 		return err
 	}
-	key := "device-auth-ip:" + q.ip
-	if wait, blocked := s.limiter.blocked(key, s.now()); blocked {
-		return errRateLimited(wait)
-	}
 	token, expires := secure.NewToken(), s.now().Add(deviceTokenTTL)
-	ok, removed, unknown, appOnly := false, false, false, false
+	ok, removed, wrong, appOnly := false, false, false, false
 	err := s.tx(q.ctx(), func(tx pgx.Tx) error {
 		nonce, found, err := s.takeChallenge(q, tx, body.ChallengeID)
 		if err != nil || !found {
@@ -583,13 +582,13 @@ func (s *Server) agentAuth(q *request) error {
 		var raw []byte
 		var revoked bool
 		if err := tx.QueryRow(q.ctx(), `SELECT public_key, revoked_at IS NOT NULL, app_only FROM devices WHERE id=$1 AND tenant_id=$2`, body.DeviceID, s.tenantID).Scan(&raw, &revoked, &appOnly); isNoRows(err) {
-			unknown = true
 			return nil
 		} else if err != nil {
 			return err
 		}
 		pub, _, err := secure.ParsePublicKey(secure.Encode(raw))
 		if err != nil || !secure.VerifySignature(pub, secure.DeviceAuthMessage(body.DeviceID, nonce), body.Signature) {
+			wrong = true
 			return nil
 		}
 		if revoked {
@@ -610,7 +609,11 @@ func (s *Server) agentAuth(q *request) error {
 		return errDeviceRemoved
 	}
 	if !ok {
-		if !unknown {
+		key := "device-auth-ip:" + q.ip
+		if wait, blocked := s.limiter.blocked(key, s.now()); blocked {
+			return errRateLimited(wait)
+		}
+		if wrong {
 			s.limiter.fail(key, s.now())
 		}
 		return errUnauthenticated
@@ -691,10 +694,22 @@ func (s *Server) agentHeartbeat(q *request) error {
 	}
 	now := s.now()
 	var busy bool
-	if err := s.db.QueryRow(q.ctx(), `UPDATE devices d SET agent_version=$2, os_version=$3, capabilities=CASE WHEN d.app_only THEN '{}' ELSE $4::text[] END,
+	if err := s.tx(q.ctx(), func(tx pgx.Tx) error {
+		// What becomes of an app's hidden entry when its PC is removed goes by its version, so
+		// that one only goes up: an old key must not get it back by saying it is an older app.
+		var version string
+		var appOnly bool
+		if err := tx.QueryRow(q.ctx(), `SELECT agent_version, app_only FROM devices WHERE id=$1 FOR UPDATE`, q.dev.ID).Scan(&version, &appOnly); err != nil {
+			return err
+		}
+		if appOnly && !versionOlder(version, body.AgentVersion) {
+			body.AgentVersion = version
+		}
+		return tx.QueryRow(q.ctx(), `UPDATE devices d SET agent_version=$2, os_version=$3, capabilities=CASE WHEN d.app_only THEN '{}' ELSE $4::text[] END,
 			unattended_enabled=$5 AND NOT d.app_only, readiness=$6, last_seen_at=$7 WHERE id=$1
 		RETURNING EXISTS (SELECT 1 FROM sessions x WHERE x.host_device_id = d.id AND x.state IN ('AUTHORIZED','NEGOTIATING','CONNECTED','RECONNECTING'))`,
-		q.dev.ID, body.AgentVersion, body.OSVersion, caps, *body.UnattendedEnabled, ready, now).Scan(&busy); err != nil {
+			q.dev.ID, body.AgentVersion, body.OSVersion, caps, *body.UnattendedEnabled, ready, now).Scan(&busy)
+	}); err != nil {
 		return err
 	}
 	return q.json(http.StatusOK, map[string]any{"status": deviceStatus("app", &now, body.Readiness, busy, now), "next_heartbeat_seconds": int(heartbeatInterval.Seconds())})

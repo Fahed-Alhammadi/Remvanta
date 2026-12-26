@@ -86,18 +86,7 @@ fn administrator(word: Word) -> i32 {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if let Some(name) = direct::talk_name(&arguments) {
         return match open_talk(&name) {
-            Ok(mut talk) => {
-                let done = carry(word);
-                let fine = done.is_ok();
-                let _ = talk.say(&match done {
-                    Ok(_) => serde_json::json!({ "ok": true, "event": null }),
-                    Err(error) => serde_json::json!({ "ok": false, "error": error }),
-                });
-                if fine {
-                    direct::serve(&state_dir(), &mut talk);
-                }
-                i32::from(!fine)
-            }
+            Ok(mut talk) => direct::attend(word, &mut talk, carry, |line| direct::change(&state_dir(), line)),
             Err(error) => told(Err(error)),
         };
     }
@@ -119,11 +108,18 @@ fn carry(word: Word) -> Result<String, String> {
         // An address that cannot work is refused before anything is set up.
         Word::Setup { server: Some(server), name } => {
             super::can_be_asked(&server, waits())?;
+            let new = !serving();
             let installed = install()?;
+            if new && super::left_behind(&std::fs::read_to_string(state_dir().join("identity.json")).unwrap_or_default(), &server) {
+                // Without this the PC would be shared by nobody: the service is somewhere else, or nowhere.
+                if let Err(why) = leave() {
+                    let _ = uninstall();
+                    return Err(why);
+                }
+            }
             join(&server, name.as_deref(), asks()).map(|added| format!("{installed}\n{added}"))
         }
         Word::Setup { server: None, .. } => install(),
-        Word::Direct if !serving() => Err("Install the service first: sudo remvanta service-install".into()),
         _ => Ok(String::new()),
     }
 }
@@ -260,6 +256,11 @@ fn has_pkexec() -> bool {
         || std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join("pkexec").is_file()))
 }
 
+/// The version of the service's own program, if it is there.
+pub fn installed_version() -> Option<String> {
+    seat::version_in(&std::fs::read(seat::program(&seat::program_dir(DEV), false)).ok()?)
+}
+
 /// What the service says about itself, for the app. None when it has not said anything.
 pub fn read_status() -> Option<Status> {
     serde_json::from_slice(&std::fs::read(status_file()).ok()?).ok()
@@ -389,8 +390,7 @@ fn install() -> Result<String, String> {
     let own = std::env::current_exe().map_err(|e| e.to_string())?;
     // Not the folder of the service's own updates: it still runs while this one is filled.
     let scratch = folder.with_extension("setup");
-    let there = || std::fs::read(seat::program(&folder, false)).ok().and_then(|bytes| seat::version_in(&bytes));
-    let newer = || installed() && !own.starts_with(&folder) && super::keeps_program(there().as_deref(), VERSION);
+    let newer = || installed() && !own.starts_with(&folder) && super::keeps_program(installed_version().as_deref(), VERSION);
     let start = || {
         trusted(&folder)?;
         tool("systemctl", &["enable", unit])?;
@@ -504,7 +504,7 @@ fn set(what: &str, on: bool) -> Result<String, String> {
     if !serving() {
         return Err("Install the service first: sudo remvanta service-install".into());
     }
-    host::set(&state_dir(), what, on)
+    host::set(&state_dir(), what, on, || host::stands(read_status().as_ref(), what, on), Duration::from_secs(15))
 }
 
 fn leave() -> Result<String, String> {

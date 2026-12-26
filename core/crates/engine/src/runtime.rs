@@ -169,12 +169,17 @@ pub enum Command {
     /// and a one-time code. Does what `set_server` and `enroll` do, and then sets the switch
     /// for unattended access: on unless `unattended` is false. Pasting the line here is the
     /// act of the person at this computer that turns it on.
+    /// Refused on a computer that is added already, under the same rule as `ask_to_join`.
     Join {
         line: String,
         #[serde(default)]
         name: String,
         #[serde(default = "yes")]
         unattended: bool,
+        /// The signing key the server must show, from `handover`. With another one nothing changes.
+        /// Empty: not known.
+        #[serde(default)]
+        server_key: String,
     },
     /// Ask a server to add this computer: only its address is needed, and an owner or admin
     /// accepts on its web page. `state` holds the code to compare while it waits. The
@@ -569,6 +574,9 @@ pub enum Event {
     /// The answer to `handover`: the line to give to the program that takes over.
     Handover {
         join_line: String,
+        /// The signing key of that server, as this computer knows it. The program that takes over
+        /// gives it to `join`: over plain http nothing else says that it is the same server.
+        server_key: String,
     },
     Error {
         code: String,
@@ -1255,22 +1263,25 @@ impl Core {
             Command::DirectSaved { device_id, name, address } => self.direct_saved(device_id, &name, &address),
             Command::DirectRemove { device_id } => self.direct_remove(device_id),
             Command::DirectForget { device_id } => self.direct_forget(device_id),
-            Command::SetServer { url } => self.set_server(&url).await,
+            Command::SetServer { url } => drop(self.set_server(&url, "").await),
             Command::Enroll { code, name } => {
                 if let Err(error) = self.enroll(&code, &name).await {
                     self.api_error(&error, None);
                 }
                 self.emit_state();
             }
-            Command::Join { line, name, unattended } => {
+            Command::Join { line, name, unattended, server_key } => {
+                if let Some((code, message)) = self.already_added() {
+                    self.error(code, message, None);
+                    return self.emit_state();
+                }
                 let (address, code) = match crate::api::parse_join_line(&line) {
                     Ok(parts) => parts,
                     Err((code, message)) => return self.error(code, message, None),
                 };
-                self.set_server(&address).await;
                 // set_server says what went wrong itself; go on only when it took the address.
-                if self.api.is_none() || self.identity.server != address {
-                    return self.emit_state();
+                if !self.set_server(&address, &server_key).await {
+                    return;
                 }
                 match self.enroll(&code, &name).await {
                     Ok(()) if unattended && self.config.can_host => {
@@ -1351,7 +1362,10 @@ impl Core {
                     Ok(answer) => match answer["code"].as_str() {
                         Some(code) => {
                             log!("asked the server to let another program take this computer's place");
-                            self.emit(Event::Handover { join_line: format!("{}#{code}", self.identity.server) });
+                            self.emit(Event::Handover {
+                                join_line: format!("{}#{code}", self.identity.server),
+                                server_key: self.identity.signing_key.clone(),
+                            });
                         }
                         None => self.error("BAD_RESPONSE", "The server sent an answer the app could not read.", None),
                     },
@@ -1629,31 +1643,43 @@ impl Core {
         api.call(method, path, body, &Auth { access_token: Some(access), device_token: self.device_token.clone() }).await
     }
 
-    async fn set_server(&mut self, url: &str) {
+    /// Whether this computer took that server. `server_key`: the signing key it must show, or empty.
+    async fn set_server(&mut self, url: &str, server_key: &str) -> bool {
         let url = match crate::api::server_address(url) {
             Ok(url) => url,
-            Err((code, message)) => return self.error(code, message, None),
+            Err((code, message)) => {
+                self.error(code, message, None);
+                return false;
+            }
         };
-        match Api::new(&url).get("/server/info", &Auth::default()).await {
-            Ok(info) if info["name"] == "Remvanta" => self.take_server(&url, &info),
-            Ok(_) => self.error("NOT_REMVANTA", "That address did not answer as a Remvanta server.", None),
-            Err(error) => self.api_error(&error, None),
+        let taken = match Api::new(&url).get("/server/info", &Auth::default()).await {
+            Ok(info) if info["name"] == "Remvanta" => self.take_server(&url, &info, server_key),
+            Ok(_) => Err(ApiError::new("NOT_REMVANTA", "That address did not answer as a Remvanta server.")),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = &taken {
+            self.api_error(error, None);
         }
         self.emit_state();
+        taken.is_ok()
     }
 
-    /// Makes this the server of this computer. `info` is what it said about itself.
-    fn take_server(&mut self, url: &str, info: &Value) {
+    /// Makes this the server of this computer. `info` is what it said about itself, and `server_key` the
+    /// signing key it must show, or empty.
+    fn take_server(&mut self, url: &str, info: &Value, server_key: &str) -> Result<(), ApiError> {
         let signing_key = info["signing_key"].as_str().unwrap_or_default().to_owned();
+        if !server_key.is_empty() && signing_key != server_key {
+            return Err(ApiError::new("SERVER_KEY_CHANGED", "This server's signing key is not the one the hand-over names."));
+        }
         if self.enrolled() && self.identity.server == url && self.identity.signing_key != signing_key {
-            return self.error("SERVER_KEY_CHANGED", "This server's signing key is not the one this device enrolled with.", None);
+            return Err(ApiError::new("SERVER_KEY_CHANGED", "This server's signing key is not the one this device enrolled with."));
         }
         if self.identity.server != url {
             self.stop_asking();
             // Another server: nothing from the old one carries over. If the old sign-in
             // cannot be removed it must not be offered to the new server, so stop here.
             if let Err(error) = self.store.save_refresh_token(None) {
-                return self.error("STORE", &format!("The sign-in for the old server could not be removed: {error}"), None);
+                return Err(ApiError::new("STORE", &format!("The sign-in for the old server could not be removed: {error}")));
             }
             let _ = self.store.forget_device();
             self.forget_key();
@@ -1669,6 +1695,7 @@ impl Core {
         let _ = self.store.save_identity(&self.identity);
         self.api = Some(Api::new(url));
         self.start_connector();
+        Ok(())
     }
 
     /// Makes this the key and id of this computer on its server. A key that cannot be kept is removed.

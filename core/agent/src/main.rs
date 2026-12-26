@@ -268,7 +268,7 @@ fn main() -> Result<()> {
                 "the line",
                 30,
                 Box::new(|e| match e {
-                    Event::Handover { join_line } => {
+                    Event::Handover { join_line, .. } => {
                         println!("{join_line}");
                         Some(Ok(()))
                     }
@@ -343,6 +343,7 @@ fn main() -> Result<()> {
                 line: args.get(1).context("join LINE")?.clone(),
                 name: args.get(2).cloned().unwrap_or_default(),
                 unattended: !ask,
+                server_key: String::new(),
             });
             // Enrolled, and the switch is as it was asked for: the core saves it right after enrolling.
             wait(

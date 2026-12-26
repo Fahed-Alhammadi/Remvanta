@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -19,6 +20,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1111,7 +1113,8 @@ func TestARemovedDeviceIsToldAndLocksNobodyOut(t *testing.T) {
 }
 
 // Whoever cannot prove the key of a device learns nothing, and is counted: for a device that
-// was removed as for one that is here.
+// was removed as for one that is here. The limit answers failures only: a computer with the
+// right key gets in whatever others behind its address do.
 func TestAWrongKeyIsCountedAndNotTold(t *testing.T) {
 	for _, removed := range []bool{true, false} {
 		hn := newHarness(t)
@@ -1128,7 +1131,67 @@ func TestAWrongKeyIsCountedAndNotTold(t *testing.T) {
 				t.Fatalf("removed %v: %s", removed, code)
 			}
 		}
-		hn.client().do("POST", "/agent/auth", hn.authBody(other.id, other.key), 429)
+		hn.client().do("POST", "/agent/auth", hn.authBody(d.id, wrong), 429)
+		hn.deviceToken(other)
+		if removed {
+			if code := hn.client().do("POST", "/agent/auth", hn.authBody(d.id, d.key), 401).code(); code != "DEVICE_REMOVED" {
+				t.Fatalf("a removed device at a full limit gets %s", code)
+			}
+		}
+		// A good sign-in takes nothing off the count, and a refused one uses its challenge up.
+		body := hn.authBody(d.id, wrong)
+		hn.client().do("POST", "/agent/auth", body, 429)
+		body["signature"] = hn.authBody(d.id, d.key)["signature"]
+		hn.client().do("POST", "/agent/auth", body, 429)
+		var left int
+		if err := hn.s.db.QueryRow(context.Background(), `SELECT count(*) FROM challenges WHERE id=$1`, body["challenge_id"]).Scan(&left); err != nil || left != 0 {
+			t.Fatalf("a refused challenge is still there: %d, %v", left, err)
+		}
+	}
+}
+
+// A challenge nobody gave out proves nothing and guesses nothing. Anybody can send one.
+func TestAnUnknownChallengeIsNotCounted(t *testing.T) {
+	hn := newHarness(t)
+	owner, _, _ := hn.owner()
+	d := hn.enroll(owner, hn.defaultGroup(owner))
+	body := hn.authBody(d.id, d.key)
+	for range 12 {
+		body["challenge_id"] = uuid.NewString()
+		if code := hn.client().do("POST", "/agent/auth", body, 401).code(); code != "UNAUTHENTICATED" {
+			t.Fatalf("got %s", code)
+		}
+	}
+	// One that ran out is not known either.
+	for range 12 {
+		body = hn.authBody(d.id, d.key)
+		hn.advance(challengeTTL + time.Second)
+		hn.client().do("POST", "/agent/auth", body, 401)
+	}
+}
+
+// Many at once with one signed challenge: it is good for one token.
+func TestAChallengeIsGoodForOneSignInAlsoAtOnce(t *testing.T) {
+	hn := newHarness(t)
+	owner, _, _ := hn.owner()
+	d := hn.enroll(owner, hn.defaultGroup(owner))
+	payload, _ := json.Marshal(hn.authBody(d.id, d.key))
+	var wg sync.WaitGroup
+	var good atomic.Int32
+	for range 8 {
+		wg.Go(func() {
+			req := httptest.NewRequest("POST", "/api/v1/agent/auth", bytes.NewReader(payload))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			hn.h.ServeHTTP(rec, req)
+			if rec.Code == http.StatusOK {
+				good.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if good.Load() != 1 {
+		t.Fatalf("%d tokens for one challenge", good.Load())
 	}
 }
 
@@ -1257,6 +1320,42 @@ func TestRemovingAPCRemovesTheEntryOfANewAppToo(t *testing.T) {
 		if code := hn.client().do("POST", "/agent/auth", hn.authBody(app.id, app.key), 401).code(); code != "DEVICE_REMOVED" {
 			t.Fatalf("%s: the app is told %s", version, code)
 		}
+	}
+}
+
+// Whoever has the old key of an app must not get its hidden entry back as a computer by saying
+// that it is an older version.
+func TestAHiddenEntrysVersionIsNeverLowered(t *testing.T) {
+	for _, c := range []struct {
+		had, says, shows string
+		goes             bool // with its PC, as the entry of an app from 0.11 on does
+	}{
+		{"0.11.0", "0.10.0", "0.11.0", true}, {"0.12.0", "0.11.0", "0.12.0", true}, {"0.11.0", "dev", "0.11.0", true},
+		{"dev", "0.10.0", "dev", true}, {"0.10.0", "0.9.0", "0.10.0", false}, {"0.10.0", "0.11.0", "0.11.0", true},
+	} {
+		hn := newHarness(t)
+		owner, secret, _ := hn.owner()
+		app, pc := hn.handedOver(owner, hn.defaultGroup(owner), c.had)
+		says := func(d *testDevice, version string) any {
+			agent, body := hn.client(), maps.Clone(heartbeat)
+			agent.bearer, body["agent_version"] = hn.deviceToken(d), version
+			agent.do("POST", "/agent/heartbeat", body, 200)
+			return owner.do("GET", "/devices/"+d.id, nil, 200).body["agent_version"]
+		}
+		if got := says(app, c.says); got != c.shows {
+			t.Fatalf("%s says %s: the entry shows %v", c.had, c.says, got)
+		}
+		// Any other computer shows what it runs, also after it went back to an older version.
+		if got := says(pc, "0.9.0"); got != "0.9.0" {
+			t.Fatalf("an ordinary computer shows %v", got)
+		}
+		hn.stepUp(owner, secret)
+		owner.do("DELETE", "/devices/"+pc.id, nil, 204)
+		want := 200
+		if c.goes {
+			want = 404
+		}
+		owner.do("GET", "/devices/"+app.id, nil, want)
 	}
 }
 

@@ -1,8 +1,9 @@
 //! Direct connections of a PC the system service shares. The service keeps them, so what
 //! the app shows is read from the service's status, and each change is made by an
-//! administrator's program that the app talks to, line by line.
+//! administrator's program, line by line: at a terminal, or for an app that hands its own
+//! PC over. An administrator's yes to anything else is good for that one thing.
 //!
-//! A line from the app is one of the core's commands (docs/core-interface.md); the answer is
+//! A line is one of the core's commands (docs/core-interface.md); the answer is
 //! `{"ok": true, "event": ...}` or `{"ok": false, "error": "..."}`. The words go through the
 //! program's own input and output on Linux and a private pipe on Windows: a password is
 //! never on a command line or in a file.
@@ -14,6 +15,8 @@ use std::time::{Duration, Instant};
 
 use remvanta_engine::{Command, Engine, Event};
 use serde_json::{Value, json};
+
+use super::Word;
 
 /// The file a change is left in for the service's helper, and the one it answers in. Both
 /// are in the folder only administrators and the system may open.
@@ -73,18 +76,52 @@ pub fn wish(line: &Value) -> Result<Value, String> {
     }
 }
 
-/// The administrator's side: does what the app says until it is gone.
+/// The administrator's side at a terminal: does what is typed until that ends.
 pub fn serve(folder: &Path, talk: &mut Talk) {
     while let Some(line) = talk.hear() {
-        // Turned on, or taken over: other computers must get through this PC's firewall too.
-        if line["cmd"] == "direct_take" || (line["cmd"] == "direct_host" && line["enabled"] == true) {
-            super::let_others_in();
-        }
-        let answer = wish(&line).and_then(|wish| carry_out(folder, &wish)).unwrap_or_else(|error| json!({ "ok": false, "error": error }));
-        if talk.say(&answer).is_err() {
+        if talk.say(&change(folder, &line)).is_err() {
             return;
         }
     }
+}
+
+/// One change, and what came of it.
+pub fn change(folder: &Path, line: &Value) -> Value {
+    // Turned on, or taken over: other computers must get through this PC's firewall too.
+    if line["cmd"] == "direct_take" || (line["cmd"] == "direct_host" && line["enabled"] == true) {
+        super::let_others_in();
+    }
+    wish(line).and_then(|wish| carry_out(folder, &wish)).unwrap_or_else(|error| json!({ "ok": false, "error": error }))
+}
+
+/// The administrator's side for a program that waits at the other end. That one has no rights of its own, and
+/// the administrator said yes to `word` and to nothing else: the word is carried out, answered, and that is all.
+/// Only an app that hands its own PC over goes on, with its direct connections. Gives the exit code.
+pub fn attend(word: Word, talk: &mut Talk, carry: impl FnOnce(Word) -> Result<String, String>, change: impl Fn(&Value) -> Value) -> i32 {
+    let hands_over = match &word {
+        Word::Setup { server: Some(server), .. } | Word::Join { server, .. } => super::hands_over(server),
+        _ => false,
+    };
+    let done = match word {
+        Word::Direct => Err("Direct connections of the service are changed by an administrator in a terminal.".into()),
+        word => carry(word),
+    };
+    let fine = done.is_ok();
+    let _ = talk.say(&match done {
+        Ok(_) => json!({ "ok": true, "event": null }),
+        Err(error) => json!({ "ok": false, "error": error }),
+    });
+    if fine && hands_over {
+        for step in ["direct_key", "direct_take"] {
+            let Some(line) = talk.hear() else { break };
+            let fits = line["cmd"] == step;
+            let answer = if fits { change(&line) } else { json!({ "ok": false, "error": "That is not a part of handing this PC over." }) };
+            if talk.say(&answer).is_err() || !fits {
+                break;
+            }
+        }
+    }
+    i32::from(!fine)
 }
 
 /// Leaves a change for the helper and waits for its answer.
@@ -244,6 +281,79 @@ mod tests {
 
     fn talk(said: &str) -> Talk {
         Talk { hears: Box::new(std::io::Cursor::new(said.as_bytes().to_vec())), says: Box::new(std::io::sink()) }
+    }
+
+    /// What an administrator's program carried out for these lines, and how often it answered.
+    fn attended(word: Word, lines: &[&str]) -> (Vec<String>, Vec<bool>) {
+        #[derive(Clone, Default)]
+        struct Said(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
+        impl Write for Said {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.borrow_mut().write(bytes)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let lines: String = lines.iter().map(|cmd| format!("{}\n", json!({ "cmd": cmd }))).collect();
+        let (said, done) = (Said::default(), std::cell::RefCell::new(Vec::new()));
+        let mut talk = Talk { says: Box::new(said.clone()), ..talk(&lines) };
+        let carry = |_| {
+            done.borrow_mut().push("word".to_owned());
+            Ok(String::new())
+        };
+        attend(word, &mut talk, carry, |line| {
+            done.borrow_mut().push(line["cmd"].as_str().unwrap_or_default().to_owned());
+            json!({ "ok": true, "event": null })
+        });
+        let said = String::from_utf8(said.0.take()).unwrap();
+        let answers = said.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()["ok"] == true).collect();
+        (done.into_inner(), answers)
+    }
+
+    #[test]
+    fn an_administrators_yes_is_good_for_one_thing() {
+        let more = ["direct_password", "direct_host", "direct_key", "direct_take"];
+        let asks = || "https://r.example".to_owned();
+        for word in [
+            Word::Files(false),
+            Word::Unattended(false),
+            Word::Leave,
+            Word::Install,
+            Word::Uninstall,
+            Word::Setup { server: None, name: None },
+            Word::Setup { server: Some(asks()), name: None },
+            Word::Join { server: asks(), name: None },
+        ] {
+            let what = format!("{word:?}");
+            assert_eq!(attended(word, &more), (vec!["word".to_owned()], vec![true]), "{what}");
+        }
+        assert_eq!(attended(Word::Direct, &more), (vec![], vec![false]), "only at a terminal");
+    }
+
+    #[test]
+    fn a_hand_over_moves_the_direct_connections_and_no_more() {
+        let with_code = || Word::Setup { server: Some("https://r.example#AB".into()), name: None };
+        let done = |words: &[&str]| words.iter().map(|word| word.to_string()).collect::<Vec<_>>();
+        let whole = (done(&["word", "direct_key", "direct_take"]), vec![true; 3]);
+        assert_eq!(attended(with_code(), &["direct_key", "direct_take"]), whole);
+        assert_eq!(attended(with_code(), &["direct_key", "direct_take", "direct_take", "direct_host"]), whole);
+        assert_eq!(attended(with_code(), &[]), (done(&["word"]), vec![true]), "the app had none");
+        for other in ["direct_password", "direct_host", "direct_port", "direct_forget", "direct_discoverable", "state", ""] {
+            assert_eq!(attended(with_code(), &[other, "direct_key"]), (done(&["word"]), vec![true, false]), "{other}");
+            let second = (done(&["word", "direct_key"]), vec![true, true, false]);
+            assert_eq!(attended(with_code(), &["direct_key", other, "direct_take"]), second, "{other}");
+        }
+        let join = Word::Join { server: "https://r.example#AB".into(), name: None };
+        assert_eq!(attended(join, &["direct_key", "direct_take"]), whole);
+    }
+
+    #[test]
+    fn a_word_that_failed_is_answered_and_takes_nothing_more() {
+        let word = Word::Setup { server: Some("https://r.example#AB".into()), name: None };
+        let mut talk = talk("{\"cmd\":\"direct_key\"}\n");
+        let code = attend(word, &mut talk, |_| Err("no".into()), |_| panic!("nothing was set up"));
+        assert_eq!(code, 1);
     }
 
     #[test]

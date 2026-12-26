@@ -644,10 +644,12 @@ paths:
       operationId: authenticateDevice
       summary: Exchange a signed challenge for a short-lived device token.
       description: >
-        Every refused sign-in is a 401 with UNAUTHENTICATED and counts against the address (RATE_LIMITED after
-        too many), except for a device id this server does not know, which is not counted. One is told apart: a device that was removed and signed the challenge with its own
-        key gets a 401 with DEVICE_REMOVED, which is not counted. It may then ask to be added again. Servers before
-        0.11 answer UNAUTHENTICATED there too.
+        A refused sign-in is a 401 with UNAUTHENTICATED. A wrong signature counts against the address; a device id
+        or a challenge this server does not know is not counted. After too many, refusals from that address are
+        RATE_LIMITED instead, but a right signature still gets in (servers before 0.11 refuse it too). A challenge
+        is used up by any answer. One refusal is told apart: a device that was removed and signed the challenge
+        with its own key gets a 401 with DEVICE_REMOVED, which is not counted, also after too many. It may then ask
+        to be added again. Servers before 0.11 answer UNAUTHENTICATED there too.
       security: []
       requestBody:
         required: true
@@ -663,8 +665,9 @@ paths:
       description: >
         First step. `commitment` is SHA-256 of the signed fields "remvanta/join-commit/v1", the public key
         and a secret of 32 random bytes that the computer keeps for now. The request is not seen by anyone until the
-        secret is shown, within a minute. Errors: JOIN_OFF (the setting is off), JOIN_FULL. A server that does not
-        know this route answers 404.
+        secret is shown, within a minute. Errors: JOIN_OFF (the setting is off), JOIN_FULL (no room, in all or for
+        this address; requests through a proxy the server does not trust share half of the room). A server that
+        does not know this route answers 404.
       security: []
       requestBody:
         required: true
@@ -1593,7 +1596,7 @@ components:
       additionalProperties: false
       required: [agent_version, capabilities, unattended_enabled, readiness]
       properties:
-        agent_version: { type: string, minLength: 1, maxLength: 32 }
+        agent_version: { type: string, minLength: 1, maxLength: 32, description: "The entry of an `app_only` device keeps the highest version it had." }
         os_version: { type: string, maxLength: 64 }
         capabilities: { $ref: "#/components/schemas/Capabilities" }
         unattended_enabled: { type: boolean }

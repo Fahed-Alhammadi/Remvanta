@@ -268,19 +268,69 @@ func TestTheOwnersOwnNetworkHasRoomOfItsOwn(t *testing.T) {
 	hn.full("198.51.100.7")
 }
 
+// askThroughProxy is ask with the header that a proxy adds, or anybody who wants to look like one.
+func (hn *harness) askThroughProxy(ip, name string, want int) *asking {
+	hn.t.Helper()
+	a := &asking{d: &testDevice{}, secret: secure.RandomBytes(32), ip: ip}
+	a.d.key, a.d.pub = newKey(hn.t)
+	c := hn.client()
+	c.ip, c.header = ip, map[string]string{"X-Forwarded-For": "203.0.113.5"}
+	res := c.do("POST", "/agent/join", hn.askBody(a.d, a.secret, name), want)
+	if want != 201 {
+		if res.code() != "JOIN_FULL" {
+			hn.t.Fatalf("got %s", res.code())
+		}
+		return nil
+	}
+	a.id = res.body["id"].(string)
+	a.nonce, _ = secure.Decode(res.body["nonce"].(string))
+	return a
+}
+
+// Anybody can add the header, from any number of addresses: together they get half of the
+// places, waiting or not yet, and half of the tries.
+func TestRequestsThroughAProxyLeaveHalfOfThePlaces(t *testing.T) {
+	for _, open := range []bool{false, true} {
+		hn := newHarness(t)
+		admin, _, _ := hn.owner()
+		if open {
+			admin.do("GET", "/join-requests?adding=true", nil, 200)
+		}
+		half := joinLimitsFor(open).waiting / 2
+		var silent []*asking
+		for i := range half {
+			silent = append(silent, hn.askThroughProxy(fmt.Sprintf("192.0.2.%d", i%3+1), "Flood", 201))
+		}
+		hn.askThroughProxy("192.0.2.9", "Flood", 429)
+		for _, a := range silent {
+			hn.joinState(a, 200)
+		}
+		hn.askThroughProxy("192.0.2.9", "Flood", 429)
+		for i := range half {
+			hn.joinState(hn.ask(fmt.Sprintf("203.0.113.%d", i+1), "Direct"), 200)
+		}
+		if got := len(hn.waiting(admin)); got != 2*half {
+			t.Fatalf("window open %v: %d waiting", open, got)
+		}
+	}
+	hn := newHarness(t)
+	for range joinLimitsFor(false).asks / 2 {
+		a := hn.askThroughProxy("192.0.2.1", "Comes and goes", 201)
+		hn.joinState(a, 200)
+		hn.client().do("POST", "/agent/join/"+a.id+"/leave", map[string]any{"secret": secure.Encode(a.secret)}, 204)
+	}
+	hn.askThroughProxy("192.0.2.1", "Comes and goes", 429)
+	hn.ask("203.0.113.1", "Direct")
+	hn.advance(joinTTL + time.Second)
+	hn.askThroughProxy("192.0.2.1", "Later", 201)
+}
+
 func TestAProxyThatIsNotTrustedIsNotOneComputer(t *testing.T) {
 	hn := newHarness(t)
 	admin, _, _ := hn.owner()
-	for i := range joinLimitsFor(false).perAddress + 2 {
-		d := &testDevice{}
-		d.key, d.pub = newKey(t)
-		c := hn.client()
-		c.ip, c.header = "172.18.0.1", map[string]string{"X-Forwarded-For": "203.0.113.5"}
-		a := &asking{d: d, secret: secure.RandomBytes(32), ip: c.ip}
-		res := c.do("POST", "/agent/join", hn.askBody(d, a.secret, fmt.Sprint("PC ", i)), 201)
-		a.id = res.body["id"].(string)
-		a.nonce, _ = secure.Decode(res.body["nonce"].(string))
-		hn.joinState(a, 200)
+	admin.do("GET", "/join-requests?adding=true", nil, 200)
+	for i := range joinLimitsFor(true).perAddress + 2 {
+		hn.joinState(hn.askThroughProxy("172.18.0.1", fmt.Sprint("PC ", i), 201), 200)
 	}
 	if got := hn.waiting(admin); got[0]["through_proxy"] != true {
 		t.Fatalf("the person is not told that the address is a proxy's: %v", got[0])

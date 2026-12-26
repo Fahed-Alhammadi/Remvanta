@@ -283,11 +283,11 @@ pub async fn set_up_service(app: AppHandle) -> Result<(), String> {
     .await
 }
 
-/// Starts a service again that does not run, with its program put in place anew where this app has
-/// a version that is as new. One that is gone is set up again, and finds the identity it left on this computer.
+/// Starts a service again that does not run, with its own program where that can. Else this app's is put in its
+/// place. One that is gone is set up again, and finds the identity it left on this computer.
 #[tauri::command]
 pub async fn service_repair(app: AppHandle) -> Result<(), String> {
-    with_administrator(app, SETUP, |_| service::administer(false, "service-setup")).await
+    with_administrator(app, SETUP, |_| service::repair()).await
 }
 
 /// Lets the service forget its server. Its entry there stays until somebody removes it on the web page.

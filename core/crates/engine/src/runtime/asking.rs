@@ -254,6 +254,12 @@ impl Core {
         self.asked.as_ref().map(|asked| asked.shown.clone())
     }
 
+    /// Why this computer cannot be added now: it is added, and its server takes it as a computer.
+    pub(super) fn already_added(&self) -> Option<(&'static str, &'static str)> {
+        (self.enrolled() && self.refused.is_empty() && self.app_only != Some(true))
+            .then_some(("ALREADY_ADDED", "This computer is already added to a server. Remove it there first."))
+    }
+
     /// Asks a server to add this computer. Answered with `state` (its `asking` holds the code) and
     /// in the end with a `state` that says enrolled, or an `error` and a `state` without `asking`.
     pub(super) fn ask_to_join(&mut self, address: &str, name: &str, unattended: bool, mark: String) {
@@ -264,10 +270,8 @@ impl Core {
         }
         let refused = if !self.config.can_host || self.config.trial {
             Some(("CANNOT_HOST", "This computer is not shared by this app."))
-        } else if self.enrolled() && self.refused.is_empty() && self.app_only != Some(true) {
-            Some(("ALREADY_ADDED", "This computer is already added to a server. Remove it there first."))
         } else {
-            None
+            self.already_added()
         };
         let server = match refused.map_or_else(|| crate::api::typed_address(address), Err) {
             Ok(server) => server,
