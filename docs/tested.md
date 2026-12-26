@@ -78,8 +78,7 @@ Said plainly, because remote control software has to be trusted.
 
 **Not tested:**
 
-- The Mac app's own window with found computers, and macOS' question about the local network answered by a person. The test program on that Mac found
-  the others.
+- macOS' question about the local network, answered by a person. The Mac app's window did show the computers on the network when a script started it.
 - Finding computers on a network with several routers, on Wi-Fi that keeps devices apart, on Windows Home, or between two Macs.
 
 - Direct connections on Windows Home, over a VPN, and from Mac to Mac. The
