@@ -4,6 +4,11 @@ Newest first.
 
 ## Unreleased
 
+- New: **Ready to be reached**, a page that says for each computer whether you can use it from the browser with nobody there, and what is missing.
+  Open it from the line above the list of devices. It changes nothing by itself.
+- Fixed: a computer whose "Allow requests to connect" was off still told the server that it takes connections with nobody there. Nobody could get in, but
+  the server did not know why.
+
 ## 0.10.0 (2026-12-26)
 
 **Computers on your network find each other.**

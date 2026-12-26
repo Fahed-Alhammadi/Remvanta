@@ -1,0 +1,115 @@
+// Whether a computer can be reached with nobody there, worked out from what the server knows
+// about it. Nothing is guessed: what cannot be known is a remark.
+import type { Device, Policy } from "./api";
+import { connectionNames } from "./format";
+import { SERVICE_MARK } from "./viewer/input";
+
+export interface Missing {
+  code: "no_app" | "never_seen" | "only_connects" | "offline" | "old_version" | "screen" | "control" | "wayland" | "no_service" | "switch_off" | "rule_asks" | "rule_rights" | "rule_unknown";
+  title: string;
+  /** What to do about it. */
+  fix: string;
+  /** Where it is put right: at that computer, or on this page. */
+  on: "computer" | "server";
+}
+
+/** The first version whose app says so when it takes no requests at all. */
+const TELLS_HOSTING = "0.10.1";
+
+function numbers(version: string | undefined): [number, number, number] | undefined {
+  const m = /^(\d+)\.(\d+)\.(\d+)(?:-|$)/.exec(version ?? "");
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : undefined;
+}
+
+/** True only when both are release numbers and the first is the lower one. */
+function older(have: string | undefined, than: string): boolean {
+  const a = numbers(have);
+  const b = numbers(than);
+  if (!a || !b) return false;
+  const at = a.findIndex((n, i) => n !== b[i]);
+  return at >= 0 && a[at]! < b[at]!;
+}
+
+const hasService = (d: Device) => !!d.os_version?.endsWith(SERVICE_MARK);
+
+/** The computers the list is about: not the app's own entry on a PC that the service shares. */
+export function listed(devices: Device[]): Device[] {
+  return devices.filter((d) => !d.app_only);
+}
+
+/** Everything known that stands in the way. The policy is the one of the computer's group; without it that part was not checked. */
+export function missing(d: Device, server: { version: string; policy?: Policy }): Missing[] {
+  if (d.connection !== "app") {
+    return [{ code: "no_app", on: "computer", title: `It is reached by ${connectionNames[d.connection] ?? "RDP or VNC"}, without the Remvanta app`,
+      fix: "A later version of Remvanta will no longer offer this. Install the app on the computer and add it here." }];
+  }
+  if (!d.last_seen_at) {
+    return [{ code: "never_seen", on: "computer", title: "It has not connected yet", fix: "Start Remvanta on the computer and check that it can reach this server." }];
+  }
+  const ready = d.readiness;
+  // An app that shares nothing says exactly this. A Wayland desktop shares at least its picture.
+  if (ready?.screen === "unknown" && d.capabilities.length === 0) {
+    return [{ code: "only_connects", on: "computer", title: "The app there only connects to other computers",
+      fix: "When the Remvanta service shares that computer, it has an entry of its own, and this one can be removed." }];
+  }
+  const found: Missing[] = [];
+  if (d.status === "OFFLINE") {
+    found.push({ code: "offline", on: "computer", title: "It is offline", fix: "Switch it on and check that Remvanta runs there. What else is said here is what it last reported."
+      + (d.platform === "linux" ? " The service is also offline while the screen shows Wayland or a text terminal." : "") });
+  }
+  if (d.control_from_browser === false || older(d.agent_version, server.version)) {
+    found.push({ code: "old_version", on: "computer", title: `It runs an older version${d.agent_version ? ` (${d.agent_version})` : ""}`,
+      fix: "Update Remvanta there: Settings, Check for updates. With the service it updates by itself." });
+  }
+  // Under Wayland the system asks a person for the screen each time, so the app cannot promise it.
+  const wayland = d.platform === "linux" && ready?.screen === "unknown";
+  if (wayland) {
+    found.push({ code: "wayland", on: "computer", title: "Its desktop uses Wayland", fix: "To be used with nobody there, both the sign-in screen and the desktop must use X11. "
+      + "On GNOME set WaylandEnable=false in /etc/gdm3/custom.conf and restart, or use a desktop with LightDM, such as Xfce, MATE or Cinnamon. Set up the service only after that." });
+  }
+  if (ready?.screen === "denied") {
+    found.push({ code: "screen", on: "computer", title: "Remvanta may not see its screen", fix: d.platform === "macos"
+      ? "Allow Remvanta under System Settings, Privacy & Security, Screen & System Audio Recording."
+      : "Start Remvanta inside a desktop session of that computer." });
+  }
+  if (ready?.control === "denied" && !wayland) {
+    found.push({ code: "control", on: "computer", title: "Remvanta may not use its mouse and keyboard", fix: d.platform === "macos"
+      ? "Allow Remvanta under System Settings, Privacy & Security, Accessibility."
+      : "Start Remvanta inside an X11 desktop session of that computer." });
+  }
+  // Under Wayland the service would share nothing at all, so that comes first.
+  if ((d.platform === "windows" || d.platform === "linux") && !hasService(d) && !wayland) {
+    found.push({ code: "no_service", on: "computer", title: "The Remvanta service is not set up",
+      fix: "Without it the computer is gone after a restart until someone signs in there. In the app there: This computer, \"Set up the service\" (or \"Move this PC to the service\")." });
+  }
+  if (!d.unattended_enabled) {
+    found.push({ code: "switch_off", on: "computer", title: "It lets nobody connect while nobody is there", fix: hasService(d)
+      ? "In the app there: This computer, turn on \"People in this PC's group connect when nobody is here\"."
+      : "In the app there: This computer, turn on \"Allow requests to connect to this computer\", then \"Allow connections when nobody is here\"." });
+  }
+  if (d.unattended_allowed === false) {
+    found.push({ code: "rule_asks", on: "server", title: "Its group's policy wants a person there to say yes", fix: "Edit the policy and turn on \"Allow sessions that nobody at the device answers\"." });
+  }
+  const p = server.policy;
+  if (!p) {
+    found.push({ code: "rule_unknown", on: "server", title: "Its group's policy could not be checked", fix: "Reload this page." });
+  } else {
+    const lacks: string[] = [];
+    if (!p.allowed_capabilities.includes("control")) lacks.push("mouse and keyboard");
+    if (!p.allowed_capabilities.includes("clipboard") || !p.unattended_clipboard_allowed) lacks.push("clipboard text");
+    if (lacks.length) {
+      found.push({ code: "rule_rights", on: "server", title: `Its group's policy does not allow ${lacks.join(" and ")}`, fix: `Edit the policy "${p.name}" and allow it.` });
+    }
+  }
+  return found;
+}
+
+/** What to know about a computer that is no reason against it. */
+export function remarks(d: Device): string[] {
+  if (d.connection !== "app" || !d.last_seen_at || (d.readiness?.screen === "unknown" && d.capabilities.length === 0)) return [];
+  const said: string[] = [];
+  if (d.platform === "macos") said.push("After a restart someone has to sign in there before it can be reached, and \"Start Remvanta when I sign in to this computer\" must be on in its Settings. This page cannot see that switch.");
+  if (d.platform === "linux" && hasService(d)) said.push("This is about the screen it shows now. If its sign-in screen uses Wayland, it cannot be reached after a restart: try one.");
+  if (!hasService(d) && older(d.agent_version, TELLS_HOSTING)) said.push("This version does not tell when \"Allow requests to connect to this computer\" is off. Check it there.");
+  return said;
+}

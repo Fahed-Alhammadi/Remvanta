@@ -754,6 +754,13 @@ fn system_trust() -> Result<tokio_tungstenite::Connector> {
     Ok(tokio_tungstenite::Connector::Rustls(Arc::new(rustls::ClientConfig::with_platform_verifier()?)))
 }
 
+/// What the server is told about the switch: nobody is let in while this computer takes no
+/// requests at all. A version that is being tried takes none either, but it speaks for the
+/// installed one, whose switch must not look turned off meanwhile.
+fn tells_unattended(on: bool, hosting: bool, trial: bool) -> bool {
+    on && (hosting || trial)
+}
+
 fn status_report(config: &Config, unattended: bool) -> Value {
     let system = crate::permissions::current();
     let control = match &config.input {
@@ -896,7 +903,7 @@ impl Core {
     /// The local switch, which only counts on an enrolled computer that can host.
     fn unattended_on(&self) -> bool {
         let on = self.config.can_host && self.identity.unattended && self.enrolled();
-        self.unattended.store(on, std::sync::atomic::Ordering::Relaxed);
+        self.unattended.store(tells_unattended(on, self.hosting, self.config.trial), std::sync::atomic::Ordering::Relaxed);
         on
     }
 
@@ -2597,7 +2604,7 @@ fn files_pass(state: &str, arrived: bool) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{files_pass, may_set_unattended, secure_socket};
+    use super::{files_pass, may_set_unattended, secure_socket, tells_unattended};
 
     #[test]
     fn what_was_sent_during_a_short_break_of_the_network_counts() {
@@ -2615,6 +2622,15 @@ mod tests {
         assert!(secure_socket("WSS://remote.example/ws/v1"));
         assert!(!secure_socket("ws://192.168.1.20:8080/ws/v1"));
         assert!(!secure_socket("ws"));
+    }
+
+    #[test]
+    fn a_computer_that_takes_no_requests_does_not_say_that_it_takes_them_with_nobody_there() {
+        assert!(tells_unattended(true, true, false));
+        assert!(!tells_unattended(true, false, false));
+        assert!(!tells_unattended(false, true, false));
+        assert!(tells_unattended(true, false, true), "a trial says what the installed version says");
+        assert!(!tells_unattended(false, false, true));
     }
 
     #[test]

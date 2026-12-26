@@ -1,12 +1,13 @@
 import { Fragment, useState } from "react";
 import { api } from "../api";
-import type { Device, Group, Page, Session } from "../api";
+import type { Device, Group, Page, Policy, Session } from "../api";
 import { browserReach, capabilityNames, capabilityOrder, connectionNames, dateTime, duration, platformNames, relativeTime, serviceNote } from "../format";
 import { useLoad } from "../hooks";
 import { navigate, useTitle } from "../router";
 import { useSession } from "../session";
 import { Badge, Button, Confirm, CopyButton, DeviceStatusBadge, Dialog, Empty, Field, FormError, Link, LoadError, Menu, PageHead, RouteBadge, SessionStateBadge, StaleNote, useAction, useToast } from "../ui";
 import { GatewayFields, gatewayBody, gatewayValues, portValid } from "./gatewayform";
+import { MissingList, ReadyBadge, check } from "./readiness";
 
 const permission: Record<string, ["success" | "warning" | "neutral", string, string]> = {
   granted: ["success", "check", "Allowed"],
@@ -16,7 +17,7 @@ const permission: Record<string, ["success" | "warning" | "neutral", string, str
 };
 
 export function DeviceDetail({ id }: { id: string }) {
-  const { isAdmin, user } = useSession();
+  const { isAdmin, user, info } = useSession();
   // An auditor reads the records and never connects. Whether anyone else may is decided by the server.
   const cannotReach = browserReach(window.isSecureContext, typeof RTCPeerConnection !== "undefined");
   const canReach = user.role !== "auditor" && !cannotReach;
@@ -26,7 +27,11 @@ export function DeviceDetail({ id }: { id: string }) {
   const sessions = useLoad(() => api.get<Page<Session>>(`/sessions?device_id=${id}&limit=10`), [id], 10000);
   const [editing, setEditing] = useState(false);
   const [revoking, setRevoking] = useState(false);
+  const policies = useLoad(() => (isAdmin ? api.all<Policy>("/policies") : Promise.resolve([] as Policy[])), [isAdmin], 30000);
   const d = device.data;
+  // Shown when both lists were answered. One that failed is said as "could not be checked".
+  const asked = !groups.loading && !policies.loading;
+  const checked = isAdmin && asked && d && !d.app_only ? check(d, info.version, groups.data ?? [], policies.data ?? []) : undefined;
   useTitle(d?.name ?? "Device");
 
   if (device.error && !d) {
@@ -95,6 +100,12 @@ export function DeviceDetail({ id }: { id: string }) {
         </section>
         )}
         <div className="stack">
+          {checked && (
+            <section className="panel" aria-labelledby="reach">
+              <div className="panel-head"><h2 id="reach" className="grow">With nobody there</h2><ReadyBadge checked={checked} /></div>
+              {(checked.missing.length > 0 || checked.remarks.length > 0) && <div className="panel-body stack-sm"><MissingList checked={checked} /></div>}
+            </section>
+          )}
           {g ? (
             <section className="panel" aria-labelledby="how">
               <div className="panel-head"><h2 id="how">Who can connect</h2></div>

@@ -250,6 +250,10 @@ dialog[open] { display: flex; flex-direction: column; }
 .form-grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); align-items: start; }
 .input.number { max-width: 140px; }
 .input.narrow { max-width: 420px; }
+.break { overflow-wrap: anywhere; }
+.lacks { display: grid; gap: 10px; }
+.lacks li { display: grid; gap: 2px; }
+.lacks .primary-text { font-weight: 600; }
 .facts.flush { margin: 0 -20px; border-top: 1px solid var(--line); }
 .keep { border: 0; padding: 0; margin: 0; display: grid; gap: 10px; min-width: 0; }
 .keep legend { padding: 0; margin-bottom: 8px; }

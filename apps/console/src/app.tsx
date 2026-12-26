@@ -13,6 +13,7 @@ import { Devices } from "./pages/devices";
 import { Groups } from "./pages/groups";
 import { OverviewPage } from "./pages/overview";
 import { Policies } from "./pages/policies";
+import { Readiness } from "./pages/readiness";
 import { Sessions } from "./pages/sessions";
 import { Settings } from "./pages/settings";
 import { AcceptInvitation, FirstTotpSetup, SignIn, VerifyIdentity } from "./pages/signin";
@@ -152,6 +153,9 @@ function Shell({ context }: { context: SessionContext }) {
   } else if (device) {
     title = "Device";
     page = allowed("/devices") ? <DeviceDetail id={device.id!} /> : <NoAccess />;
+  } else if (path === "/readiness") {
+    title = "Ready to be reached";
+    page = context.isAdmin ? <Readiness /> : <NoAccess />;
   } else if (path === "/account") {
     title = "Account";
     page = <Account />;
@@ -167,7 +171,7 @@ function Shell({ context }: { context: SessionContext }) {
         <Link to="/" className="brand" onNavigate={() => setNavOpen(false)}><Mark />Remvanta</Link>
         <nav className="nav" aria-label="Main">
           {items.map((i) => (
-            <Link key={i.to} to={i.to} current={section === i.to} onNavigate={() => setNavOpen(false)}><Icon name={i.icon} size={20} />{i.label}</Link>
+            <Link key={i.to} to={i.to} current={section === i.to || (i.to === "/devices" && section === "/readiness")} onNavigate={() => setNavOpen(false)}><Icon name={i.icon} size={20} />{i.label}</Link>
           ))}
         </nav>
         <Link to="/account" className="account-link" current={path === "/account"} onNavigate={() => setNavOpen(false)}>

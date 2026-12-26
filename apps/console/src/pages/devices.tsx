@@ -3,11 +3,14 @@ import { api, query } from "../api";
 import type { ApiError, Device, Enrollment, Group, Page } from "../api";
 import { browserReach, connectionNames, downloads, platformNames, relativeTime, suggestedDownload } from "../format";
 import { useDebounced, useLoad, usePaged } from "../hooks";
+import type { Loaded } from "../hooks";
 import { Icon } from "../icons";
 import { navigate, useQueryState } from "../router";
 import { useSession } from "../session";
 import { Button, CopyButton, DeviceStatusBadge, Dialog, Empty, Field, FormError, Link, LoadError, MoreRows, PageHead, SearchField, Segmented, SkeletonRows, StaleNote, deviceStatusNames, useAction, useToast } from "../ui";
 import { GatewayFields, gatewayBody, gatewayValues, portValid } from "./gatewayform";
+import { useReadiness } from "./readiness";
+import type { Checked } from "./readiness";
 
 export function Devices() {
   const { isAdmin, user } = useSession();
@@ -27,6 +30,7 @@ export function Devices() {
   const groups = useLoad(() => (isAdmin ? api.all<Group>("/groups") : Promise.resolve([] as Group[])), [isAdmin]);
   const groupName = new Map((groups.data ?? []).map((g) => [g.id, g.name]));
   const list = usePaged((cursor) => api.get<Page<Device>>("/devices" + query({ q, status, group_id: group, limit: 25, cursor })), [q, status, group], 10000);
+  const readiness = useReadiness(30000);
   const filtered = !!(q || status || group);
   const clear = () => { setSearch(""); setParams({ q: "", status: "", group: "" }); };
   const columns = isAdmin ? 5 : 4;
@@ -36,8 +40,9 @@ export function Devices() {
       <PageHead title="Devices" sub="Computers you can reach through this server.">
         {isAdmin && <Button variant="primary" icon="plus" onClick={() => setAdding(true)}>Add device</Button>}
       </PageHead>
-      <StaleNote show={list.stale} retry={list.reload} />
+      <StaleNote show={list.stale || readiness.stale} retry={() => { list.reload(); readiness.reload(); }} />
       {cannotReach && user.role !== "auditor" && <div className="banner warning" role="note">{cannotReach}</div>}
+      {isAdmin && <ReadyLine readiness={readiness} />}
       <div className="panel">
         <div className="filters">
           <SearchField value={search} onChange={setSearch} label="Search device name" />
@@ -93,8 +98,25 @@ export function Devices() {
         )}
         <MoreRows list={list} />
       </div>
-      {adding && <AddDevice onClose={() => { setAdding(false); list.reload(); }} />}
+      {adding && <AddDevice onClose={() => { setAdding(false); list.reload(); readiness.reload(); }} />}
     </>
+  );
+}
+
+/** Above the list: whether every computer can be reached with nobody there. It keeps its place while it is being worked out, so the rows below do not jump. */
+function ReadyLine({ readiness }: { readiness: Loaded<Checked[]> }) {
+  const all = readiness.data;
+  if (all?.length === 0) return null;
+  const lacking = all?.filter((c) => c.missing.length > 0).length ?? 0;
+  return (
+    <div className="banner info" role="note" aria-busy={!all && !readiness.error}>
+      <Icon name={all && !lacking ? "check" : "info"} />
+      <span className="grow">{!all ? (readiness.error ? "Could not check which computers are ready to be reached with nobody there." : "Checking which computers are ready…")
+        : lacking === 0 ? "All computers are ready to be reached with nobody there."
+        : `${lacking} of ${all.length} ${all.length === 1 ? "computer is" : "computers are"} not ready to be reached with nobody there.`}</span>
+      {!all ? readiness.error && <button type="button" className="link" onClick={readiness.reload}>Try again</button>
+        : <Link to="/readiness" className="link">{lacking ? "See what is missing" : "Details"}</Link>}
+    </div>
   );
 }
 

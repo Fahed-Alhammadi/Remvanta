@@ -173,6 +173,31 @@ test("the console, from first sign-in to a live session", async ({ page, browser
   await page.getByRole("button", { name: "Clear filters" }).click();
   await expect(page.getByRole("row")).toHaveCount(6);
 
+  // ---- which computers can be reached with nobody there, and what the others lack
+  await page.getByRole("link", { name: "See what is missing" }).click();
+  await expect(page.getByRole("heading", { name: "Ready to be reached", level: 1 })).toBeVisible();
+  await expect(page.getByText("1 of 5 computers can be used from here")).toBeVisible();
+  const about = (name: string) => page.getByRole("region", { name });
+  await expect(about("Admin MacBook").getByText("Ready", { exact: true })).toBeVisible();
+  await expect(about("Admin MacBook").getByText("After a restart someone has to sign in there")).toBeVisible();
+  await expect(about("Mac mini").getByRole("listitem")).toHaveCount(1);
+  await expect(about("Mac mini").getByText("Its group's policy wants a person there to say yes")).toBeVisible();
+  await expect(about("Ubuntu Lab").getByText("Remvanta may not see its screen")).toBeVisible();
+  await expect(about("Office PC").getByText("The Remvanta service is not set up")).toBeVisible();
+  await expect(about("Office PC").getByText("It lets nobody connect while nobody is there")).toBeVisible();
+  await expect(about("Studio Laptop").getByText("It has not connected yet")).toBeVisible();
+  await shot(page, "19-ready");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole("navigation", { name: "Main" })).toBeHidden(); // the menu slides away
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await shot(page, "20-ready-phone");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  // It is part of Devices, and the page of one computer says the same.
+  await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Devices" })).toHaveAttribute("aria-current", "page");
+  await about("Mac mini").getByRole("link", { name: "Mac mini" }).click();
+  await expect(page.getByRole("region", { name: "With nobody there" }).getByText("1 thing to do")).toBeVisible();
+  await page.getByRole("link", { name: "Devices", exact: true }).first().click();
+
   // ---- one device: its facts, and a rename
   await row("Mac mini").getByRole("link", { name: "Mac mini" }).click();
   await expect(page.getByRole("heading", { name: "Mac mini", level: 1 })).toBeVisible();

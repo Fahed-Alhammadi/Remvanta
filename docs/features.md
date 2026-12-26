@@ -19,6 +19,8 @@ Everything Remvanta does today, and what it does not do or has not proved yet.
   added, in its group, ready to be used with nobody there.
 - **With nobody there.** Being in a computer's group is the permission, when the group's policy allows
   unattended access and the computer's own switch is on. Everyone who connects needs two-step sign-in.
+- **Ready to be reached.** A page for owners and admins that says for each computer whether it can be used with nobody there, and what is missing. It
+  knows only what the computer reports: not whether a Linux sign-in screen uses Wayland, or whether a Mac starts Remvanta at sign-in.
 - **Or with someone asked.** Turn either switch off and the person at the computer sees who is asking and
   approves view, control, clipboard, files and sound one by one. A banner with Stop stays on screen either way.
 - **The apps start with the computer** when its user signs in, and connect again by themselves after the

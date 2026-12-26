@@ -99,6 +99,7 @@ Said plainly, because remote control software has to be trusted.
   one Mac and on the Linux and Windows test machines.
 - Control from a browser of a real computer: a real screen, a person's mouse and keyboard, a keyboard layout
   other than US, a phone or tablet browser.
+- The page "Ready to be reached" with real computers. It was tested with simulated ones, and its rules with unit tests.
 - Starting with the computer after a real restart. On Linux only the entry file was checked.
 - A browser reaching a computer through the relay. In the browser test both sides were on one machine and
   connected directly.

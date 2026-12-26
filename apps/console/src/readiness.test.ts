@@ -1,0 +1,99 @@
+import { describe, expect, it } from "vitest";
+import type { Device, Policy } from "./api";
+import { listed, missing, remarks } from "./readiness";
+
+const policy: Policy = {
+  id: "p", name: "Standard", revision: 1, allowed_capabilities: ["view", "control", "clipboard"], unattended_allowed: true, browser_unattended_allowed: false,
+  unattended_clipboard_allowed: true, max_session_seconds: 28800, approval_timeout_seconds: 60, group_count: 1,
+};
+const good: Device = {
+  id: "d", name: "Office PC", group_id: "g", platform: "windows", os_version: "Windows 11 (service)", agent_version: "0.10.0", connection: "app", status: "ONLINE",
+  unattended_enabled: true, unattended_allowed: true, control_from_browser: true, capabilities: ["view", "control", "clipboard"],
+  readiness: { screen: "granted", control: "granted", audio: "unknown" }, last_seen_at: "2026-12-26T10:00:00Z", created_at: "2026-12-26T09:00:00Z",
+};
+const codes = (d: Partial<Device>, server: Partial<{ version: string; policy: Policy | undefined }> = {}) =>
+  missing({ ...good, ...d }, { version: "0.10.0", policy, ...server }).map((m) => m.code);
+
+describe("what a computer lacks to be reached with nobody there", () => {
+  it("is nothing for a PC with the service, its switch on and a rule that allows it", () => {
+    expect(codes({})).toEqual([]);
+    expect(codes({ platform: "linux", os_version: "Debian 13 (service)" })).toEqual([]);
+  });
+
+  it("is said for each reason alone", () => {
+    expect(codes({ unattended_enabled: false })).toEqual(["switch_off"]);
+    expect(codes({ unattended_allowed: false })).toEqual(["rule_asks"]);
+    expect(codes({ os_version: "Windows 11" })).toEqual(["no_service"]);
+    expect(codes({ agent_version: "0.9.0" })).toEqual(["old_version"]);
+    expect(codes({ agent_version: "0.2.0", control_from_browser: false })).toEqual(["old_version"]);
+    expect(codes({ readiness: { screen: "denied", control: "granted", audio: "unknown" } })).toEqual(["screen"]);
+    expect(codes({ readiness: { screen: "granted", control: "denied", audio: "unknown" } })).toEqual(["control"]);
+  });
+
+  it("names every reason at once, the computer's before the server's", () => {
+    const all = codes({ unattended_enabled: false, unattended_allowed: false, os_version: "Windows 11", agent_version: "0.9.0" });
+    expect(all).toEqual(["old_version", "no_service", "switch_off", "rule_asks"]);
+  });
+
+  it("says which rights the rule lacks, and that it was not checked when it could not be loaded", () => {
+    const only = (allowed_capabilities: Policy["allowed_capabilities"], more: Partial<Policy> = {}) => ({ policy: { ...policy, allowed_capabilities, ...more } });
+    expect(codes({}, only(["view"]))).toEqual(["rule_rights"]);
+    expect(missing(good, { version: "0.10.0", ...only(["view"]) })[0]!.title).toContain("mouse and keyboard and clipboard text");
+    expect(missing(good, { version: "0.10.0", ...only(["view", "control"]) })[0]!.title).not.toContain("keyboard");
+    expect(codes({}, only(["view", "control", "clipboard"], { unattended_clipboard_allowed: false }))).toEqual(["rule_rights"]);
+    expect(codes({}, { policy: undefined })).toEqual(["rule_unknown"]);
+  });
+
+  it("asks a Mac for no service, and says what a restart means there", () => {
+    const mac = { ...good, platform: "macos" as const, os_version: "27.2" };
+    expect(missing(mac, { version: "0.10.0", policy })).toEqual([]);
+    expect(remarks(mac).join(" ")).toContain("restart");
+    expect(remarks(good)).toEqual([]);
+  });
+
+  it("names Wayland on Linux, and not a permission", () => {
+    const wayland = { platform: "linux" as const, os_version: "Ubuntu 26.04", readiness: { screen: "unknown", control: "denied", audio: "unknown" } };
+    expect(codes(wayland)).toEqual(["wayland"]);
+    expect(codes({ ...wayland, os_version: "Ubuntu 26.04 (service)" })).toEqual(["wayland"]);
+    expect(codes({ platform: "linux", os_version: "Debian 13 (service)", readiness: { screen: "granted", control: "unknown", audio: "unknown" } })).toEqual([]);
+  });
+
+  it("says one thing about a computer that never reported, or that has no app", () => {
+    expect(codes({ last_seen_at: undefined, unattended_enabled: false, status: "OFFLINE", readiness: undefined, agent_version: "" })).toEqual(["never_seen"]);
+    expect(codes({ connection: "rdp", platform: "other", last_seen_at: undefined, unattended_enabled: false })).toEqual(["no_app"]);
+  });
+
+  it("calls no app old when the server or the app has no release number", () => {
+    expect(codes({ agent_version: "0.9.0" }, { version: "dev" })).toEqual([]);
+    expect(codes({ agent_version: "0.10.0-test" })).toEqual([]);
+    expect(codes({ agent_version: "0.11.0" })).toEqual([]);
+    expect(codes({ agent_version: "1.0.0" }, { version: "0.10.0" })).toEqual([]);
+    expect(codes({ agent_version: "0.9.12" }, { version: "0.10.0" })).toEqual(["old_version"]);
+  });
+
+  it("never calls an offline computer ready, and says what that can mean on Linux", () => {
+    expect(codes({ status: "OFFLINE" })).toEqual(["offline"]);
+    expect(codes({ status: "OFFLINE", unattended_enabled: false })).toEqual(["offline", "switch_off"]);
+    expect(missing({ ...good, status: "OFFLINE", platform: "linux" }, { version: "0.10.0", policy })[0]!.fix).toContain("Wayland");
+    expect(missing({ ...good, status: "OFFLINE" }, { version: "0.10.0", policy })[0]!.fix).not.toContain("Wayland");
+  });
+
+  it("says that a Linux sign-in screen cannot be seen from here", () => {
+    expect(remarks({ ...good, platform: "linux", os_version: "Debian 13 (service)" }).join(" ")).toContain("sign-in screen");
+  });
+
+  it("knows an app that only connects to others, and does not blame Wayland or the switch", () => {
+    const app = { platform: "linux" as const, os_version: "Debian 13", capabilities: [], unattended_enabled: false, readiness: { screen: "unknown", control: "granted", audio: "unknown" } };
+    expect(codes(app)).toEqual(["only_connects"]);
+    expect(codes({ ...app, platform: "windows" })).toEqual(["only_connects"]);
+  });
+
+  it("says that an app up to 0.10.0 does not tell when it takes no requests at all", () => {
+    expect(remarks({ ...good, os_version: "27.2", platform: "macos" }).join(" ")).toContain("Allow requests to connect");
+    expect(remarks({ ...good, os_version: "27.2", platform: "macos", agent_version: "0.10.1" }).join(" ")).not.toContain("Allow requests to connect");
+  });
+
+  it("leaves out the app's own entry on a PC that the service shares", () => {
+    expect(listed([good, { ...good, id: "a", app_only: true }]).map((d) => d.id)).toEqual(["d"]);
+  });
+});
