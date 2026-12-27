@@ -10,7 +10,7 @@ import { hostSessions } from "./host-logic";
 import { panelUpdate, panelView } from "./panel-logic";
 import type { Do } from "./panel-logic";
 
-const icons: Record<Do, string> = { web: "server", access: "monitor", files: "folder", code: "shield" };
+const icons: Record<Do, string> = { web: "globe", access: "monitor", files: "folder", code: "shield" };
 
 /** One more question, in the panel itself: another window would take the keyboard, and the panel would be gone. */
 interface Question { title: string; text: string; action: string; danger?: boolean; run: () => void }
@@ -95,7 +95,7 @@ export function Panel() {
     <main className="tray-panel" ref={box} aria-label={name}>
       <header className="tray-top">
         <img src="/icon.png" alt="" width="28" height="28" /><h1>{name}</h1>
-        {!trying && <button className="button tertiary icon-only" aria-label="Settings" title="Settings" onClick={() => panelDo("settings")}><Icon name="settings" /></button>}
+        {!trying && <button className="button tertiary icon-only" aria-label="Settings" title="Settings" onClick={() => panelDo("settings")}><Icon name="gear" /></button>}
       </header>
       {trying ? <p className="tray-card" role="status">{updateView(update).text}</p> : asking ? (
         <section className="tray-ask" role="alertdialog" aria-label={asking.title}>

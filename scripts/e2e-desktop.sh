@@ -12,7 +12,8 @@
 #      shared before the answer, Allow is given with the keyboard, the banner shows, the
 #      other computer receives this screen (view only), and the banner goes when it ends.
 #   5. With the switch for connecting when nobody is here, the same happens with no
-#      question, and the banner's Stop button ends the session.
+#      question, and the banner's Stop button ends the session. The panel of the tray icon
+#      names who is connected, its Stop ends them too, and its switch turns access off and on.
 #   6. Used from far, the pointer, a click and a key arrive on this computer's screen and
 #      clipboard text goes both ways. The switch in the window turns access off and on. A
 #      person's sign-in that an older version kept is ended, here and on the server.
@@ -224,7 +225,7 @@ app_stop
 # The switch is on again (a person gets a confirmation first), the policy of a new server
 # allows it, and the owner signed in with two steps.
 a rm -f /work/quit
-app_start -e REMVANTA_UNATTENDED=1 -e REMVANTA_QUIT_FILE=/work/quit
+app_start -e REMVANTA_UNATTENDED=1 -e REMVANTA_QUIT_FILE=/work/quit -e REMVANTA_PANEL=open -e REMVANTA_PANEL_STAY=1
 window "Remvanta Dev" >/dev/null || fail "the app did not open its window"
 page "is connected to" || fail "the window does not show this computer"
 # Asked for by name, so that the server refuses until it has learned of the switch.
@@ -257,6 +258,50 @@ done
 sleep 1
 a xdotool search --onlyvisible --name '^Remvanta sharing banner$' >/dev/null 2>&1 && fail "the banner is still there after Stop"
 pass "Stop on the banner ends the session, and the banner goes"
+
+# The same from the panel.
+panel_says() {
+    i=0
+    until a grep -qF "$1" /work/page.txt.panel 2>/dev/null; do
+        i=$((i + 1))
+        [ "$i" -le "${2:-60}" ] || return 1
+        sleep 0.5
+    done
+}
+panel=$(window "Remvanta menu") || fail "the panel did not open"
+docker exec -d "$B" sh -c "$AGENT --state /work/controller connect $APP_ID --unattended --frames 100000 > /work/panel.log 2>&1"
+panel_says "Somebody is using this computer" || fail "the panel does not say that somebody is connected"
+panel_says 'control "Stop"' || fail "the panel has no Stop"
+sleep 1
+shot "$panel" 05-panel-used
+press "$panel" /work/page.txt.panel "Stop" || fail "Stop in the panel cannot be pressed"
+i=0
+until b grep -q '"state":"ended"' /work/panel.log 2>/dev/null; do
+    i=$((i + 1))
+    [ "$i" -le 40 ] || fail "Stop in the panel did not end the session"
+    sleep 0.5
+done
+panel_says "It can be used with nobody here" || fail "the panel still names somebody after Stop"
+sleep 1
+shot "$panel" 05-panel
+unattended() { # true or false
+    i=0
+    until a grep -q "\"unattended\": *$1" /work/joined/identity.json; do
+        i=$((i + 1))
+        [ "$i" -le 40 ] || return 1
+        sleep 0.25
+    done
+}
+press "$panel" /work/page.txt.panel "Access on" || fail "the panel has no switch for access"
+unattended false || fail "the panel did not turn access off"
+press "$panel" /work/page.txt.panel "Access off" || fail "the panel does not show that access is off"
+panel_says "Allow access?" || fail "the panel does not ask before it turns access on"
+unattended false || fail "access was on before the answer"
+shot "$panel" 05-panel-question
+press "$panel" /work/page.txt.panel "Allow access" || fail "the question has no button"
+unattended true || fail "the panel did not turn access on"
+pass "the panel names who is connected, its Stop ends the session, and its switch asks before it turns access on"
+sleep 4 # the server hears of the switch with the next report
 
 # Quit while someone is connected (the file stands in for Quit in the tray menu): the app
 # must stop, and the other computer must hear that the session is over.
