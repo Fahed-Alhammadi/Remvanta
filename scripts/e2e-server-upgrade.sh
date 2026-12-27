@@ -86,6 +86,7 @@ if [ "$GATEWAY" = 2 ]; then
     owner call POST /devices "{\"name\":\"Old by VNC\",\"group_id\":\"$GROUP\",\"connection\":\"vnc\",\"host\":\"192.0.2.11\",\"password\":\"not-a-real-one\"}" >/dev/null || fail "no VNC computer on the old server"
     [ "$(count "SELECT count(*) FROM devices WHERE gateway_secret IS NOT NULL")" = 2 ] || fail "the old server did not store the two sign-ins"
 fi
+FROM=$(count "SELECT max(version) FROM schema_migrations")
 docker exec "$NAME" remvanta backup - >"$WORK/old.tar" || fail "the old server made no backup"
 pass "a server of $OLD with a computer that has the app, and $GATEWAY that it reaches by RDP and VNC"
 
@@ -96,24 +97,29 @@ echo "$LIST" | grep -q '^PC with the app|pc$' || fail "the computer with the app
 if echo "$LIST" | grep -q 'Old by'; then fail "computers reached by RDP or VNC are still on the list: $LIST"; fi
 [ "$(count "SELECT count(*) FROM devices WHERE gateway_secret IS NOT NULL OR gateway_options ? 'domain'")" = 0 ] || fail "a stored sign-in is still in the database"
 [ "$(count "SELECT count(*) FROM audit_events WHERE event='device.revoked' AND metadata->>'reason'='rdp_vnc_removed'")" = "$GATEWAY" ] || fail "the audit log does not say that the two were removed"
-[ "$(backups | wc -l | tr -d ' ')" = 1 ] || fail "there is not one backup from before the update: $(backups)"
+# Only a change of the database needs a backup first.
+CHANGED=0
+[ "$(count "SELECT max(version) FROM schema_migrations")" = "$FROM" ] || CHANGED=1
+[ "$(backups | wc -l | tr -d ' ')" = "$CHANGED" ] || fail "there should be $CHANGED backups from before the update: $(backups)"
 UPDATE=$(backups)
 b timeout 40 "$AGENT" --state /work/pc host --test-pattern >/dev/null 2>&1 &
 within 30 sh -c "docker exec $B /work/testowner -state /work/owner.json call GET /devices | grep -q '\"status\":\"ONLINE\"'" || fail "the computer with the app does not connect to the updated server"
 docker restart -t 15 "$NAME" >/dev/null
 within 90 b curl -fsS "$URL/readyz" || fail "the updated server does not start a second time"
 [ "$(backups)" = "$UPDATE" ] || fail "a start without an update made a backup: $(backups)"
-pass "the new image took the data over: the computer with the app is there and connects, the others and their sign-ins are gone, and a backup was made first"
+pass "the new image took the data over: the computer with the app is there and connects, the others and their sign-ins are gone, and $CHANGED backup was made first"
 
 # 3. The way back.
 server "$OLD" "$NAME"
-docker exec "$NAME" remvanta restore "/data/backups/$UPDATE" >/dev/null || fail "the old version does not take the backup made before the update"
+if [ "$CHANGED" = 1 ]; then
+    docker exec "$NAME" remvanta restore "/data/backups/$UPDATE" >/dev/null || fail "the old version does not take the backup made before the update"
+fi
 docker restart -t 15 "$NAME" >/dev/null
 within 90 b curl -fsS "$URL/readyz" || fail "the old version does not start with the backup"
 LIST=$(owner devices)
 for one in 'PC with the app' 'Old by RDP' 'Old by VNC'; do [ "$GATEWAY" = 2 ] || [ "$one" = 'PC with the app' ] || continue; echo "$LIST" | grep -q "^$one|" || fail "after going back \"$one\" is missing: $LIST"; done
 [ "$(count "SELECT count(*) FROM devices WHERE gateway_secret IS NOT NULL")" = "$GATEWAY" ] || fail "after going back the sign-ins are missing"
-pass "going back works: the old image and the backup made before the update bring everything back"
+pass "going back works: the old image, with the backup made before the update if there was one, brings everything back"
 
 # 4. An old backup in a new server.
 server "$NEW" "$NAME-second"
