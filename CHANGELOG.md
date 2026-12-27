@@ -15,9 +15,13 @@ New on the computers:
 
 Changed:
 
-- **The service on a Windows or Linux PC updates itself within about ten minutes** of a new version, no longer within six hours. It still waits while somebody is connected.
+- **The service on a Windows or Linux PC normally updates itself within about ten minutes** of a new version, no longer within six hours. It still waits while somebody is connected.
 - The web page says when it is the service of a computer that runs an older version, and how long it takes to update itself. Before, it told you to update the app, also
   when you just had.
+
+Fixed:
+
+- The service could not download a new version over a slow line: after 30 seconds it gave up. The Linux package is over 100 MB.
 
 ## 0.12.0 (2026-12-27)
 

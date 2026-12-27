@@ -89,7 +89,9 @@ export function missing(d: Device, server: { version: string; policy?: Policy })
     found.push(hasService(d)
       // The app there is another program: a person may have just updated that one.
       ? { code: "old_version", on: "computer", title: `Its Remvanta service runs an older version${which}`,
-          fix: `The service updates itself, also when the app there is new already: within about ${older(d.agent_version, LOOKS_OFTEN) ? "six hours" : "ten minutes"}, while nobody is connected. A restart of the computer makes it look at once.` }
+          fix: "The service updates itself while nobody is connected, also when the app there is new already. " + (older(d.agent_version, LOOKS_OFTEN)
+            ? "It looks every six hours, and when the computer starts if the network is there by then."
+            : "Normally that takes about ten minutes. If this stays for longer, the new version could not be downloaded or did not work there. It tries again later, and its log on that computer says why.") }
       : { code: "old_version", on: "computer", title: `It runs an older version${which}`, fix: "Update Remvanta there: Settings, Check for updates." });
   }
   // Under Wayland the system asks a person for the screen each time, so the app cannot promise it.

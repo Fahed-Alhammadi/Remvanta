@@ -116,6 +116,11 @@ fn replaceable(config: &UpdateConfig) -> bool {
     false
 }
 
+/// How long reading the feed may take. The library counts a whole answer, not the silence in it.
+const LOOK: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
+/// How long the download may take: the largest package on a line of a megabit a second.
+const DOWNLOAD: Duration = Duration::from_secs(20 * 60);
+
 /// Looks for a version newer than `version` and downloads it. The download is refused when
 /// its signature does not fit the key. For a program that puts the new version in place
 /// itself (the Windows service). Gives the version and the file, or None when up to date
@@ -127,15 +132,14 @@ pub fn fetch(config: &UpdateConfig, version: &str, wanted: impl Fn(&str) -> bool
         windows: None,
     };
     let current = Version::parse(version).context("this program's version")?;
-    let Some(update) =
-        UpdaterBuilder::new(current, feed).timeout(Duration::from_secs(30)).build()?.check().context("read the update feed")?
-    else {
+    let Some(mut update) = UpdaterBuilder::new(current, feed).timeout(LOOK).build()?.check().context("read the update feed")? else {
         return Ok(None);
     };
     // Asked before the download: a version the caller will not take is not fetched.
     if !wanted(&update.version) {
         return Ok(None);
     }
+    update.timeout = Some(DOWNLOAD);
     let bytes = update.download().context("download the update")?;
     Ok(Some((update.version.clone(), bytes)))
 }
@@ -204,11 +208,11 @@ impl Updater {
             windows: None,
         };
         let current = Version::parse(&self.version).context("this app's version")?;
-        let mut builder = UpdaterBuilder::new(current, feed).timeout(Duration::from_secs(30));
+        let mut builder = UpdaterBuilder::new(current, feed).timeout(LOOK);
         if let Some(path) = &self.config.executable {
             builder = builder.executable_path(path);
         }
-        let Some(update) = builder.build()?.check().context("read the update feed")? else {
+        let Some(mut update) = builder.build()?.check().context("read the update feed")? else {
             return Ok(Report { state: "current", ..Report::default() });
         };
         let found = Report {
@@ -222,6 +226,7 @@ impl Updater {
         }
         self.say(Report { state: "downloading", ..found.clone() });
         // The download is refused here when its signature does not fit the key.
+        update.timeout = Some(DOWNLOAD);
         let bytes = update.download().context("download the update")?;
         self.slot.lock().expect("update").ready = Some((update, bytes));
         Ok(Report { state: "ready", ..found })
@@ -274,5 +279,39 @@ mod tests {
         assert!(minisign_key("AAAA").is_err());
         // The app's own key has the right size.
         assert!(minisign_key(PUBLIC_KEY).is_ok());
+    }
+
+    #[test]
+    fn a_download_over_a_slow_line_is_not_given_up() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let address = server.local_addr().expect("its number");
+        std::thread::spawn(move || {
+            for stream in server.incoming() {
+                let mut stream = stream.expect("a caller");
+                let mut asked = [0u8; 4096];
+                let length = stream.read(&mut asked).unwrap_or(0);
+                let head = |length: usize| {
+                    format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n")
+                };
+                if asked[..length].starts_with(b"GET /feed") {
+                    let feed = format!(r#"{{"version":"9.0.0","url":"http://{address}/file","signature":"bm9uZQ==","format":"appimage"}}"#);
+                    let _ = write!(stream, "{}{feed}", head(feed.len()));
+                    continue;
+                }
+                // Longer than a look at the feed may take.
+                let _ = write!(stream, "{}", head(6));
+                for _ in 0..6 {
+                    std::thread::sleep(LOOK / 3);
+                    let _ = stream.write_all(b"x");
+                }
+            }
+        });
+        let config = UpdateConfig { feed: format!("http://{address}/feed"), public_key: PUBLIC_KEY.into(), executable: None };
+        // All of it came, and only then it is refused: nobody signed it.
+        let error = format!("{:#}", fetch(&config, "1.0.0", |_| true).expect_err("not signed")).to_lowercase();
+        assert!(!error.contains("timed out") && !error.contains("decoding response"), "{error}");
+        assert!(error.contains("sign") || error.contains("base64") || error.contains("minisign"), "{error}");
+        assert!(fetch(&config, "1.0.0", |_| false).expect("not wanted").is_none());
     }
 }

@@ -53,6 +53,8 @@ function Gui([string]$command) { (pwsh -NoProfile -File $gui -Command $command |
 function Stop-TestApp {
     $exe = Join-Path $installed 'Remvanta.exe'
     Get-Process -Name Remvanta -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | Stop-Process -Force -ErrorAction SilentlyContinue
+    # The app has a web view from its start on, for the panel. One that is still ending does not take a debug port.
+    Wait-For 10 { @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -match 'io\.remvanta\.desktop' }).Count -eq 0 } | Out-Null
 }
 function Sas { $value = (Get-ItemProperty $sasKey -ErrorAction SilentlyContinue).SoftwareSASGeneration; if ($null -eq $value) { 'none' } else { "$value" } }
 
