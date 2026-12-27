@@ -5,8 +5,9 @@
 # what the installed one is.
 #
 # What it shows: a version that cannot reach the server is tried and not installed, and the
-# app goes on; one that works is tried, installed and started, with the same identity. And after
-# both the app starts again only once it has ended: two copies at a time are two icons in the Dock.
+# app goes on; one that works is tried, installed and started, with the same identity. After
+# both the app goes on, the new version only once macOS has reported the old one as ended: else the
+# Dock shows two icons.
 # It uses development copies ("Remvanta Dev") in a folder of their own, a throwaway server
 # and a key made for the run. An installed Remvanta is not touched.
 #
@@ -116,18 +117,20 @@ start() { # test file's last line, extra options of open
     open -n -g "$APP" --env REMVANTA_STATE_DIR="$WORK/state" --env REMVANTA_UPDATE_FEED="http://127.0.0.1:$FEED/latest.json" \
         --env REMVANTA_UPDATE_KEY="$PUBLIC" --env REMVANTA_TRIAL_TEST="$WORK/trial-test" "$@"
 }
-# The most copies of the app that ran at one time. The trial runs from another folder.
-cc -O1 -o "$WORK/copies" "$ROOT/scripts/lib/copies.c"
+# How long after macOS has reported the old copy as ended the new one starts, in milliseconds.
+swiftc -O -o "$WORK/restarts" "$ROOT/scripts/lib/restarts.swift" 2>/dev/null || fail "the watcher cannot be built"
 watch() {
-    echo 0 >"$WORK/most"
-    "$WORK/copies" "$APP/" "$WORK/most" &
+    : >"$WORK/gaps"
+    "$WORK/restarts" "$APP" "$WORK/gaps" &
 }
-one_copy() {
-    most=$(cat "$WORK/most")
-    rm -f "$WORK/most"
-    # The old version does the restart. Those before 0.13.0 did it with a second copy: seeing that there shows that this looks closely enough.
-    [ -n "${REMVANTA_E2E_OLD_APP:-}" ] || [ "$most" = 1 ] || fail "$most copies of the app ran at the same time when it started again"
-    echo "    copies at a time: $most"
+after_the_old_one() {
+    gaps=$(tr '\n' ' ' <"$WORK/gaps")
+    rm -f "$WORK/gaps"
+    echo "    the new copy started this many milliseconds after the old one was reported as ended: ${gaps:-not seen}"
+    [ -n "$gaps" ] || fail "the restart was not seen"
+    # The old version does the restart. Those before 0.13.0 did it too early: seeing that there shows that this can tell.
+    [ -n "${REMVANTA_E2E_OLD_APP:-}" ] && return
+    for gap in $gaps; do [ "$gap" -ge 0 ] || fail "the new copy started before the old one had ended: a second icon in the Dock"; done
 }
 version() { plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist"; }
 is_new() { [ "$(version)" = 99.0.0 ]; }
@@ -145,29 +148,26 @@ SAVED=$(saved)
 pass "the app is added to a server at $ADDRESS"
 
 echo '{"automatic_updates":true,"install_updates_alone":true}' >"$WORK/state/app.json"
-# With its window open, as when a person presses "Restart to update".
-start "break offline"
-sleep 2
-watch
+start "break offline" --args --background
 within 90 grep -q "99.0.0 does not work on this computer and is not installed: it did not connect" "$LOG" || fail "a version that cannot reach the server was not found to be broken"
 sleep 8
 [ "$(version)" = "$OLD" ] || fail "a version that cannot reach the server was installed"
 [ -n "$(ours)" ] || fail "the app did not go on"
-one_copy
 [ "$(saved)" = "$SAVED" ] || fail "the trial changed what the Mac saved"
 [ ! -e "$WORK/state/trial" ] || fail "the trial left its folder"
 stop
 pass "a version that cannot reach the server is not installed, and the app goes on"
 
 rm -f "$WORK/state/trial.json"
-start "" --args --background
+# With its window open, so with an icon in the Dock: only then does macOS report the end of an app.
+start ""
 sleep 2
 watch
 within 90 is_new || fail "a version that works was not installed"
 within 30 grep -q "Remvanta 99.0.0 starting" "$LOG" || fail "the new version did not start"
 sleep 5
 [ -n "$(ours)" ] || fail "the new version is not running"
-one_copy
+after_the_old_one
 [ "$(saved)" = "$SAVED" ] || fail "the update changed who this Mac is"
 codesign --verify --strict "$APP" || fail "the installed app's signature does not hold"
 pass "a version that works reached the server from its trial, was installed and started"
