@@ -177,6 +177,7 @@ pub(crate) mod tests {
     use std::sync::Mutex;
 
     use super::*;
+    use crate::testfolder::TestFolder;
 
     /// Stands in for secure hardware: the keys live in this object and handles are numbers.
     #[derive(Default)]
@@ -224,10 +225,10 @@ pub(crate) mod tests {
         }
     }
 
-    fn scratch(name: &str) -> Store {
-        let dir = std::env::temp_dir().join(format!("remvanta-devkey-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        Store::open(&dir).unwrap()
+    fn scratch(name: &str) -> (TestFolder, Store) {
+        let folder = TestFolder::new(name);
+        let files = Store::open(&folder.join("state")).unwrap();
+        (folder, files)
     }
 
     #[test]
@@ -239,7 +240,7 @@ pub(crate) mod tests {
         let signature = key.sign(b"hello").unwrap();
         protocol::verify_signature(&key.public_key(), b"hello", &signature).unwrap();
 
-        let files = scratch("hardware");
+        let (_folder, files) = scratch("hardware");
         key.save(&files).unwrap();
         assert!(files.key().is_none(), "a hardware key must not leave a software key file");
         let again = Key::load(&files, Some(&hardware)).expect("loads with the hardware");
@@ -256,7 +257,7 @@ pub(crate) mod tests {
     fn without_hardware_or_with_broken_hardware_the_key_is_a_file_and_says_so() {
         let key = Key::generate(None).unwrap();
         assert_eq!(key.protection(), "software");
-        let files = scratch("software");
+        let (_folder, files) = scratch("software");
         key.save(&files).unwrap();
         assert!(files.hardware_key().is_none());
         assert_eq!(Key::load(&files, None).unwrap().public_key(), key.public_key());
@@ -271,7 +272,7 @@ pub(crate) mod tests {
     #[test]
     fn a_trial_cannot_remove_or_make_a_hardware_key() {
         let hardware = Hardware(Arc::new(Fake::default()));
-        let files = scratch("trial");
+        let (_folder, files) = scratch("trial");
         Key::generate(Some(&hardware)).unwrap().save(&files).unwrap();
         let trial = hardware.read_only();
         let key = Key::load(&files, Some(&trial)).expect("the trial signs with the computer's own key");

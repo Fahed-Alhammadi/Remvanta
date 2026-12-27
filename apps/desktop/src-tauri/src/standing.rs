@@ -491,6 +491,7 @@ impl Eyes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testfolder::TestFolder;
 
     /// The app is added, connected and shares the computer.
     fn app() -> App {
@@ -566,9 +567,7 @@ mod tests {
 
     #[test]
     fn the_note_about_the_service_follows_only_what_it_says() {
-        let folder = std::env::temp_dir().join(format!("remvanta-mark-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(&folder).unwrap();
+        let folder = TestFolder::new("mark");
         keep_mark(&folder, true, Some(&set_up()));
         assert!(!marked(&folder));
         keep_mark(&folder, true, Some(&added()));
@@ -588,14 +587,11 @@ mod tests {
             let shares = app_shares(true, Some(&status), marked(&folder));
             assert_eq!(app_shares(true, Some(&Status::default()), marked(&folder)), shares, "{status:?}");
         }
-        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
     fn the_note_of_a_hand_over_belongs_to_one_enrollment() {
-        let folder = std::env::temp_dir().join(format!("remvanta-handed-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(&folder).unwrap();
+        let folder = TestFolder::new("handed");
         let id = |id: u128| Some(Uuid::from_u128(id));
         let one = App { device_id: id(1), ..app() };
         let keep = |app: &App| keep_handed_over(&folder, || Some(app.clone()));
@@ -618,7 +614,6 @@ mod tests {
         assert!(keep(&App { old_word: true, ..no.clone() }), "it said that before the hand-over");
         assert!(keep(&App { online: false, ..no.clone() }), "it may say something else when it is back");
         assert!(!keep(&no) && !noted(&folder), "people can connect to the app again");
-        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

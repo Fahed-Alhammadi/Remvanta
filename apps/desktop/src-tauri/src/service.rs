@@ -856,6 +856,7 @@ mod x11;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testfolder::TestFolder;
 
     fn arguments(words: &[&str]) -> Vec<String> {
         words.iter().map(|word| word.to_string()).collect()
@@ -1287,9 +1288,7 @@ mod tests {
 
     #[test]
     fn only_the_program_this_setup_moved_away_is_brought_back() {
-        let folder = std::env::temp_dir().join(format!("remvanta-back-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(&folder).unwrap();
+        let folder = TestFolder::new("back");
         let [program, old, aside] = ["program", "old", "aside"].map(|name| folder.join(name));
         let text = |file: &Path| std::fs::read_to_string(file).ok();
         let rename = |from: &Path, to: &Path| std::fs::rename(from, to);
@@ -1311,7 +1310,6 @@ mod tests {
         assert_eq!(text(&program).as_deref(), Some("new"), "never none at all");
         bring_back(true, &program, &old, &aside, rename);
         assert_eq!((text(&program).as_deref(), text(&aside).as_deref(), text(&old)), (Some("good"), Some("new"), None));
-        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

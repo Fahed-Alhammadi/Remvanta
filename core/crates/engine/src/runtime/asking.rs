@@ -600,7 +600,8 @@ mod tests {
     async fn a_yes_that_nobody_confirms_in_time_is_over_unless_it_was_taken() {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         for confirmed in [false, true] {
-            let dir = std::env::temp_dir().join(format!("remvanta-late-{}", Uuid::new_v4()));
+            let folder = crate::testfolder::TestFolder::with_log("late");
+            let dir = folder.join("state");
             let config = crate::runtime::refused_tests::config(&dir, None);
             let store = crate::store::Store::open(&dir).unwrap();
             let mut core = Core::new(config, store, Arc::new(|_| {}), None);
@@ -622,7 +623,6 @@ mod tests {
             if let Some(connector) = core.connector.take() {
                 connector.abort();
             }
-            std::fs::remove_dir_all(&dir).unwrap();
         }
     }
 }

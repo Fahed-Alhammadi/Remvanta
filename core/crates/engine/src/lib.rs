@@ -30,6 +30,8 @@ mod rtc;
 mod runtime;
 mod store;
 #[cfg(test)]
+mod testfolder;
+#[cfg(test)]
 mod testserver;
 pub mod update;
 #[cfg(windows)]

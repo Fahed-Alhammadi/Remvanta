@@ -19,6 +19,9 @@ mod service;
 mod settings;
 mod shell;
 mod standing;
+#[cfg(test)]
+#[path = "../../../../core/crates/engine/src/testfolder.rs"]
+mod testfolder;
 mod tpm;
 mod track;
 mod tray;

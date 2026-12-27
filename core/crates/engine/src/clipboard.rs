@@ -127,6 +127,7 @@ pub fn decode(data: &[u8]) -> Option<Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testfolder::TestFolder;
 
     #[test]
     fn the_systems_clipboard_is_closed_while_the_program_says_so() {
@@ -157,12 +158,12 @@ mod tests {
 
     #[test]
     fn a_file_stands_in_for_the_clipboard() {
-        let path = std::env::temp_dir().join(format!("remvanta-clip-{}", std::process::id()));
+        let folder = TestFolder::new("clip");
+        let path = folder.join("clipboard");
         let mode = ClipboardMode::File(path.clone());
         assert_eq!(read(&mode).unwrap(), None);
         write(&mode, "one two").unwrap();
         assert_eq!(read(&mode).unwrap().as_deref(), Some("one two"));
-        std::fs::remove_file(path).unwrap();
         assert!(read(&ClipboardMode::Off).is_err());
     }
 }

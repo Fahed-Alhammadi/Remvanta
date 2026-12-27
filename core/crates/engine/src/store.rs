@@ -270,17 +270,14 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::devkey::{KeyStore, tests::Fake};
-
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("remvanta-store-{name}-{}", Uuid::new_v4()));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use crate::{
+        devkey::{KeyStore, tests::Fake},
+        testfolder::TestFolder,
+    };
 
     #[test]
     fn forgetting_the_device_turns_unattended_access_off() {
-        let dir = scratch("forget");
+        let dir = TestFolder::new("forget");
         let store = Store::open(&dir).unwrap();
         let mut identity = store.identity();
         identity.device_id = Some(Uuid::new_v4());
@@ -293,12 +290,11 @@ mod tests {
         let after = Store::open(&dir).unwrap().identity();
         assert!(after.device_id.is_none());
         assert!(!after.unattended, "the switch must not outlive the enrollment");
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn a_copy_for_a_trial_leaves_the_sign_in_behind() {
-        let (from, to) = (scratch("copy-from"), scratch("copy-to"));
+        let (from, to) = (TestFolder::new("copy-from"), TestFolder::new("copy-to"));
         let store = Store::open(&from).unwrap();
         store.save_identity(&Identity { device_name: "Office PC".into(), ..Default::default() }).unwrap();
         store.save_hardware_key(b"handle").unwrap();
@@ -312,13 +308,11 @@ mod tests {
         assert!(!to.join("direct").exists(), "what is left of direct connections is not copied");
         assert!(copy.refresh_token().is_none());
         assert_eq!(store.refresh_token().as_deref(), Some("secret"));
-        fs::remove_dir_all(&from).unwrap();
-        fs::remove_dir_all(&to).unwrap();
     }
 
     /// A folder as direct connections left it, with this handle of a key.
-    fn with_direct(name: &str, handle: Option<&[u8]>) -> (PathBuf, Store) {
-        let dir = scratch(name);
+    fn with_direct(name: &str, handle: Option<&[u8]>) -> (TestFolder, Store) {
+        let dir = TestFolder::new(name);
         fs::create_dir(dir.join("direct")).unwrap();
         for file in ["book.json", "password.json", "recent.json"] {
             fs::write(dir.join("direct").join(file), b"{}").unwrap();
@@ -346,14 +340,12 @@ mod tests {
         assert_eq!(store.identity().device_name, "Office PC");
         // The next start finds nothing to do.
         store.drop_direct(Some(&Hardware(fake)));
-        fs::remove_dir_all(&dir).unwrap();
 
         // A key in a file goes with the folder.
         let (dir, store) = with_direct("direct-file", None);
         fs::write(dir.join("direct/device.key"), b"key").unwrap();
         store.drop_direct(None);
         assert!(!dir.join("direct").exists());
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Sees whether the folder is still there when its key is removed.
@@ -379,11 +371,10 @@ mod tests {
     #[test]
     fn the_key_of_direct_connections_goes_before_the_folder_that_names_it() {
         let (dir, store) = with_direct("direct-order", Some(b"handle"));
-        let watching = Arc::new(Watching(dir.clone(), Default::default()));
+        let watching = Arc::new(Watching(dir.to_path_buf(), Default::default()));
         store.drop_direct(Some(&Hardware(watching.clone())));
         assert!(watching.1.load(std::sync::atomic::Ordering::Relaxed));
         assert!(!dir.join("direct").exists());
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -399,13 +390,12 @@ mod tests {
             assert!(dir.join("direct/book.json").exists());
             store.drop_direct(Some(&Hardware(Arc::new(Fake::default()))));
             assert!(!dir.join("direct").exists(), "the next start removes it");
-            fs::remove_dir_all(&dir).unwrap();
         }
     }
 
     #[test]
     fn a_key_that_cannot_be_written_leaves_the_one_of_the_other_kind() {
-        let dir = scratch("kinds");
+        let dir = TestFolder::new("kinds");
         let store = Store::open(&dir).unwrap();
         // Nothing can be written over a folder.
         let shut = |name: &str| fs::create_dir(dir.join(format!(".{name}.tmp"))).unwrap();
@@ -420,38 +410,34 @@ mod tests {
         shut("device.hwkey");
         assert!(store.save_hardware_key(b"handle").is_err());
         assert!(store.key().is_some());
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn signing_out_removes_the_token_and_a_missing_file_is_fine() {
-        let dir = scratch("token");
+        let dir = TestFolder::new("token");
         let store = Store::open(&dir).unwrap();
         store.save_refresh_token(Some("secret")).unwrap();
         assert_eq!(store.refresh_token().as_deref(), Some("secret"));
         store.save_refresh_token(None).unwrap();
         assert!(store.refresh_token().is_none());
         store.save_refresh_token(None).unwrap();
-        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[cfg(unix)]
     #[test]
     fn signing_out_says_so_when_the_token_cannot_be_removed() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = scratch("readonly");
+        let dir = TestFolder::new("readonly");
         let store = Store::open(&dir).unwrap();
         store.save_refresh_token(Some("secret")).unwrap();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
         // Root may write anywhere: nothing to check then.
         if fs::write(dir.join("probe"), b"x").is_ok() {
             fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-            fs::remove_dir_all(&dir).unwrap();
             return;
         }
         assert!(store.save_refresh_token(None).is_err(), "a token that is still there must not be reported as removed");
         assert_eq!(store.refresh_token().as_deref(), Some("secret"));
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-        fs::remove_dir_all(&dir).unwrap();
     }
 }

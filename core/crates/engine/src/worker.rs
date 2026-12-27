@@ -469,6 +469,7 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+    use crate::testfolder::TestFolder;
 
     #[derive(Default)]
     struct Page(Mutex<Vec<(Vec<u8>, bool)>>);
@@ -506,9 +507,7 @@ mod tests {
 
     #[test]
     fn a_file_goes_through_the_worker_and_what_is_not_complete_is_removed_at_the_end() {
-        let dir = std::env::temp_dir().join(format!("remvanta-worker-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TestFolder::new("worker");
         std::fs::write(dir.join("a.txt"), b"hello").unwrap();
         let page = Arc::new(Page::default());
         let updates = Arc::new(Mutex::new(Vec::new()));
@@ -532,7 +531,6 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(updates.lock().unwrap().contains(&"done"));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -634,8 +632,7 @@ mod tests {
                 Inside.start(person)
             }
         }
-        let dir = std::env::temp_dir().join(format!("remvanta-locked-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TestFolder::new("locked");
         let page = Arc::new(Page::default());
         let relay =
             Relay::start(Worker(Arc::new(Slow(Mutex::new(Front::Person("me".into()))))), FirstPerson::default(), page.clone(), |_| {});
@@ -644,7 +641,6 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(page.0.lock().unwrap().len(), 1, "nothing but the end was said");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

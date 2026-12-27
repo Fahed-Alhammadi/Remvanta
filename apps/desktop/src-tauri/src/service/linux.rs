@@ -1174,6 +1174,7 @@ fn helper() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testfolder::TestFolder;
 
     #[test]
     fn direct_connections_are_answered_with_a_no() {
@@ -1185,7 +1186,7 @@ mod tests {
         if !is_root() {
             return;
         }
-        let dir = std::env::temp_dir().join(format!("remvanta-program-{}", std::process::id()));
+        let dir = TestFolder::new("program");
         let sub = dir.join("usr");
         std::fs::create_dir_all(&sub).unwrap();
         let made = |name: &str, mode: u32| {
@@ -1201,7 +1202,6 @@ mod tests {
         let mode = |path: PathBuf| std::fs::metadata(path).unwrap().mode() & 0o777;
         assert_eq!((mode(sub.clone()), mode(sub.join("program")), mode(sub.join("data"))), (0o755, 0o755, 0o644));
         assert_eq!(std::fs::metadata("/etc/shadow").unwrap().mode(), shadow, "a link leads nowhere");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Runs only as root, as the tests in the container do. The worker is this test's own program started with
