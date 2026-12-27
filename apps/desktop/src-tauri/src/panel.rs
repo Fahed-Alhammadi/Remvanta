@@ -367,30 +367,33 @@ fn only_the_panel(window: &WebviewWindow) -> Result<(), String> {
 }
 
 /// What the page needs, in its own pixels, and how many of the screen one of them is. The first time it is said, the
-/// panel can be seen.
+/// panel can be seen. Not `async`: so it runs where the clicks are handled, and one report never overtakes another. The
+/// second click of a double click, which wants the window instead, is either done or still to come.
 #[tauri::command]
-pub async fn panel_height(app: AppHandle, window: WebviewWindow, height: f64, ratio: f64) -> Result<(), String> {
+pub fn panel_height(app: AppHandle, window: WebviewWindow, height: f64, ratio: f64) -> Result<(), String> {
     only_the_panel(&window)?;
     if !height.is_finite() || !ratio.is_finite() {
         return Err("no height".into());
     }
-    let zoom = ratio / window.scale_factor().map_err(|error| error.to_string())?;
-    change(&app, |state| {
+    let zoom = zoom(ratio, window.scale_factor().map_err(|error| error.to_string())?);
+    let wanted = change(&app, |state| {
         state.height = Some(height.ceil().clamp(LOWEST, HIGHEST));
-        // A screen's own scale is no zoom, and a page that says something strange has none.
-        state.zoom = if (1.02..=2.5).contains(&zoom) { zoom } else { 1.0 };
+        state.zoom = zoom;
+        std::mem::take(&mut state.wanted)
     });
-    // Decided where the clicks are handled: the second one of a double click, which wants the window instead, may just be coming in.
-    let handle = app.clone();
-    app.run_on_main_thread(move || {
-        if change(&handle, |state| std::mem::take(&mut state.wanted)) == Some(true) {
-            appear(&handle, &window);
-        } else if window.is_visible().unwrap_or(false) {
-            place(&handle, &window);
-        }
-    })
-    .map_err(|error| error.to_string())?;
+    if wanted == Some(true) {
+        appear(&app, &window);
+    } else if window.is_visible().unwrap_or(false) {
+        place(&app, &window);
+    }
     Ok(())
+}
+
+/// Only Windows' text size makes the page larger than its window. Elsewhere a difference is the scale of the screen the
+/// panel just came from.
+fn zoom(ratio: f64, scale: f64) -> f64 {
+    let zoom = ratio / scale;
+    if cfg!(windows) && (1.02..=2.5).contains(&zoom) { zoom } else { 1.0 }
 }
 
 /// The panel's ways out of itself, by name.
@@ -477,6 +480,12 @@ mod tests {
         assert_eq!((x, y), (72.0, 624.0));
         let (x, y, ..) = position(Some((1880.0, 900.0, 24.0, 24.0)), (0.0, 0.0, 1860.0, 1080.0), 1.0, (360.0, 300.0));
         assert_eq!((x, y), (1860.0 - 360.0 - 12.0, 624.0));
+    }
+
+    #[test]
+    fn only_the_text_size_of_windows_makes_it_larger() {
+        assert_eq!(zoom(3.0, 2.0), if cfg!(windows) { 1.5 } else { 1.0 });
+        assert_eq!((zoom(1.0, 2.0), zoom(1.25, 1.25), zoom(9.0, 1.0), zoom(1.0, 0.0)), (1.0, 1.0, 1.0, 1.0));
     }
 
     #[test]

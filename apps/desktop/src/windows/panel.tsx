@@ -17,6 +17,8 @@ interface Question { title: string; text: string; action: string; danger?: boole
 
 /** So long after it came up a click may still belong to the double click on the icon under it. */
 const COVERS = 600;
+/** So long an error has to stand there before it counts as read. */
+const READ = 1500;
 
 /** The panel beside the icon in the menu bar or the tray (src-tauri/src/panel.rs). */
 export function Panel() {
@@ -58,15 +60,13 @@ export function Panel() {
       e.stopPropagation();
       panelDo("second");
     };
-    // It goes away: what stood in it was read. A no that comes while it is away waits for the next time.
-    window.addEventListener("blur", seen);
     window.addEventListener("keydown", key);
     window.addEventListener("click", click, true);
-    return () => { window.removeEventListener("blur", seen); window.removeEventListener("keydown", key); window.removeEventListener("click", click, true); };
+    return () => { window.removeEventListener("keydown", key); window.removeEventListener("click", click, true); };
   }, []);
 
   // The window is as high as what is in it. A hidden page loads no typeface by itself, and another one has other heights.
-  const said = useRef(0);
+  const said = useRef("");
   const [ready, setReady] = useState(false);
   useEffect(() => {
     let here = true;
@@ -74,18 +74,39 @@ export function Panel() {
     return () => { here = false; };
   }, []);
   // After every change, not by an observer: that one sleeps while the page is hidden, and the panel would come up with an old height.
-  useLayoutEffect(() => {
+  const say = () => {
     const height = Math.ceil(box.current?.getBoundingClientRect().height ?? 0);
-    if (!ready || !height || height === said.current) return;
-    said.current = height;
+    // The ratio changes with the screen, and on Windows with the text size alone.
+    const now = `${height} ${window.devicePixelRatio}`;
+    if (!ready || !height || now === said.current) return;
+    said.current = now;
     panelHeight(height);
-  });
+  };
+  useLayoutEffect(say);
+  useEffect(() => {
+    if (!ready) return;
+    window.addEventListener("resize", say);
+    const shown = listen("panel_shown", say);
+    return () => { window.removeEventListener("resize", say); void shown.then((stop) => stop()); };
+  }, [ready]);
 
   const name = info?.name ?? "Remvanta";
   const view = panelView(standing, held, sessions, thisComputer);
   const fresh = panelUpdate(update);
   const waits = busy(desk);
   const own = hostSessions(sessions);
+
+  // What went wrong was read once it stood here for a while, and leaves with the panel. A no that comes while the panel is
+  // away, or behind a question, waits.
+  const trying = update?.state === "trying";
+  const failed = !trying && !asking && !waits ? desk.failed : null;
+  useEffect(() => {
+    if (!failed) return;
+    const since = performance.now();
+    const away = () => { if (performance.now() - Math.max(since, shownAt.current) > READ) seen(); };
+    window.addEventListener("blur", away);
+    return () => window.removeEventListener("blur", away);
+  }, [failed]);
 
   const press = (what: Do) => {
     if (what === "web") return panelDo("web");
@@ -100,8 +121,6 @@ export function Panel() {
   };
   const leave = () => { from.current = "quit"; setAsking({ title: `Quit ${name}?`, text: quitText(name, thisComputer, standing, info?.can_start_with_computer === true && info.start_with_computer), action: "Quit", danger: true, run: quit }); };
 
-  // While a new version is tried nothing else can be done, and nobody can connect.
-  const trying = update?.state === "trying";
   return (
     <main className="tray-panel" ref={box} aria-label={name}>
       <header className="tray-top">
@@ -135,7 +154,7 @@ export function Panel() {
           )}
           {code && standing && <p className="tray-code"><code>{standing.verification_code}</code><small className="muted">The web page shows the same code for {thisComputer}.</small></p>}
           {waits && <p className="muted small" role="status">{sentence(desk)}</p>}
-          {desk.failed && !waits && <p className="banner danger" role="alert">{desk.failed.text}</p>}
+          {failed && <p className="banner danger" role="alert">{failed.text}</p>}
           {fresh && (
             <div className="tray-update"><span className="grow">{fresh.text}</span>
               <button className="link" onClick={() => { if (fresh.what === "settings") return panelDo("settings"); panelDo("hide"); if (fresh.what === "install") updateInstall(); else openLink("releases"); }}>{fresh.button}</button></div>
