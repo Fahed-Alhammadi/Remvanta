@@ -16,6 +16,8 @@ export interface Missing {
 const TELLS_HOSTING = "0.10.1";
 /** The first version with the one small window. Before it, everything was on the page "This computer". */
 const NEW_WINDOW = "0.11.0";
+/** The first version whose service looks for a new one every few minutes, not every six hours. */
+const LOOKS_OFTEN = "0.13.0";
 
 function numbers(version: string | undefined): [number, number, number] | undefined {
   const m = /^(\d+)\.(\d+)\.(\d+)(?:-|$)/.exec(version ?? "");
@@ -31,7 +33,7 @@ function older(have: string | undefined, than: string): boolean {
   return at >= 0 && a[at]! < b[at]!;
 }
 
-const hasService = (d: Device) => !!d.os_version?.endsWith(SERVICE_MARK);
+export const hasService = (d: Device) => !!d.os_version?.endsWith(SERVICE_MARK);
 
 const oldWindow = (d: Device) => older(d.agent_version, NEW_WINDOW);
 
@@ -83,8 +85,12 @@ export function missing(d: Device, server: { version: string; policy?: Policy })
       + (d.platform === "linux" ? " The service is also offline while the screen shows Wayland or a text terminal." : "") });
   }
   if (d.control_from_browser === false || older(d.agent_version, server.version)) {
-    found.push({ code: "old_version", on: "computer", title: `It runs an older version${d.agent_version ? ` (${d.agent_version})` : ""}`,
-      fix: "Update Remvanta there: Settings, Check for updates. With the service it updates by itself." });
+    const which = d.agent_version ? ` (${d.agent_version})` : "";
+    found.push(hasService(d)
+      // The app there is another program: a person may have just updated that one.
+      ? { code: "old_version", on: "computer", title: `Its Remvanta service runs an older version${which}`,
+          fix: `The service updates itself, also when the app there is new already: within about ${older(d.agent_version, LOOKS_OFTEN) ? "six hours" : "ten minutes"}, while nobody is connected. A restart of the computer makes it look at once.` }
+      : { code: "old_version", on: "computer", title: `It runs an older version${which}`, fix: "Update Remvanta there: Settings, Check for updates." });
   }
   // Under Wayland the system asks a person for the screen each time, so the app cannot promise it.
   const wayland = d.platform === "linux" && ready?.screen === "unknown";

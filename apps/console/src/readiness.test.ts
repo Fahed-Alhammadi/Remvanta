@@ -30,6 +30,15 @@ describe("what a computer lacks to be reached with nobody there", () => {
     expect(codes({ readiness: { screen: "granted", control: "denied", audio: "unknown" } })).toEqual(["control"]);
   });
 
+  it("tells an old service from an old app, and when it updates itself", () => {
+    const old = (agent_version: string, os_version = "Windows 11 (service)") => missing({ ...good, agent_version, os_version }, { version: "0.14.0", policy })[0]!;
+    expect(old("0.11.0").title).toBe("Its Remvanta service runs an older version (0.11.0)");
+    expect(old("0.11.0").fix).toContain("six hours");
+    expect(old("0.13.0").fix).toContain("ten minutes");
+    expect(old("0.13.0", "Windows 11").title).toBe("It runs an older version (0.13.0)");
+    expect(old("0.13.0", "Windows 11").fix).toContain("Check for updates");
+  });
+
   it("names every reason at once, the computer's before the server's", () => {
     const all = codes({ unattended_enabled: false, unattended_allowed: false, os_version: "Windows 11", agent_version: "0.9.0" });
     expect(all).toEqual(["old_version", "no_service", "switch_off", "rule_asks"]);

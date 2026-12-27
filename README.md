@@ -167,7 +167,7 @@ With nobody at the computer, it trusts your server about who is asking. Your bro
 sends. Someone who takes over the server could misuse both, so protect it well.
 
 Apart from your own server, the app contacts only GitHub on its own: at its start and once a day it looks for a new version and downloads it. A switch
-in Settings turns that off for the app. The optional service on a Windows or Linux PC looks at its start and every six hours, whatever that switch says.
+in Settings turns that off for the app. The optional service on a Windows or Linux PC looks at its start and every ten minutes, whatever that switch says.
 
 ## Updating
 

@@ -13,6 +13,12 @@ New on the computers:
 - A new version that waits for a restart is offered there too.
 - On GNOME, which draws such menus itself, the icon has a short menu: open the window, the web page, Settings, Quit.
 
+Changed:
+
+- **The service on a Windows or Linux PC updates itself within about ten minutes** of a new version, no longer within six hours. It still waits while somebody is connected.
+- The web page says when it is the service of a computer that runs an older version, and how long it takes to update itself. Before, it told you to update the app, also
+  when you just had.
+
 ## 0.12.0 (2026-12-27)
 
 **Each computer in a window of its own. Drop files and folders on its screen.**

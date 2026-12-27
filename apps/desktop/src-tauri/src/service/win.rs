@@ -823,13 +823,16 @@ fn file_version(file: &Path) -> Option<String> {
 
 /// Looks for a newer version and takes the program out of its signed installer, next to this
 /// one's.
-fn fetch_update() -> Result<Option<Ready>, String> {
+fn fetch_update(took: &std::cell::Cell<bool>) -> Result<Option<Ready>, String> {
     let folder = state_dir().join("service");
     let Some(config) = update_config(&folder) else { return Ok(None) };
     let taken = folder.join("updated-to");
     let before = std::fs::read_to_string(&taken).ok();
     let tries = trial::remembered(&folder);
-    let wanted = |offered: &str| super::worth_taking(offered, before.as_deref()) && trial::may_try(tries.as_ref(), offered, trial::now());
+    let wanted = |offered: &str| {
+        took.set(super::worth_taking(offered, before.as_deref()) && trial::may_try(tries.as_ref(), offered, trial::now()));
+        took.get()
+    };
     let Some((version, installer)) = remvanta_engine::update::fetch(&config, VERSION, wanted).map_err(|e| format!("{e:#}"))? else {
         return Ok(None);
     };
@@ -929,18 +932,14 @@ fn try_and_install((version, next): &Ready, needs: trial::Needs) -> Result<bool,
 
 fn serve_updates() {
     std::thread::spawn(|| {
-        let mut looked: Option<Instant> = None;
+        let mut looks = super::Looks::default();
         loop {
-            if !READY.taken() && super::update_now(busy_note().exists(), looked.map(|at| at.elapsed())) {
-                looked = Some(Instant::now());
-                match fetch_update() {
-                    Ok(Some(ready)) => {
-                        READY.put(ready);
-                        WAKE.1.notify_all();
-                    }
-                    Ok(None) => {}
-                    Err(error) => remvanta_engine::note(&format!("service: the update was not installed: {error}")),
-                }
+            if !READY.taken()
+                && looks.now(busy_note().exists())
+                && let Some(ready) = looks.look(fetch_update)
+            {
+                READY.put(ready);
+                WAKE.1.notify_all();
             }
             std::thread::sleep(Duration::from_secs(30));
         }

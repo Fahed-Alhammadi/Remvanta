@@ -66,7 +66,7 @@ Rules:
 7. **Files** arrive in `/srv/remvanta/` (root's; the folder and each file readable by every user, writable
    by none). The PC's identity is in
    `/var/lib/remvanta/` (root only). What the app is told is in `/run/remvanta/status.json`.
-8. **Updates.** The service looks at start and every six hours, never while someone is connected. It takes
+8. **Updates.** The service looks at start and every ten minutes (six hours until 0.12.0), never while someone is connected. It takes
    the signed AppImage from the same feed as the app, checks the signature with this project's own key,
    takes it apart next to the program's folder, reads the version from the program itself, tries it, exchanges
    the folders and ends, so that systemd starts the new one. A version it already took is not taken

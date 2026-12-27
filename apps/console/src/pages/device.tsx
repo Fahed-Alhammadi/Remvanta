@@ -9,6 +9,7 @@ import { useSession } from "../session";
 import { Badge, Button, Confirm, CopyButton, DeviceStatusBadge, Dialog, Empty, Field, FormError, Link, LoadError, Menu, PageHead, RouteBadge, SessionStateBadge, StaleNote, useAction, useToast } from "../ui";
 import { AllowFullControl, lackingPolicies } from "./fullcontrol";
 import { MissingList, ReadyBadge, check } from "./readiness";
+import { hasService } from "../readiness";
 
 const permission: Record<string, ["success" | "warning" | "neutral", string, string]> = {
   granted: ["success", "check", "Allowed"],
@@ -68,7 +69,7 @@ export function DeviceDetail({ id }: { id: string }) {
           <dl className="facts">
             <dt>Device ID</dt><dd><span className="mono">{d.id}</span><CopyButton value={d.id} label="Copy device ID" /></dd>
             <dt>System</dt><dd>{platformNames[d.platform]}{d.os_version ? ` ${d.os_version}` : ""}</dd>
-            <dt>App version</dt><dd>{d.agent_version || "Not reported"}</dd>
+            <dt>{hasService(d) ? "Service version" : "App version"}</dt><dd>{d.agent_version || "Not reported"}</dd>
             {isAdmin && !simple && <><dt>Group</dt><dd>{group ? <Link to={`/devices?group=${group.id}`} className="link">{group.name}</Link> : ""}</dd></>}
             <dt>Last seen</dt><dd>{d.last_seen_at ? dateTime(d.last_seen_at) : "Never"}</dd>
             <dt>Enrolled</dt><dd>{dateTime(d.created_at)}</dd>

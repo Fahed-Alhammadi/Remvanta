@@ -380,13 +380,64 @@ pub fn banner_text(names: &[String]) -> Option<String> {
     })
 }
 
-/// How often the service looks for a newer version of itself.
-pub const UPDATE_EVERY: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+/// How often the service looks for a newer version of itself: often enough that it follows soon when a person
+/// updates the app. The app does not tell it, so nobody can order it to. A look is one small file.
+pub const UPDATE_EVERY: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+/// The wait after a version was offered and could not be made ready: that look was a whole download.
+pub const UPDATE_AGAIN: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
 
-/// Whether the service looks for an update now. Never while someone is connected: putting
-/// a new version in place restarts the helper and would cut them off.
-pub fn update_now(busy: bool, since_last_look: Option<std::time::Duration>) -> bool {
-    !busy && since_last_look.is_none_or(|since| since >= UPDATE_EVERY)
+/// The service's looks for updates.
+#[derive(Default)]
+pub struct Looks {
+    last: Option<std::time::Instant>,
+    /// The last one downloaded a version, or tried to, and failed.
+    heavy: bool,
+    /// What went wrong last, so that hours without a network do not fill the log.
+    error: String,
+}
+
+impl Looks {
+    /// Whether the service looks now. Never while someone is connected: putting a new version in place restarts the
+    /// helper and would cut them off.
+    pub fn now(&self, busy: bool) -> bool {
+        // Test hook: a development build can be told not to wait so long.
+        if !busy
+            && !self.heavy
+            && crate::hooks::trial("every")
+                .and_then(|seconds| seconds.parse().ok())
+                .is_some_and(|every: u64| self.last.is_some_and(|at| at.elapsed().as_secs() >= every))
+        {
+            return true;
+        }
+        update_now(busy, self.last.map(|at| at.elapsed()), self.heavy)
+    }
+
+    /// One look. `fetch` says through its argument that it takes the version that is offered, before it downloads it.
+    pub fn look<T>(&mut self, fetch: impl FnOnce(&std::cell::Cell<bool>) -> Result<Option<T>, String>) -> Option<T> {
+        self.last = Some(std::time::Instant::now());
+        let took = std::cell::Cell::new(false);
+        let result = fetch(&took);
+        // From the end of a long download, not from its start.
+        self.last = Some(std::time::Instant::now());
+        self.heavy = took.get() && result.is_err();
+        match result {
+            Ok(ready) => {
+                self.error.clear();
+                ready
+            }
+            Err(error) => {
+                if error != self.error {
+                    remvanta_engine::note(&format!("service: the update was not installed: {error}"));
+                    self.error = error;
+                }
+                None
+            }
+        }
+    }
+}
+
+fn update_now(busy: bool, since_last_look: Option<std::time::Duration>, heavy: bool) -> bool {
+    !busy && since_last_look.is_none_or(|since| since >= if heavy { UPDATE_AGAIN } else { UPDATE_EVERY })
 }
 
 /// How the service runs the signed installer it downloaded: silently, and only to take the
@@ -968,13 +1019,33 @@ mod tests {
     }
 
     #[test]
-    fn the_service_looks_for_updates_at_start_and_every_six_hours_but_never_while_someone_is_connected() {
+    fn the_service_looks_for_updates_at_start_and_often_but_never_while_someone_is_connected() {
         use std::time::Duration;
-        assert!(update_now(false, None), "at start");
-        assert!(!update_now(false, Some(Duration::from_secs(60))));
-        assert!(update_now(false, Some(UPDATE_EVERY)));
-        assert!(!update_now(true, None));
-        assert!(!update_now(true, Some(UPDATE_EVERY * 4)));
+        assert!(update_now(false, None, false), "at start");
+        assert!(!update_now(false, Some(Duration::from_secs(60)), false));
+        assert!(update_now(false, Some(UPDATE_EVERY), false));
+        assert!(!update_now(true, None, false));
+        assert!(!update_now(true, Some(UPDATE_AGAIN * 4), false));
+    }
+
+    #[test]
+    fn a_download_that_failed_is_not_repeated_every_few_minutes() {
+        assert!(!update_now(false, Some(UPDATE_EVERY * 2), true));
+        assert!(update_now(false, Some(UPDATE_AGAIN), true));
+        let mut looks = Looks::default();
+        assert!(looks.now(false));
+        // No network: the next look is a small one again.
+        assert_eq!(looks.look(|_| Err::<Option<u8>, _>("no network".into())), None);
+        assert!(!looks.heavy && !looks.now(false));
+        let failed = |took: &std::cell::Cell<bool>| {
+            took.set(true);
+            Err::<Option<u8>, _>("a wrong signature".into())
+        };
+        assert_eq!(looks.look(failed), None);
+        assert!(looks.heavy);
+        // The next one that ends well forgets it.
+        assert_eq!(looks.look(|took| Ok(took.replace(true).then_some(7u8))), None);
+        assert!(!looks.heavy && looks.error.is_empty());
     }
 
     #[test]

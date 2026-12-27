@@ -594,7 +594,7 @@ static READY: super::Slot<Ready> = super::Slot::new();
 
 /// Looks for a newer version and takes the program out of its signed package, next to this
 /// one's.
-fn fetch_update() -> Result<Option<Ready>, String> {
+fn fetch_update(took: &std::cell::Cell<bool>) -> Result<Option<Ready>, String> {
     let program = seat::program_dir(DEV);
     // Only a program that came out of a package can be replaced by one.
     if !seat::program(&program, true).is_file() {
@@ -605,7 +605,10 @@ fn fetch_update() -> Result<Option<Ready>, String> {
     let taken = folder.join("updated-to");
     let before = std::fs::read_to_string(&taken).ok();
     let tries = trial::remembered(&folder);
-    let wanted = |offered: &str| super::worth_taking(offered, before.as_deref()) && trial::may_try(tries.as_ref(), offered, trial::now());
+    let wanted = |offered: &str| {
+        took.set(super::worth_taking(offered, before.as_deref()) && trial::may_try(tries.as_ref(), offered, trial::now()));
+        took.get()
+    };
     let Some((version, package)) = remvanta_engine::update::fetch(&config, VERSION, wanted).map_err(|e| format!("{e:#}"))? else {
         return Ok(None);
     };
@@ -691,17 +694,15 @@ fn helper_ran() -> Option<Duration> {
 
 fn serve_updates() {
     std::thread::spawn(|| {
-        let mut looked: Option<Instant> = None;
+        let mut looks = super::Looks::default();
         loop {
             let waits = super::waits_for_screen(SCREEN.load(Ordering::SeqCst), helper_ran());
             let waits = waits || READY.taken();
-            if !waits && super::update_now(busy_note().exists(), looked.map(|at| at.elapsed())) {
-                looked = Some(Instant::now());
-                match fetch_update() {
-                    Ok(Some(ready)) => READY.put(ready),
-                    Ok(None) => {}
-                    Err(error) => remvanta_engine::note(&format!("service: the update was not installed: {error}")),
-                }
+            if !waits
+                && looks.now(busy_note().exists())
+                && let Some(ready) = looks.look(fetch_update)
+            {
+                READY.put(ready);
             }
             std::thread::sleep(Duration::from_secs(30));
         }

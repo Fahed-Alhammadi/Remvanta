@@ -27,7 +27,7 @@ signature. Then:
 - A computer that may be used when nobody is here installs the version by itself, when nobody is connected
   or asking, and starts again. A window that was not open stays closed. Otherwise such a computer would never update. Settings has
   the switch "Install updates without asking"; it follows "Allow access to this computer" until you change it.
-- On a PC with the service, the service updates itself: it looks when it starts and every six hours, and installs a new version when nobody is
+- On a PC with the service, the service updates itself: it looks when it starts and every ten minutes (every six hours before 0.13.0), and installs a new version when nobody is
   connected. The app follows once the service runs the new version.
   ([ADR 0015](../adr/0015-updates-installed-with-nobody-asked.md)).
 

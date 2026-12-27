@@ -30,7 +30,8 @@ pub fn window_dump(text: String, part: String) {
 /// can write. Each line is a name and a value:
 /// - `start`, `reach`, `steady`: the version that tries waits this many seconds;
 /// - `break exit|hang|offline|helper`: how the version that is tried is broken;
-/// - `says 99.0.0`: the version it says it is.
+/// - `says 99.0.0`: the version it says it is;
+/// - `every 20`: the service looks for a new version after so many seconds.
 pub fn trial(name: &str) -> Option<String> {
     if !crate::paths::DEV {
         return None;
