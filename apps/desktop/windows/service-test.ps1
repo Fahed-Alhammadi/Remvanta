@@ -295,11 +295,12 @@ if ("$window" -eq 'none') { 'none' } else { 'second' }
         try {
             Set-Content (Join-Path $own 'update-test.json') "{`"feed`":`"http://127.0.0.1:18096/latest.json`",`"public_key`":`"$Line`"}"
             foreach ($broken in 'exit', 'helper', 'offline', '') {
-                Set-Content (Join-Path $own 'trial-test') "start 20`nreach 15`nsteady 5`n$(if ($broken) { "break $broken" })"
+                Set-Content (Join-Path $own 'trial-test') "start 20`nreach 15`nsteady 5`n$(if ($broken) { "break $broken" } else { "every 20" })"
                 Remove-Item (Join-Path $own 'trial.json') -ErrorAction SilentlyContinue
                 $from = @(Get-Content $serviceLog).Count
-                Restart-Service $service
+                # The good one is found by the service while it runs: nobody starts it again or tells it.
                 if (-not $broken) { break }
+                Restart-Service $service
                 if (-not (Wait-For 100 { (Get-Content $serviceLog | Select-Object -Skip $from) -match '99.0.0 does not work on this computer and is not installed' })) {
                     Fail "a broken version ($broken) was not found to be broken: $(Get-Content $serviceLog -Tail 4)"
                 }
@@ -312,7 +313,7 @@ if ("$window" -eq 'none') { 'none' } else { 'second' }
             if (-not (Wait-For 120 { $now = & $status; $now.online -and $now.version -eq '99.0.0' })) { Fail "the good version was not installed: $(Get-Content $serviceLog -Tail 4)" }
             if (Compare-Object $saved ($files | ForEach-Object { Hash $_ })) { Fail 'the update changed what the PC saved' }
             if (-not (Wait-For 10 { -not (Test-Path (Join-Path $own 'trial.json')) -and -not (Test-Path ($program -replace 'exe$', 'old.exe')) })) { Fail 'the update left something behind' }
-            Ok 'a version that works was tried, put in place and started; the PC is connected and still the same computer'
+            Ok 'a version that works was found by the running service, tried, put in place and started; the PC is connected and still the same computer'
         } finally { Stop-Process -Id $feed.Id -Force -ErrorAction SilentlyContinue }
     }
     'appupdates' {
