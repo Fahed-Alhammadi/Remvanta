@@ -34,6 +34,8 @@ Said plainly, because remote control software has to be trusted.
   ([`scripts/e2e-server-upgrade.sh`](../scripts/e2e-server-upgrade.sh)). Development builds of 0.10.0 took this version by themselves on Windows (the service and the app beside
   it) and on one Mac, and of 0.8.0 and 0.10.0 on Linux ([`scripts/e2e-upgrade.sh`](../scripts/e2e-upgrade.sh)); each was reached afterwards, on the Mac the app only
   said that it is connected. Computers that only direct connections reached kept their old version.
+- **Updating from the released 0.12.0:** the published server image and back, and development builds of the app on one Mac, of the app and the service on Windows, and of the app on
+  Linux. The Linux service of 0.12.0 was replaced by hand with `service-setup` on the virtual PC. Each was reached afterwards.
 - The desktop app on one Mac, as a development build: it asked, was accepted, with a key made in the Secure Enclave, and the test program received a drawn
   picture from it. The Mac app before 0.4.0
   added the Mac and the newer app carried on with the same key. A test copy updated itself to a newer test copy with nobody asked.
