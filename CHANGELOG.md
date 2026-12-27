@@ -2,9 +2,16 @@
 
 Newest first.
 
-## Unreleased
+## 0.13.0 (2026-12-27)
 
-**A panel beside the icon in the menu bar or the tray.**
+**A panel beside the icon in the menu bar or the tray. PCs with the service update themselves sooner.**
+
+**Before you update:** update the server first, then the apps. PCs with the service follow by themselves. The service of 0.12.0 and earlier
+looks only every six hours, so that can take a while.
+
+**A Linux PC with the service on a line slower than about 30 Mbit/s does not get this version by itself:** the old service gives up a download after 30 seconds. Do it once by
+hand there: download the AppImage, then `chmod +x Remvanta-0.13.0-x86_64.AppImage` and `sudo ./Remvanta-0.13.0-x86_64.AppImage service-setup`. The PC stays added. Windows needs only
+about 4 Mbit/s.
 
 New on the computers:
 

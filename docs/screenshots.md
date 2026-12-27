@@ -1,6 +1,6 @@
 # Screenshots
 
-All pictures show version 0.12.0. First the real web page, running in the built image. The devices are simulated by a test tool.
+All pictures show version 0.13.0. First the real web page, running in the built image. The devices are simulated by a test tool.
 
 | | |
 |---|---|

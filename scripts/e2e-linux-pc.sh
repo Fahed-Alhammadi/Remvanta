@@ -26,7 +26,8 @@
 # internet the first time (Debian's cloud image and the desktop's packages; both are kept
 # in the volume remvanta-e2e-pc-cache). Builds two development AppImages. Never reads Keys/.
 # Starts the containers remvanta-e2e-pc, -b and -vm and the network remvanta-e2e-pc,
-# publishes no ports, and removes them afterwards. REMVANTA_E2E_SHOTS=<folder> keeps what
+# publishes no ports, and removes them afterwards. REMVANTA_E2E_OLD=<development AppImage of an older release> also
+# puts this version over that one's service by hand. REMVANTA_E2E_SHOTS=<folder> keeps what
 # the other computer saw. REMVANTA_E2E_KEEP=1 leaves the PC running after a failure.
 set -eu
 
@@ -378,6 +379,21 @@ REMOVED=$(pc "sudo /opt/remvanta-dev-service/AppRun service-uninstall 2>&1") || 
 pc "! test -e /etc/systemd/system/$UNIT.service && ! test -e /opt/remvanta-dev-service && ! pgrep -f 'remvanta (service|helper)' >/dev/null" ||
     fail "removing the service left something: $(pc "ls /etc/systemd/system/$UNIT.service /opt 2>&1; pgrep -af remvanta" | tr '\n' ' ')"
 pass "removing the service leaves no unit, no program and no process"
+
+# An older release's service, and this version put over it by hand, as the changelog tells a person whose line is too slow for the old one.
+if [ -n "${REMVANTA_E2E_OLD:-}" ]; then
+    pc "sudo rm -f $STATE/service/update-test.json $STATE/service/trial-test"
+    docker exec -i "$VM" pc-ssh "cat > old.AppImage && chmod +x old.AppImage" <"$REMVANTA_E2E_OLD"
+    pc "sudo ./old.AppImage service-setup 2>&1" >"$WORK/old.log" || fail "the older service could not be set up: $(tail -3 "$WORK/old.log")"
+    within 90 pc "sudo grep -q '\"online\":true' $STATUS && ! sudo grep -q '\"version\":\"$VERSION\"' $STATUS" || fail "the older service is not connected: $(pc "sudo cat $STATUS" | cut -c1-300)"
+    echo "    the older service: $(pc "sudo sed -n 's/.*\"version\":\"\([^\"]*\)\".*/\1/p' $STATUS")"
+    pc "sudo ./Remvanta.AppImage service-setup 2>&1" >"$WORK/over.log" || fail "this version could not be put over the older one: $(tail -3 "$WORK/over.log")"
+    within 90 pc "sudo grep -q '\"online\":true' $STATUS && sudo grep -q '\"version\":\"$VERSION\"' $STATUS" || fail "this version did not take the older one's place: $(pc "sudo cat $STATUS" | cut -c1-300)"
+    [ "$(pc "sudo sed -n 's/.*\"device_id\" *: *\"\\([^\"]*\\)\".*/\\1/p' $STATE/identity.json")" = "$DEVICE" ] || fail "put over by hand, the PC is another computer"
+    reach byhand --frames 10 || fail "the PC cannot be reached after it was updated by hand: $(said byhand)"
+    pc "sudo /opt/remvanta-dev-service/AppRun service-uninstall 2>&1" >/dev/null || fail "the service was not removed again"
+    pass "service-setup from this version's package replaces an older service; the PC stays the same computer"
+fi
 
 # 7. A person does it in the window.
 signed_in() { pc "loginctl list-sessions --no-legend | grep tester | grep -q seat0"; }
