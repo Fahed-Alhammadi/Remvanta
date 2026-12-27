@@ -92,6 +92,11 @@ pub fn create(app: &AppHandle) -> Option<Handle> {
 }
 
 impl Handle {
+    /// Whether a click opens the panel. GNOME draws a menu.
+    pub fn has_panel(&self) -> bool {
+        !self.state.gnome
+    }
+
     async fn serve(&self) -> zbus::Result<()> {
         use futures_util::StreamExt;
         let bus = connection::Builder::session()

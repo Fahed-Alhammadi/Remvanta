@@ -1,6 +1,6 @@
 //! The panel beside the icon in the menu bar or the tray: how this computer stands, its switches, and the way to the
 //! window. Both mouse buttons open it, a double click opens the window (`tray.rs`). The page is
-//! `src/windows/panel.tsx`. It is made at the first click and then only hidden and shown.
+//! `src/windows/panel.tsx`. It is made once and then only hidden and shown.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -122,11 +122,32 @@ pub fn show(app: &AppHandle) {
         }
         return;
     }
-    if change(app, |state| {
-        state.wanted = true;
-        std::mem::replace(&mut state.making, true)
-    }) != Some(false)
-    {
+    change(app, |state| state.wanted = true);
+    build(app);
+}
+
+/// Makes the panel, hidden, a moment after the start: on Windows the first web view can take seconds, and nobody should
+/// wait for a click. A Mac has it at once, and an icon with a menu never needs it.
+pub fn prepare(app: &AppHandle) {
+    let wanted = match app.try_state::<tray::Tray>() {
+        #[cfg(target_os = "linux")]
+        Some(tray) => matches!(&*tray, tray::Tray::Own(own) if own.has_panel()),
+        #[cfg(not(target_os = "linux"))]
+        Some(_) => cfg!(windows),
+        None => false,
+    };
+    if wanted {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            build(&app);
+        });
+    }
+}
+
+fn build(app: &AppHandle) {
+    let there = app.get_webview_window(LABEL).is_some();
+    if there || change(app, |state| std::mem::replace(&mut state.making, true)) != Some(false) {
         return;
     }
     // Not on the thread that handles the click: on Windows a web view made there can wait for itself.
@@ -135,8 +156,10 @@ pub fn show(app: &AppHandle) {
         if let Err(error) = make(&app) {
             remvanta_engine::note(&format!("the panel could not be made: {error}"));
             // Its window does as much.
-            let handle = app.clone();
-            let _ = app.run_on_main_thread(move || drop(windows::main(&handle)));
+            if change(&app, |state| std::mem::take(&mut state.wanted)) == Some(true) {
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || drop(windows::main(&handle)));
+            }
         }
         change(&app, |state| state.making = false);
     });
@@ -182,6 +205,21 @@ fn make(app: &AppHandle) -> tauri::Result<()> {
     {
         let round = window.clone();
         let _ = app.run_on_main_thread(move || crate::mac::round_panel(&round));
+    }
+    // Windows 11 rounds a window without a frame only when asked. Older ones refuse, and it stays square.
+    #[cfg(windows)]
+    if let Ok(handle) = window.hwnd() {
+        use windows_sys::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute};
+        let round = DWMWCP_ROUND;
+        // SAFETY: a window of this app, and a value that lives through the call with its own size.
+        unsafe {
+            DwmSetWindowAttribute(
+                handle.0 as _,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                (&raw const round).cast(),
+                size_of_val(&round) as u32,
+            )
+        };
     }
     let stays = hooks::dev_option("PANEL_STAY").is_some();
     let (handle, me) = (app.clone(), window.clone());
@@ -285,8 +323,8 @@ fn position(icon: Option<Place>, area: Place, scale: f64, size: (f64, f64)) -> P
     let (mut x, mut y) = (right - width - px(12.0), bottom - height - px(12.0));
     if let Some((ix, iy, iw, ih)) = icon.filter(|icon| icon.2 > 0.0 && icon.3 > 0.0) {
         let (cx, cy) = (ix + iw / 2.0, iy + ih / 2.0);
-        // So close to an edge there is a bar.
-        let bar = px(40.0);
+        // The middle of an icon so close to an edge is in a bar. Windows shows some in a small window over its bar.
+        let bar = px(30.0);
         x = cx - width / 2.0;
         if cy < top + bar || cfg!(target_os = "macos") {
             y = top.max(iy + ih) + px(8.0);
@@ -417,6 +455,9 @@ mod tests {
         // A bar that hides itself is part of the area: the panel does not cover the icon.
         let (_, y, ..) = position(Some((1500.0, 1010.0, 24.0, 24.0)), AREA, 1.0, (360.0, 400.0));
         assert_eq!(y, 1010.0 - 400.0 - 12.0);
+        // Behind the arrow of Windows' bar: that window closes, and the panel stands on the bar.
+        let (_, y, ..) = position(Some((1500.0, 983.0, 40.0, 40.0)), AREA, 1.0, (360.0, 400.0));
+        assert_eq!(y, 1040.0 - 400.0 - 12.0);
     }
 
     #[test]

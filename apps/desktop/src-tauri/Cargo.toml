@@ -38,7 +38,7 @@ windows-registry = "0.101.0"
 # And, for the system service: Windows' services, sessions, tokens and processes.
 windows-sys = { version = "0.101.0", features = [
     "Win32_Foundation",
-    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dwm", "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem",
     "Win32_System_Console", "Win32_System_Environment",

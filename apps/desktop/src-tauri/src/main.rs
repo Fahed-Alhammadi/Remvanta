@@ -94,6 +94,7 @@ fn main() {
             app.manage(shell::Shell::new(state_dir));
             app.manage(panel::Panel::default());
             tray::start(&handle);
+            panel::prepare(&handle);
             pipe::start(&handle)?;
             standing::start(&handle);
             updater::start(&handle);

@@ -67,19 +67,19 @@ export function Panel() {
 
   // The window is as high as what is in it. A hidden page loads no typeface by itself, and another one has other heights.
   const said = useRef(0);
-  useLayoutEffect(() => {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
     let here = true;
-    const say = () => {
-      const height = Math.ceil(box.current?.getBoundingClientRect().height ?? 0);
-      if (!here || !height || height === said.current) return;
-      if (!said.current) shownAt.current = performance.now();
-      said.current = height;
-      panelHeight(height);
-    };
-    const watch = new ResizeObserver(say);
-    void Promise.allSettled(["400", "600"].map((weight) => document.fonts.load(`${weight} 14px "Inter Variable"`))).then(() => { say(); if (here && box.current) watch.observe(box.current); });
-    return () => { here = false; watch.disconnect(); };
+    void Promise.allSettled(["400", "600"].map((weight) => document.fonts.load(`${weight} 14px "Inter Variable"`))).then(() => { if (here) setReady(true); });
+    return () => { here = false; };
   }, []);
+  // After every change, not by an observer: that one sleeps while the page is hidden, and the panel would come up with an old height.
+  useLayoutEffect(() => {
+    const height = Math.ceil(box.current?.getBoundingClientRect().height ?? 0);
+    if (!ready || !height || height === said.current) return;
+    said.current = height;
+    panelHeight(height);
+  });
 
   const name = info?.name ?? "Remvanta";
   const view = panelView(standing, held, sessions, thisComputer);
