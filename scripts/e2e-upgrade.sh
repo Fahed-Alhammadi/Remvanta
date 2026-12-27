@@ -12,7 +12,7 @@
 # The AppImage that was made from it before (Remvanta-Dev-0.10.0-x86_64.AppImage) does as well.
 # (A released program cannot be used: only development builds take a test's feed and key.)
 #
-# Four computers for each old version: one that is on a server; one that others also reach by its address (the
+# Four computers for each old version before 0.11 (one, on a server, for a newer one): one that is on a server; one that others also reach by its address (the
 # old version then asks the new one to open its port, which 0.11 does not have any more, and the new one must still go in); and
 # one that is on no server and only reached by its address, and one whose server would ask somebody first: both must keep their
 # old version. Needs Docker, Go
@@ -204,9 +204,13 @@ asks() { # old version
     pass "version $1 whose server would ask somebody, but whose address does not, stays as it is"
 }
 for folder in "$@"; do
-    alone "$(version_of "$folder")"
-    asks "$(version_of "$folder")"
+    # Only the versions before 0.11 could be reached by their address.
+    case "$(version_of "$folder")" in
+        0.8.* | 0.9.* | 0.10.*)
+            alone "$(version_of "$folder")"
+            asks "$(version_of "$folder")"
+            upgrade "$(version_of "$folder")" direct ;;
+    esac
     upgrade "$(version_of "$folder")" ""
-    upgrade "$(version_of "$folder")" direct
 done
 echo "all checks passed"

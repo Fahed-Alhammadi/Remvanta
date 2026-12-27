@@ -77,13 +77,17 @@ server "$OLD" "$NAME"
 owner -server "$URL" -password "$PASSWORD" setup >/dev/null
 b "$AGENT" --state /work/pc server "$URL" >/dev/null 2>&1
 b "$AGENT" --state /work/pc enroll "$(owner code)" "PC with the app" >/dev/null 2>&1 || fail "the computer with the app was not added"
-GROUP=$(owner call GET /groups | sed -n 's/.*"id":"\([0-9a-f-]*\)".*/\1/p' | head -1)
-[ -n "$GROUP" ] || fail "the old server names no group"
-owner call POST /devices "{\"name\":\"Old by RDP\",\"group_id\":\"$GROUP\",\"connection\":\"rdp\",\"host\":\"192.0.2.10\",\"domain\":\"HOME\",\"username\":\"mona\",\"password\":\"not-a-real-one\"}" >/dev/null || fail "no RDP computer on the old server"
-owner call POST /devices "{\"name\":\"Old by VNC\",\"group_id\":\"$GROUP\",\"connection\":\"vnc\",\"host\":\"192.0.2.11\",\"password\":\"not-a-real-one\"}" >/dev/null || fail "no VNC computer on the old server"
-[ "$(count "SELECT count(*) FROM devices WHERE gateway_secret IS NOT NULL")" = 2 ] || fail "the old server did not store the two sign-ins"
+# 0.10.0 also reached computers by RDP and VNC.
+case "$OLD" in *:0.10.*) GATEWAY=2 ;; *) GATEWAY=0 ;; esac
+if [ "$GATEWAY" = 2 ]; then
+    GROUP=$(owner call GET /groups | sed -n 's/.*"id":"\([0-9a-f-]*\)".*/\1/p' | head -1)
+    [ -n "$GROUP" ] || fail "the old server names no group"
+    owner call POST /devices "{\"name\":\"Old by RDP\",\"group_id\":\"$GROUP\",\"connection\":\"rdp\",\"host\":\"192.0.2.10\",\"domain\":\"HOME\",\"username\":\"mona\",\"password\":\"not-a-real-one\"}" >/dev/null || fail "no RDP computer on the old server"
+    owner call POST /devices "{\"name\":\"Old by VNC\",\"group_id\":\"$GROUP\",\"connection\":\"vnc\",\"host\":\"192.0.2.11\",\"password\":\"not-a-real-one\"}" >/dev/null || fail "no VNC computer on the old server"
+    [ "$(count "SELECT count(*) FROM devices WHERE gateway_secret IS NOT NULL")" = 2 ] || fail "the old server did not store the two sign-ins"
+fi
 docker exec "$NAME" remvanta backup - >"$WORK/old.tar" || fail "the old server made no backup"
-pass "a server of $OLD with a computer that has the app, and two that it reaches by RDP and VNC"
+pass "a server of $OLD with a computer that has the app, and $GATEWAY that it reaches by RDP and VNC"
 
 # 2. The new image on its data.
 server "$NEW" "$NAME"
@@ -91,7 +95,7 @@ LIST=$(owner devices)
 echo "$LIST" | grep -q '^PC with the app|pc$' || fail "the computer with the app is not on the list: $LIST"
 if echo "$LIST" | grep -q 'Old by'; then fail "computers reached by RDP or VNC are still on the list: $LIST"; fi
 [ "$(count "SELECT count(*) FROM devices WHERE gateway_secret IS NOT NULL OR gateway_options ? 'domain'")" = 0 ] || fail "a stored sign-in is still in the database"
-[ "$(count "SELECT count(*) FROM audit_events WHERE event='device.revoked' AND metadata->>'reason'='rdp_vnc_removed'")" = 2 ] || fail "the audit log does not say that the two were removed"
+[ "$(count "SELECT count(*) FROM audit_events WHERE event='device.revoked' AND metadata->>'reason'='rdp_vnc_removed'")" = "$GATEWAY" ] || fail "the audit log does not say that the two were removed"
 [ "$(backups | wc -l | tr -d ' ')" = 1 ] || fail "there is not one backup from before the update: $(backups)"
 UPDATE=$(backups)
 b timeout 40 "$AGENT" --state /work/pc host --test-pattern >/dev/null 2>&1 &
@@ -107,8 +111,8 @@ docker exec "$NAME" remvanta restore "/data/backups/$UPDATE" >/dev/null || fail 
 docker restart -t 15 "$NAME" >/dev/null
 within 90 b curl -fsS "$URL/readyz" || fail "the old version does not start with the backup"
 LIST=$(owner devices)
-for one in 'PC with the app' 'Old by RDP' 'Old by VNC'; do echo "$LIST" | grep -q "^$one|" || fail "after going back \"$one\" is missing: $LIST"; done
-[ "$(count "SELECT count(*) FROM devices WHERE gateway_secret IS NOT NULL")" = 2 ] || fail "after going back the sign-ins are missing"
+for one in 'PC with the app' 'Old by RDP' 'Old by VNC'; do [ "$GATEWAY" = 2 ] || [ "$one" = 'PC with the app' ] || continue; echo "$LIST" | grep -q "^$one|" || fail "after going back \"$one\" is missing: $LIST"; done
+[ "$(count "SELECT count(*) FROM devices WHERE gateway_secret IS NOT NULL")" = "$GATEWAY" ] || fail "after going back the sign-ins are missing"
 pass "going back works: the old image and the backup made before the update bring everything back"
 
 # 4. An old backup in a new server.

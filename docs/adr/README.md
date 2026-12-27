@@ -27,3 +27,4 @@ the reason. Where a record and the kit disagree, the record wins.
 | [0019](0019-try-before-install.md) | A new version is tried on the computer before it is installed |
 | [0020](0020-found-on-the-network.md) | Replaced by 0021. Computers that took direct connections found each other on one network |
 | [0021](0021-one-server-one-page.md) | One server and one web page: the app only shares its computer, a computer asks and is accepted, and direct connections, RDP and VNC are gone |
+| [0022](0022-email-and-several-windows.md) | Email through the owner's mail server; one browser controls several computers in windows of their own; a computer that is removed leaves the list |

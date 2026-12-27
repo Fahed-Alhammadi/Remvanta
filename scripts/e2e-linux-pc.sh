@@ -460,6 +460,8 @@ press "Remove this computer"
 press "Remove"
 within 40 on_page 'control "Connect"' || fail "after removing the PC the window does not ask for a server: $(page_now)"
 pc "sudo grep -q '\"enrolled\":false' $STATUS" || fail "the service still has its server"
+# Only the computer that controls is left.
+if [ "$(owner devices | grep -c '|pc$')" != 1 ]; then fail "the PC is still on the server's list: $(owner devices | tr '\n' ' ')"; fi
 pass "the PC is removed from its server in the window, also with the service"
 
 echo "all checks passed"

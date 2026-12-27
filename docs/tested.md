@@ -57,6 +57,8 @@ Said plainly, because remote control software has to be trusted.
   Fedora and Arch in the same way), and an update from one version to the next,
   against a local feed with a test key, with and without a person pressing the button
   ([`scripts/e2e-appimage.sh`](../scripts/e2e-appimage.sh)).
+- Several computers in windows of one browser at once, whole folders and files that are dropped on the screen, a name and a picture, and the email
+  settings page: in the two browser tests. Emails: the server's own tests, against a small mail server that speaks TLS and STARTTLS.
 - Control from a headless Chromium, through the image, against three test agents that stand in for computers
   ([`scripts/e2e-browser-control.sh`](../scripts/e2e-browser-control.sh)): the mouse position, keys in order,
   the wheel, keys from the menu, clipboard text both ways, files fetched and sent, sound (a test tone), giving the keyboard back, closing the tab, a
@@ -67,6 +69,9 @@ Said plainly, because remote control software has to be trusted.
 
 **Not tested:**
 
+- Email through a real mail service, and dragging from a real desktop with a mouse: the test makes the drop inside the page.
+- Several windows by a person, with real computers. A phone or a browser that blocks new windows: only the way around it is written.
+- The box "Create a desktop icon" ticked by a person in the installer.
 - The new window used by a person. The administrator's question was answered by a rule of the test on Linux, and by nobody on Windows: there the window
   beside the service was read by a script, and adding the PC and setting the service up were done with the installer's options.
 - The published apps updating themselves to this version. The tests used development builds of the old versions, because only those take a test's feed.
