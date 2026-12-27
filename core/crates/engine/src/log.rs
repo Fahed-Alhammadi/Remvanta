@@ -130,16 +130,18 @@ macro_rules! log {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testfolder::TestFolder;
 
-    fn folder(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("remvanta-log-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        dir
+    /// The second is a place in the first that is not there yet.
+    fn folder(name: &str) -> (TestFolder, PathBuf) {
+        let folder = TestFolder::new(name);
+        let dir = folder.join("state");
+        (folder, dir)
     }
 
     #[test]
     fn a_line_is_written_with_its_time() {
-        let dir = folder("line");
+        let (_folder, dir) = folder("line");
         let log = Log::open(&dir);
         log.line("capture started");
         let text = fs::read_to_string(dir.join("logs/remvanta.log")).unwrap();
@@ -151,7 +153,7 @@ mod tests {
 
     #[test]
     fn a_line_break_inside_a_line_does_not_make_a_second_line() {
-        let dir = folder("breaks");
+        let (_folder, dir) = folder("breaks");
         let log = Log::open(&dir);
         log.line("first\nforged line\r\nmore");
         assert_eq!(fs::read_to_string(dir.join("logs/remvanta.log")).unwrap().lines().count(), 1);
@@ -159,7 +161,7 @@ mod tests {
 
     #[test]
     fn control_characters_are_taken_out_and_a_long_line_is_cut() {
-        let dir = folder("clean");
+        let (_folder, dir) = folder("clean");
         let log = Log::open(&dir);
         log.line(&format!("name \u{1b}[31mred\u{7}\t{}", "y".repeat(5000)));
         let text = fs::read_to_string(dir.join("logs/remvanta.log")).unwrap();
@@ -171,7 +173,7 @@ mod tests {
 
     #[test]
     fn the_file_starts_again_at_the_limit_and_three_are_kept() {
-        let dir = folder("rotate");
+        let (_folder, dir) = folder("rotate");
         let log = Log::open(&dir);
         let line = "x".repeat(400);
         // About 3.5 files' worth.
@@ -189,7 +191,7 @@ mod tests {
 
     #[test]
     fn an_existing_log_is_added_to() {
-        let dir = folder("again");
+        let (_folder, dir) = folder("again");
         Log::open(&dir).line("one");
         Log::open(&dir).line("two");
         assert_eq!(fs::read_to_string(dir.join("logs/remvanta.log")).unwrap().lines().count(), 2);
@@ -197,18 +199,17 @@ mod tests {
 
     #[test]
     fn a_folder_that_cannot_be_written_stops_logging_and_nothing_else() {
-        let dir = folder("blocked");
+        let (_folder, dir) = folder("blocked");
         // A file where the folder should be: nothing can be made inside it.
         fs::write(&dir, b"in the way").unwrap();
         let log = Log::open(&dir);
         log.line("nobody reads this");
         assert_eq!(log.path(), None);
-        let _ = fs::remove_file(&dir);
     }
 
     #[test]
     fn two_threads_write_whole_lines() {
-        let dir = folder("threads");
+        let (_folder, dir) = folder("threads");
         let log = std::sync::Arc::new(Log::open(&dir));
         let threads: Vec<_> = (0..2)
             .map(|n| {

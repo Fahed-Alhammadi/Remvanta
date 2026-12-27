@@ -50,6 +50,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+    use crate::testfolder::TestFolder;
 
     fn wait_for(what: impl Fn() -> bool) -> bool {
         let end = Instant::now() + Duration::from_secs(10);
@@ -62,8 +63,8 @@ mod tests {
     #[test]
     fn the_new_version_starts_only_when_the_old_one_has_ended() {
         // A name with a space and quotes: it is an argument, never a part of the script.
-        let started = std::env::temp_dir().join(format!("remvanta started 'here' \"{}\"", std::process::id()));
-        let _ = std::fs::remove_file(&started);
+        let folder = TestFolder::new("relaunch");
+        let started = folder.join("started 'here' \"now\"");
         let mut old = Command::new("sleep").arg("30").spawn().unwrap();
         let mut new = Command::new("touch");
         new.arg(&started);
@@ -73,13 +74,12 @@ mod tests {
         old.kill().unwrap();
         old.wait().unwrap();
         assert!(wait_for(|| started.exists()), "started once it had ended");
-        std::fs::remove_file(&started).unwrap();
     }
 
     #[test]
     fn a_start_that_fails_is_tried_again() {
-        let tried = std::env::temp_dir().join(format!("remvanta-tried-{}", std::process::id()));
-        let _ = std::fs::remove_file(&tried);
+        let folder = TestFolder::new("tried");
+        let tried = folder.join("tried");
         let mut old = Command::new("true").spawn().unwrap();
         let id = old.id();
         old.wait().unwrap();
@@ -87,7 +87,6 @@ mod tests {
         new.args(["-c", r#"echo x >> "$0"; [ $(wc -l < "$0") -ge 2 ]"#]).arg(&tried);
         start_after(id, &new).unwrap();
         assert!(wait_for(|| std::fs::read_to_string(&tried).is_ok_and(|text| text == "x\nx\n")));
-        std::fs::remove_file(&tried).unwrap();
     }
 
     #[test]

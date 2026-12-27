@@ -480,6 +480,7 @@ pub fn tell(trial: &Path, works: &Works) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testfolder::TestFolder;
 
     const LIMITS: Limits = Limits { start: START, reach: REACH, steady: STEADY };
 
@@ -607,13 +608,12 @@ mod tests {
 
     #[test]
     fn the_versions_with_direct_connections_take_this_one_where_it_is_reached() {
-        let folder = scratch("old");
+        let folder = TestFolder::new("old");
         let said = |online: bool, unattended: bool| {
             tell(&folder, &Works { version: "0.11.0".into(), running: true, online, unattended, ..Works::default() });
             std::fs::read_to_string(folder.join("works.json")).unwrap()
         };
         let (connected, alone, asks) = (said(true, true), said(false, true), said(true, false));
-        std::fs::remove_dir_all(&folder).unwrap();
         assert!(an_old_version_takes(true, true, &connected), "its port was open");
         assert!(an_old_version_takes(true, false, &connected) && an_old_version_takes(false, true, &connected));
         assert!(!an_old_version_takes(true, false, &alone));
@@ -657,16 +657,9 @@ mod tests {
         assert!(!failed_before(Some(&tries(1, 0)), "0.8.1"));
     }
 
-    fn scratch(name: &str) -> PathBuf {
-        let folder = std::env::temp_dir().join(format!("remvanta-trial-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(&folder).unwrap();
-        folder
-    }
-
     #[test]
     fn a_try_counts_from_its_beginning() {
-        let folder = scratch("memory");
+        let folder = TestFolder::new("memory");
         begin(&folder, "0.8.0", 5).unwrap();
         begin(&folder, "0.8.0", 6).unwrap();
         assert_eq!(remembered(&folder), Some(Tries { first: 5, ..tries(2, 6) }));
@@ -684,12 +677,11 @@ mod tests {
         assert!(!failed_before(remembered(&folder).as_ref(), "0.8.1"));
         settle(&folder, &folder, "0.10.0");
         assert!(remembered(&folder).is_none(), "a newer one got in");
-        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
     fn a_file_that_is_no_program_is_a_failed_try_and_a_stopped_trial_is_none() {
-        let state = scratch("run");
+        let state = TestFolder::new("run");
         let trial = folder(&state);
         make_folder(&trial).unwrap();
         let file = trial.join("new.exe");
@@ -710,7 +702,6 @@ mod tests {
         }
         remove_folder(&trial);
         assert!(!trial.exists());
-        std::fs::remove_dir_all(&state).unwrap();
     }
 
     #[test]

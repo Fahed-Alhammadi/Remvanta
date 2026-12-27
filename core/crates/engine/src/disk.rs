@@ -266,13 +266,7 @@ impl Drop for Part {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("remvanta-disk-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use crate::testfolder::TestFolder;
 
     #[test]
     fn only_paths_on_a_disk_of_this_computer_are_looked_at() {
@@ -298,7 +292,7 @@ mod tests {
 
     #[test]
     fn a_folder_is_listed_with_what_each_thing_is() {
-        let dir = scratch("list");
+        let dir = TestFolder::new("list");
         std::fs::create_dir(dir.join("sub")).unwrap();
         std::fs::write(dir.join("a.txt"), b"hello").unwrap();
         let folder = list(&dir).unwrap();
@@ -308,23 +302,21 @@ mod tests {
         assert_eq!(kind("sub"), Some(('d', 0)));
         assert_eq!(kind("a.txt"), Some(('f', 5)));
         assert_eq!(list(&dir.join("gone")).err(), Some("not_found"));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn a_new_folder_never_is_one_that_was_there() {
-        let dir = scratch("make");
+        let dir = TestFolder::new("make");
         std::fs::write(dir.join("taken"), b"a file").unwrap();
         assert_eq!(make_folder(&dir, "v1.2"), Ok(dir.join("v1.2")));
         assert_eq!(make_folder(&dir, "v1.2"), Ok(dir.join("v1.2 (2)")));
         assert_eq!(make_folder(&dir, "taken"), Ok(dir.join("taken (2)")));
         assert_eq!(make_folder(&dir.join("gone"), "x"), Err("not_found"));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn only_a_real_file_is_opened_and_nothing_waits() {
-        let dir = scratch("open");
+        let dir = TestFolder::new("open");
         std::fs::write(dir.join("a.txt"), b"hello").unwrap();
         let (_, name, size) = open(&dir.join("a.txt")).unwrap();
         assert_eq!((name.as_str(), size), ("a.txt", 5));
@@ -338,12 +330,11 @@ mod tests {
             assert_eq!(open(&pipe).err(), Some("not_a_file"));
             assert_eq!(open(Path::new("/dev/zero")).err(), Some("not_a_file"));
         }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn a_part_file_goes_unless_it_is_kept_and_never_replaces_one() {
-        let dir = scratch("part");
+        let dir = TestFolder::new("part");
         let (_, part) = Part::make(&dir, ".part-").unwrap();
         let at = part.path().to_owned();
         assert!(at.exists());
@@ -352,12 +343,11 @@ mod tests {
 
         std::fs::write(dir.join("x"), b"mine").unwrap();
         let (_, part) = Part::make(&dir, ".part-").unwrap();
-        let to = dir.clone();
+        let to = dir.to_path_buf();
         let saved = part.keep(move |n| to.join(if n == 1 { "x".to_owned() } else { format!("x ({n})") })).unwrap();
         assert_eq!(saved, dir.join("x (2)"));
         assert_eq!(std::fs::read(dir.join("x")).unwrap(), b"mine");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "no part is left");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -481,6 +481,7 @@ pub fn start(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testfolder::TestFolder;
 
     #[test]
     fn a_report_becomes_the_update_event() {
@@ -551,9 +552,7 @@ mod tests {
 
     #[test]
     fn the_note_of_a_start_with_nobody_asked_counts_once_and_only_while_fresh() {
-        let folder = std::env::temp_dir().join(format!("remvanta-note-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(&folder).expect("folder");
+        let folder = TestFolder::new("note");
         let now = SystemTime::now;
         assert_eq!(started_again(&folder, now()), None, "no note");
         leave_note(&folder, false).expect("note");
@@ -565,6 +564,5 @@ mod tests {
         assert_eq!(started_again(&folder, now()), Some(false), "what 0.7.4 leaves behind");
         leave_note(&folder, true).expect("note");
         assert_eq!(started_again(&folder, now() + Duration::from_secs(3600)), None, "an install that never came back");
-        let _ = std::fs::remove_dir_all(&folder);
     }
 }

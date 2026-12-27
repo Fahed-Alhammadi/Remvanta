@@ -1614,12 +1614,11 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::testfolder::TestFolder;
 
     #[test]
     fn a_program_that_cannot_be_put_in_place_leaves_the_old_one() {
-        let folder = std::env::temp_dir().join(format!("remvanta-place-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(&folder).unwrap();
+        let folder = TestFolder::new("place");
         let [own, next, target, old] = ["own.exe", "remvanta.setup.exe", "remvanta.exe", "remvanta.old.exe"].map(|name| folder.join(name));
         let text = |file: &Path| std::fs::read_to_string(file).ok();
         std::fs::write(&own, "new").unwrap();
@@ -1632,7 +1631,6 @@ mod tests {
         own_copy(&own, &next).unwrap();
         put_in_place(&next, &target, &old).unwrap();
         assert_eq!((text(&target).as_deref(), text(&old).as_deref()), (Some("new"), Some("old")));
-        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

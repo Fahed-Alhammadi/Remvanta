@@ -10,6 +10,7 @@ use remvanta_protocol::DeviceKey;
 use super::*;
 use crate::{
     devkey::{Hardware, tests::Fake},
+    testfolder::TestFolder,
     testserver::{Answer, TestServer},
 };
 
@@ -178,6 +179,7 @@ impl Running {
 
 /// A computer that was added to this server.
 struct Added {
+    _folder: TestFolder,
     dir: PathBuf,
     device: Uuid,
     script: Arc<Mutex<Script>>,
@@ -186,7 +188,8 @@ struct Added {
 
 impl Added {
     fn new(refuses: &'static str) -> Added {
-        let dir = std::env::temp_dir().join(format!("remvanta-refused-{}", Uuid::new_v4()));
+        let folder = TestFolder::with_log("refused");
+        let dir = folder.join("state");
         let device = Uuid::new_v4();
         let script = Script {
             refuses,
@@ -212,7 +215,7 @@ impl Added {
             no_files: true,
         };
         store.save_identity(&identity).unwrap();
-        Added { dir, device, script, server }
+        Added { _folder: folder, dir, device, script, server }
     }
 
     fn change(&self, change: impl FnOnce(&mut Script)) {
@@ -240,12 +243,6 @@ impl Added {
             assert!(Instant::now() < end, "the server was not told");
             std::thread::sleep(Duration::from_millis(50));
         }
-    }
-}
-
-impl Drop for Added {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -851,7 +848,7 @@ fn a_join_from_an_older_program_names_no_key() {
 fn only_an_installed_version_removes_what_direct_connections_kept() {
     use crate::devkey::KeyStore as _;
     for trial in [true, false] {
-        let dir = std::env::temp_dir().join(format!("remvanta-direct-{}", Uuid::new_v4()));
+        let dir = TestFolder::with_log("direct");
         std::fs::create_dir_all(dir.join("direct")).unwrap();
         let fake = Arc::new(Fake::default());
         let handle = fake.create().unwrap();
@@ -864,6 +861,5 @@ fn only_an_installed_version_removes_what_direct_connections_kept() {
         assert_eq!(dir.join("direct/device.hwkey").exists(), trial);
         assert_eq!(dir.join("direct/book.json").exists(), trial);
         assert_eq!(fake.public_key(&handle).is_some(), trial);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -884,6 +884,7 @@ mod tests {
     use std::sync::{Mutex, mpsc};
 
     use super::*;
+    use crate::testfolder::TestFolder;
 
     /// Keeps what was sent, to hand to the other side by hand.
     #[derive(Default)]
@@ -939,9 +940,8 @@ mod tests {
         }
     }
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("remvanta-files-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+    fn scratch(name: &str) -> TestFolder {
+        let dir = TestFolder::new(name);
         std::fs::create_dir_all(dir.join("from")).unwrap();
         dir
     }
@@ -1004,7 +1004,6 @@ mod tests {
             settle(&mut sender, &mut host);
             let saved = host.updates.iter().find(|u| u.state == "done").expect("saved");
             assert_eq!(std::fs::metadata(&saved.path).unwrap().permissions().mode() & 0o777, file, "folder {folder:o}");
-            std::fs::remove_dir_all(dir).unwrap();
         }
     }
 
@@ -1029,7 +1028,6 @@ mod tests {
         let update = sender.transfers.progress(finished).expect("an update");
         assert_eq!((update.state, update.done), ("done", 6));
         assert!(sender.transfers.outgoing.is_empty());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A sender whose file went out as a whole, with the news of that already read.
@@ -1064,7 +1062,6 @@ mod tests {
             assert!(sender.transfers.outgoing.is_empty(), "{state} {error}");
             assert!(sender.transfers.text(br#"{"t":"saved","id":1}"#).is_none(), "it is over");
         }
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     // The thread's news can still be waiting to be read when the end of a file was told.
@@ -1092,7 +1089,6 @@ mod tests {
             assert!(sender.transfers.progress(finished).is_none());
             assert!(sender.transfers.outgoing.is_empty());
         }
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1114,7 +1110,6 @@ mod tests {
             host.updates.clear();
         }
         assert_eq!(leftovers(&dir.join("to")), ["data (2).bin", "data.bin"]);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1157,7 +1152,6 @@ mod tests {
         controller.transfers.accept(&offer.id).unwrap();
         settle(&mut host, &mut controller);
         assert_eq!(std::fs::read(dir.join("to/notes.txt")).unwrap(), b"hello");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1224,7 +1218,6 @@ mod tests {
         assert_eq!(leftovers(&to).len(), 2);
         drop(host);
         assert!(leftovers(&to).is_empty());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A host with `browse`, and what a page would send and get.
@@ -1277,7 +1270,6 @@ mod tests {
             let said = page(&mut host, serde_json::json!({"t": "fetch", "id": 9, "path": path}));
             assert_eq!((&said[0]["t"], &said[0]["code"]), (&"refused".into(), &code.into()), "{path}");
         }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1293,7 +1285,6 @@ mod tests {
         }
         let said = page(&mut host, serde_json::json!({"t": "offer", "id": 1, "name": "a", "size": 1, "to": dir.to_str()}));
         assert_eq!((&said[0]["t"], &said[0]["code"]), (&"reject".into(), &"not_allowed".into()));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1319,7 +1310,6 @@ mod tests {
             assert_eq!((&said["t"], &said["code"]), (&"refused".into(), &code.into()), "{path} {name}");
         }
         assert!(!dir.join("up").exists());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1344,6 +1334,5 @@ mod tests {
         drop(host);
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(leftovers(&to), ["a (2).txt", "a.txt"]);
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

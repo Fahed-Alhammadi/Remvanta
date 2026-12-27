@@ -582,6 +582,7 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testfolder::TestFolder;
 
     fn joining(was: Option<Uuid>, asks: bool, told: bool) -> Joining {
         Joining {
@@ -666,9 +667,7 @@ mod tests {
 
     #[test]
     fn what_direct_connections_left_is_removed_and_nothing_else() {
-        let folder = std::env::temp_dir().join(format!("remvanta-left-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(&folder).unwrap();
+        let folder = TestFolder::with_log("left");
         for name in LEFT_BY_DIRECT.iter().chain(&["identity.json", "set.json"]) {
             std::fs::write(folder.join(name), "{}").unwrap();
         }
@@ -687,7 +686,7 @@ mod tests {
         std::fs::write(folder.join("direct-answer.json"), "{}").unwrap();
         let start = |trial| {
             let config = Config {
-                state_dir: folder.clone(),
+                state_dir: folder.to_path_buf(),
                 platform: "linux".into(),
                 os_version: "1".into(),
                 app_version: "0.11.0".into(),
@@ -707,7 +706,7 @@ mod tests {
                 trial,
             };
             let places =
-                Places { folder: folder.clone(), busy: folder.join("busy"), status: folder.join("status.json"), version: "0.11.0" };
+                Places { folder: folder.to_path_buf(), busy: folder.join("busy"), status: folder.join("status.json"), version: "0.11.0" };
             assert_eq!(run(config, places, &Gone), 0);
             std::fs::read_to_string(folder.join("logs").join("remvanta.log")).unwrap()
         };
@@ -720,8 +719,6 @@ mod tests {
         let tried = start(true);
         assert!(!tried[log.len()..].contains("direct"), "{tried}");
         assert!(folder.join("direct-answer.json").exists());
-        // Windows may still hold the log open.
-        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]
@@ -737,9 +734,7 @@ mod tests {
 
     #[test]
     fn a_pc_has_left_its_server_only_once_the_service_says_so() {
-        let folder = std::env::temp_dir().join(format!("remvanta-leave-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        std::fs::create_dir_all(&folder).unwrap();
+        let folder = TestFolder::new("leave");
         let wish = folder.join("set.json");
         let short = Duration::from_millis(300);
         assert!(set(&folder, "files", false, || true, short).unwrap_err().contains("did not answer"));
@@ -767,7 +762,6 @@ mod tests {
         // A switch, too, is done only when the service says so: that the wish was taken is not enough.
         assert!(taking(&|| set(&folder, "unattended", false, || true, long)).unwrap().contains("Nobody connects"));
         assert!(taking(&|| set(&folder, "unattended", false, || false, long)).unwrap_err().contains("does not say"));
-        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
@@ -782,7 +776,8 @@ mod tests {
     #[test]
     fn nobody_finds_half_a_file() {
         use std::io::Read;
-        let file = std::env::temp_dir().join(format!("remvanta-put-{}.json", std::process::id()));
+        let folder = TestFolder::new("put");
+        let file = folder.join("put.json");
         put(&file, "first").unwrap();
         // Whoever reads just now goes on with the whole of the old one.
         let mut reader = std::fs::File::open(&file).unwrap();
@@ -791,7 +786,6 @@ mod tests {
         reader.read_to_string(&mut text).unwrap();
         assert_eq!((text.as_str(), std::fs::read_to_string(&file).unwrap().as_str()), ("first", "second"));
         drop(reader);
-        std::fs::remove_file(&file).unwrap();
     }
 
     #[test]
@@ -828,10 +822,9 @@ mod tests {
 
     #[test]
     fn a_switch_that_could_not_be_saved_is_told() {
-        let folder = std::env::temp_dir().join(format!("remvanta-not-kept-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
+        let folder = TestFolder::new("not-kept");
         let helper = |why: Option<&'static str>| {
-            let folder = folder.clone();
+            let folder = folder.to_path_buf();
             std::thread::spawn(move || {
                 while !folder.join("set.json").exists() {
                     std::thread::sleep(Duration::from_millis(5));
@@ -850,6 +843,5 @@ mod tests {
         let there = helper(None);
         assert!(set(&folder, "unattended", false, || true, at_most).is_ok());
         there.join().unwrap();
-        std::fs::remove_dir_all(&folder).unwrap();
     }
 }
