@@ -22,7 +22,7 @@
 # The steps that look at the desktop use the GUI helper of the test PC (C:\tools\gui-helper)
 # and hold C:\work\_gui.lock from install to remove.
 param(
-    [Parameter(Mandatory, Position = 0)][ValidateSet('install', 'device', 'session', 'name', 'shot', 'known', 'transfer', 'browsed', 'status', 'switch', 'question', 'again', 'yes', 'asked', 'olddirect', 'nodirect', 'updates', 'appupdates', 'remove')][string]$Step,
+    [Parameter(Mandatory, Position = 0)][ValidateSet('install', 'device', 'session', 'name', 'shot', 'known', 'transfer', 'browsed', 'status', 'switch', 'question', 'again', 'yes', 'asked', 'olddirect', 'nodirect', 'updates', 'appupdates', 'leave', 'remove')][string]$Step,
     [Parameter(Position = 1)][string]$Line = '',
     [Parameter(Position = 2)][string]$Name = ''
 )
@@ -88,8 +88,11 @@ switch ($Step) {
         $setup = Get-ChildItem (Join-Path $PSScriptRoot "..\build\$installer") -ErrorAction SilentlyContinue |
             Where-Object Name -NotLike '*-99.*' | Sort-Object LastWriteTime | Select-Object -Last 1
         $option = "/SERVER=$Line"
-        # An older release: its option for the same was /LINE=.
-        if ($env:REMVANTA_TEST_OLD) { $setup = Get-Item $env:REMVANTA_TEST_OLD; $option = "/LINE=$Line" }
+        # An older release. Before 0.11 its option for the same was /LINE=.
+        if ($env:REMVANTA_TEST_OLD) {
+            $setup = Get-Item $env:REMVANTA_TEST_OLD
+            if ($setup.Name -match '-0\.([0-9]|10)\.') { $option = "/LINE=$Line" }
+        }
         if (-not $setup) { Fail 'build it first: pwsh apps\desktop\build.ps1 -Configuration Debug -Installer' }
         New-Item -ItemType Directory -Force $notes | Out-Null
         Set-Content (Join-Path $notes 'service-test-sas.txt') (Sas)
@@ -364,6 +367,15 @@ if ("$window" -eq 'none') { 'none' } else { 'second' }
             Remove-Item $test -ErrorAction SilentlyContinue
             Stop-TestApp
         }
+    }
+    'leave' {
+        # What the window does after "Remove this computer" and the administrator's yes.
+        $done = Start-Process $program -ArgumentList 'service-leave' -Wait -PassThru -WindowStyle Hidden
+        if ($done.ExitCode -ne 0) { Fail "the PC was not taken off its server (exit code $($done.ExitCode))" }
+        $now = Get-Content $statusFile -Raw | ConvertFrom-Json
+        if ($now.enrolled) { Fail 'the service still has its server' }
+        if ($now.not_told) { Fail 'the server was not told' }
+        Ok 'the PC is on no server any more, and its server was told'
     }
     'remove' {
         Stop-TestApp

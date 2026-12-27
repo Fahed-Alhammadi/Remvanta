@@ -46,6 +46,8 @@ RELEASE=${REMVANTA_E2E_RELEASE:-0}
 # C:\work\Remvanta-old\apps\desktop\build\Remvanta-Dev-0.10.0-x64-Setup.exe. That version is set up, with direct connections
 # on, and then takes the version 99.0.0 of this folder: the service and the app beside it. The other steps are left out.
 OLD=${REMVANTA_E2E_OLD:-}
+# Only the versions before 0.11 could be reached by their address.
+case "$OLD" in *-0.[0-9].* | *-0.10.*) DIRECT=1 ;; *) DIRECT= ;; esac
 windows() { ssh "$WINDOWS" "\$env:REMVANTA_TEST_RELEASE='$RELEASE'; \$env:REMVANTA_TEST_OLD='$OLD'; pwsh -NoProfile -File C:\\work\\Remvanta\\apps\\desktop\\windows\\service-test.ps1 $*"; }
 
 # REMVANTA_E2E_SHOT_NAME=<name>, with REMVANTA_E2E_SHOTS=1: for the picture the PC is added by
@@ -132,7 +134,7 @@ DEVICE=$(windows device | tr -d '\r\n')
 reach() { ssh "$LINUX" "docker exec $NAME-b sh -c 'timeout 60 /target/debug/remvanta-agent --state /work/controller connect $DEVICE --unattended --frames 5 > /work/reach.log 2>&1'"; }
 if [ -n "$OLD" ]; then
     reach || fail "the old version cannot be reached"
-    windows olddirect || fail "direct connections of the old version"
+    [ -z "$DIRECT" ] || windows olddirect || fail "direct connections of the old version"
 else
 # Ctrl+Alt+Del, a look, Escape, then a click on the banner at the top of the screen. The
 # banner ends the session, so the agent must report that the host ended it.
@@ -230,12 +232,16 @@ REMOTE
     rm -rf "$FEED"
     windows updates "'$PUBLIC'" || fail "updates of the service"
     if [ -n "$OLD" ]; then
-        windows nodirect || fail "what direct connections left"
+        [ -z "$DIRECT" ] || windows nodirect || fail "what direct connections left"
         reach || fail "the PC cannot be reached after its service took the new version"
         pass "the service of the old version took the new one, and the PC is reached as before"
     fi
     windows appupdates "'$PUBLIC'" || fail "updates of the app"
 fi
+windows leave || fail "the PC did not leave its server"
+LIST=$(ssh "$LINUX" "docker exec $NAME-b /work/testowner -state /work/owner.json devices")
+case "$LIST" in *'PC in the study'*) fail "the PC is still on the server's list: $LIST" ;; esac
+pass "a PC that is removed on itself leaves the server's list, with the entry of the app on it"
 windows remove || fail "removing it left something"
 [ -z "$SHOT_NAME" ] || windows known || fail "the name for the picture is still in the hosts file"
 trap - EXIT INT TERM
