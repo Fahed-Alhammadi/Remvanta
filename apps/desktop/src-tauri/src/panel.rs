@@ -20,6 +20,13 @@ const HIGHEST: f64 = 640.0;
 /// A place on the screen in physical pixels: x, y, width, height.
 type Place = (f64, f64, f64, f64);
 
+/// A screen: its scale, and the part of it without bars.
+#[derive(Clone, Copy)]
+struct Screen {
+    scale: f64,
+    area: Place,
+}
+
 #[derive(Default)]
 pub struct Panel {
     state: Mutex<State>,
@@ -30,8 +37,11 @@ pub struct Panel {
 
 #[derive(Default)]
 struct State {
-    /// Where the icon was at the last click.
+    /// Where the icon was at the last click, and the screen it is on. Kept until the next click: the pointer moves on.
     icon: Option<Place>,
+    screen: Option<Screen>,
+    /// How much larger the page is than the window's own units: Windows' text size does that. 0 until it is known.
+    zoom: f64,
     hidden_at: Option<Instant>,
     /// What the page needs, in its own pixels. None until it has said so once: then nothing is shown yet.
     height: Option<f64>,
@@ -58,15 +68,21 @@ fn change<T>(app: &AppHandle, with: impl FnOnce(&mut State) -> T) -> Option<T> {
     app.try_state::<Panel>().and_then(|panel| panel.state.lock().ok().map(|mut state| with(&mut state)))
 }
 
-/// A click on the icon, once the button is let go. `icon` is where it is, if the system says so.
-pub fn clicked(app: &AppHandle, right: bool, icon: Option<&Rect>) {
+/// A click on the icon, once the button is let go. `icon` is where it is, if the system says so, `at` when it was.
+pub fn clicked(app: &AppHandle, right: bool, icon: Option<&Rect>, at: Instant) {
     let Some(panel) = app.try_state::<Panel>() else { return };
-    let what = panel.clicks.lock().map(|mut clicks| clicks.click(right, Instant::now(), tray::double_click_time()));
+    // While the page still loads everything waits, clicks too: a second one is a double click however late it comes.
+    let loads = change(app, |state| state.wanted) == Some(true);
+    let within = if loads { Duration::from_secs(10) } else { tray::double_click_time() };
+    let what = panel.clicks.lock().map(|mut clicks| clicks.click(right, at, within));
     match what {
         Ok(tray::Click::Panel) => {
-            if let Some(icon) = icon {
-                change(app, |state| state.icon = Some(physical(icon)));
-            }
+            let icon = icon.map(physical);
+            let screen = screen(app, icon);
+            change(app, |state| {
+                state.icon = icon.or(state.icon);
+                state.screen = screen;
+            });
             toggle(app);
             if let Ok(mut clicks) = panel.clicks.lock() {
                 clicks.done(Instant::now());
@@ -131,6 +147,20 @@ fn appear(app: &AppHandle, window: &WebviewWindow) {
     place(app, window);
     let _ = window.show();
     let _ = window.set_focus();
+    // GTK shows a window a little later, and until then leaves out the wish for the keyboard. Without it neither Escape
+    // nor a click outside would close the panel.
+    #[cfg(target_os = "linux")]
+    {
+        let window = window.clone();
+        std::thread::spawn(move || {
+            for wait in [60, 200] {
+                std::thread::sleep(Duration::from_millis(wait));
+                if window.is_visible().unwrap_or(false) && !window.is_focused().unwrap_or(true) {
+                    let _ = window.set_focus();
+                }
+            }
+        });
+    }
 }
 
 fn make(app: &AppHandle) -> tauri::Result<()> {
@@ -139,7 +169,7 @@ fn make(app: &AppHandle) -> tauri::Result<()> {
         .title("Remvanta menu")
         .inner_size(WIDTH, 300.0)
         .decorations(false)
-        // GTK never makes a window smaller again that may not be resized. It has no edge to take hold of.
+        // GTK never makes a window smaller again that may not be resized. `size` keeps its edges from being dragged.
         .resizable(cfg!(target_os = "linux"))
         .maximizable(false)
         .minimizable(false)
@@ -184,14 +214,16 @@ fn give_focus_back() {
 }
 
 fn place(app: &AppHandle, window: &WebviewWindow) {
-    let Some((icon, height)) = change(app, |state| (state.icon, state.height.unwrap_or(300.0))) else { return };
-    let Some(monitor) = screen(app, icon) else {
-        let _ = window.set_size(tauri::LogicalSize::new(WIDTH, height));
+    let Some((icon, at, height, zoom)) =
+        change(app, |state| (state.icon, state.screen, state.height.unwrap_or(300.0), state.zoom.max(1.0)))
+    else {
         return;
     };
-    let (scale, work) = (monitor.scale_factor(), monitor.work_area());
-    let area = (f64::from(work.position.x), f64::from(work.position.y), f64::from(work.size.width), f64::from(work.size.height));
-    let (x, y, width, height) = position(icon, area, scale, height);
+    let Some(Screen { scale, area }) = at.or_else(|| screen(app, None)) else {
+        let _ = window.set_size(tauri::LogicalSize::new(WIDTH * zoom, height * zoom));
+        return;
+    };
+    let (x, y, width, height) = position(icon, area, scale, (WIDTH * zoom, height * zoom));
     // A Mac divides by the scale of the screen the window is on now, which may be another one: it gets its own units.
     #[cfg(target_os = "macos")]
     {
@@ -202,49 +234,73 @@ fn place(app: &AppHandle, window: &WebviewWindow) {
     #[cfg(not(target_os = "macos"))]
     {
         let at = tauri::PhysicalPosition::new(x.round() as i32, y.round() as i32);
+        let size = tauri::PhysicalSize::new(width.round() as u32, height.round() as u32);
         let _ = window.set_position(at);
-        let _ = window.set_size(tauri::PhysicalSize::new(width.round() as u32, height.round() as u32));
+        if cfg!(target_os = "linux") {
+            let _ = window.set_min_size(None::<tauri::PhysicalSize<u32>>);
+            let _ = window.set_max_size(Some(size));
+            let _ = window.set_size(size);
+            let _ = window.set_min_size(Some(size));
+        } else {
+            let _ = window.set_size(size);
+        }
         let _ = window.set_position(at);
     }
 }
 
-/// The screen the icon is on.
-fn screen(app: &AppHandle, icon: Option<Place>) -> Option<tauri::Monitor> {
+/// The screen the icon is on, else the first one.
+fn screen(app: &AppHandle, icon: Option<Place>) -> Option<Screen> {
     let first = app.primary_monitor().ok().flatten();
-    let (x, y, width, height) = icon?;
     // A Mac says where the icon is in the pixels of its own screen, and looks for a screen in points. The pointer is on the icon.
     #[cfg(target_os = "macos")]
-    let at = {
-        let _ = (x, y, width, height);
+    let monitor = icon.and_then(|_| {
         let scale = first.as_ref().map_or(1.0, |monitor| monitor.scale_factor());
-        app.cursor_position().ok().map(|at| (at.x / scale, at.y / scale))
-    };
+        let at = app.cursor_position().ok()?;
+        app.monitor_from_point(at.x / scale, at.y / scale).ok().flatten()
+    });
+    // Looked up by hand: GTK would want the point in units of its own.
     #[cfg(not(target_os = "macos"))]
-    let at = Some((x + width / 2.0, y + height / 2.0));
-    at.and_then(|(x, y)| app.monitor_from_point(x, y).ok().flatten()).or(first)
+    let monitor = icon.and_then(|(x, y, width, height)| {
+        let (x, y) = (x + width / 2.0, y + height / 2.0);
+        app.available_monitors().ok()?.into_iter().find(|monitor| {
+            let (left, top) = (f64::from(monitor.position().x), f64::from(monitor.position().y));
+            (left..left + f64::from(monitor.size().width)).contains(&x) && (top..top + f64::from(monitor.size().height)).contains(&y)
+        })
+    });
+    let monitor = monitor.or(first)?;
+    let work = monitor.work_area();
+    let area = (f64::from(work.position.x), f64::from(work.position.y), f64::from(work.size.width), f64::from(work.size.height));
+    Some(Screen { scale: monitor.scale_factor(), area })
 }
 
-/// Where the panel goes, beside an icon that can be at any edge. `area` is the screen without bars.
-fn position(icon: Option<Place>, area: Place, scale: f64, height: f64) -> Place {
+/// Where the panel of this `size` goes, beside an icon that can be at any edge. `area` is the screen without bars, but
+/// a bar that hides itself is not left out of it.
+fn position(icon: Option<Place>, area: Place, scale: f64, size: (f64, f64)) -> Place {
     let (left, top, wide, high) = area;
+    let (right, bottom) = (left + wide, top + high);
     let px = |points: f64| points * scale;
-    let width = px(WIDTH);
-    let height = px(height).min(high - px(16.0));
+    let width = px(size.0).min(wide - px(16.0));
+    let height = px(size.1).min(high - px(16.0));
     // In the corner over a bar at the bottom, when nothing else is known.
-    let (mut x, mut y) = (left + wide - width - px(12.0), top + high - height - px(12.0));
+    let (mut x, mut y) = (right - width - px(12.0), bottom - height - px(12.0));
     if let Some((ix, iy, iw, ih)) = icon.filter(|icon| icon.2 > 0.0 && icon.3 > 0.0) {
-        x = ix + iw / 2.0 - width / 2.0;
-        if iy + ih <= top + 1.0 {
-            y = top + px(8.0);
-        } else if ix + iw <= left + 1.0 {
-            (x, y) = (left + px(12.0), iy + ih - height);
-        } else if ix >= left + wide - 1.0 {
-            (x, y) = (left + wide - width - px(12.0), iy + ih - height);
+        let (cx, cy) = (ix + iw / 2.0, iy + ih / 2.0);
+        // So close to an edge there is a bar.
+        let bar = px(40.0);
+        x = cx - width / 2.0;
+        if cy < top + bar || cfg!(target_os = "macos") {
+            y = top.max(iy + ih) + px(8.0);
+        } else if cy > bottom - bar {
+            y = bottom.min(iy) - height - px(12.0);
+        } else if cx < left + bar {
+            (x, y) = (left.max(ix + iw) + px(12.0), iy + ih - height);
+        } else if cx > right - bar {
+            (x, y) = (right.min(ix) - width - px(12.0), iy + ih - height);
         }
     }
     let within = |at: f64, from: f64, to: f64| at.min(to.max(from)).max(from);
-    x = within(x, left + px(8.0), left + wide - width - px(8.0));
-    y = within(y, top + px(8.0), top + high - height - px(8.0));
+    x = within(x, left + px(8.0), right - width - px(8.0));
+    y = within(y, top + px(8.0), bottom - height - px(8.0));
     (x, y, width, height)
 }
 
@@ -260,31 +316,42 @@ pub fn main_page(app: &AppHandle, page: &str) {
 }
 
 /// Opens the server's web page in the person's browser. The address is the one this computer has, never one from a page.
-pub fn web_page(app: &AppHandle) -> Result<(), String> {
-    let address = links::server_page(&app.state::<Shell>().standing().server).ok_or("This computer is on no server.")?;
-    app.opener().open_url(address, None::<&str>).map_err(|error| error.to_string())
+/// Without one the window comes instead, and says how this computer stands.
+pub fn web_page(app: &AppHandle) {
+    let address = links::server_page(&app.state::<Shell>().standing().server);
+    if !address.is_some_and(|address| app.opener().open_url(address, None::<&str>).is_ok()) {
+        let _ = windows::main(app);
+    }
 }
 
 fn only_the_panel(window: &WebviewWindow) -> Result<(), String> {
     if window.label() == LABEL { Ok(()) } else { Err("not allowed here".into()) }
 }
 
-/// What the page needs. The first time it is said, the panel can be seen.
+/// What the page needs, in its own pixels, and how many of the screen one of them is. The first time it is said, the
+/// panel can be seen.
 #[tauri::command]
-pub async fn panel_height(app: AppHandle, window: WebviewWindow, height: f64) -> Result<(), String> {
+pub async fn panel_height(app: AppHandle, window: WebviewWindow, height: f64, ratio: f64) -> Result<(), String> {
     only_the_panel(&window)?;
-    if !height.is_finite() {
+    if !height.is_finite() || !ratio.is_finite() {
         return Err("no height".into());
     }
-    let wanted = change(&app, |state| {
+    let zoom = ratio / window.scale_factor().map_err(|error| error.to_string())?;
+    change(&app, |state| {
         state.height = Some(height.ceil().clamp(LOWEST, HIGHEST));
-        std::mem::take(&mut state.wanted)
+        // A screen's own scale is no zoom, and a page that says something strange has none.
+        state.zoom = if (1.02..=2.5).contains(&zoom) { zoom } else { 1.0 };
     });
-    if wanted == Some(true) {
-        appear(&app, &window);
-    } else if window.is_visible().unwrap_or(false) {
-        place(&app, &window);
-    }
+    // Decided where the clicks are handled: the second one of a double click, which wants the window instead, may just be coming in.
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        if change(&handle, |state| std::mem::take(&mut state.wanted)) == Some(true) {
+            appear(&handle, &window);
+        } else if window.is_visible().unwrap_or(false) {
+            place(&handle, &window);
+        }
+    })
+    .map_err(|error| error.to_string())?;
     Ok(())
 }
 
@@ -307,7 +374,7 @@ pub async fn panel_do(app: AppHandle, window: WebviewWindow, what: String) -> Re
         }
         "web" => {
             hide(&app);
-            web_page(&app)?;
+            web_page(&app);
         }
         // A click that landed here because the panel came up over the icon. The second one of a double click means the window.
         "second" => {
@@ -337,31 +404,44 @@ mod tests {
     /// A screen with a bar of 40 at the bottom.
     const AREA: Place = (0.0, 0.0, 1920.0, 1040.0);
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn it_stands_over_an_icon_at_the_bottom() {
-        assert_eq!(position(Some((1500.0, 1048.0, 24.0, 24.0)), AREA, 1.0, 400.0), (1512.0 - 180.0, 1040.0 - 400.0 - 12.0, 360.0, 400.0));
-        // Near the corner it stays on the screen, in the screen's own scale.
         assert_eq!(
-            position(Some((1900.0, 1048.0, 20.0, 20.0)), AREA, 1.5, 300.0),
-            (1920.0 - 540.0 - 12.0, 1040.0 - 450.0 - 18.0, 540.0, 450.0)
+            position(Some((1500.0, 1048.0, 24.0, 24.0)), AREA, 1.0, (360.0, 400.0)),
+            (1512.0 - 180.0, 1040.0 - 400.0 - 12.0, 360.0, 400.0)
         );
+        // Near the corner it stays on the screen, in the screen's own scale.
+        let near = position(Some((1900.0, 1048.0, 20.0, 20.0)), AREA, 1.5, (360.0, 300.0));
+        assert_eq!(near, (1920.0 - 540.0 - 12.0, 1040.0 - 450.0 - 18.0, 540.0, 450.0));
+        // A bar that hides itself is part of the area: the panel does not cover the icon.
+        let (_, y, ..) = position(Some((1500.0, 1010.0, 24.0, 24.0)), AREA, 1.0, (360.0, 400.0));
+        assert_eq!(y, 1010.0 - 400.0 - 12.0);
     }
 
     #[test]
-    fn it_follows_a_bar_at_any_edge() {
+    fn it_hangs_under_a_bar_at_the_top() {
         // The menu bar of a Mac, on a second screen to the left.
-        let (x, y, ..) = position(Some((-600.0, 0.0, 30.0, 24.0)), (-1920.0, 25.0, 1920.0, 1055.0), 1.0, 300.0);
+        let (x, y, ..) = position(Some((-600.0, 0.0, 30.0, 24.0)), (-1920.0, 25.0, 1920.0, 1055.0), 1.0, (360.0, 300.0));
         assert_eq!((x, y), (-585.0 - 180.0, 33.0));
-        let (x, y, ..) = position(Some((18.0, 900.0, 24.0, 24.0)), (60.0, 0.0, 1860.0, 1080.0), 1.0, 300.0);
+        // One that hides itself.
+        let (_, y, ..) = position(Some((600.0, 0.0, 30.0, 24.0)), (0.0, 0.0, 1920.0, 1080.0), 1.0, (360.0, 300.0));
+        assert_eq!(y, 32.0);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn it_stands_beside_a_bar_at_the_side() {
+        let (x, y, ..) = position(Some((18.0, 900.0, 24.0, 24.0)), (60.0, 0.0, 1860.0, 1080.0), 1.0, (360.0, 300.0));
         assert_eq!((x, y), (72.0, 624.0));
-        let (x, y, ..) = position(Some((1880.0, 900.0, 24.0, 24.0)), (0.0, 0.0, 1860.0, 1080.0), 1.0, 300.0);
+        let (x, y, ..) = position(Some((1880.0, 900.0, 24.0, 24.0)), (0.0, 0.0, 1860.0, 1080.0), 1.0, (360.0, 300.0));
         assert_eq!((x, y), (1860.0 - 360.0 - 12.0, 624.0));
     }
 
     #[test]
     fn it_never_is_larger_than_the_screen_and_knows_a_corner_without_an_icon() {
-        assert_eq!(position(None, AREA, 1.0, 300.0), (1920.0 - 372.0, 1040.0 - 312.0, 360.0, 300.0));
-        let (_, y, _, height) = position(None, (0.0, 0.0, 800.0, 400.0), 1.0, 640.0);
+        assert_eq!(position(None, AREA, 1.0, (360.0, 300.0)), (1920.0 - 372.0, 1040.0 - 312.0, 360.0, 300.0));
+        let (_, y, _, height) = position(None, (0.0, 0.0, 800.0, 400.0), 1.0, (360.0, 640.0));
         assert_eq!((y, height), (8.0, 384.0));
     }
 }

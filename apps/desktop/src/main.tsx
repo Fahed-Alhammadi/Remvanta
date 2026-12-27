@@ -43,12 +43,14 @@ function Main() {
   const [page, setPage] = useState<"" | "settings" | "about">("");
   const [name, setName] = useState("Remvanta");
   useEffect(() => { void appInfo().then((info) => setName(info.name)).catch(() => undefined); }, []);
+  // Settings has pages of its own and may stand on one of them: asked for again, it starts from the beginning.
+  const [asked, setAsked] = useState(0);
   // "Settings" in the panel or in the tray's menu, which can be what opened this window.
   useEffect(() => {
-    const look = () => void wantedPage().then((wanted) => { if (wanted === "settings") setPage("settings"); }).catch(() => undefined);
+    const look = () => void wantedPage().then((wanted) => { if (wanted === "settings") { setPage("settings"); setAsked((times) => times + 1); } }).catch(() => undefined);
     look();
-    const asked = listen("page_wanted", look);
-    return () => { void asked.then((stop) => stop()); };
+    const wanted = listen("page_wanted", look);
+    return () => { void wanted.then((stop) => stop()); };
   }, []);
   // The keyboard and a screen reader follow to the title of a page that comes. Not where the
   // address is what a person came for: at the start and after "Add this PC again".
@@ -63,7 +65,7 @@ function Main() {
   }, [at, page]);
 
   if (update?.state === "trying") return <main className="home"><p className="panel panel-body" role="status">{updateView(update).text}</p></main>;
-  if (page) return <main><Settings about={page === "about"} onBack={() => setPage("")} /></main>;
+  if (page) return <main><Settings key={asked} about={page === "about"} onBack={() => setPage("")} /></main>;
   // A version that waits for a restart is worth a dot on Settings.
   const waiting = update?.state === "ready" || update?.state === "manual";
   return (

@@ -41,7 +41,9 @@ export type DeskEvent =
   | { event: "settled"; id: number; what: What }
   | { event: "error"; code: string; message: string; session_id: string | null }
   | { event: "typed"; form: { address?: string; unattended?: boolean; service?: boolean } }
-  | { event: "again"; open: boolean };
+  | { event: "again"; open: boolean }
+  /** The person has read what went wrong. */
+  | { event: "seen" };
 
 export const emptyDesk: Desk = {
   standing: null, running: null, wanted: {}, about: null, failed: null, early: null,
@@ -91,6 +93,8 @@ function stands(desk: Desk, now: Standing): Desk {
     if (next.about === "add") next.about = null;
     if (next.failed?.what === "add") next.failed = null;
   }
+  // Another request, from whichever window: what became of the one before is old.
+  if (now.kind === "asking" && desk.standing?.kind !== "asking" && next.failed?.what === "add") next.failed = null;
   // The service asked itself, or says something else: that is news, whatever it says.
   if (next.form.hushed && ((now.kind === "asking" && now.by_service) || (now.problem && now.problem !== next.form.hushed))) next.form = { ...next.form, hushed: "" };
   if (next.failed && ["service", "setup"].includes(next.failed.what) && arrived(next.failed.what, now)) next.failed = null;
@@ -153,6 +157,8 @@ export function reduceDesk(desk: Desk, event: DeskEvent): Desk {
     }
     case "again":
       return { ...desk, failed: null, form: { ...emptyDesk.form, open: event.open } };
+    case "seen":
+      return desk.failed ? { ...desk, failed: null } : desk;
   }
 }
 

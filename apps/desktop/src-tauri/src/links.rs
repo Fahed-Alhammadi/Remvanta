@@ -15,11 +15,18 @@ pub fn address(name: &str) -> Option<&'static str> {
 
 /// The web page of the server this computer is on, or None for anything that is not a plain web address.
 pub fn server_page(server: &str) -> Option<String> {
-    let server = server.trim().trim_end_matches('/');
-    let lower = server.to_ascii_lowercase();
-    let rest = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://"))?;
-    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']');
-    (!rest.is_empty() && !rest.starts_with(':') && rest.chars().all(plain)).then(|| format!("{server}/devices"))
+    let mut page = tauri::Url::parse(server.trim()).ok()?;
+    let plain = matches!(page.scheme(), "http" | "https")
+        && page.has_host()
+        && page.username().is_empty()
+        && page.password().is_none()
+        && page.query().is_none()
+        && page.fragment().is_none();
+    if !plain {
+        return None;
+    }
+    page.path_segments_mut().ok()?.pop_if_empty().push("devices");
+    Some(page.into())
 }
 
 #[cfg(test)]

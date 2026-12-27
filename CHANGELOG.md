@@ -2,6 +2,17 @@
 
 Newest first.
 
+## Unreleased
+
+**A panel beside the icon in the menu bar or the tray.**
+
+New on the computers:
+
+- **A click on the icon opens a small panel** instead of a plain menu, with the left and the right button. It says whether the computer can be reached and who is
+  connected, and has Stop, the web page, the switches for access and files, and the code to compare. A double click opens the window.
+- A new version that waits for a restart is offered there too.
+- On GNOME, which draws such menus itself, the icon has a short menu: open the window, the web page, Settings, Quit.
+
 ## 0.12.0 (2026-12-27)
 
 **Each computer in a window of its own. Drop files and folders on its screen.**

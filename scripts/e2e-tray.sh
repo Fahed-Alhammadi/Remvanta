@@ -166,7 +166,8 @@ pass "on GNOME the icon has the short menu, and its lines work"
 # ---------------------------------------------------------------- another desktop
 a rm -f /work/items
 start XFCE
-sleep 3
+item 1 >/dev/null || fail "on another desktop no icon came to the tray"
+a grep -q "no tray icon" /work/app.log && fail "on another desktop the app has no icon: $(a grep "no tray icon" /work/app.log)"
 # shellcheck disable=SC2016
 a sh -c 'kill -0 "$(cat /work/app.pid)"' || fail "on another desktop the app did not keep running"
 app_stop

@@ -59,6 +59,9 @@ Do this once at each computer you want to reach. After that nobody needs to be t
    whether it also works after a restart and when locked. Without the service the app has to run: it starts when you sign in to the computer
    (Settings in the app has the switch) and stays in the menu bar or tray.
 
+A click on the icon there opens a small panel: whether the computer can be reached, who is connected, and buttons for the web page, access, files and the code to
+compare. A double click opens the window. On GNOME the icon has a short menu.
+
 Then choose **Connect** beside the computer on the web page. The app only shares the computer it runs on. You use your computers from the web page.
 
 ## Ready to be reached

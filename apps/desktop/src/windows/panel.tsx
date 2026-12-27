@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "../../../console/src/icons";
-import { appInfo, change, openLink, panelDo, panelHeight, permissions, quit, send, updateInstall, useCore, useDesk } from "../bridge";
+import { appInfo, change, openLink, panelDo, panelHeight, permissions, quit, seen, send, updateInstall, useCore, useDesk } from "../bridge";
 import type { AppInfo, Permissions } from "../bridge";
 import { busy, sentence } from "../desk";
 import { quitText, updateView } from "../pages/settings-logic";
@@ -29,6 +29,14 @@ export function Panel() {
   const [held, setHeld] = useState<Permissions | null>(null);
   const [asking, setAsking] = useState<Question>();
   const [code, setCode] = useState(false);
+  const words = useId();
+  // Which button asked the question: the keyboard goes back to it.
+  const from = useRef("");
+  useEffect(() => {
+    if (asking || !from.current) return;
+    box.current?.querySelector<HTMLElement>(`[data-from="${from.current}"]`)?.focus({ preventScroll: true });
+    from.current = "";
+  }, [asking]);
 
   // Each time it comes up it starts from the beginning, with what is true now.
   useEffect(() => {
@@ -50,9 +58,11 @@ export function Panel() {
       e.stopPropagation();
       panelDo("second");
     };
+    // It goes away: what stood in it was read. A no that comes while it is away waits for the next time.
+    window.addEventListener("blur", seen);
     window.addEventListener("keydown", key);
     window.addEventListener("click", click, true);
-    return () => { window.removeEventListener("keydown", key); window.removeEventListener("click", click, true); };
+    return () => { window.removeEventListener("blur", seen); window.removeEventListener("keydown", key); window.removeEventListener("click", click, true); };
   }, []);
 
   // The window is as high as what is in it. A hidden page loads no typeface by itself, and another one has other heights.
@@ -83,11 +93,12 @@ export function Panel() {
     if (!standing || waits) return;
     const on = !standing[what];
     if (what === "access" && on && !standing.by_service) {
+      from.current = what;
       return setAsking({ title: "Allow access?", text: `People your server allows can then see and use ${thisComputer} without anyone here saying yes.`, action: "Allow access", run: () => change("access", true) });
     }
     change(what, on);
   };
-  const leave = () => setAsking({ title: `Quit ${name}?`, text: quitText(name, thisComputer, standing, info?.can_start_with_computer === true && info.start_with_computer), action: "Quit", danger: true, run: quit });
+  const leave = () => { from.current = "quit"; setAsking({ title: `Quit ${name}?`, text: quitText(name, thisComputer, standing, info?.can_start_with_computer === true && info.start_with_computer), action: "Quit", danger: true, run: quit }); };
 
   // While a new version is tried nothing else can be done, and nobody can connect.
   const trying = update?.state === "trying";
@@ -98,8 +109,8 @@ export function Panel() {
         {!trying && <button className="button tertiary icon-only" aria-label="Settings" title="Settings" onClick={() => panelDo("settings")}><Icon name="gear" /></button>}
       </header>
       {trying ? <p className="tray-card" role="status">{updateView(update).text}</p> : asking ? (
-        <section className="tray-ask" role="alertdialog" aria-label={asking.title}>
-          <h2>{asking.title}</h2><p className="muted">{asking.text}</p>
+        <section className="tray-ask" role="alertdialog" aria-label={asking.title} aria-describedby={words}>
+          <h2>{asking.title}</h2><p id={words} className="muted">{asking.text}</p>
           <div className="row end">
             <button className="button secondary" autoFocus onClick={() => setAsking(undefined)}>Cancel</button>
             <button className={`button ${asking.danger ? "danger" : "primary"}`} onClick={() => { setAsking(undefined); asking.run(); }}>{asking.action}</button>
@@ -118,7 +129,7 @@ export function Panel() {
           {view.buttons.length > 0 && (
             <div className="tray-do">
               {view.buttons.map((b) => (
-                <button key={b.what} aria-pressed={b.what === "code" ? code : b.on} aria-disabled={(waits && b.on !== undefined) || undefined} onClick={() => press(b.what)}><Icon name={icons[b.what]} />{b.label}</button>
+                <button key={b.what} data-from={b.what} aria-pressed={b.what === "code" ? code : b.on} aria-disabled={(waits && b.on !== undefined) || undefined} onClick={() => press(b.what)}><Icon name={icons[b.what]} />{b.label}</button>
               ))}
             </div>
           )}
@@ -127,11 +138,11 @@ export function Panel() {
           {desk.failed && !waits && <p className="banner danger" role="alert">{desk.failed.text}</p>}
           {fresh && (
             <div className="tray-update"><span className="grow">{fresh.text}</span>
-              <button className="link" onClick={() => { panelDo("hide"); if (fresh.what === "install") updateInstall(); else openLink("releases"); }}>{fresh.button}</button></div>
+              <button className="link" onClick={() => { if (fresh.what === "settings") return panelDo("settings"); panelDo("hide"); if (fresh.what === "install") updateInstall(); else openLink("releases"); }}>{fresh.button}</button></div>
           )}
           <footer className="tray-end">
             <button className="button primary" onClick={() => panelDo("open")}>Open {name}</button>
-            <button className="button secondary" onClick={leave}>Quit {name}</button>
+            <button className="button secondary" data-from="quit" onClick={leave}>Quit {name}</button>
           </footer>
         </>
       )}

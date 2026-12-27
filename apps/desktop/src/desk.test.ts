@@ -123,6 +123,14 @@ describe("what the core says went wrong", () => {
     expect(run(is({ kind: "starting" }), error("JOIN_TIMEOUT", "There was no answer in time.")).failed?.what).toBe("add");
   });
 
+  it("leaves an old no behind when this computer asks again, also from another window", () => {
+    const no = { event: "error", code: "JOIN_REJECTED", message: "The request was rejected.", session_id: null } as const;
+    const after = reduceDesk(reduceDesk(emptyDesk, { event: "standing", now: standing({ kind: "asking" }) }), no);
+    const idle = reduceDesk(after, { event: "standing", now: standing({ kind: "not_added" }) });
+    expect(idle.failed?.text).toBe("The request was rejected.");
+    expect(reduceDesk(idle, { event: "standing", now: standing({ kind: "asking" }) }).failed).toBeNull();
+    expect(reduceDesk(idle, { event: "seen" }).failed).toBeNull();
+  });
   it("keeps what went wrong at the start until it is known how the computer stands", () => {
     const early = error("STORE", "Accepted, but not saved.");
     const told = { what: "add", text: "Accepted, but not saved." };

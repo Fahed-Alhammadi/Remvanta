@@ -59,12 +59,7 @@ pub fn chosen(app: &AppHandle, id: &str) {
     match id {
         "open" => drop(crate::windows::main(app)),
         "settings" => crate::panel::main_page(app, "settings"),
-        "web" => {
-            // On no server there is no page to open: the window says how to add this computer.
-            if crate::panel::web_page(app).is_err() {
-                let _ = crate::windows::main(app);
-            }
-        }
+        "web" => crate::panel::web_page(app),
         "quit" => app.exit(0),
         _ => {}
     }
@@ -125,7 +120,7 @@ fn build(app: &AppHandle) -> tauri::Result<Tray> {
         if let TrayIconEvent::Click { button, button_state: MouseButtonState::Up, rect, .. } = event
             && button != MouseButton::Middle
         {
-            crate::panel::clicked(tray.app_handle(), button == MouseButton::Right, Some(&rect));
+            crate::panel::clicked(tray.app_handle(), button == MouseButton::Right, Some(&rect), Instant::now());
         }
     });
     Ok(Tray::Icon(tray.build(app)?))

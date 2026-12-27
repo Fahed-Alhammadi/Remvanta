@@ -28,3 +28,4 @@ the reason. Where a record and the kit disagree, the record wins.
 | [0020](0020-found-on-the-network.md) | Replaced by 0021. Computers that took direct connections found each other on one network |
 | [0021](0021-one-server-one-page.md) | One server and one web page: the app only shares its computer, a computer asks and is accepted, and direct connections, RDP and VNC are gone |
 | [0022](0022-email-and-several-windows.md) | Email through the owner's mail server; one browser controls several computers in windows of their own; a computer that is removed leaves the list |
+| [0023](0023-a-panel-beside-the-icon.md) | The icon in the menu bar or the tray opens a small panel; a double click opens the window; GNOME gets a short menu |

@@ -119,6 +119,11 @@ export function addAgain(open: boolean): void {
   put({ event: "again", open });
 }
 
+/** What went wrong was read. The panel stays for days, and an old reason must not. */
+export function seen(): void {
+  put({ event: "seen" });
+}
+
 /** Adds this computer to a server: the server is looked at first, then the service or the app itself asks it. */
 export function addHere(server: string, unattended: boolean, service: boolean): void {
   act("add", () => invoke("add_here", { server, unattended, service }), { blocks: true });
@@ -213,7 +218,7 @@ export function updateInstall(): void {
 
 /** What the panel beside the tray icon needs of the screen. The first time it is said, the panel comes up. */
 export function panelHeight(height: number): void {
-  void invoke("panel_height", { height });
+  void invoke("panel_height", { height, ratio: window.devicePixelRatio });
 }
 
 /** The panel's ways out of itself (src-tauri/src/panel.rs). `second`: a click that may belong to the icon under it. */

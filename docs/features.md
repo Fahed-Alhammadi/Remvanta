@@ -91,6 +91,8 @@ Not planned: remote shell or scripts, hidden monitoring, keystroke logging, cred
   tested. A new version is tried before it is installed, but there is no way back by itself when a fault shows only later.
 - Started at sign-in, the app shows no window and sits in the tray or menu bar. A Linux desktop without a
   tray shows nothing then; start the app again to get its window.
+- The panel beside the icon is on Windows, macOS and KDE. GNOME and other Linux desktops show a short menu.
+- When the system service shares a computer, the panel names who is connected but cannot end it. Click the bar at the top of the screen.
 - With nobody there, a computer trusts your server about who is asking
   ([ADR 0013](adr/0013-unattended-trusts-the-server.md)). Someone who takes over the server, or your
   sign-in and second step, can use your computers whose switch is on, and their files.

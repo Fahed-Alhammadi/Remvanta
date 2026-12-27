@@ -31,7 +31,7 @@ fn desktop(current: &str) -> Option<Desktop> {
     let is = |name: &str| current.split(':').any(|d| d.eq_ignore_ascii_case(name));
     if is("KDE") {
         Some(Desktop::Kde)
-    } else if is("GNOME") || is("Unity") {
+    } else if is("GNOME") {
         Some(Desktop::Gnome)
     } else {
         None
@@ -143,6 +143,8 @@ struct Item(Arc<State>);
 impl Item {
     fn click(&self, right: bool, x: i32, y: i32) {
         let (app, gnome) = (self.0.app.clone(), self.0.gnome);
+        // When it came, not when the thread below gets to it: that one may be making a window.
+        let when = std::time::Instant::now();
         let _ = self.0.app.run_on_main_thread(move || {
             if gnome {
                 // The extension says so for a double click only: a single one shows the menu.
@@ -151,7 +153,7 @@ impl Item {
             }
             // Where the click was, not where the icon is. 0, 0 means that the desktop does not say (Wayland).
             let at = Rect { position: PhysicalPosition::new(x, y).into(), size: PhysicalSize::new(1u32, 1u32).into() };
-            panel::clicked(&app, right, ((x, y) != (0, 0)).then_some(&at));
+            panel::clicked(&app, right, ((x, y) != (0, 0)).then_some(&at), when);
         });
     }
 }
@@ -342,6 +344,8 @@ mod tests {
         assert_eq!(desktop("KDE"), Some(Desktop::Kde));
         assert_eq!(desktop("ubuntu:GNOME"), Some(Desktop::Gnome));
         assert_eq!((desktop("XFCE"), desktop("")), (None, None));
+        // Its tray reads only the name of a picture, which Tauri's icon has.
+        assert_eq!(desktop("Unity:Unity7:ubuntu"), None);
     }
 
     #[test]

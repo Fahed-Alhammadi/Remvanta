@@ -84,7 +84,8 @@ h1:focus, .kept:focus { outline: none; }
 
 /* The panel beside the tray icon. It says its own height, so nothing in it may fill the window. */
 .tray-panel { width: 360px; padding: 14px; display: grid; gap: 12px; background: var(--surface); }
-body:has(.tray-panel) { min-height: 0; overflow: hidden; background: var(--surface); }
+html:has(.tray-panel) { scrollbar-width: none; }
+body:has(.tray-panel) { min-height: 0; overflow-x: hidden; background: var(--surface); }
 .tray-top { display: flex; align-items: center; gap: 10px; }
 .tray-top h1 { flex: 1; font-size: 16px; line-height: 24px; }
 .tray-card { background: var(--alt); border-radius: 10px; padding: 12px; }

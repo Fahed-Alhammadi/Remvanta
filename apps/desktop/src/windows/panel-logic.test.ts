@@ -23,6 +23,15 @@ describe("the panel", () => {
     expect(service.stop).toBe(false);
     expect(service.how).toContain("bar at the top");
   });
+  it("still names them, with Stop, while the server is away", () => {
+    expect(view({ kind: "not_connected", connected: ["Sara"] }, { s: session })).toMatchObject({ title: "Not connected", people: ["Sara"], stop: true });
+    expect(view({ kind: "asking", connected: ["Sara"] }, { s: session })).toMatchObject({ people: ["Sara"], stop: true });
+  });
+  it("does not promise what Wayland does not give", () => {
+    expect(view({ no_service_why: "wayland" })).toMatchObject({ tone: "warn" });
+    expect(view({ no_service_why: "wayland" }).lead).toContain("allow the picture each time");
+    expect(panelView(standing(), { system: "linux", screen: "granted", control: "denied" }, {}, "this PC").lead).toContain("only look");
+  });
   it("offers no switch where there is nothing to switch", () => {
     for (const kind of ["not_added", "asking", "removed", "service_stopped", "starting"] as const) {
       expect(view({ kind }).buttons.filter((b) => b.what !== "web"), kind).toEqual([]);
@@ -48,5 +57,6 @@ describe("the panel", () => {
     expect(update("ready", true)).toBeNull();
     expect(update("manual")).toMatchObject({ what: "download" });
     expect(update("current")).toBeNull();
+    expect(update("failed")).toMatchObject({ text: "Version 9.0.0 could not be installed.", what: "settings" });
   });
 });

@@ -82,7 +82,7 @@ Said plainly, because remote control software has to be trusted.
 - A passkey on a real device as the proof that it is you, and `remvanta reset-owner` used by a person who lost the password.
 - Full screen with the keyboard given to the page, by a person in Chrome or Edge, and holding Escape to leave it.
 - Connecting again after the server or a proxy restarted, on a real network.
-- In the app on Windows: the tray, starting with Windows, files, the clipboard and sound. A PC that the 0.3.0 app added with
+- In the app on Windows: starting with Windows, files, the clipboard and sound. A PC that the 0.3.0 app added with
   a TPM key was not moved over as a whole; the key part was tested alone.
 - On a Mac: its real screen, mouse and keyboard used from far were only tried by a person, with versions before 0.11.0. Not tried: the
   permission buttons pressed by a person, and starting at sign-in.
