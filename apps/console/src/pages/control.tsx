@@ -130,6 +130,8 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
     if (!on) connection.current?.session?.noSound();
   };
 
+  useEffect(() => { window.remvantaOpen = state.phase !== "ended"; return () => { window.remvantaOpen = false; }; }, [state.phase]);
+
   const live = state.phase === "connected" || state.phase === "reconnecting";
   const controlling = live && state.control && !!state.stream;
 
@@ -261,14 +263,14 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
     if (!files || (!dropped.files.length && !dropped.folders.length)) return;
     if (!state.browse) {
       if (dropped.folders.length) toast("Only files can be sent to that computer, not folders.");
-      for (const file of dropped.files) files.send(file);
+      files.sendAll(dropped.files);
       return;
     }
     const start = await files.list("");
     if ("error" in start) return toast(why(start.error));
     const desktop = start.places.find((p) => p.name === "Desktop") ?? start.places[0];
     const to = openFolder.current ?? desktop?.path ?? start.path;
-    for (const file of dropped.files) files.send(file, to);
+    files.sendAll(dropped.files, to);
     if (dropped.folders.length && !start.makes) return toast(`Update Remvanta on ${name} to send whole folders.`);
     for (const folder of dropped.folders) files.sendFolder(folder, to);
   };
@@ -370,8 +372,9 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
             </div>
           )}
           {over && <div className="drop-here" aria-hidden="true"><strong>Drop to send to {name}</strong><span>{!state.browse ? "Into its folder for received files" : openFolder.current ? "Into the folder that is open" : "Onto its Desktop"}</span></div>}
-          {live && !full && !showFiles && state.transfers.length > 0 && session?.files && <div className="transfers-card"><Transfers files={session.files} transfers={state.transfers} /></div>}
         </div>
+        {/* Not in the stage: what is typed there goes to the computer. */}
+        {live && !full && !showFiles && state.transfers.length > 0 && session?.files && <div className="transfers-card"><Transfers files={session.files} transfers={state.transfers} /></div>}
         {live && !full && state.files && showFiles && session?.files && (
           <FilesPanel key={state.id} files={session.files} transfers={state.transfers} browse={state.browse} onClose={() => setShowFiles(false)} onFolder={(path) => { openFolder.current = path; }} />
         )}

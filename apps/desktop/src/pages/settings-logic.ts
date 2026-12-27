@@ -87,7 +87,7 @@ export function updateHint(name: string, automatic: boolean, alone: boolean): st
     : `${finds} It restarts only when you say so.`;
 }
 
-type Stands = Pick<Standing, "kind" | "by_service">;
+type Stands = Pick<Standing, "kind" | "by_service"> & Partial<Pick<Standing, "service_version">>;
 
 /** What quitting means, said before it happens. */
 export function quitText(name: string, here: string, now: Stands | null, starts: boolean): string {
@@ -107,11 +107,15 @@ export function canRemove(now: Stands | null, enrolled: boolean): boolean {
   return now.by_service || enrolled;
 }
 
+/** A service updates itself, some time after this app. Before 0.12 it only forgot its server. */
+const tellsServer = (now: Stands) => !now.by_service || !/^0\.(\d|1[01])\./.test(now.service_version ?? "");
+
 /** What removing means, said before it happens. */
 export function removeText(here: string, now: Stands): string {
   const parts = now.kind === "removed"
     ? [`The server does not accept ${here} any more. This removes what ${here} still knows of it.`]
-    : [`Nobody can connect to ${here} until it is added and accepted again. It also leaves the list on the server's web page.`];
+    : [`Nobody can connect to ${here} until it is added and accepted again. ${tellsServer(now)
+      ? "It also leaves the list on the server's web page." : "Its entry stays on the server's web page: remove it there too."}`];
   if (now.by_service) parts.push("An administrator has to agree.");
   return parts.join(" ");
 }

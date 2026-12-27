@@ -259,6 +259,10 @@ func (s *Server) loadAppSession(q *request, token string) (*webSession, error) {
 // revokeAppTokens ends every app sign-in of a user. It runs wherever the user's browser
 // sessions are ended for a security reason.
 func (s *Server) revokeAppTokens(ctx context.Context, q querier, userID uuid.UUID) error {
+	// A code that waits to be exchanged would become a new sign-in a moment later.
+	if _, err := q.Exec(ctx, `DELETE FROM app_codes WHERE user_id=$1`, userID); err != nil {
+		return err
+	}
 	_, err := q.Exec(ctx, `UPDATE app_tokens SET revoked_at=$2 WHERE user_id=$1 AND revoked_at IS NULL`, userID, s.now())
 	return err
 }

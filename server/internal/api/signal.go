@@ -301,7 +301,13 @@ func (h *hub) send(at place, message []byte, keep bool) {
 func (h *hub) tell(device, computer uuid.UUID, message []byte, keep bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.give(h.about(device, computer), queued{message, keep, time.Now()})
+	at, m := h.about(device, computer), queued{message, keep, time.Now()}
+	h.give(at, m)
+	// A page from before 0.12 has no window and may be the one with this session. Each page ignores what is not
+	// about its own.
+	if whole := (place{device: device}); at != whole && h.conns[whole] != nil {
+		h.give(whole, m)
+	}
 }
 
 // give is send for a caller that holds the lock.

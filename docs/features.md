@@ -6,12 +6,13 @@ Everything Remvanta does today, and what it does not do or has not proved yet.
 
 - **Everything on one web page.** Your computers, what each one lacks, sessions, the audit log with CSV export, settings, light and dark
   appearance, a phone-sized layout. The server makes it; there is nothing to install where you sit.
-- **Control from the browser.** Choose Connect beside a computer: its screen, your mouse and keyboard, and clipboard text.
+- **Control from the browser.** Choose Connect beside a computer: its screen, your mouse and keyboard, and clipboard text. Each opens in a
+  window of its own, up to 16 at once.
 - **One small app for macOS, Windows and Linux.** It only connects the computer it runs on to your server. Its window says whether the
   computer is connected and what is missing, with one button that repairs it.
 - **No open port on your computers.** They connect outward only, and there is no reusable remote-access password.
-- **Files and sound in the browser.** Look through the disk of a computer, fetch files, send files to any folder you may write to, and turn its
-  sound on. You see what the person signed in there may open, and nothing at the lock or sign-in screen. Each computer has a switch for files.
+- **Files and sound in the browser.** Look through the disk of a computer, fetch files, and drop files or whole
+  folders on its screen to send them. Turn its sound on. You see what the person signed in there may open, and nothing at the lock or sign-in screen. Each computer has a switch for files.
 - **It connects again by itself** when the server or the network was away for a moment, for sessions that nobody had to answer.
 - **Full screen** with a small bar: keys to send, the screens, Disconnect. Where the browser has it, keys such as Alt+Tab go to that computer too.
 - **A computer asks, you accept.** Type the server's address in the app on that computer. It shows up on the web page; accept it when
@@ -69,17 +70,18 @@ Not planned: remote shell or scripts, hidden monitoring, keystroke logging, cred
   gives no list of screens there, and the one Mac this was built on has a single display. A Windows host
   with two screens is written and has never been run. The picker in the browser has not
   been seen with a host that has two screens.
-- Files: up to 1 GB each and 5 GB a session, no whole folders, and nothing is deleted or renamed. None while nobody is signed in at the computer or its
+- Files: up to 1 GB each and 5 GB a session, 10,000 files and folders a session, and nothing is deleted or renamed. Folders are sent whole, but fetched file by
+  file, and names that start with a dot are refused. You cannot drag a file out of the remote screen: it is a picture. None while nobody is signed in at the computer or its
   screen is locked. A fetched file is kept in the browser until it is whole. When a connection breaks, files on their way have to be sent again.
 - Tested only in Chromium, against test agents. The browser keeps its
   key in its storage; clearing the site data registers that browser again. With an app older than 0.3.0 on
   the computer, a browser can only watch.
 - Connecting to a computer needs the web page on HTTPS or localhost.
   Remvanta makes no certificate itself: see [HTTPS with a reverse proxy](guides/https.md).
-- "Send keys" has Ctrl+Alt+Del for a Windows computer only when the Remvanta service runs there. Windows
+- "Keys" has Ctrl+Alt+Del for a Windows computer only when the Remvanta service runs there. Windows
   takes that key only from a system service.
-- In full screen the browser gives keys such as Alt+Tab to the page only in Chromium browsers, such as Chrome and Edge. No browser gives Ctrl+Alt+Del. "Send
-  keys" has both.
+- In full screen the browser gives keys such as Alt+Tab to the page only in Chromium browsers, such as Chrome and Edge. No browser gives Ctrl+Alt+Del. "Keys"
+  has both.
 - A computer stays "Not yet verified" on the page until you have compared its code once. The code is in Settings in the app on that computer. If you never
   compare it, you trust your server to connect you to the right one.
 - A Mac that restarted and waits at its login window cannot be reached until someone signs in there.
@@ -99,7 +101,8 @@ Not planned: remote shell or scripts, hidden monitoring, keystroke logging, cred
 - A passkey is an extra way to sign in. Owners and admins still set up an authenticator app first.
 - Backups are not encrypted. Protect the file yourself.
 - Restore replaces everything. There is no way to restore a single user or device.
-- The server does not send email. An invitation is a link that you pass on yourself.
+- Email needs a mail server of your own. Without one an invitation is a link that you pass on yourself, and a lost password needs an owner. Only the
+  sign-in, STARTTLS and TLS of a test mail server were tried, no real mail service.
 - The relay in the image is coturn 4.6.1 from Debian, with Debian's security fixes, not the newest upstream.
 - Sign-in attempts are limited in memory, so a restart clears the counters.
 - Signaling connections are held in memory by one server process. Running two servers on one database is not

@@ -639,6 +639,8 @@ struct Core {
     refused: &'static str,
     /// The server keeps this computer only as an app, as `state` says it.
     app_only: Option<bool>,
+    /// Bytes of files that came or went while the server was away, by session and direction.
+    unreported: HashMap<(Uuid, &'static str), u64>,
     internal: mpsc::UnboundedSender<Internal>,
     internal_rx: Option<mpsc::UnboundedReceiver<Internal>>,
     sessions: HashMap<Uuid, Live>,
@@ -796,6 +798,7 @@ impl Core {
             tokens: None,
             user: Value::Null,
             device_token: None,
+            unreported: HashMap::new(),
             outbox: Outbox::default(),
             connector: None,
             connectors: 0,
@@ -1690,6 +1693,11 @@ impl Core {
                     log!("{}", if was { "no longer connected to the server" } else { "connected to the server" });
                     self.emit_state();
                 }
+                if self.device_token.is_some() {
+                    for ((id, kind), bytes) in std::mem::take(&mut self.unreported) {
+                        self.send("session.activity", id, json!({"kind": kind, "bytes": bytes}));
+                    }
+                }
             }
             Internal::SignedIn(Ok(tokens)) => {
                 self.keep_tokens(&tokens);
@@ -2382,7 +2390,12 @@ impl Core {
         // The host tells the server about each file that arrived or left: the size, not the name.
         if update.state == "done" && self.sessions.get(&id).is_some_and(|s| s.role == "host") {
             let kind = if update.direction == "receiving" { "file_to_host" } else { "file_from_host" };
-            self.send("session.activity", id, json!({"kind": kind, "bytes": update.size}));
+            // While the server is away a large folder would fill what waits for it: one report says it all then.
+            if self.device_token.is_some() {
+                self.send("session.activity", id, json!({"kind": kind, "bytes": update.size}));
+            } else {
+                *self.unreported.entry((id, kind)).or_default() += update.size;
+            }
         }
         self.emit(Event::File {
             session_id: id,

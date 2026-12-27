@@ -13,13 +13,15 @@ CREATE TABLE user_pictures (
     changed_at timestamptz NOT NULL
 );
 
--- The link in a "forgot my password" email. One for each person, so a new one ends the old one.
+-- The links in "forgot my password" emails. A few can be open for one person at once: a stranger who asks for
+-- another must not end the one the person has.
 CREATE TABLE password_resets (
-    user_id    uuid PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-    token_hash bytea NOT NULL UNIQUE,
+    token_hash bytea PRIMARY KEY,
+    user_id    uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     created_at timestamptz NOT NULL,
     expires_at timestamptz NOT NULL
 );
+CREATE INDEX password_resets_user ON password_resets (user_id);
 
 ALTER TABLE settings DROP CONSTRAINT settings_section_check;
 ALTER TABLE settings ADD CONSTRAINT settings_section_check CHECK (section IN ('security','relay','retention','backup','devices','email'));

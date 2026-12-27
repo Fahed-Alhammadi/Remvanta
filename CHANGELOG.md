@@ -2,11 +2,35 @@
 
 Newest first.
 
-## Unreleased
+## 0.12.0 (2026-12-27)
+
+**Each computer in a window of its own. Drop files and folders on its screen.**
+
+**Before you update:** update the server first, then the apps. Sending whole folders needs this version on the computer as well.
+
+New on the web page:
+
+- **A window for each computer.** Connect opens it, and the list stays where it is. Several computers can be open side by side. Choosing Connect again brings the window
+  back to the front. Hold Ctrl (Command on a Mac) for a tab instead.
+- **Drop files and folders on the screen** to send them. They go to that computer's Desktop, or into the folder that is open under Get files.
+- **Get files** takes the place of Files, and opens beside the screen instead of below it.
+- **Your name and picture.** Account has a first and last name, an email address and a picture.
+- **Email.** Settings takes a mail server (SMTP). Then the server sends invitations, and the sign-in page has "Forgot your password?". The second step stays as it is.
+
+New on the computers:
+
+- **Remove this computer** takes the computer off the server's list as well. When the server cannot be reached, the app says so.
+- The Windows installer offers a desktop icon.
+
+Changed:
+
+- The sound button is called Sound and is lit while it is on. Clipboard and Keys are small menus.
+- A session with files may send 10,000 files and folders, no longer 500.
 
 Fixed:
 
 - With sound on, a session page that was reloaded, or opened from a bookmark, stayed black. The picture now comes at once, and the sound with the first click.
+- A file dropped beside the files list was opened by the browser, which ended the session.
 
 ## 0.11.0 (2026-12-27)
 

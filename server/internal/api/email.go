@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/mail"
 	"net/smtp"
+	"net/textproto"
 	"net/url"
 	"strconv"
 	"strings"
@@ -28,8 +29,9 @@ import (
 
 const (
 	passwordResetTTL = 30 * time.Minute
-	// How soon another link is sent to the same person.
+	// How soon another link is sent to the same person, and how many may be open at once.
 	passwordResetEvery = 2 * time.Minute
+	passwordResetMost  = 3
 	mailTimeout        = 20 * time.Second
 )
 
@@ -209,12 +211,20 @@ func whyNoMail(err error) string {
 	case errors.Is(err, context.DeadlineExceeded) || isTimeout(err):
 		return "The mail server did not answer in time. Check the name, the port and the kind of encryption."
 	}
+	// Only what a mail server said. Another program behind that address would be quoted here too.
+	var answer *textproto.Error
+	if !errors.As(err, &answer) {
+		if strings.HasPrefix(err.Error(), "the ") {
+			return "It was not sent: " + err.Error() + "."
+		}
+		return "No mail server answered there as expected. Check the name, the port and the kind of encryption."
+	}
 	said := strings.Map(func(c rune) rune {
 		if c < ' ' || c == 0x7f {
 			return ' '
 		}
 		return c
-	}, err.Error())
+	}, answer.Error())
 	return "The mail server did not take the message: " + truncate(said, 200)
 }
 
@@ -242,6 +252,7 @@ func (s *Server) testEmail(q *request) error {
 	s.limiter.fail(key, s.now())
 	text := "This is a test from your Remvanta server at " + st.Email.Address + ".\n\nEmail works.\n"
 	if err := s.sendMail(q.ctx(), st.Email, *q.sess.User.Email, "Test from Remvanta", text); err != nil {
+		s.log.Warn("the test email was not sent", "error", err.Error())
 		return &apiError{Status: http.StatusBadGateway, Code: "EMAIL_FAILED", Message: whyNoMail(err)}
 	}
 	return q.json(http.StatusOK, map[string]any{"to": *q.sess.User.Email})
@@ -318,14 +329,18 @@ func (s *Server) mailPasswordReset(ctx context.Context, identifier, ip string) e
 		if err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `INSERT INTO password_resets AS r (user_id, token_hash, created_at, expires_at) VALUES ($1,$2,$3,$4)
-			ON CONFLICT (user_id) DO UPDATE SET token_hash=EXCLUDED.token_hash, created_at=EXCLUDED.created_at, expires_at=EXCLUDED.expires_at
-			WHERE r.created_at <= $5`, u.ID, secure.HashToken(token), now, now.Add(passwordResetTTL), now.Add(-passwordResetEvery))
+		if _, err := tx.Exec(ctx, `DELETE FROM password_resets WHERE user_id=$1 AND expires_at <= $2`, u.ID, now); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `INSERT INTO password_resets (user_id, token_hash, created_at, expires_at)
+			SELECT $1,$2,$3,$4 WHERE (SELECT count(*) FROM password_resets WHERE user_id=$1) < $6
+			AND NOT EXISTS (SELECT 1 FROM password_resets WHERE user_id=$1 AND created_at > $5)`,
+			u.ID, secure.HashToken(token), now, now.Add(passwordResetTTL), now.Add(-passwordResetEvery), passwordResetMost)
 		if err != nil {
 			return err
 		}
 		if tag.RowsAffected() == 0 {
-			return pgx.ErrNoRows // one went out a moment ago
+			return pgx.ErrNoRows // one went out a moment ago, or enough are open
 		}
 		return s.audit(ctx, tx, auditEntry{Event: "auth.reset_link", Outcome: "success", ActorID: &u.ID, ActorName: u.Username, Metadata: map[string]string{"ip": ip}})
 	})
@@ -381,6 +396,14 @@ func (s *Server) resetPassword(q *request) error {
 			return errResetInvalid
 		} else if err != nil {
 			return err
+		}
+		for _, sql := range []string{
+			`DELETE FROM password_resets WHERE user_id=$1`, // the other open links
+			`DELETE FROM webauthn_ceremonies WHERE user_id=$1`,
+		} {
+			if _, err := tx.Exec(q.ctx(), sql, id); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.Exec(q.ctx(), `UPDATE web_sessions SET revoked_at=$2 WHERE user_id=$1 AND revoked_at IS NULL`, id, now); err != nil {
 			return err

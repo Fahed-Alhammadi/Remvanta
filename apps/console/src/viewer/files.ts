@@ -12,6 +12,8 @@ const HIGH_WATER = 1 << 20;
 const LOW_WATER = 256 * 1024;
 /** How far a file for a chosen folder may run ahead of what the computer has on its disk. */
 const AHEAD = 4 * 1024 * 1024;
+/** So many files get a line each. */
+const APIECE = 10;
 /** Received bytes are handed to the browser in pieces of this size, which it may keep on the disk. */
 const PIECE = 4 * 1024 * 1024;
 
@@ -166,6 +168,12 @@ export class Files {
     this.add({ direction: "from", name, size, path });
   }
 
+  /** Sends files to the computer. Many of them are shown as one line, and take their turn as those of a folder do. */
+  sendAll(list: File[], to?: string) {
+    if (list.length <= APIECE) for (const file of list) this.send(file, to);
+    else this.whole({ name: `${list.length.toLocaleString("en")} files`, folders: [], files: list }, to, true);
+  }
+
   /** Sends a file to the computer, into this folder or into its folder for received files. */
   send(file: File, to?: string) {
     this.add({ direction: "to", name: file.name, size: file.size, file, to });
@@ -176,12 +184,16 @@ export class Files {
    * there already is touched.
    */
   sendFolder(tree: Tree, to: string) {
+    this.whole(tree, to, false);
+  }
+
+  private whole(tree: Tree, to: string | undefined, loose: boolean) {
     const all = count(tree);
     const whole: Whole = { key: `whole-${this.next++}`, direction: "to", name: tree.name, size: all.bytes, done: 0, state: "active", error: "",
       files: { all: all.files, there: 0, bad: 0 }, ended: 0 };
     this.wholes.push(whole);
     this.tell();
-    void this.walk(tree, to, whole).then(() => { whole.walked = true; this.over(whole); });
+    void (loose ? this.give(tree.files, to, whole) : this.walk(tree, to!, whole)).then(() => { whole.walked = true; this.over(whole); });
   }
 
   private async walk(tree: Tree, to: string, whole: Whole) {
@@ -195,15 +207,20 @@ export class Files {
       whole.error ||= made.error;
       return;
     }
-    for (const file of tree.files) {
-      // Two are on their way and two wait: a folder with thousands of files never fills the list.
-      while (whole.state === "active" && this.jobs.filter((j) => j.part === whole).length >= 2 * AT_ONCE) await new Promise<void>((resolve) => { whole.next = resolve; });
-      if (whole.state !== "active") return;
-      this.add({ direction: "to", name: file.name, size: file.size, file, to: made.path, part: whole });
-    }
+    await this.give(tree.files, made.path, whole);
     for (const sub of tree.folders) {
       if (whole.state !== "active") return;
       await this.walk(sub, made.path, whole);
+    }
+  }
+
+  /** Puts files on the list, a few at a time. */
+  private async give(files: File[], to: string | undefined, whole: Whole) {
+    for (const file of files) {
+      // Two are on their way and two wait: a folder with thousands of files never fills the list.
+      while (whole.state === "active" && this.jobs.filter((j) => j.part === whole).length >= 2 * AT_ONCE) await new Promise<void>((resolve) => { whole.next = resolve; });
+      if (whole.state !== "active") return;
+      this.add({ direction: "to", name: file.name, size: file.size, file, to, part: whole });
     }
   }
 
@@ -236,7 +253,8 @@ export class Files {
     if (this.closed || this.channel.readyState !== "open") return Promise.resolve({ error: "closed" });
     const id = this.next++;
     return new Promise((resolve) => {
-      const timer = setTimeout(() => done({ error: "timeout" }), 30_000);
+      // Longer than a question of Windows can hold the files there, which is a minute.
+      const timer = setTimeout(() => done({ error: "timeout" }), 90_000);
       const done = (answer: { path: string } | { error: string }) => {
         clearTimeout(timer);
         this.asks.delete(id);
@@ -285,9 +303,11 @@ export class Files {
   private go() {
     if (this.closed) return;
     for (const direction of ["from", "to"] as const) {
+      let room = AT_ONCE - this.jobs.filter((j) => j.direction === direction && j.state === "active").length;
       for (const job of [...this.jobs]) {
-        if (this.jobs.filter((j) => j.direction === direction && j.state === "active").length >= AT_ONCE) break;
+        if (room <= 0) break;
         if (job.direction !== direction || job.state !== "waiting") continue;
+        room--;
         job.state = "active";
         if (direction === "to") void this.sendFile(job);
         else {

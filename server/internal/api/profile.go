@@ -113,6 +113,13 @@ func (s *Server) updateAccount(q *request) error {
 		} else if err != nil {
 			return err
 		}
+		if updated.DisplayName != q.sess.User.DisplayName {
+			// People at a computer are asked by this name.
+			if err := s.audit(q.ctx(), tx, q.auditAs(auditEntry{Event: "account.name_changed",
+				Metadata: map[string]string{"from": q.sess.User.DisplayName, "to": updated.DisplayName}})); err != nil {
+				return err
+			}
+		}
 		if now != was {
 			// A link that went to the old address is worth nothing now.
 			if _, err := tx.Exec(q.ctx(), `DELETE FROM password_resets WHERE user_id=$1`, updated.ID); err != nil {

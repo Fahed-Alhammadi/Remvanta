@@ -80,27 +80,41 @@ allow, and ends open sessions. It cannot turn on a computer's own switch.
 
 ## Use a computer from the web page
 
+Each computer opens in a window of its own, so the list stays where it is and you can have several computers open side by side. Choosing **Connect** again brings
+its window back to the front, and closing the window ends the session. To have it in a tab, hold Ctrl (Command on a Mac) while you choose Connect. On a phone, or when
+the browser blocks new windows, it opens in the same place.
+
 Click the screen, then your mouse and keyboard work there. Press Ctrl+Alt+Shift together to get your keyboard back.
 
-- **Is it really that computer?** Settings in the app shows a verification code. The web page shows the code of the computer it reached. Compare them once and
-  choose **The codes match**. From then on the page refuses another computer in its place.
+- **Is it really that computer?** Settings in the app shows a verification code. The web page shows the code of the computer it reached. Choose **Encrypted** in the bar,
+  compare them once and choose **The codes match**. From then on the page refuses another computer in its place.
 - **Confirm that it is you.** Before a connection with nobody there the page asks for your passkey or a code, when the last time is more than 10 minutes ago
   (Settings can change that).
-- **Send keys** has the keys your browser or system keeps for itself, such as Alt+Tab. Ctrl+Alt+Del for a Windows PC needs the service there.
-- **Full screen** keeps a small bar with Send keys, the screens and Disconnect. Where the browser allows it, keys such as Alt+Tab then go to that
+- **Keys** has the keys your browser or system keeps for itself, such as Alt+Tab. Ctrl+Alt+Del for a Windows PC needs the service there.
+- **Full screen** keeps a small bar with Keys, the screens and Disconnect. Where the browser allows it, keys such as Alt+Tab then go to that
   computer too. Hold Escape to leave.
-- **Clipboard.** "Send text" and "Get its clipboard" move text when you ask, never by themselves.
-- **Files.** Choose **Files** to look through the computer's disk, download a file, or send files into the folder you see. You can open what the person
+- **Clipboard** moves text when you ask, never by itself: **Send text to it** and **Get its text**.
+- **Send files and folders** by dropping them on the screen. They go to that computer's Desktop, or into the folder that is open under **Get files**. A folder
+  becomes a new one there, with everything in it. On a phone, use the buttons under **Get files**.
+- **Get files** opens the computer's disk beside the screen. Look through it and choose **Download**. You can open what the person
   signed in there can open. While its screen is locked or nobody is signed in there are no files. A file with a name that exists gets a number, and
-  nothing is replaced, deleted or renamed. One file may be 1 GB, a session may move 5 GB, and folders cannot be sent.
-- **Sound** is off until you choose **Sound on**, and the computer records what it plays only then. This browser remembers the choice: every computer
-  you connect to from it sends its sound at once, until you choose **Sound off**. Turning it on in a session that began without sound connects
+  nothing is replaced, deleted or renamed. One file may be 1 GB, and a session may send
+  5 GB in 10,000 files and folders. Names that start with a dot are not taken. A whole folder cannot be downloaded, only its files one by one.
+- **Sound** is off until you choose **Sound**, and the computer records what it plays only then. This browser remembers the choice: every computer
+  you connect to from it sends its sound at once, until you choose **Sound** again. If the browser waits for a click first, the page says so. Turning it on in a session that began without sound connects
   again, so files on their way stop and have to be sent again. A Linux PC that the service shares sends none.
 - **When the connection breaks,** the page tries again by itself for about two minutes. Files that were on their way have to be sent again.
 
 <p align="center">
-  <img src="../../screenshots/web/21-files.png" width="760" alt="The files of a computer below its screen: a folder with its files, a Download button for each, and Send files here">
+  <img src="../../screenshots/web/21-files.png" width="760" alt="The window of a computer with its files beside the screen: a folder with its files, a Download button for each, and buttons to send files or a folder">
 </p>
+
+## Remove a computer
+
+In the app on that computer choose Settings, then **Remove this computer**. It also leaves the list on the web page (since 0.12.0, on both sides). When the server cannot be
+reached at that moment, the app says so: then remove the entry on the web page, under **Details**.
+
+Uninstalling the app alone does not remove the computer. It stays in the list as offline, and a new installation goes on as the same computer.
 
 ## What to know
 
@@ -124,6 +138,7 @@ Click the screen, then your mouse and keyboard work there. Press Ctrl+Alt+Shift 
   [A Windows PC at its sign-in screen](sign-in-screen.md#a-windows-pc-at-its-sign-in-screen) and
   [A Linux PC at its sign-in screen](sign-in-screen.md#a-linux-pc-at-its-sign-in-screen).
 - **Versions.** Update the server first, then the apps. A new app needs a server from 0.11.0 to be added. A computer whose app is older than 0.3.0
-  can only be watched, and files on the web page need 0.11.0 on the computer.
+  can only be watched, files on the web page need 0.11.0 on the computer,
+  and whole folders 0.12.0.
 - **Updates with nobody there.** A computer that can be used when nobody is there installs a new
   version of the app by itself, when nobody is connected. See [Updating](updating-and-backup.md#updating).

@@ -193,6 +193,15 @@ func (o *outbox) stateChanged(sess *session) {
 	}
 }
 
+// person is who controls, as people at the computer read it. Everyone chooses their own name, so the username, which
+// they cannot, stands beside it.
+func (s *session) person() string {
+	if s.UserDisplayName == "" {
+		return s.UserName
+	}
+	return s.UserDisplayName + " (" + s.UserName + ")"
+}
+
 // inTx runs fn in a transaction and delivers its messages after the commit.
 func (s *Server) inTx(ctx context.Context, fn func(pgx.Tx, *outbox) error) error {
 	var out outbox
@@ -315,10 +324,7 @@ func (s *Server) authorizedPayload(ctx context.Context, db querier, sess *sessio
 	if err := db.QueryRow(ctx, `SELECT name, public_key, key_protection, platform FROM devices WHERE id=$1`, peerID).Scan(&name, &key, &protection, &platform); err != nil {
 		return nil, err
 	}
-	user := sess.UserDisplayName
-	if user == "" {
-		user = sess.UserName
-	}
+	user := sess.person()
 	statement, err := s.userStatement(ctx, db, sess)
 	if err != nil {
 		return nil, err
@@ -653,10 +659,7 @@ func (s *Server) reportActivity(ctx context.Context, device deviceAuth, id uuid.
 // requestedPayload is what the host shows the person at the computer: who is asking, from
 // which device, and for what.
 func (s *Server) requestedPayload(sess *session, deadline time.Time) map[string]any {
-	user := sess.UserDisplayName
-	if user == "" {
-		user = sess.UserName
-	}
+	user := sess.person()
 	return map[string]any{
 		"user":                   map[string]any{"id": sess.UserID, "name": user},
 		"controller":             map[string]any{"device_id": sess.ControllerDeviceID, "name": sess.ControllerDeviceName, "platform": sess.ControllerPlatform},

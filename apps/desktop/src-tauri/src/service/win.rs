@@ -499,7 +499,7 @@ fn leave() -> Result<String, String> {
     if !service_exists() {
         return Err("There is no Remvanta service on this PC.".into());
     }
-    host::leave(&state_dir(), || read_status().is_some_and(|status| status.enrolled), Duration::from_secs(20))
+    host::leave(&state_dir(), read_status, Duration::from_secs(20))
 }
 
 const POLICIES: &str = r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System";

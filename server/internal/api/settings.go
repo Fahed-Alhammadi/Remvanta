@@ -187,6 +187,11 @@ func (s *Server) updateSettings(q *request) error {
 	if current.section(name) == nil {
 		return errNotFound
 	}
+	// Links for a new password and invitations of owners go through the mail server. Whoever chooses it could
+	// read them and become an owner.
+	if name == "email" && q.sess.User.Role != "owner" {
+		return errForbidden
+	}
 	if err := q.requireRecent(); err != nil {
 		return err
 	}

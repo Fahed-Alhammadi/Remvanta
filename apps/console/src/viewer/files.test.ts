@@ -206,6 +206,21 @@ describe("a whole folder to the computer", () => {
     expect(now()).toMatchObject([{ name: "Photos", state: "done", files: { all: 3, there: 3, bad: 0 } }]);
   });
 
+  it("shows many loose files as one line, and never has more than a few under way", async () => {
+    const { files, said, hear, now } = setup();
+    files.sendAll(Array.from({ length: 3000 }, (_, n) => file(`${n}.txt`)), "/to");
+    await settle();
+    expect(now()).toMatchObject([{ name: "3,000 files", state: "active", files: { all: 3000, there: 0, bad: 0 } }]);
+    expect(said.filter((m) => m.t === "make")).toEqual([]);
+    expect(said.filter((m) => m.t === "offer")).toHaveLength(2);
+    hear({ t: "accept", id: said[0]!.id });
+    await settle();
+    hear({ t: "saved", id: said[0]!.id });
+    await settle();
+    expect(said.filter((m) => m.t === "offer")).toHaveLength(3);
+    expect(now()[0]!.files).toEqual({ all: 3000, there: 1, bad: 0 });
+  });
+
   it("goes on without what could not be sent, and says how many that were", async () => {
     const { files, said, hear, now } = setup();
     files.sendFolder(tree, "/to");

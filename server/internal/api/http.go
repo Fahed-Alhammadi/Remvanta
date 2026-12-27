@@ -172,7 +172,7 @@ func (s *Server) Handler() http.Handler {
 	route("GET /users/{id}/picture", signedIn, s.getPicture)
 	route("POST /auth/forgot", public, s.forgotPassword)
 	route("POST /auth/reset", public, s.resetPassword)
-	route("POST /settings/email/test", signedIn, s.testEmail, "owner", "admin")
+	route("POST /settings/email/test", signedIn, s.testEmail, "owner")
 	route("POST /invitations/accept", public, s.acceptInvitation)
 	route("POST /owner-reset", public, s.ownerReset)
 	route("POST /auth/step-up", signedIn, s.stepUp)

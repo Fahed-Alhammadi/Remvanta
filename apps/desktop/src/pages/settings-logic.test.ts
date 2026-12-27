@@ -126,5 +126,8 @@ describe("removing this computer", () => {
     expect(removeText("this PC", service)).toContain("An administrator has to agree.");
     expect(removeText("this PC", service)).toContain("also leaves the list");
     expect(removeText("this PC", { kind: "removed", by_service: false })).not.toContain("also leaves the list");
+    // A service that did not update itself yet only forgets its server.
+    expect(removeText("this PC", { ...service, service_version: "0.11.0" })).toContain("remove it there too");
+    expect(removeText("this PC", { ...service, service_version: "0.12.0" })).toContain("also leaves the list");
   });
 });

@@ -214,7 +214,7 @@ it("sends what is dropped on the screen to the Desktop, whole folders too", asyn
   await connect();
   const sent: string[] = [];
   const files = { list: async () => ({ path: "/home/me", places: [{ name: "Home", path: "/home/me" }, { name: "Desktop", path: "/home/me/Desktop" }], entries: [], cut: false, makes: true }),
-    send: (f: File, to?: string) => sent.push(`${f.name} > ${to}`), sendFolder: (f: { name: string }, to: string) => sent.push(`${f.name}/ > ${to}`) };
+    sendAll: (all: File[], to?: string) => { for (const f of all) sent.push(`${f.name} > ${to}`); }, sendFolder: (f: { name: string }, to: string) => sent.push(`${f.name}/ > ${to}`) };
   Object.assign(made[0]!, { files });
   await act(async () => made[0]!.tell({ browse: true }));
   const stage = box.querySelector(".stage")!;

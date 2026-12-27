@@ -3,6 +3,13 @@ import { navigate } from "./router";
 
 // Each computer opens in a window of its own, so that the page with the list stays and several can stand side by side.
 
+declare global {
+  interface Window {
+    /** Set while this window has a session, or makes one. */
+    remvantaOpen?: boolean;
+  }
+}
+
 const pathOf = (id: string) => `/devices/${id}/connect`;
 const NAME = "remvanta-";
 
@@ -21,6 +28,8 @@ export function openSession(id: string): boolean {
   if (!there) return false;
   try {
     if (there.location.pathname !== pathOf(id)) there.location.replace(new URL(pathOf(id), window.location.href));
+    // Its session is over, or somebody else signed in since: Connect means a new one.
+    else if (!there.remvantaOpen) there.location.reload();
   } catch {
     // Somebody went elsewhere in it, where this page may not look.
     there.location.href = new URL(pathOf(id), window.location.href).href;

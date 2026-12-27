@@ -327,12 +327,17 @@ fn comes_true(so: impl Fn() -> bool, at_most: Duration) -> bool {
     true
 }
 
-/// Lets the PC forget its server. `added`: whether the helper still says that it is on one. `at_most`: how long
+/// Takes the PC off its server. `status`: what the helper says now. `at_most`: how long
 /// each of the two steps may take.
-pub fn leave(folder: &Path, added: impl Fn() -> bool, at_most: Duration) -> Result<String, String> {
+pub fn leave(folder: &Path, status: impl Fn() -> Option<Status>, at_most: Duration) -> Result<String, String> {
     leave_wish(folder, &serde_json::json!({ "leave": true }), at_most)?;
-    if !comes_true(|| !added(), at_most) {
+    if !comes_true(|| !status().is_some_and(|status| status.enrolled), at_most) {
         return Err("The service still says that this PC is added. Its log may say why.".into());
+    }
+    if status().is_some_and(|status| status.not_told) {
+        return Ok(
+            "This PC has forgotten its server, but the server could not be told. Remove its entry on the server's web page too.".into()
+        );
     }
     Ok("This PC was removed from its server.".into())
 }
@@ -738,7 +743,7 @@ mod tests {
         let wish = folder.join("set.json");
         let short = Duration::from_millis(300);
         assert!(set(&folder, "files", false, || true, short).unwrap_err().contains("did not answer"));
-        assert!(leave(&folder, || false, short).unwrap_err().contains("did not answer"), "no helper took it");
+        assert!(leave(&folder, || None, short).unwrap_err().contains("did not answer"), "no helper took it");
         assert!(!wish.exists(), "and none takes it later");
         // A helper that takes the wish, as this one's loop does.
         let taking = |command: &dyn Fn() -> Result<String, String>| {
@@ -755,8 +760,10 @@ mod tests {
             done
         };
         let long = Duration::from_secs(2);
-        assert!(taking(&|| leave(&folder, || false, long)).is_ok());
-        assert!(taking(&|| leave(&folder, || true, long)).unwrap_err().contains("still says"));
+        let said = |enrolled, not_told| move || Some(Status { enrolled, not_told, ..Status::default() });
+        assert!(taking(&|| leave(&folder, said(false, false), long)).unwrap().contains("was removed from its server"));
+        assert!(taking(&|| leave(&folder, said(false, true), long)).unwrap().contains("could not be told"));
+        assert!(taking(&|| leave(&folder, said(true, false), long)).unwrap_err().contains("still says"));
         // A switch, too, is done only when the service says so: that the wish was taken is not enough.
         assert!(taking(&|| set(&folder, "unattended", false, || true, long)).unwrap().contains("Nobody connects"));
         assert!(taking(&|| set(&folder, "unattended", false, || false, long)).unwrap_err().contains("does not say"));

@@ -11,7 +11,7 @@ type Section = keyof AllSettings;
 
 /** How this server behaves. A change is in force as soon as it is saved; nothing restarts. */
 export function Settings() {
-  const { info, refresh, onePerson, simple, showGroups } = useSession();
+  const { info, user, refresh, onePerson, simple, showGroups } = useSession();
   const settings = useLoad(() => api.get<AllSettings>("/settings"), []);
   const overview = useLoad(() => api.get<Overview>("/overview"), []);
   const relay = overview.data?.health?.relay;
@@ -37,11 +37,11 @@ export function Settings() {
             )}
           </SectionForm>
 
-          <SectionForm name="email" title="Email" value={data.email} onSaved={() => { settings.reload(); void refresh(); }} after={<TestEmail on={data.email.host !== ""} />}
-            body={({ password_set: _, ...v }) => v}
+          {user.role === "owner" && <SectionForm name="email" title="Email" value={data.email} onSaved={() => { settings.reload(); void refresh(); }} after={<TestEmail on={data.email.host !== ""} />}
+            body={({ password_set: _, ...v }) => (v.security === "none" ? { ...v, password: "" } : v)}
             status={data.email.host ? <Badge tone="success" icon="check">On</Badge> : <Badge tone="neutral" icon="info">Off</Badge>}>
             {(v, set, errors) => <EmailFields v={v} set={set} errors={errors} />}
-          </SectionForm>
+          </SectionForm>}
 
           <SectionForm name="devices" title="Adding computers" value={data.devices} onSaved={settings.reload}>
             {(v, set) => (
@@ -181,9 +181,9 @@ function EmailFields({ v, set, errors }: { v: EmailSettings; set: (changes: Part
             <Field label="Username" error={errors.username}>
               <input className="input" value={v.username} maxLength={254} spellCheck={false} autoCapitalize="none" autoComplete="off" onChange={(e) => set({ username: e.target.value })} />
             </Field>
-            <Field label="Password" error={errors.password} hint={v.password_set ? "One is stored. Type a new one to replace it." : "Many mail services want an app password here."}>
+            {v.security !== "none" && <Field label="Password" error={errors.password} hint={v.password_set ? "One is stored. Type a new one to replace it." : "Many mail services want an app password here."}>
               <input className="input" type="password" value={v.password ?? ""} maxLength={1024} autoComplete="new-password" onChange={(e) => set({ password: e.target.value || undefined })} />
-            </Field>
+            </Field>}
           </div>
           <Field label="Sender" hint="An address, or a name and an address." error={errors.from}>
             <input className="input" value={v.from} maxLength={254} spellCheck={false} placeholder="Remvanta <remvanta@example.com>" onChange={(e) => set({ from: e.target.value })} />

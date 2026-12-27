@@ -66,7 +66,8 @@ export function FilesPanel({ files, transfers, browse, onClose, onFolder }: {
   useEffect(() => { if (arrived && browse && here) void open(here); }, [arrived]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const send = (list: FileList | null) => {
-    for (const file of Array.from(list ?? [])) files.send(file, browse ? folder?.path : undefined);
+    if (list && list.length > MOST) toast(TOO_MANY);
+    else if (list) files.sendAll(Array.from(list), browse ? folder?.path : undefined);
   };
   const sendFolder = (list: FileList | null) => {
     if (!list?.length || !folder) return;
@@ -79,7 +80,7 @@ export function FilesPanel({ files, transfers, browse, onClose, onFolder }: {
   return (
     <section className="panel files" aria-label="Files">
       <div className="panel-head">
-        <h2 className="grow">Files on that computer</h2>
+        <h2 className="grow">Files</h2>
         <input ref={pick} type="file" multiple hidden onChange={(e) => { send(e.target.files); e.target.value = ""; }} />
         <input ref={pickFolder} type="file" hidden data-folder onChange={(e) => { sendFolder(e.target.files); e.target.value = ""; }} {...{ webkitdirectory: "" }} />
         <Button compact icon="plus" disabled={cannotSend} onClick={() => pick.current?.click()}>Send files</Button>

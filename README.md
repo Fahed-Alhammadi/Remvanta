@@ -30,7 +30,7 @@ wherever you are, without walking over to click "Accept", and without a company 
 computer once. After that you open your server's web page in a browser, choose the computer and use it. The computer always
 shows that you are there.
 
-> **Status:** 0.11.0 is a preview for testing. Most of it was tested by scripts on test machines, not by people on their own
+> **Status:** 0.12.0 is a preview for testing. Most of it was tested by scripts on test machines, not by people on their own
 > computers, and no independent security review has been done. Do not rely on it for important computers yet.
 > [What has been tested](docs/tested.md) says exactly what was tried and what was not.
 
@@ -103,9 +103,10 @@ reach your computers from outside without a VPN, forward it in your router too. 
 
 ### Use a computer from where you are
 
-<img src="docs/assets/reach.png" alt="The web page with the screen of a computer called Den PC, and buttons for keys, text, the clipboard, files, sound and full screen" width="100%">
+<img src="docs/assets/reach.png" alt="The web page with the screen of a computer called Den PC, and a bar with files, clipboard, keys, sound and full screen" width="100%">
 
 - Screen, mouse, keyboard and clipboard text from a browser, with nothing to install where you sit
+- Each computer in a window of its own, several side by side
 - When a computer has several screens, choose which one you see
 - Sound, off until you turn it on. This browser remembers the choice for all computers
 - When the server was away for a moment, the page connects again by itself
@@ -113,9 +114,9 @@ reach your computers from outside without a VPN, forward it in your router too. 
 
 ### Reach its files
 
-<img src="docs/assets/files.png" alt="The files of a computer on the web page: a folder with its files, their sizes and dates, a Download button for each and a button to send files there" width="100%">
+<img src="docs/assets/files.png" alt="The window of a computer with its files beside the screen: a folder, a Download button for each file, and buttons to send files or a folder" width="100%">
 
-- Look through the computer's disk, download files, and send files into the folder you see
+- Drop files or whole folders on its screen to send them, and look through its disk to download
 - You can open what the person signed in there can open, and nothing while the screen is locked
 - A switch on each computer keeps files out
 - The audit log notes the size of a file and the computer, never its name
@@ -195,6 +196,7 @@ docker exec remvanta remvanta backup - > remvanta-backup.tar
 | [Installing the server](docs/guides/install.md) | The two files, every setting, Docker secrets, ports |
 | [HTTPS with a reverse proxy](docs/guides/https.md) | Caddy, nginx, Nginx Proxy Manager, your own certificate |
 | [Adding and using your computers](docs/guides/computers.md) | The app for each system, accepting a computer that asks, files and sound |
+| [Your name, your picture and email](docs/guides/email-and-account.md) | Your profile, a mail server, a forgotten password |
 | [At the sign-in screen](docs/guides/sign-in-screen.md) | The service for Windows and Linux, and what a Mac can do |
 | [Updating, backup and restore](docs/guides/updating-and-backup.md) | Keeping it current and safe, going back, and a lost password |
 | [When a session fails](docs/guides/when-a-session-fails.md) | Where the log is, and which one helps |
@@ -214,7 +216,7 @@ docker exec remvanta remvanta backup - > remvanta-backup.tar
 
 </details>
 
-The pictures show version 0.11.0, with simulated devices and test computers. [More screenshots](docs/screenshots.md)
+The pictures show version 0.12.0, with simulated devices and test computers. [More screenshots](docs/screenshots.md)
 
 ## Development
 

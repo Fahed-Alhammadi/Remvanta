@@ -17,7 +17,10 @@ export async function readDropped(data: DataTransfer): Promise<Dropped | undefin
   try {
     for (const { entry, file } of found) {
       if (entry?.isDirectory) dropped.folders.push(await tree(entry as FileSystemDirectoryEntry, left));
-      else if (file) dropped.files.push(file);
+      else if (file) {
+        if (--left.things < 0) throw TOO_MANY;
+        dropped.files.push(file);
+      }
     }
   } catch (e) {
     if (e === TOO_MANY) return undefined;

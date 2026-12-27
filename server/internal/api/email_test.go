@@ -212,6 +212,10 @@ func TestEmailSettingsAreChecked(t *testing.T) {
 	tech, _ := hn.member(owner, "tess", "technician")
 	saveEmail(tech, "4", nil, 403)
 	tech.do("POST", "/settings/email/test", nil, 403)
+	// Nor an admin: links that make somebody an owner go through this server.
+	admin, _ := hn.member(owner, "adam", "admin")
+	saveEmail(admin, "4", nil, 403)
+	admin.do("POST", "/settings/email/test", nil, 403)
 
 	// A server that lost its encryption gets nothing.
 	bare := startMail(t, hn, "none")
@@ -271,6 +275,28 @@ func TestAForgottenPasswordIsReplacedByEmail(t *testing.T) {
 	hn.advance(31 * time.Second)
 	back.do("POST", "/auth/mfa", map[string]any{"code": hn.totp(secret)}, 200)
 
+	// A stranger who asks again and again ends no link that is open, and sends no more than a few.
+	hn.advance(passwordResetTTL + time.Second)
+	var open []string
+	for range passwordResetMost + 2 {
+		hn.client().do("POST", "/auth/forgot", map[string]any{"identifier": "owner"}, 204)
+		select {
+		case got := <-post.got:
+			open = append(open, regexp.MustCompile(`new-password#(\S+)`).FindStringSubmatch(got.text)[1])
+		case <-time.After(500 * time.Millisecond):
+		}
+		hn.advance(passwordResetEvery + time.Second)
+	}
+	if len(open) != passwordResetMost {
+		t.Fatalf("%d links are open", len(open))
+	}
+	hn.client().do("POST", "/auth/reset", map[string]any{"token": open[0], "password": "a new password 1"}, 204)
+	hn.client().do("POST", "/auth/reset", map[string]any{"token": open[1], "password": "a new password 2"}, 400)
+	back = hn.client()
+	back.do("POST", "/auth/login", map[string]any{"identifier": "owner", "password": "a new password 1"}, 200)
+	hn.advance(31 * time.Second)
+	back.do("POST", "/auth/mfa", map[string]any{"code": hn.totp(secret)}, 200)
+
 	// Too old, or the address was changed since: worth nothing.
 	for _, spoil := range []func(){
 		func() { hn.advance(passwordResetTTL + time.Second) },
@@ -293,6 +319,9 @@ func TestPeopleHaveANameAnAddressAndAPicture(t *testing.T) {
 	me := owner.do("PATCH", "/account", map[string]any{"first_name": "Fahed", "last_name": "Alhammadi"}, 200).body
 	if me["display_name"] != "Fahed Alhammadi" || me["picture"] != nil {
 		t.Fatalf("me %v", me)
+	}
+	if n := len(owner.do("GET", "/audit?event=account.name_changed", nil, 200).body["items"].([]any)); n != 1 {
+		t.Fatalf("%d lines about the name", n)
 	}
 	if me = owner.do("PATCH", "/account", map[string]any{"last_name": ""}, 200).body; me["display_name"] != "Fahed" {
 		t.Fatalf("me %v", me)
