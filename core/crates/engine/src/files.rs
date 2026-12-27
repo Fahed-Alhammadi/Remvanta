@@ -919,7 +919,8 @@ mod tests {
     /// Passes messages both ways until nothing moves any more.
     fn settle(a: &mut Side, b: &mut Side) {
         let mut quiet = 0;
-        while quiet < 20 {
+        // Half a second of quiet: a sending thread can be slow on a busy computer.
+        while quiet < 50 {
             let mut moved = false;
             for turn in 0..2 {
                 let (from, to) = if turn == 0 { (&mut *a, &mut *b) } else { (&mut *b, &mut *a) };
@@ -1227,14 +1228,27 @@ mod tests {
         host
     }
 
-    /// Sends one message and gives what comes back once nothing moves any more.
+    /// Lets a side work for a moment, whether it has something to say or not.
+    fn work(host: &mut Side) {
+        std::thread::sleep(Duration::from_millis(5));
+        while let Ok(news) = host.news.try_recv() {
+            host.updates.extend(host.transfers.progress(news));
+        }
+    }
+
+    /// Sends one message that is answered, and gives the answer and what comes right after it. A busy computer takes
+    /// its time: the answer is waited for, never a fixed time.
     fn page(host: &mut Side, message: serde_json::Value) -> Vec<serde_json::Value> {
         host.updates.extend(host.transfers.text(message.to_string().as_bytes()));
+        // A long folder comes in pieces, and the last one says so.
+        let ends = |data: &[u8]| serde_json::from_slice::<serde_json::Value>(data).unwrap()["last"] != false;
+        let end = Instant::now() + Duration::from_secs(20);
+        while !host.out.0.lock().unwrap().iter().any(|(data, binary)| !binary && ends(data)) {
+            assert!(Instant::now() < end, "no answer to {message}");
+            work(host);
+        }
         for _ in 0..30 {
-            std::thread::sleep(Duration::from_millis(5));
-            while let Ok(news) = host.news.try_recv() {
-                host.updates.extend(host.transfers.progress(news));
-            }
+            work(host);
         }
         let sent: Vec<_> = host.out.0.lock().unwrap().drain(..).collect();
         sent.into_iter().filter(|(_, binary)| !binary).map(|(data, _)| serde_json::from_slice(&data).unwrap()).collect()
@@ -1328,11 +1342,18 @@ mod tests {
         }
         // Stopped before its place was made, and in the middle.
         host.transfers.text(offer(3).to_string().as_bytes());
-        page(&mut host, serde_json::json!({"t": "cancel", "id": 3}));
+        host.transfers.text(serde_json::json!({"t": "cancel", "id": 3}).to_string().as_bytes());
+        for _ in 0..30 {
+            work(&mut host);
+        }
+        host.out.0.lock().unwrap().clear();
         page(&mut host, offer(4));
         host.transfers.binary(&chunk(4));
         drop(host);
-        std::thread::sleep(Duration::from_millis(50));
+        let end = Instant::now() + Duration::from_secs(20);
+        while leftovers(&to).len() > 2 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(leftovers(&to), ["a (2).txt", "a.txt"]);
     }
 }
