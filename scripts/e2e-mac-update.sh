@@ -116,22 +116,16 @@ start() { # test file's last line, extra options of open
     open -n -g "$APP" --env REMVANTA_STATE_DIR="$WORK/state" --env REMVANTA_UPDATE_FEED="http://127.0.0.1:$FEED/latest.json" \
         --env REMVANTA_UPDATE_KEY="$PUBLIC" --env REMVANTA_TRIAL_TEST="$WORK/trial-test" "$@"
 }
-# The most copies of the app that ran at one time, looked at ten times a second. The trial runs from another folder.
+# The most copies of the app that ran at one time. The trial runs from another folder.
+cc -O1 -o "$WORK/copies" "$ROOT/scripts/lib/copies.c"
 watch() {
     echo 0 >"$WORK/most"
-    (
-        most=0
-        while [ -e "$WORK/most" ]; do
-            now=$(pgrep -f "^$APP/" | wc -l | tr -d ' ')
-            [ "$now" -le "$most" ] || { most=$now; echo "$most" >"$WORK/most"; }
-            sleep 0.1
-        done
-    ) &
+    "$WORK/copies" "$APP/" "$WORK/most" &
 }
 one_copy() {
     most=$(cat "$WORK/most")
     rm -f "$WORK/most"
-    # The old version does the restart, and those before 0.13.0 did it with a second copy.
+    # The old version does the restart. Those before 0.13.0 did it with a second copy: seeing that there shows that this looks closely enough.
     [ -n "${REMVANTA_E2E_OLD_APP:-}" ] || [ "$most" = 1 ] || fail "$most copies of the app ran at the same time when it started again"
     echo "    copies at a time: $most"
 }
