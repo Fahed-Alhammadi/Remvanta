@@ -341,7 +341,10 @@ test("app computers are controlled from the browser, with nobody there", async (
   expect(await page.request.get("/api/v1/sessions?state=CONNECTED").then((a) => a.text())).toBe(before);
   expect(page.context().pages().length).toBe(3);
   await beside.getByRole("button", { name: "Disconnect" }).click();
-  await beside.getByRole("button", { name: "Close this window" }).click();
+  // The window can be gone before the click is reported as done: that it closes is what counts.
+  const closed = beside.waitForEvent("close");
+  await beside.getByRole("button", { name: "Close this window" }).click().catch((why: unknown) => { if (!beside.isClosed()) throw why; });
+  await closed;
   await expect.poll(async () => (await liveSessions(page)).length).toBe(1);
   await expect(den1.getByRole("button", { name: "Disconnect" })).toBeVisible();
 
