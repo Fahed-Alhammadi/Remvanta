@@ -49,13 +49,16 @@ windows-sys = { version = "0.101.0", features = [
     "Win32_System_Services",
     "Win32_System_StationsAndDesktops",
     "Win32_System_Threading",
-    "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
 ] }
 sha2 = "0.11.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The system service draws its banner and its question with the X server alone.
 x11rb = { version = "0.14.0", features = ["randr"] }
+# The icon in the tray of KDE and GNOME, on the session bus: Tauri's hears no clicks on Linux.
+zbus = { version = "6.9.0", default-features = false, features = ["default-rt", "proxy", "service"] }
+futures-util = "0.3.34"
 
 [target.'cfg(windows)'.dev-dependencies]
 remvanta-protocol = { path = "../../../core/crates/protocol" }

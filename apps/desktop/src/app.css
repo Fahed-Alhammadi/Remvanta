@@ -81,3 +81,27 @@ h1:focus, .kept:focus { outline: none; }
 .news h2 { margin: 18px 0 6px; font-size: 1.05rem; }
 .news p, .news ul { margin: 6px 0; }
 .news ul { padding-left: 20px; }
+
+/* The panel beside the tray icon. It says its own height, so nothing in it may fill the window. */
+.tray-panel { width: 360px; padding: 14px; display: grid; gap: 12px; background: var(--surface); }
+body:has(.tray-panel) { min-height: 0; overflow: hidden; background: var(--surface); }
+.tray-top { display: flex; align-items: center; gap: 10px; }
+.tray-top h1 { flex: 1; font-size: 16px; line-height: 24px; }
+.tray-card { background: var(--alt); border-radius: 10px; padding: 12px; }
+.tray-card.standing { display: grid; gap: 2px; padding-left: 36px; overflow-wrap: anywhere; }
+.tray-card.standing::before { left: 14px; top: 18px; }
+.tray-card.standing.used::before { background: var(--info); box-shadow: 0 0 0 4px var(--info-bg); }
+.tray-panel .asking-code { font-size: 26px; line-height: 34px; padding: 10px; }
+.tray-people { display: flex; align-items: center; gap: 12px; font-weight: 600; }
+.tray-people small, .tray-code small { display: block; font-weight: 400; font-size: 12px; line-height: 18px; }
+.tray-do { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 6px; }
+.tray-do button { display: grid; justify-items: center; gap: 5px; padding: 9px 2px; border: 0; border-radius: 10px; background: none; color: var(--text); font: inherit; font-size: 12px; line-height: 16px; cursor: pointer; }
+.tray-do button:hover { background: var(--alt); }
+.tray-do button[aria-pressed="true"] { background: var(--selected); font-weight: 600; }
+.tray-do button[aria-disabled="true"] { opacity: 0.5; cursor: default; }
+.tray-code { text-align: center; }
+.tray-update { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-radius: 8px; background: var(--info-bg); }
+.tray-end { display: flex; justify-content: space-between; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.tray-ask { display: grid; gap: 8px; }
+.tray-ask h2 { font-size: 15px; line-height: 22px; }
+.tray-ask .row { margin-top: 6px; }

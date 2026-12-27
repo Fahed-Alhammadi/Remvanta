@@ -241,7 +241,11 @@ fn install(app: &AppHandle, alone: bool) {
         }
     };
     let state_dir = app.state::<Shell>().state_dir().to_owned();
-    let show = app.webview_windows().values().any(|window| window.is_visible().unwrap_or(false));
+    let show = app
+        .webview_windows()
+        .iter()
+        // The panel is no window somebody works in: with only that one open the new version starts quietly.
+        .any(|(label, window)| label != crate::panel::LABEL && window.is_visible().unwrap_or(false));
     if let Err(error) = leave_note(&state_dir, show) {
         remvanta_engine::note(&format!("update: no note could be left for the next start: {error}"));
     }

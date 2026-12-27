@@ -6,8 +6,11 @@ mod files;
 mod firewall;
 mod hooks;
 mod links;
+#[cfg(target_os = "linux")]
+mod linux_tray;
 #[cfg(target_os = "macos")]
 mod mac;
+mod panel;
 mod paths;
 mod pipe;
 mod service;
@@ -73,6 +76,9 @@ fn main() {
             shell::permissions,
             shell::permission_ask,
             shell::app_quit,
+            panel::panel_height,
+            panel::panel_do,
+            panel::wanted_page,
             updater::update_check,
             updater::update_install,
             hooks::dev_option_of,
@@ -86,6 +92,7 @@ fn main() {
             let background = background || mac::started_at_login();
             let background = updater::started_again(&state_dir, std::time::SystemTime::now()).map_or(background, |show| !show);
             app.manage(shell::Shell::new(state_dir));
+            app.manage(panel::Panel::default());
             tray::start(&handle);
             pipe::start(&handle)?;
             standing::start(&handle);
@@ -95,6 +102,11 @@ fn main() {
             }
             // Started with no window, a Mac shows the app in the menu bar only.
             windows::dock(&handle, None);
+            // Test hook `REMVANTA_PANEL=open`: the panel, as after a click on the icon. With `REMVANTA_PANEL_STAY`
+            // it stays although another window has the keyboard.
+            if hooks::dev_option("PANEL").as_deref() == Some("open") {
+                panel::show(&handle);
+            }
             // Test hook `REMVANTA_QUIT_FILE=<file>`: the app quits, as from its tray menu,
             // when the file appears.
             if let Some(file) = hooks::dev_option("QUIT_FILE") {

@@ -20,6 +20,37 @@ unsafe extern "C" {
     fn remvanta_mac_started_at_login() -> bool;
     fn remvanta_mac_old_start_choice() -> i32;
     fn remvanta_mac_unlocked() -> bool;
+    fn remvanta_mac_double_click_time() -> f64;
+    fn remvanta_mac_round_panel(window: *mut std::ffi::c_void);
+    fn remvanta_mac_remember_front();
+    fn remvanta_mac_front_again();
+}
+
+/// How quick two clicks have to be for a double click, as the person set it in the system.
+pub fn double_click_time() -> std::time::Duration {
+    // SAFETY: takes nothing and returns a plain value.
+    let seconds = unsafe { remvanta_mac_double_click_time() };
+    std::time::Duration::try_from_secs_f64(seconds).unwrap_or(std::time::Duration::from_millis(500))
+}
+
+/// Gives the panel its round corners, and lets it come to the desktop somebody is on. On the main thread.
+pub fn round_panel(window: &tauri::WebviewWindow) {
+    if let Ok(window) = window.ns_window() {
+        // SAFETY: a window of this app that is there, on the main thread.
+        unsafe { remvanta_mac_round_panel(window) };
+    }
+}
+
+/// Notes which app is in front before the panel comes, so that it can be in front again.
+pub fn remember_front() {
+    // SAFETY: takes and returns nothing.
+    unsafe { remvanta_mac_remember_front() }
+}
+
+/// Only that app comes to the front. Hiding this one would also hide the banner and a question.
+pub fn front_again() {
+    // SAFETY: takes and returns nothing.
+    unsafe { remvanta_mac_front_again() }
 }
 
 /// The Secure Enclave as the home of the device key.

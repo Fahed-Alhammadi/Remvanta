@@ -103,3 +103,51 @@ public func remvantaMacUnlocked() -> Bool {
     // The key is there only while the screen is locked.
     return session["CGSSessionScreenIsLocked"] as? Bool != true
 }
+
+@_cdecl("remvanta_mac_double_click_time")
+public func remvantaMacDoubleClickTime() -> Double {
+    NSEvent.doubleClickInterval
+}
+
+/// The panel beside the menu bar icon: round corners with nothing behind them, and on whichever desktop somebody is,
+/// also beside an app in full screen. Called on the main thread.
+@_cdecl("remvanta_mac_round_panel")
+public func remvantaMacRoundPanel(_ pointer: UnsafeMutableRawPointer) {
+    let window = Unmanaged<NSWindow>.fromOpaque(pointer).takeUnretainedValue()
+    MainActor.assumeIsolated {
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        window.contentView?.wantsLayer = true
+        window.contentView?.layer?.cornerRadius = 14
+        window.contentView?.layer?.masksToBounds = true
+        window.invalidateShadow()
+    }
+}
+
+private let front = FrontApp()
+
+/// Which app was in front when the panel came.
+private final class FrontApp: @unchecked Sendable {
+    private let lock = NSLock()
+    private var app: NSRunningApplication?
+
+    func swap(_ new: NSRunningApplication?) -> NSRunningApplication? {
+        lock.lock()
+        defer { lock.unlock() }
+        let old = app
+        app = new
+        return old
+    }
+}
+
+@_cdecl("remvanta_mac_remember_front")
+public func remvantaMacRememberFront() {
+    let now = NSWorkspace.shared.frontmostApplication
+    _ = front.swap(now == NSRunningApplication.current ? nil : now)
+}
+
+@_cdecl("remvanta_mac_front_again")
+public func remvantaMacFrontAgain() {
+    front.swap(nil)?.activate()
+}

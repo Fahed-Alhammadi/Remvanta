@@ -65,7 +65,7 @@ export async function connect(): Promise<void> {
   for (const event of await invoke<string[]>("core_ready")) take(JSON.parse(event) as CoreEvent);
 }
 
-/** The same for how this computer stands. Only the main window shows it. */
+/** The same for how this computer stands. Only the main window and the panel show it. */
 export async function connectStanding(): Promise<void> {
   // Without an answer the page would say "Starting" for ever: ask again.
   const again = () => void look().catch(() => window.setTimeout(again, 3000));
@@ -162,7 +162,7 @@ export function devOption(name: string): Promise<string> {
  * a test can read the page and click it like a person. Does nothing unless the test
  * option is set.
  */
-export function watchWindow(): () => void {
+export function watchWindow(part = ""): () => void {
   let timer = 0;
   let stopped = false;
   const write = () => {
@@ -173,7 +173,7 @@ export function watchWindow(): () => void {
       const off = (element as HTMLButtonElement).disabled || element.getAttribute("aria-disabled") === "true" ? " off" : "";
       return `control "${name.trim()}" ${Math.round(box.left + box.width / 2)} ${Math.round(box.top + box.height / 2)}${off}`;
     });
-    void invoke("window_dump", { text: `${document.body.innerText}\n${controls.join("\n")}\n`, part: "" });
+    void invoke("window_dump", { text: `${document.body.innerText}\n${controls.join("\n")}\n`, part });
   };
   void devOption("WINDOW_DUMP").then((file) => {
     if (!file || stopped) return;
@@ -209,6 +209,21 @@ export function updateCheck(): void {
 
 export function updateInstall(): void {
   void invoke("update_install");
+}
+
+/** What the panel beside the tray icon needs of the screen. The first time it is said, the panel comes up. */
+export function panelHeight(height: number): void {
+  void invoke("panel_height", { height });
+}
+
+/** The panel's ways out of itself (src-tauri/src/panel.rs). `second`: a click that may belong to the icon under it. */
+export function panelDo(what: "open" | "settings" | "web" | "hide" | "second"): void {
+  void invoke("panel_do", { what });
+}
+
+/** Which page the panel or the tray menu asked this window for, told once. */
+export function wantedPage(): Promise<string> {
+  return invoke<string>("wanted_page");
 }
 
 /** What the system lets the app do on this computer. */

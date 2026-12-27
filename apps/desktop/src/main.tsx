@@ -3,7 +3,8 @@ import "./app.css";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { StrictMode, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { appInfo, connect, connectStanding, devOption, send, useCore, useDesk, watchWindow } from "./bridge";
+import { listen } from "@tauri-apps/api/event";
+import { appInfo, connect, connectStanding, devOption, send, useCore, useDesk, wantedPage, watchWindow } from "./bridge";
 import { pageOf } from "./desk";
 import { First, Waiting } from "./pages/first";
 import { MainPage } from "./pages/main";
@@ -11,6 +12,7 @@ import { Settings } from "./pages/settings";
 import { updateView } from "./pages/settings-logic";
 import { Allow } from "./windows/allow";
 import { Banner } from "./windows/banner";
+import { Panel } from "./windows/panel";
 
 // Every window loads this page. Which part it shows follows from the window's label,
 // which the app's Rust side chose (src-tauri/src/windows.rs).
@@ -41,6 +43,13 @@ function Main() {
   const [page, setPage] = useState<"" | "settings" | "about">("");
   const [name, setName] = useState("Remvanta");
   useEffect(() => { void appInfo().then((info) => setName(info.name)).catch(() => undefined); }, []);
+  // "Settings" in the panel or in the tray's menu, which can be what opened this window.
+  useEffect(() => {
+    const look = () => void wantedPage().then((wanted) => { if (wanted === "settings") setPage("settings"); }).catch(() => undefined);
+    look();
+    const asked = listen("page_wanted", look);
+    return () => { void asked.then((stop) => stop()); };
+  }, []);
   // The keyboard and a screen reader follow to the title of a page that comes. Not where the
   // address is what a person came for: at the start and after "Add this PC again".
   const at = page || shown;
@@ -74,13 +83,14 @@ function Main() {
 }
 
 function Window() {
-  // Test hook: the main window says what it shows.
-  useEffect(() => (label === "main" ? watchWindow() : undefined), []);
+  // Test hook: the main window and the panel say what they show.
+  useEffect(() => (label === "main" ? watchWindow() : label === "panel" ? watchWindow("panel") : undefined), []);
+  if (label === "panel") return <Panel />;
   if (label === "banner") return <Banner />;
   if (label.startsWith("allow-")) return <Allow sessionId={label.slice("allow-".length)} />;
   return <Main />;
 }
 
 // How this computer stands may take a moment to work out: the page says "Starting" until then.
-if (label === "main") void connectStanding();
+if (label === "main" || label === "panel") void connectStanding();
 void connect().then(() => createRoot(document.getElementById("root")!).render(<StrictMode><Window /></StrictMode>));

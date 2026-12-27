@@ -49,8 +49,8 @@ pub fn main(app: &AppHandle) -> tauri::Result<()> {
         .inner_size(560.0, 640.0)
         .min_inner_size(460.0, 480.0)
         .build()?;
-    // Closing the window does not stop the app: this computer stays reachable. The tray's
-    // menu, or starting the app again, brings the window back.
+    // Closing the window does not stop the app: this computer stays reachable. The icon in
+    // the tray, or starting the app again, brings the window back.
     let (hidden, handle) = (window.clone(), app.clone());
     window.on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
@@ -159,7 +159,7 @@ mod tests {
 
     #[test]
     fn the_banner_and_a_question_do_not_bring_the_dock_icon() {
-        assert!(!dock_wanted(&windows(&[("main", false), ("banner", true), ("allow-1", true)]), true));
+        assert!(!dock_wanted(&windows(&[("main", false), ("banner", true), ("allow-1", true), ("panel", true)]), true));
     }
 
     #[test]
