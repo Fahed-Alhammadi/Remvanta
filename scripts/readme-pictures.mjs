@@ -22,7 +22,8 @@ const shot = (path, wide) => {
   if (has !== wide) throw new Error(`${path} is ${has} pixels wide, not ${wide}: take it again, or change the cuts here`)
   return url(path)
 }
-const CONSOLE = 2880, WINDOW = 560, QUESTION = 460
+// The page, the window of a session (1238 wide in CSS pixels), the app and its question.
+const CONSOLE = 2880, SESSION = 2476, WINDOW = 560, QUESTION = 460
 
 const browser = await chromium.launch()
 const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1.5 })
@@ -52,7 +53,7 @@ await draw(`<style>
     background: #222831; display: grid; place-items: center; font-size: 15px; font-weight: 600 }
   .screen { position: absolute; left: 726px; top: 118px; width: 620px; height: 440px; border-radius: 14px; overflow: hidden;
     border: 1px solid #4B5563; box-shadow: 0 30px 80px -20px #000; background: #fff }
-  .screen img { position: absolute; width: 912px; left: -154px; top: -80px }
+  .screen img { position: absolute; width: 860px; left: 0; top: 0 }
 </style>
 <div id="c">
   <svg viewBox="0 0 1280 520" fill="none" stroke-linecap="round">
@@ -68,14 +69,14 @@ await draw(`<style>
   <div class="note" style="left: 106px; top: 440px">the screen, encrypted, straight between the two</div>
   <div class="server">Your server</div>
   <div class="note" style="left: 548px; top: 104px">introduces them</div>
-  <div class="screen"><img src="${shot('screenshots/web/14-control.png', CONSOLE)}"></div>
+  <div class="screen"><img src="${shot('screenshots/web/14-control.png', SESSION)}"></div>
 </div>`, 'docs/assets/header.png')
 
 // A piece of one console screenshot (1440 wide in CSS pixels): from left, top, this large.
-const cut = (path, file, left, top, width, height) => draw(`<div id="c" style="position: relative; width: ${width}px; height: ${height}px;
-  overflow: hidden; border-radius: 14px"><img src="${shot(path, CONSOLE)}" style="position: absolute; width: 1440px; left: ${-left}px; top: ${-top}px"></div>`, file)
-await cut('screenshots/web/14-control.png', 'docs/assets/reach.png', 248, 138, 1176, 560)
-await cut('screenshots/web/21-files.png', 'docs/assets/files.png', 248, 338, 1176, 500)
+const cut = (path, file, left, top, width, height, wide = CONSOLE) => draw(`<div id="c" style="position: relative; width: ${width}px; height: ${height}px;
+  overflow: hidden; border-radius: 14px"><img src="${shot(path, wide)}" style="position: absolute; width: ${wide / 2}px; left: ${-left}px; top: ${-top}px"></div>`, file)
+await cut('screenshots/web/14-control.png', 'docs/assets/reach.png', 0, 0, 1238, 640, SESSION)
+await cut('screenshots/web/21-files.png', 'docs/assets/files.png', 0, 0, 1238, 600, SESSION)
 await cut('screenshots/web/08-audit.png', 'docs/assets/know.png', 248, 90, 1176, 440)
 
 // Two pictures next to each other, each in a half of 555 pixels, from its own top down.
@@ -90,7 +91,7 @@ await pair('docs/assets/add.png', 300, [appWindow('screenshots/desktop/linux/02-
 await pair('docs/assets/decide.png', 274, [appWindow('screenshots/desktop/linux/03-connected.png'), appWindow('screenshots/desktop/linux/05-request.png', QUESTION)])
 
 // The website: a computer in use on the web page, whole. Its page draws the corners itself.
-await draw(`<div id="c" style="width: 1152px; height: 720px; overflow: hidden"><img src="${shot('screenshots/web/14-control.png', CONSOLE)}" style="display: block; width: 1152px"></div>`,
+await draw(`<div id="c" style="width: 1152px; height: 720px; overflow: hidden"><img src="${shot('screenshots/web/14-control.png', SESSION)}" style="display: block; width: 1152px"></div>`,
   'Website/screenshots/console-overview.png')
 
 await browser.close()

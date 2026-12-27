@@ -1,6 +1,6 @@
 # Screenshots
 
-All pictures show version 0.11.0. First the real web page, running in the built image. The devices are simulated by a test tool.
+All pictures show version 0.12.0. First the real web page, running in the built image. The devices are simulated by a test tool.
 
 | | |
 |---|---|
@@ -18,7 +18,9 @@ Using a computer from the browser. The picture is a drawn test pattern sent by a
 
 | | |
 |---|---|
-| ![Controlling a computer from the browser, with buttons for keys, text, the clipboard, files, sound and full screen](../screenshots/web/14-control.png) | ![The files of that computer below its screen, with Download and Send files here](../screenshots/web/21-files.png) |
+| ![A computer in a window of its own, with a bar for files, clipboard, keys, sound and full screen](../screenshots/web/14-control.png) | ![Its files beside the screen, with Download, Send files and Send a folder](../screenshots/web/21-files.png) |
+| ![After a file was dropped on the screen: the list of what was sent](../screenshots/web/23-dropped.png) | ![Your profile: name, picture and email address](../screenshots/web/25-profile.png) |
+| ![Settings: the mail server](../screenshots/web/24-email.png) | |
 
 On a phone:
 
