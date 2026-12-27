@@ -5,7 +5,8 @@
 # what the installed one is.
 #
 # What it shows: a version that cannot reach the server is tried and not installed, and the
-# app goes on; one that works is tried, installed and started, with the same identity.
+# app goes on; one that works is tried, installed and started, with the same identity. And after
+# both the app starts again only once it has ended: two copies at a time are two icons in the Dock.
 # It uses development copies ("Remvanta Dev") in a folder of their own, a throwaway server
 # and a key made for the run. An installed Remvanta is not touched.
 #
@@ -115,6 +116,25 @@ start() { # test file's last line, extra options of open
     open -n -g "$APP" --env REMVANTA_STATE_DIR="$WORK/state" --env REMVANTA_UPDATE_FEED="http://127.0.0.1:$FEED/latest.json" \
         --env REMVANTA_UPDATE_KEY="$PUBLIC" --env REMVANTA_TRIAL_TEST="$WORK/trial-test" "$@"
 }
+# The most copies of the app that ran at one time, looked at ten times a second. The trial runs from another folder.
+watch() {
+    echo 0 >"$WORK/most"
+    (
+        most=0
+        while [ -e "$WORK/most" ]; do
+            now=$(pgrep -f "^$APP/" | wc -l | tr -d ' ')
+            [ "$now" -le "$most" ] || { most=$now; echo "$most" >"$WORK/most"; }
+            sleep 0.1
+        done
+    ) &
+}
+one_copy() {
+    most=$(cat "$WORK/most")
+    rm -f "$WORK/most"
+    # The old version does the restart, and those before 0.13.0 did it with a second copy.
+    [ -n "${REMVANTA_E2E_OLD_APP:-}" ] || [ "$most" = 1 ] || fail "$most copies of the app ran at the same time when it started again"
+    echo "    copies at a time: $most"
+}
 version() { plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist"; }
 is_new() { [ "$(version)" = 99.0.0 ]; }
 saved() { cat "$WORK/state/device."*key | shasum; grep device_id "$WORK/state/identity.json"; }
@@ -131,11 +151,15 @@ SAVED=$(saved)
 pass "the app is added to a server at $ADDRESS"
 
 echo '{"automatic_updates":true,"install_updates_alone":true}' >"$WORK/state/app.json"
-start "break offline" --args --background
+# With its window open, as when a person presses "Restart to update".
+start "break offline"
+sleep 2
+watch
 within 90 grep -q "99.0.0 does not work on this computer and is not installed: it did not connect" "$LOG" || fail "a version that cannot reach the server was not found to be broken"
 sleep 8
 [ "$(version)" = "$OLD" ] || fail "a version that cannot reach the server was installed"
 [ -n "$(ours)" ] || fail "the app did not go on"
+one_copy
 [ "$(saved)" = "$SAVED" ] || fail "the trial changed what the Mac saved"
 [ ! -e "$WORK/state/trial" ] || fail "the trial left its folder"
 stop
@@ -143,10 +167,13 @@ pass "a version that cannot reach the server is not installed, and the app goes 
 
 rm -f "$WORK/state/trial.json"
 start "" --args --background
+sleep 2
+watch
 within 90 is_new || fail "a version that works was not installed"
 within 30 grep -q "Remvanta 99.0.0 starting" "$LOG" || fail "the new version did not start"
 sleep 5
 [ -n "$(ours)" ] || fail "the new version is not running"
+one_copy
 [ "$(saved)" = "$SAVED" ] || fail "the update changed who this Mac is"
 codesign --verify --strict "$APP" || fail "the installed app's signature does not hold"
 pass "a version that works reached the server from its trial, was installed and started"

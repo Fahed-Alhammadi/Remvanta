@@ -261,10 +261,10 @@ fn install(app: &AppHandle, alone: bool) {
         }
     }
     // The core was stopped for the trial, so this version starts again too when it stays.
-    start_again(app, replaced)
+    start_again(app, replaced, show)
 }
 
-fn start_again(app: &AppHandle, replaced: bool) {
+fn start_again(app: &AppHandle, replaced: bool, show: bool) {
     // On a system without FUSE the package unpacks itself to run and waits for the app. Some
     // remove that folder afterwards, and the same package would unpack itself into the same
     // one: it is started once the one around this app has ended.
@@ -281,7 +281,12 @@ fn start_again(app: &AppHandle, replaced: bool) {
             return app.exit(0);
         }
     }
-    let _ = replaced;
+    // Tauri's restart opens a second copy beside this one, and the Dock shows two.
+    #[cfg(target_os = "macos")]
+    if crate::relaunch::once_ended(!show) {
+        return app.exit(0);
+    }
+    let _ = (replaced, show);
     app.restart()
 }
 

@@ -150,7 +150,7 @@ pub fn own_bundle_replaceable(program: &std::path::Path) -> bool {
     bundle_of(program).is_some_and(|bundle| writable(bundle) && bundle.parent().is_some_and(writable))
 }
 
-fn bundle_of(program: &std::path::Path) -> Option<&std::path::Path> {
+pub fn bundle_of(program: &std::path::Path) -> Option<&std::path::Path> {
     if program.components().any(|part| part.as_os_str() == "AppTranslocation") {
         return None;
     }

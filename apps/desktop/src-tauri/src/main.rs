@@ -13,6 +13,8 @@ mod mac;
 mod panel;
 mod paths;
 mod pipe;
+#[cfg(unix)]
+mod relaunch;
 mod service;
 mod settings;
 mod shell;

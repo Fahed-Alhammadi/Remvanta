@@ -13,6 +13,8 @@ looks only every six hours, so that can take a while.
 hand there: download the AppImage, then `chmod +x Remvanta-0.13.0-x86_64.AppImage` and `sudo ./Remvanta-0.13.0-x86_64.AppImage service-setup`. The PC stays added. Windows needs only
 about 4 Mbit/s.
 
+On a Mac the second icon in the Dock can appear one more time with this update, because the old version does the restart. Quit Remvanta and open it again.
+
 New on the computers:
 
 - **A click on the icon opens a small panel** instead of a plain menu, with the left and the right button. It says whether the computer can be reached and who is
@@ -28,6 +30,7 @@ Changed:
 
 Fixed:
 
+- On a Mac the app showed a second icon in the Dock after an update, until it was closed and opened again. Now it starts again only once the old one has ended.
 - The service could not download a new version over a slow line: after 30 seconds it gave up. The Linux package is over 100 MB.
 
 ## 0.12.0 (2026-12-27)
