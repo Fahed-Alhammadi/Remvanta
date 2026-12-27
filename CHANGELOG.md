@@ -2,6 +2,12 @@
 
 Newest first.
 
+## 0.13.1 (2026-12-27)
+
+The programs are the same as in 0.13.0. This version was published to check on real computers that the service of 0.13.0 finds and installs a new version by itself.
+
+**Before you update:** nothing to do. Read the notes of 0.13.0 when you come from an older version.
+
 ## 0.13.0 (2026-12-27)
 
 **A panel beside the icon in the menu bar or the tray. PCs with the service update themselves sooner.**

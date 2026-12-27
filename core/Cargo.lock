@@ -2068,7 +2068,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "remvanta-agent"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "anyhow",
  "libwebrtc",
@@ -2080,7 +2080,7 @@ dependencies = [
 
 [[package]]
 name = "remvanta-engine"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "anyhow",
  "arboard",
@@ -2113,7 +2113,7 @@ dependencies = [
 
 [[package]]
 name = "remvanta-protocol"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "base64 0.23.1",
  "ed25519-dalek",
