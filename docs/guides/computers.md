@@ -62,6 +62,11 @@ Do this once at each computer you want to reach. After that nobody needs to be t
 A click on the icon there opens a small panel: whether the computer can be reached, who is connected, and buttons for the web page, access, files and the code to
 compare. A double click opens the window. On GNOME the icon has a short menu.
 
+<p align="center">
+  <img src="../../screenshots/desktop/linux/09-panel.png" width="360" alt="The panel: this computer is connected and can be used with nobody here, with the buttons Web page, Access on, Files on and Code, and below them Open and Quit">
+  <img src="../../screenshots/desktop/linux/10-panel-used.png" width="360" alt="The panel while somebody is connected: the name of the computer it comes from, and a button Stop">
+</p>
+
 Then choose **Connect** beside the computer on the web page. The app only shares the computer it runs on. You use your computers from the web page.
 
 ## Ready to be reached

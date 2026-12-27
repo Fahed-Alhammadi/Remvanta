@@ -19,6 +19,9 @@ Said plainly, because remote control software has to be trusted.
   moves the mouse to its buttons): adding the computer with the server's address and the code, the question
   and the banner, pointer, keys and clipboard text from far, the switch for access, a person's old sign-in that is ended, Settings,
   About, the start-up entry, and updates ([`scripts/e2e-desktop.sh`](../scripts/e2e-desktop.sh)).
+- The icon and its panel. On Linux with a stand-in for the tray of KDE and GNOME ([`scripts/e2e-tray.sh`](../scripts/e2e-tray.sh)): both buttons, the
+  double click, Escape, the short menu, a tray that starts again; and with a computer that is used from far: who is connected, Stop, access off and on. On a
+  Mac and on Windows 11 by scripts that move the real mouse to the real icon, on one screen without scaling, by hand and not in CI.
 - The Linux service: in containers ([`scripts/e2e-linux-service.sh`](../scripts/e2e-linux-service.sh): hand-over,
   control with nobody asked, banner, question, clipboard, files, a pretend screen of a normal user), and on
   a small virtual PC with a real sign-in screen ([`scripts/e2e-linux-pc.sh`](../scripts/e2e-linux-pc.sh), by
@@ -86,6 +89,8 @@ Said plainly, because remote control software has to be trusted.
   a TPM key was not moved over as a whole; the key part was tested alone.
 - On a Mac: its real screen, mouse and keyboard used from far were only tried by a person, with versions before 0.11.0. Not tried: the
   permission buttons pressed by a person, and starting at sign-in.
+- The panel beside the icon on a second screen, on a screen with scaling, with a larger text size on Windows, with a bar at the side or top on
+  Windows, and in a real KDE or GNOME.
 - The app on a real Linux desktop (GNOME, KDE), on Wayland, or with a real graphics card.
 - A new version whose fault shows only later. The trial does not see it.
 - Sound heard from real speakers, and a host with two

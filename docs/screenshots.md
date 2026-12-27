@@ -36,6 +36,7 @@ The app, a development build on a virtual screen in a Linux container. It looks 
 | ![The first page of the app, which asks for the server's address](../screenshots/desktop/linux/01-first-page.png) | ![The app waits to be accepted and shows a code](../screenshots/desktop/linux/02-waiting.png) |
 | ![The computer is connected to its server, with the switches for access and for files](../screenshots/desktop/linux/03-connected.png) | ![The question a computer shows when someone asks to connect and its switch is off](../screenshots/desktop/linux/05-request.png) |
 | ![Settings with the update switches](../screenshots/desktop/linux/06-settings.png) | ![About Remvanta with its version](../screenshots/desktop/linux/07-about.png) |
+| ![The panel beside the icon: the computer is connected, with buttons for the web page, access, files and the code](../screenshots/desktop/linux/09-panel.png) | ![The panel while somebody is connected, with their name and Stop](../screenshots/desktop/linux/10-panel-used.png) |
 
 On a Mac:
 
