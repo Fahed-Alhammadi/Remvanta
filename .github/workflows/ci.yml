@@ -385,11 +385,29 @@ jobs:
         run: cargo install cargo-audit --locked
       - name: Rust (cargo audit)
         if: always()
-        run: cargo audit --file core/proof/Cargo.lock && cargo audit --file core/Cargo.lock && cargo audit --file apps/desktop/src-tauri/Cargo.lock
+        # One exception, for the desktop app only: scripts/zbus-exception.sh says why, and when it has to go.
+        run: |
+          cargo audit --file core/proof/Cargo.lock
+          cargo audit --file core/Cargo.lock
+          cargo audit --file apps/desktop/src-tauri/Cargo.lock --ignore RUSTSEC-2026-0724
+      - name: The exception is still needed
+        if: always()
+        run: sh scripts/zbus-exception.sh needed
       - name: Desktop app pages (pnpm audit)
         if: always()
         working-directory: apps/desktop
         run: pnpm audit
+      - name: Say when Tauri has the repaired zbus
+        if: always() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sh scripts/zbus-exception.sh repaired || exit 0
+          title="Tauri has the repaired zbus: remove the audit exception"
+          if [ -z "$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "$title in:title" --json number --jq '.[0].number')" ]; then
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" \
+              --body "Both parts are out with it. Update tauri-plugin-single-instance and tauri-plugin-opener, then follow scripts/zbus-exception.sh."
+          fi
       - name: Open an issue on a scheduled failure
         if: failure() && github.event_name == 'schedule'
         env:

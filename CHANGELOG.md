@@ -33,6 +33,11 @@ Fixed:
 - On a Mac the app showed a second icon in the Dock after an update, until it was closed and opened again. Now it starts again only once the old one has ended.
 - The service could not download a new version over a slow line: after 30 seconds it gave up. The Linux package is over 100 MB.
 
+Known:
+
+- On Linux two parts of Tauri still use a version of the zbus library with a known fault (RUSTSEC-2026-0724), as in 0.12.0. A program that already runs as the same person could keep the app
+  from showing its window when it is started a second time. It gives nobody access. There is no repaired version of these parts yet.
+
 ## 0.12.0 (2026-12-27)
 
 **Each computer in a window of its own. Drop files and folders on its screen.**
