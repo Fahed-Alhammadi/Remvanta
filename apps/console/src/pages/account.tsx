@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { api } from "../api";
-import type { AppSignIn, Passkey, PasskeyOptions, Viewer } from "../api";
+import type { AppSignIn, Passkey, PasskeyOptions, User, Viewer } from "../api";
+import { Avatar, squarePicture } from "../avatar";
 import { dateTime, relativeTime } from "../format";
 import { useLoad } from "../hooks";
 import { createPasskey, passkeysAvailable } from "../passkey";
@@ -44,10 +45,9 @@ export function Account() {
       </PageHead>
       <section className="panel" aria-labelledby="profile">
         <div className="panel-head"><h2 id="profile">Profile</h2></div>
+        <Profile />
         <dl className="facts">
-          <dt>Name</dt><dd>{displayName(user)}</dd>
           <dt>Username</dt><dd>{user.username}</dd>
-          {user.email && <><dt>Email</dt><dd>{user.email}</dd></>}
           <dt>Role</dt><dd>{roleNames[user.role]}</dd>
           <dt>Member since</dt><dd className="num">{dateTime(user.created_at)}</dd>
         </dl>
@@ -80,6 +80,69 @@ export function Account() {
         </Dialog>
       )}
     </>
+  );
+}
+
+function Profile() {
+  const { user, refresh } = useSession();
+  const toast = useToast();
+  const mine = { first_name: user.first_name ?? "", last_name: user.last_name ?? "", email: user.email ?? "" };
+  const [draft, setDraft] = useState(mine);
+  const pick = useRef<HTMLInputElement>(null);
+  const { busy, error, run } = useAction();
+  const picture = useAction();
+  const [unreadable, setUnreadable] = useState("");
+  const changed = JSON.stringify(draft) !== JSON.stringify(mine);
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    if (await run(async () => {
+      const now = await api.patch<User>("/account", draft);
+      setDraft({ first_name: now.first_name ?? "", last_name: now.last_name ?? "", email: now.email ?? "" });
+      await refresh();
+    })) toast("Profile saved");
+  };
+  const setPicture = async (file: File | undefined) => {
+    if (!file) return;
+    setUnreadable("");
+    let small: Blob;
+    try {
+      small = await squarePicture(file);
+    } catch (e) {
+      return setUnreadable((e as Error).message);
+    }
+    if (await picture.run(async () => { await api.put("/account/picture", small); await refresh(); })) toast("Picture saved");
+  };
+  const removePicture = async () => {
+    if (await picture.run(async () => { await api.delete("/account/picture"); await refresh(); })) toast("Picture removed");
+  };
+  return (
+    <form className="panel-body stack" onSubmit={(e) => void save(e)} noValidate>
+      <div className="row">
+        <Avatar user={user} large />
+        <div className="stack-sm">
+          <strong>{displayName(user)}</strong>
+          <div className="row-wrap">
+            <input ref={pick} type="file" accept="image/png,image/jpeg,image/webp" hidden onChange={(e) => { void setPicture(e.target.files?.[0]); e.target.value = ""; }} />
+            <Button compact busy={picture.busy} onClick={() => pick.current?.click()}>{user.picture ? "Change picture" : "Add a picture"}</Button>
+            {user.picture && <Button compact variant="tertiary" disabled={picture.busy} onClick={() => void removePicture()}>Remove picture</Button>}
+          </div>
+        </div>
+      </div>
+      {unreadable && <p className="error" role="alert">{unreadable}</p>}
+      <FormError error={picture.error} />
+      <FormError error={error && Object.keys(error.fields).length === 0 ? error : undefined} />
+      <div className="form-grid">
+        <Field label="First name" error={error?.fields.first_name}><input className="input" value={draft.first_name} maxLength={64} autoComplete="given-name" onChange={(e) => setDraft({ ...draft, first_name: e.target.value })} /></Field>
+        <Field label="Last name" error={error?.fields.last_name}><input className="input" value={draft.last_name} maxLength={64} autoComplete="family-name" onChange={(e) => setDraft({ ...draft, last_name: e.target.value })} /></Field>
+      </div>
+      <Field label="Email" hint="You can sign in with it. A link for a new password goes there." error={error?.fields.email}>
+        <input className="input" type="email" value={draft.email} maxLength={254} autoComplete="email" onChange={(e) => setDraft({ ...draft, email: e.target.value })} />
+      </Field>
+      <div className="row">
+        <Button variant="primary" type="submit" busy={busy} disabled={!changed}>Save</Button>
+        {changed && <Button variant="tertiary" onClick={() => setDraft(mine)}>Discard changes</Button>}
+      </div>
+    </form>
   );
 }
 

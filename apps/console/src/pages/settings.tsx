@@ -1,11 +1,11 @@
 import { useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { ApiError, api } from "../api";
-import type { Backup, BackupList, Overview, Settings as AllSettings } from "../api";
+import type { Backup, BackupList, EmailSettings, Overview, Settings as AllSettings } from "../api";
 import { dateTime, fileSize } from "../format";
 import { useLoad } from "../hooks";
 import { useSession } from "../session";
-import { Badge, Button, Check, Empty, Field, FormError, LoadError, PageHead, useAction, useToast } from "../ui";
+import { Badge, Button, Check, Empty, Field, FormError, Link, LoadError, PageHead, useAction, useToast } from "../ui";
 
 type Section = keyof AllSettings;
 
@@ -35,6 +35,12 @@ export function Settings() {
                 </dl>
               </>
             )}
+          </SectionForm>
+
+          <SectionForm name="email" title="Email" value={data.email} onSaved={() => { settings.reload(); void refresh(); }} after={<TestEmail on={data.email.host !== ""} />}
+            body={({ password_set: _, ...v }) => v}
+            status={data.email.host ? <Badge tone="success" icon="check">On</Badge> : <Badge tone="neutral" icon="info">Off</Badge>}>
+            {(v, set, errors) => <EmailFields v={v} set={set} errors={errors} />}
           </SectionForm>
 
           <SectionForm name="devices" title="Adding computers" value={data.devices} onSaved={settings.reload}>
@@ -105,8 +111,10 @@ export function Settings() {
 }
 
 /** One section of the settings: its own form, its own Save, its own revision. */
-function SectionForm<K extends Section>({ name, title, value, status, after, onSaved, children }: {
+function SectionForm<K extends Section>({ name, title, value, status, after, body: toBody, onSaved, children }: {
   name: K; title: string; value: AllSettings[K]; status?: ReactNode; after?: ReactNode; onSaved: () => void;
+  /** What is sent, where that is not all that is shown. */
+  body?: (draft: Omit<AllSettings[K], "revision">) => object;
   children: (draft: AllSettings[K], set: (changes: Partial<AllSettings[K]>) => void, errors: Record<string, string>) => ReactNode;
 }) {
   const [draft, setDraft] = useState(value);
@@ -122,7 +130,7 @@ function SectionForm<K extends Section>({ name, title, value, status, after, onS
   const save = async (e: FormEvent) => {
     e.preventDefault();
     const { revision: _, ...body } = draft;
-    if (await run(async () => { await api.put(`/settings/${name}`, body, { "If-Match": String(value.revision) }); })) {
+    if (await run(async () => { await api.put(`/settings/${name}`, toBody ? toBody(body) : body, { "If-Match": String(value.revision) }); })) {
       toast(`${title} saved`);
       onSaved();
     }
@@ -143,6 +151,64 @@ function SectionForm<K extends Section>({ name, title, value, status, after, onS
       </form>
       {after}
     </section>
+  );
+}
+
+const ports = { tls: 465, starttls: 587, none: 25 };
+
+function EmailFields({ v, set, errors }: { v: EmailSettings; set: (changes: Partial<EmailSettings>) => void; errors: Record<string, string> }) {
+  return (
+    <>
+      <p className="muted">With a mail server this server can send invitations, and a link when somebody forgot the password. Leave the mail server empty to turn it off.</p>
+      <Field label="Mail server (SMTP)" error={errors.host}>
+        <input className="input" value={v.host} maxLength={253} spellCheck={false} autoCapitalize="none" placeholder="smtp.example.com"
+          onChange={(e) => set({ host: e.target.value.trim(), ...(v.address ? {} : { address: window.location.origin }) })} />
+      </Field>
+      {v.host && (
+        <>
+          <div className="form-grid">
+            <Field label="Encryption" error={errors.security}>
+              <select className="select" value={v.security} onChange={(e) => {
+                const security = e.target.value as EmailSettings["security"];
+                set({ security, ...(Object.values(ports).includes(v.port) ? { port: ports[security] } : {}) });
+              }}>
+                <option value="starttls">STARTTLS (usual)</option><option value="tls">TLS from the start</option><option value="none">None, without a password</option>
+              </select>
+            </Field>
+            <Field label="Port" error={errors.port}>
+              <input className="input number" type="number" inputMode="numeric" min={1} max={65535} value={Number.isNaN(v.port) ? "" : v.port} onChange={(e) => set({ port: e.target.value === "" ? NaN : Math.trunc(Number(e.target.value)) })} />
+            </Field>
+            <Field label="Username" error={errors.username}>
+              <input className="input" value={v.username} maxLength={254} spellCheck={false} autoCapitalize="none" autoComplete="off" onChange={(e) => set({ username: e.target.value })} />
+            </Field>
+            <Field label="Password" error={errors.password} hint={v.password_set ? "One is stored. Type a new one to replace it." : "Many mail services want an app password here."}>
+              <input className="input" type="password" value={v.password ?? ""} maxLength={1024} autoComplete="new-password" onChange={(e) => set({ password: e.target.value || undefined })} />
+            </Field>
+          </div>
+          <Field label="Sender" hint="An address, or a name and an address." error={errors.from}>
+            <input className="input" value={v.from} maxLength={254} spellCheck={false} placeholder="Remvanta <remvanta@example.com>" onChange={(e) => set({ from: e.target.value })} />
+          </Field>
+          <Field label="Address of this server" hint="Links in emails begin with it." error={errors.address}>
+            <input className="input" value={v.address} maxLength={300} spellCheck={false} autoCapitalize="none" onChange={(e) => set({ address: e.target.value.trim() })} />
+          </Field>
+        </>
+      )}
+    </>
+  );
+}
+
+function TestEmail({ on }: { on: boolean }) {
+  const { user } = useSession();
+  const toast = useToast();
+  const { busy, error, run } = useAction();
+  if (!on) return null;
+  return (
+    <div className="panel-part stack-sm">
+      <FormError error={error} />
+      {user.email
+        ? <div className="row-wrap"><Button busy={busy} onClick={() => void run(async () => { const { to } = await api.post<{ to: string }>("/settings/email/test"); toast(`A test went to ${to}`); })}>Send a test</Button><span className="muted small">It goes to {user.email}, with what is saved.</span></div>
+        : <p className="muted">To send a test, add your email address on your <Link to="/account" className="link">Account page</Link>.</p>}
+    </div>
   );
 }
 

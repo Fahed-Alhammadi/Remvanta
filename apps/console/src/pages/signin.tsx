@@ -63,8 +63,28 @@ export function SignIn({ info, onState }: { info: ServerInfo; onState: (s: AuthS
         <Button variant="primary" type="submit" busy={busy && !withPasskey} disabled={!identifier || !password || busy}>Sign in</Button>
         {passkeysAvailable() && <Button icon="lock" busy={withPasskey} disabled={busy} onClick={() => void passkey()}>Use a passkey</Button>}
       </form>
+      {info.sends_email && <Forgot identifier={identifier} />}
       <WayBackIn />
     </AuthCard>
+  );
+}
+
+/** Asks for a link by email. The answer never says whether there is such a person here. */
+function Forgot({ identifier }: { identifier: string }) {
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [sent, setSent] = useState(false);
+  const { busy, error, run } = useAction();
+  if (!open) return <div><button type="button" className="link" onClick={() => { setName(identifier); setOpen(true); }}>Forgot your password?</button></div>;
+  if (sent) return <p role="status">If there is an account with an email address for that name, a link is on its way. It works for 30 minutes.</p>;
+  return (
+    <form onSubmit={(e) => { e.preventDefault(); void run(async () => { await api.post("/auth/forgot", { identifier: name }); setSent(true); }); }}>
+      <FormError error={error} />
+      <Field label="Your username or email" hint="We send you a link to choose a new password.">
+        <input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={254} autoCapitalize="none" spellCheck={false} autoFocus required />
+      </Field>
+      <Button type="submit" busy={busy} disabled={!name.trim()}>Send me a link</Button>
+    </form>
   );
 }
 
@@ -234,10 +254,10 @@ export function AcceptInvitation({ info }: { info?: ServerInfo }) {
 }
 
 /**
- * Opened from the link that `remvanta reset-owner` prints on the server. As with an invitation the token is after the #.
+ * Opened from the link that `remvanta reset-owner` prints on the server, or from the one in an email. As with an invitation the token is after the #.
  * It is taken out of the address at once, so it does not stay in the browser's history.
  */
-export function ResetOwner({ info }: { info?: ServerInfo }) {
+export function ResetOwner({ info, byEmail }: { info?: ServerInfo; byEmail?: boolean }) {
   const [token, setToken] = useState(() => window.location.hash.slice(1));
   const [password, setPassword] = useState("");
   const [again, setAgain] = useState("");
@@ -249,7 +269,7 @@ export function ResetOwner({ info }: { info?: ServerInfo }) {
       const given = window.location.hash.slice(1);
       if (!given) return;
       setToken(given);
-      window.history.replaceState(null, "", "/reset");
+      window.history.replaceState(null, "", byEmail ? "/new-password" : "/reset");
     };
     take();
     // A newer link opened in the same tab changes only what is after the #, which loads nothing.
@@ -261,14 +281,14 @@ export function ResetOwner({ info }: { info?: ServerInfo }) {
   const submit = (e: FormEvent) => {
     e.preventDefault();
     void run(async () => {
-      await api.post("/owner-reset", { token, password });
+      await api.post(byEmail ? "/auth/reset" : "/owner-reset", { token, password });
       setDone(true);
     });
   };
   if (done) {
     return (
       <AuthCard info={info} title="Your password is set">
-        <p>Sign in with your username and the new password. Then you set up your second step.</p>
+        <p>Sign in with your username and the new password.{byEmail ? "" : " Then you set up your second step."}</p>
         {/* A full load: whoever was signed in here before is signed out now. */}
         <Button variant="primary" onClick={() => window.location.assign("/")}>Go to sign in</Button>
       </AuthCard>
@@ -277,7 +297,7 @@ export function ResetOwner({ info }: { info?: ServerInfo }) {
   if (token.length < 20) {
     return (
       <AuthCard info={info} title="This link is not complete">
-        <p>Open the full link that the server printed. For a new one, run the command again.</p>
+        <p>{byEmail ? "Open the full link from the email. For a new one, choose \"Forgot your password?\" on the sign-in page." : "Open the full link that the server printed. For a new one, run the command again."}</p>
         <Button onClick={() => window.location.assign("/")}>Go to sign in</Button>
       </AuthCard>
     );
@@ -285,7 +305,7 @@ export function ResetOwner({ info }: { info?: ServerInfo }) {
   return (
     <AuthCard info={info} title="Set a new password">
       <form onSubmit={submit}>
-        <p>This signs you out everywhere and removes your passkeys, authenticator and recovery codes. You set up a new second step next.</p>
+        <p>{byEmail ? "This signs you out everywhere. Your second step stays as it is." : "This signs you out everywhere and removes your passkeys, authenticator and recovery codes. You set up a new second step next."}</p>
         <FormError error={error && !error.fields.password ? error : undefined} />
         <Field label="New password" hint="At least 12 characters." error={error?.fields.password}>
           <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" minLength={12} autoFocus />

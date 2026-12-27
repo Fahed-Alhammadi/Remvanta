@@ -9,7 +9,7 @@ import { displayName, useSession } from "../session";
 import { Badge, Button, Check, CopyButton, Dialog, Empty, LoadError, MoreRows, PageHead, SkeletonRows, StaleNote } from "../ui";
 
 const events = [
-  "auth.login", "auth.mfa", "auth.step_up", "account.mfa_enabled", "account.password_changed",
+  "auth.login", "auth.mfa", "auth.step_up", "auth.reset_link", "auth.reset", "account.mfa_enabled", "account.password_changed", "account.email_changed",
   "viewer.registered", "session.requested", "session.unattended", "session.approved", "session.clipboard", "session.file", "session.declined", "session.connected", "session.ended", "session.expired", "session.failed", "session.revoked",
   "device.enrolled", "device.updated", "device.revoked", "device.left", "enrollment.created",
   "group.created", "group.updated", "group.deleted", "group.members_changed", "policy.created", "policy.updated",

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { ApiError, api, onUnauthenticated, setCsrfToken, signedOutAnyway } from "./api";
 import type { AuthState, ServerInfo } from "./api";
-import { initials } from "./format";
+import { Avatar } from "./avatar";
 import { Icon, Mark } from "./icons";
 import { Account } from "./pages/account";
 import { Audit } from "./pages/audit";
@@ -96,6 +96,7 @@ export function App() {
 
   if (path === "/invite") return <AcceptInvitation info={info} />;
   if (path === "/reset") return <ResetOwner info={info} />;
+  if (path === "/new-password") return <ResetOwner info={info} byEmail />;
   if (failed) {
     return (
       <main className="auth">
@@ -193,7 +194,7 @@ function Shell({ context }: { context: SessionContext }) {
           ))}
         </nav>
         <Link to="/account" className="account-link" current={path === "/account"} onNavigate={() => setNavOpen(false)}>
-          <span className="avatar" aria-hidden="true">{initials(displayName(user))}</span>
+          <Avatar user={user} />
           <span className="grow">
             <span className="account-name" title={displayName(user)}>{displayName(user)}</span>
             <span className="muted small">{roleNames[user.role]}</span>

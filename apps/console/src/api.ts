@@ -8,11 +8,11 @@ export type SessionState =
   | "ENDED" | "DECLINED" | "EXPIRED" | "FAILED" | "REVOKED";
 
 export interface User {
-  id: string; username: string; email?: string; display_name?: string; role: Role;
+  id: string; username: string; email?: string; first_name?: string; last_name?: string; display_name?: string; picture?: number; role: Role;
   status: "active" | "invited" | "disabled"; mfa_enabled: boolean; created_at: string; last_active_at?: string;
 }
 export interface AuthState { status: "authenticated" | "mfa_required" | "mfa_setup_required"; csrf_token?: string; verified_at?: string; user?: User }
-export interface ServerInfo { name: string; version: string; organization: string; protocol: number; min_supported_protocol: number; setup_complete: boolean }
+export interface ServerInfo { name: string; version: string; organization: string; protocol: number; min_supported_protocol: number; setup_complete: boolean; sends_email?: boolean }
 export interface Policy {
   id: string; name: string; revision: number; allowed_capabilities: Capability[]; unattended_allowed: boolean;
   browser_unattended_allowed: boolean; unattended_clipboard_allowed: boolean; max_session_seconds: number; approval_timeout_seconds: number; group_count: number;
@@ -58,6 +58,11 @@ export interface Passkey { id: string; name: string; created_at: string; last_us
 export interface PasskeyOptions { ceremony_id: string; options: Record<string, unknown> }
 export interface Viewer { id: string; name: string; created_at: string; last_seen_at?: string | null }
 export interface AppSignIn { id: string; app_name: string; created_at: string; last_used_at: string; expires_at: string }
+export interface EmailSettings {
+  host: string; port: number; security: "tls" | "starttls" | "none"; username: string; from: string; address: string; password_set: boolean; revision: number;
+  /** Only what was typed just now. The server never sends it back. */
+  password?: string;
+}
 export interface Settings {
   general: { organization_name: string; revision: number };
   security: { session_idle_minutes: number; session_max_days: number; sign_in_attempts: number; sign_in_window_minutes: number; step_up_minutes: number; revision: number };
@@ -65,6 +70,7 @@ export interface Settings {
   retention: { audit_days: number; session_days: number; revision: number };
   backup: { automatic: boolean; keep: number; revision: number };
   devices: { allow_requests: boolean; revision: number };
+  email: EmailSettings;
 }
 export interface Backup { name: string; kind: "auto" | "manual" | "update"; size_bytes: number; created_at: string }
 export interface BackupList { items: Backup[]; available: boolean; folder: string }
@@ -101,7 +107,10 @@ export async function request<T>(method: string, path: string, body?: unknown, h
   const init: RequestInit = { method, credentials: "same-origin", headers: { Accept: "application/json", ...headers } };
   if (method !== "GET") {
     (init.headers as Record<string, string>)["X-CSRF-Token"] = csrfToken;
-    if (body !== undefined) {
+    if (body instanceof Blob) {
+      (init.headers as Record<string, string>)["Content-Type"] = body.type;
+      init.body = body;
+    } else if (body !== undefined) {
       (init.headers as Record<string, string>)["Content-Type"] = "application/json";
       init.body = JSON.stringify(body);
     }

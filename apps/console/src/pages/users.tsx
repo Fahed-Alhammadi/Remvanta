@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api } from "../api";
+import { Avatar } from "../avatar";
 import type { Role, User } from "../api";
 import { dateTime, relativeTime } from "../format";
 import { useLoad } from "../hooks";
@@ -52,7 +53,7 @@ export function Users() {
                   const [tone, icon, label] = statusBadge[u.status];
                   return (
                     <tr key={u.id}>
-                      <td><span className="primary-text">{displayName(u)}{u.id === me.id && <span className="muted"> (you)</span>}</span><div className="muted small">{u.username}{u.email ? `, ${u.email}` : ""}</div></td>
+                      <td><div className="row"><Avatar user={u} /><div><span className="primary-text">{displayName(u)}{u.id === me.id && <span className="muted"> (you)</span>}</span><div className="muted small">{u.username}{u.email ? `, ${u.email}` : ""}</div></div></div></td>
                       <td data-label="Role">{roleNames[u.role]}</td>
                       <td data-label="Status"><Badge tone={tone} icon={icon}>{label}</Badge></td>
                       <td data-label="Two-step">{u.mfa_enabled ? "On" : "Off"}</td>
@@ -104,18 +105,23 @@ function RoleSelect({ value, onChange }: { value: Role; onChange: (r: Role) => v
 function Invite({ onClose }: { onClose: () => void }) {
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
-  const [name, setName] = useState("");
+  const [first, setFirst] = useState("");
+  const [last, setLast] = useState("");
+  const sends = useSession().info.sends_email === true;
   const [role, setRole] = useState<Role>("technician");
-  const [made, setMade] = useState<{ user: User; invitation_token: string; expires_at: string }>();
+  const [made, setMade] = useState<{ user: User; invitation_token: string; expires_at: string; emailed: boolean; email_problem?: string }>();
   const { busy, error, run } = useAction();
   const invite = () => run(async () => {
-    setMade(await api.post("/users", { username: username.trim().toLowerCase(), role, ...(email.trim() ? { email: email.trim() } : {}), ...(name.trim() ? { display_name: name.trim() } : {}) }));
+    setMade(await api.post("/users", { username: username.trim().toLowerCase(), role, ...(email.trim() ? { email: email.trim() } : {}), first_name: first, last_name: last }));
   });
   if (made) {
     const link = `${window.location.origin}/invite#${made.invitation_token}`;
     return (
       <Dialog title="Invitation created" onClose={onClose} footer={<Button variant="primary" onClick={onClose}>Done</Button>}>
-        <p>Send this link to <strong>{displayName(made.user)}</strong> yourself. This server does not send email. They open it and choose a password.</p>
+        {made.emailed
+          ? <p>The link went to <strong>{made.user.email}</strong>. You can also send it yourself. They open it and choose a password.</p>
+          : <p>Send this link to <strong>{displayName(made.user)}</strong> yourself. They open it and choose a password.</p>}
+        {made.email_problem && <div className="banner warning" role="alert"><span>It could not be sent by email. {made.email_problem}</span></div>}
         <div className="secret"><span className="value long grow" data-testid="invitation-link">{link}</span><CopyButton value={link} label="Copy invitation link" /></div>
         <p className="muted">Works once, until {dateTime(made.expires_at)}. It is shown only now. Their username is <strong>{made.user.username}</strong>.</p>
       </Dialog>
@@ -129,8 +135,11 @@ function Invite({ onClose }: { onClose: () => void }) {
       <Field label="Username" hint="Lowercase letters, digits, dots, dashes and underscores." error={error?.fields.username}>
         <input className="input" value={username} onChange={(e) => setUsername(e.target.value)} maxLength={63} autoCapitalize="none" spellCheck={false} required />
       </Field>
-      <Field label="Display name (optional)" error={error?.fields.display_name}><input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={128} /></Field>
-      <Field label="Email (optional)" hint="They can sign in with it instead of the username." error={error?.fields.email}>
+      <div className="form-grid">
+        <Field label="First name (optional)" error={error?.fields.first_name}><input className="input" value={first} onChange={(e) => setFirst(e.target.value)} maxLength={64} /></Field>
+        <Field label="Last name (optional)" error={error?.fields.last_name}><input className="input" value={last} onChange={(e) => setLast(e.target.value)} maxLength={64} /></Field>
+      </div>
+      <Field label="Email (optional)" hint={sends ? "The invitation is sent there. They can also sign in with it." : "They can sign in with it instead of the username."} error={error?.fields.email}>
         <input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} maxLength={254} />
       </Field>
       <RoleSelect value={role} onChange={setRole} />

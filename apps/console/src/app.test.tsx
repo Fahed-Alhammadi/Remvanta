@@ -54,7 +54,7 @@ function answer(method: string, path: string): [number, unknown] {
     case "/settings": return [200, {
       general: { organization_name: "Home Lab", revision: 1 }, relay: { host: "", revision: 1 }, retention: { audit_days: 0, session_days: 0, revision: 1 },
       security: { session_idle_minutes: 60, session_max_days: 30, sign_in_attempts: 10, sign_in_window_minutes: 15, step_up_minutes: 10, revision: 1 },
-      backup: { automatic: true, keep: 7, revision: 1 }, devices: { allow_requests: true, revision: 1 },
+      backup: { automatic: true, keep: 7, revision: 1 }, devices: { allow_requests: true, revision: 1 }, email: { host: "", port: 587, security: "starttls", username: "", from: "", address: "", password_set: false, revision: 1 },
     }];
     case "/backups": return [200, { items: [], available: true, folder: "backups" }];
     case "/join-requests": return [200, { items: [], allowed: true, address: "" }];

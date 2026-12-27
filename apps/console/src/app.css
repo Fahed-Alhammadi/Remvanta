@@ -39,6 +39,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .account-link:hover .account-name { text-decoration: underline; }
 .avatar { width: 36px; height: 36px; border-radius: 50%; background: var(--alt); border: 1px solid var(--line); display: grid;
   place-items: center; font-size: 12px; font-weight: 600; flex: none; }
+.avatar.large { width: 72px; height: 72px; font-size: 22px; }
+img.avatar { object-fit: cover; }
 .account-link .grow { display: grid; }
 .account-name { font-weight: 600; line-height: 18px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .main { min-width: 0; display: flex; flex-direction: column; }
