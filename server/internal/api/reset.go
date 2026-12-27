@@ -147,6 +147,7 @@ func (s *Server) ownerReset(q *request) error {
 		for _, sql := range []string{
 			`DELETE FROM recovery_codes WHERE user_id=$1`,
 			`DELETE FROM passkeys WHERE user_id=$1`,
+			`DELETE FROM password_resets WHERE user_id=$1`,
 			`DELETE FROM webauthn_ceremonies WHERE user_id=$1`,
 			`DELETE FROM app_codes WHERE user_id=$1`,
 			`DELETE FROM enrollment_tokens WHERE issued_by=$1 AND used_at IS NULL`,

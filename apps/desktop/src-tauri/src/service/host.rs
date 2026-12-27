@@ -63,7 +63,7 @@ fn wished(value: &serde_json::Value) -> Vec<(Command, &'static str)> {
         wishes.push((Command::SetFiles { enabled }, if enabled { "turned on files" } else { "turned off files" }));
     }
     if value["leave"] == true {
-        wishes.push((Command::Unenroll, "let this PC forget its server"));
+        wishes.push((Command::Unenroll { quiet: false }, "took this PC off its server"));
     }
     wishes
 }
@@ -334,7 +334,7 @@ pub fn leave(folder: &Path, added: impl Fn() -> bool, at_most: Duration) -> Resu
     if !comes_true(|| !added(), at_most) {
         return Err("The service still says that this PC is added. Its log may say why.".into());
     }
-    Ok("This PC has forgotten its server. Its entry on the server's web page has to be removed there.".into())
+    Ok("This PC was removed from its server.".into())
 }
 
 /// Leaves a request for the helper, and waits until it has taken it.
@@ -394,6 +394,7 @@ fn hear(status: &mut Status, event: &Event, version: &str) {
         enrolled: *enrolled,
         device_id: device_id.filter(|_| *enrolled),
         removed: refused.clone(),
+        not_told: status.not_told && !enrolled && asking.is_none(),
         name: device_name.clone(),
         server: server.clone(),
         organization: organization.clone(),
@@ -547,6 +548,9 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
             // About a session: it says nothing about the PC being added.
             Ok(Event::Error { session_id: Some(_), .. }) => {}
             Ok(Event::Error { code, message, .. }) => {
+                if code == "SERVER_NOT_TOLD" {
+                    status.not_told = true;
+                }
                 if code == "STORAGE" {
                     let _ = put(&folder.join(NOT_KEPT), &message);
                 }
@@ -720,7 +724,7 @@ mod tests {
         let wished = |value| wished(&value).into_iter().map(|(command, _)| command).collect::<Vec<_>>();
         assert!(matches!(wished(serde_json::json!({"unattended": false}))[..], [Command::SetUnattended { enabled: false }]));
         assert!(matches!(wished(serde_json::json!({"files": true}))[..], [Command::SetFiles { enabled: true }]));
-        assert!(matches!(wished(serde_json::json!({"leave": true}))[..], [Command::Unenroll]));
+        assert!(matches!(wished(serde_json::json!({"leave": true}))[..], [Command::Unenroll { quiet: false }]));
         for nothing in [serde_json::json!({"leave": false}), serde_json::json!({"leave": "true"}), serde_json::Value::Null] {
             assert!(wished(nothing).is_empty());
         }

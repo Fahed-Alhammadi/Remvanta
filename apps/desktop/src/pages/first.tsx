@@ -90,6 +90,7 @@ export function First({ desk, standing }: { desk: Desk; standing: Standing }) {
             </div>
           )}
       </div>
+      {standing.not_told && !said && !waits && <p className="banner warning" role="status">{thisComputer.charAt(0).toUpperCase() + thisComputer.slice(1)} was removed here, but its server could not be told. Remove its entry on the server's web page too.</p>}
       {said && !waits && <p className="banner danger" role="alert">{said}</p>}
       <div className="row end kept" ref={place} tabIndex={-1}>
         <span role="status">{sentence(desk)}</span>

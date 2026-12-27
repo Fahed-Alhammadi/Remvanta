@@ -50,6 +50,7 @@ type settings struct {
 	Retention    retentionSettings
 	Backup       backupSettings
 	Devices      devicesSettings
+	Email        emailSettings
 	revisions    map[string]int
 }
 
@@ -61,7 +62,8 @@ func (s *Server) defaultSettings() settings {
 		Retention:    retentionSettings{AuditDays: 365, SessionDays: 365},
 		Backup:       backupSettings{Automatic: true, Keep: 7},
 		Devices:      devicesSettings{AllowRequests: true},
-		revisions:    map[string]int{"general": 1, "security": 1, "relay": 1, "retention": 1, "backup": 1, "devices": 1},
+		Email:        emailSettings{Port: 587, Security: "starttls"},
+		revisions:    map[string]int{"general": 1, "security": 1, "relay": 1, "retention": 1, "backup": 1, "devices": 1, "email": 1},
 	}
 }
 
@@ -110,6 +112,8 @@ func (s *Server) loadSettings(ctx context.Context, q querier) error {
 			target = &st.Backup
 		case "devices":
 			target = &st.Devices
+		case "email":
+			target = &st.Email
 		default:
 			continue
 		}
@@ -140,6 +144,8 @@ func (st *settings) section(name string) map[string]any {
 		value = st.Backup
 	case "devices":
 		value = st.Devices
+	case "email":
+		value = shownEmail(st.Email)
 	default:
 		return nil
 	}
@@ -150,7 +156,7 @@ func (st *settings) section(name string) map[string]any {
 	return out
 }
 
-var settingsSections = []string{"general", "security", "relay", "retention", "backup", "devices"}
+var settingsSections = []string{"general", "security", "relay", "retention", "backup", "devices", "email"}
 
 func (s *Server) getSettings(q *request) error {
 	st := s.set()
@@ -246,6 +252,12 @@ func (s *Server) updateSettings(q *request) error {
 			return err
 		}
 		value = body
+	case "email":
+		var body emailInput
+		if err := q.decode(&body); err != nil {
+			return err
+		}
+		value = s.checkEmail(body, current.Email, fields)
 	}
 	if len(fields) > 0 {
 		return errInvalid("Some values are not valid.", fields)
@@ -336,6 +348,7 @@ func (s *Server) maintain(ctx context.Context) error {
 			`DELETE FROM webauthn_ceremonies WHERE expires_at < $1`,
 			`DELETE FROM app_codes WHERE expires_at < $1`,
 			`DELETE FROM owner_resets WHERE expires_at < $1`,
+			`DELETE FROM password_resets WHERE expires_at < $1`,
 			`DELETE FROM app_tokens WHERE family_expires_at < $1 OR refresh_expires_at < $1 OR revoked_at < $1`,
 		} {
 			if _, err := tx.Exec(ctx, sql, day); err != nil {

@@ -17,7 +17,7 @@ export interface Standing {
   /** The switch for files, or null when an older service does not say. */
   files: boolean | null;
   after_restart: "yes" | "signed_in" | "no";
-  asking: Asking | null; problem: string;
+  asking: Asking | null; problem: string; not_told: boolean;
   /** Who is connected right now. */
   connected: string[];
   service_version: string;
@@ -141,7 +141,7 @@ export function change(name: "access" | "files", on: boolean): void {
   else act(name, () => send({ cmd: `set_${what}`, enabled: on }), { blocks: false, on, settle: 10000 });
 }
 
-/** Forgets the server. Its entry there stays: nothing on this computer can remove it. */
+/** Takes this computer off its server. */
 export function removeHere(): void {
   if (desk.standing?.by_service) act("leave", () => invoke("service_leave"), { blocks: true });
   else act("remove", () => send({ cmd: "unenroll" }), { blocks: false });

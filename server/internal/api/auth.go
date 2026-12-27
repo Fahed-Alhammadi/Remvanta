@@ -17,7 +17,10 @@ type user struct {
 	ID           uuid.UUID  `json:"id"`
 	Username     string     `json:"username"`
 	Email        *string    `json:"email,omitempty"`
-	DisplayName  string     `json:"display_name,omitempty"`
+	FirstName    string     `json:"first_name,omitempty"`
+	LastName     string     `json:"last_name,omitempty"`
+	DisplayName  string     `json:"display_name,omitempty"` // the two together
+	Picture      *int64     `json:"picture,omitempty"`      // when it was changed, in milliseconds
 	Role         string     `json:"role"`
 	Status       string     `json:"status"`
 	MFAEnabled   bool       `json:"mfa_enabled"`
@@ -25,11 +28,12 @@ type user struct {
 	LastActiveAt *time.Time `json:"last_active_at,omitempty"`
 }
 
-const userColumns = `u.id, u.username, u.email, u.display_name, u.role, u.status, u.totp_secret IS NOT NULL, u.created_at, u.last_active_at`
+const userColumns = `u.id, u.username, u.email, u.first_name, u.last_name, u.display_name, u.role, u.status, u.totp_secret IS NOT NULL, u.created_at, u.last_active_at,
+	(SELECT floor(extract(epoch FROM p.changed_at) * 1000)::bigint FROM user_pictures p WHERE p.user_id = u.id)`
 
 func scanUser(row pgx.Row, extra ...any) (user, error) {
 	var u user
-	dest := append([]any{&u.ID, &u.Username, &u.Email, &u.DisplayName, &u.Role, &u.Status, &u.MFAEnabled, &u.CreatedAt, &u.LastActiveAt}, extra...)
+	dest := append([]any{&u.ID, &u.Username, &u.Email, &u.FirstName, &u.LastName, &u.DisplayName, &u.Role, &u.Status, &u.MFAEnabled, &u.CreatedAt, &u.LastActiveAt, &u.Picture}, extra...)
 	return u, row.Scan(dest...)
 }
 
@@ -118,7 +122,7 @@ func (s *Server) serverInfo(q *request) error {
 	}
 	return q.json(http.StatusOK, map[string]any{
 		"name": "Remvanta", "version": Version, "organization": org,
-		"protocol": protocolVersion, "min_supported_protocol": minProtocolVersion, "setup_complete": users > 0,
+		"protocol": protocolVersion, "min_supported_protocol": minProtocolVersion, "setup_complete": users > 0, "sends_email": s.set().Email.on(),
 		"signing_key": secure.Encode(s.publicSigningKey()),
 	})
 }
@@ -391,6 +395,9 @@ func (s *Server) changePassword(q *request) error {
 			return err
 		}
 		if err := s.revokeAppTokens(q.ctx(), tx, q.sess.User.ID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(q.ctx(), `DELETE FROM password_resets WHERE user_id=$1`, q.sess.User.ID); err != nil {
 			return err
 		}
 		return s.audit(q.ctx(), tx, q.auditAs(auditEntry{Event: "account.password_changed"}))

@@ -2,8 +2,6 @@ package api
 
 import (
 	"net/http"
-	"net/mail"
-	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -52,10 +50,11 @@ func pageOf[T any](items []T, limit int, id func(T) uuid.UUID) map[string]any {
 
 func (s *Server) inviteUser(q *request) error {
 	var body struct {
-		Username    string  `json:"username"`
-		Email       *string `json:"email"`
-		DisplayName string  `json:"display_name"`
-		Role        string  `json:"role"`
+		Username  string  `json:"username"`
+		Email     *string `json:"email"`
+		FirstName string  `json:"first_name"`
+		LastName  string  `json:"last_name"`
+		Role      string  `json:"role"`
 	}
 	if err := q.decode(&body); err != nil {
 		return err
@@ -68,15 +67,13 @@ func (s *Server) inviteUser(q *request) error {
 		fields["role"] = "Not a role."
 	}
 	if body.Email != nil {
-		trimmed := strings.TrimSpace(*body.Email)
-		if addr, err := mail.ParseAddress(trimmed); err != nil || addr.Address != trimmed || len(trimmed) > 254 {
+		clean, ok := cleanEmail(*body.Email)
+		if !ok || clean == nil {
 			fields["email"] = "Not a valid email address."
 		}
-		body.Email = &trimmed
+		body.Email = clean
 	}
-	if len(body.DisplayName) > 128 {
-		fields["display_name"] = "At most 128 characters."
-	}
+	namesInto(fields, &body.FirstName, &body.LastName)
 	if len(fields) > 0 {
 		return errInvalid("Some values are not valid.", fields)
 	}
@@ -93,9 +90,9 @@ func (s *Server) inviteUser(q *request) error {
 	var created user
 	err := s.tx(q.ctx(), func(tx pgx.Tx) error {
 		var err error
-		created, err = scanUser(tx.QueryRow(q.ctx(), `INSERT INTO users AS u (id, tenant_id, username, email, display_name, role, status, invite_token_hash, invite_expires_at)
-			VALUES ($1,$2,$3,$4,$5,$6,'invited',$7,$8) RETURNING `+userColumns,
-			uuid.Must(uuid.NewV7()), s.tenantID, body.Username, body.Email, body.DisplayName, body.Role, secure.HashToken(token), expires))
+		created, err = scanUser(tx.QueryRow(q.ctx(), `INSERT INTO users AS u (id, tenant_id, username, email, display_name, role, status, invite_token_hash, invite_expires_at, first_name, last_name)
+			VALUES ($1,$2,$3,$4,$5,$6,'invited',$7,$8,$9,$10) RETURNING `+userColumns,
+			uuid.Must(uuid.NewV7()), s.tenantID, body.Username, body.Email, fullName(body.FirstName, body.LastName), body.Role, secure.HashToken(token), expires, body.FirstName, body.LastName))
 		if isUnique(err) {
 			return errConflict("ALREADY_EXISTS", "A user with that username or email already exists.")
 		} else if err != nil {
@@ -106,7 +103,12 @@ func (s *Server) inviteUser(q *request) error {
 	if err != nil {
 		return err
 	}
-	return q.json(http.StatusCreated, map[string]any{"user": created, "invitation_token": token, "expires_at": expires})
+	emailed, problem := s.mailInvitation(q.ctx(), created, token, expires)
+	out := map[string]any{"user": created, "invitation_token": token, "expires_at": expires, "emailed": emailed}
+	if problem != "" {
+		out["email_problem"] = problem
+	}
+	return q.json(http.StatusCreated, out)
 }
 
 // acceptInvitation is public: the token is the proof. Every failure gives the same answer.
@@ -152,9 +154,10 @@ func (s *Server) updateUser(q *request) error {
 		return err
 	}
 	var body struct {
-		DisplayName *string `json:"display_name"`
-		Role        *string `json:"role"`
-		Status      *string `json:"status"`
+		FirstName *string `json:"first_name"`
+		LastName  *string `json:"last_name"`
+		Role      *string `json:"role"`
+		Status    *string `json:"status"`
 	}
 	if err := q.decode(&body); err != nil {
 		return err
@@ -165,8 +168,10 @@ func (s *Server) updateUser(q *request) error {
 	if body.Status != nil && *body.Status != "active" && *body.Status != "disabled" {
 		return errField("status", "Must be active or disabled.")
 	}
-	if body.DisplayName != nil && len(*body.DisplayName) > 128 {
-		return errField("display_name", "At most 128 characters.")
+	fields := map[string]string{}
+	namesInto(fields, body.FirstName, body.LastName)
+	if len(fields) > 0 {
+		return errInvalid("Some values are not valid.", fields)
 	}
 	if body.Role != nil || body.Status != nil {
 		if err := q.requireRecent(); err != nil {
@@ -210,8 +215,15 @@ func (s *Server) updateUser(q *request) error {
 				return errConflict("LAST_OWNER", "The last owner cannot be removed or disabled.")
 			}
 		}
-		updated, err = scanUser(tx.QueryRow(q.ctx(), `UPDATE users AS u SET display_name=COALESCE($2, display_name), role=$3, status=$4, updated_at=$5
-			WHERE u.id=$1 RETURNING `+userColumns, id, body.DisplayName, newRole, newStatus, s.now()))
+		first, last := current.FirstName, current.LastName
+		if body.FirstName != nil {
+			first = *body.FirstName
+		}
+		if body.LastName != nil {
+			last = *body.LastName
+		}
+		updated, err = scanUser(tx.QueryRow(q.ctx(), `UPDATE users AS u SET first_name=$2, last_name=$3, display_name=$4, role=$5, status=$6, updated_at=$7
+			WHERE u.id=$1 RETURNING `+userColumns, id, first, last, fullName(first, last), newRole, newStatus, s.now()))
 		if err != nil {
 			return err
 		}

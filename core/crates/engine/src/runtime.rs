@@ -198,8 +198,13 @@ pub enum Command {
     AddThisDevice {
         name: String,
     },
-    /// Forget the enrollment on this computer.
-    Unenroll,
+    /// Take this computer off its server and forget the enrollment here. A server that cannot be told is said
+    /// (`SERVER_NOT_TOLD`), and the enrollment is forgotten all the same.
+    Unenroll {
+        /// Say nothing when the server was not told: a new request to be added follows.
+        #[serde(default)]
+        quiet: bool,
+    },
     /// Ask the server for a line with which another key takes this computer's place: same
     /// name and group, and this enrollment removed at that moment. Answered with `handover`.
     /// The Windows app uses it when the system service takes over the PC.
@@ -857,6 +862,34 @@ impl Core {
         }
     }
 
+    /// Tells the server that this computer leaves it, so that its entry goes there too. False: the entry stays.
+    async fn server_told(&mut self) -> bool {
+        // On no server, or taken off already.
+        if !self.enrolled() || !self.refused.is_empty() {
+            return true;
+        }
+        for id in self.session_ids() {
+            self.end(id, "unenrolled");
+        }
+        let (Some(api), Some(key), Some(id)) = (self.api.clone(), self.key.as_ref(), self.identity.device_id) else {
+            return false;
+        };
+        // With a sign-in of its own: the connection may just be coming back, and then there is no token.
+        let leave = async {
+            let answer = sign_in(&api, key, id).await?;
+            let auth = Auth { device_token: answer["token"].as_str().map(str::to_owned), access_token: None };
+            anyhow::Ok(api.post("/agent/leave", json!({}), &auth).await?)
+        };
+        // The person waits for this, and so does everything else here.
+        let told = tokio::time::timeout(Duration::from_secs(5), leave).await;
+        let told = matches!(told, Ok(Ok(_)));
+        log!(
+            "{}",
+            if told { "the server took this computer off its list" } else { "the server could not be told that this computer leaves it" }
+        );
+        told
+    }
+
     /// Makes this a computer that is on no server. The server's address and the person's sign-in stay.
     fn forget_enrollment(&mut self) -> Result<()> {
         for id in self.session_ids() {
@@ -1149,8 +1182,15 @@ impl Core {
                 }
                 self.emit_state();
             }
-            Command::Unenroll => {
+            Command::Unenroll { quiet } => {
                 self.stop_asking();
+                if !self.server_told().await && !quiet {
+                    self.error(
+                        "SERVER_NOT_TOLD",
+                        "It was removed here, but its server could not be told. Remove its entry on the server's web page too.",
+                        None,
+                    );
+                }
                 if let Err(error) = self.forget_enrollment() {
                     self.error("STORE", &format!("This computer could not be removed completely: {error}"), None);
                 }
@@ -2536,6 +2576,16 @@ enum Over {
     Closed,
 }
 
+/// Proves to the server which computer this is. Its answer holds the token.
+async fn sign_in(api: &Api, key: &Key, device_id: Uuid) -> Result<Value> {
+    let challenge = api.post("/agent/challenge", json!({}), &Auth::default()).await?;
+    let nonce = protocol::decode(challenge["nonce"].as_str().unwrap_or_default())?;
+    let proof = json!({"challenge_id": challenge["challenge_id"], "device_id": device_id, "signature": key.sign(&protocol::device_auth_message(device_id, &nonce))?});
+    api.post("/agent/auth", proof, &Auth::default())
+        .await
+        .map_err(|error| if error.status == 401 { anyhow::Error::from(knock::Refused(error)) } else { error.into() })
+}
+
 /// Signs the device in, says what it can do, and carries signaling until the connection
 /// or the token ends.
 #[allow(clippy::too_many_arguments)] // one call site; a struct would only rename the list
@@ -2551,12 +2601,7 @@ async fn connect_once(
     outbox: &Outbox,
     refusals: &mut u32,
 ) -> Result<Over> {
-    let challenge = api.post("/agent/challenge", json!({}), &Auth::default()).await?;
-    let nonce = protocol::decode(challenge["nonce"].as_str().unwrap_or_default())?;
-    let token = api
-        .post("/agent/auth", json!({"challenge_id": challenge["challenge_id"], "device_id": device_id, "signature": key.sign(&protocol::device_auth_message(device_id, &nonce))?}), &Auth::default())
-        .await
-        .map_err(|error| if error.status == 401 { anyhow::Error::from(knock::Refused(error)) } else { error.into() })?;
+    let token = sign_in(api, key, device_id).await?;
     // A server before 0.11 does not say it.
     let app_only = token["app_only"].as_bool();
     let token = token["token"].as_str().ok_or_else(|| anyhow!("no token"))?.to_owned();

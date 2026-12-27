@@ -120,7 +120,7 @@ Binary messages carry the file: 4 bytes transfer id, 4 bytes sequence number cou
 1 MiB is queued in the channel.
 
 Limits, enforced by the receiver: 1 GiB a file, 5 GiB and 500 files a session in each
-direction, two files at once in each direction. A name may not start with a dot or hold
+direction, two files at once in each direction. With `browse` (below) 10,000 files and folders may go to the host, no faster than about 35 a second. A name may not start with a dot or hold
 characters that are not drawn (such as the one that reverses the reading direction). On
 macOS a saved file is marked as a download, so the system checks it before it first opens. A name is one path part of at most 200 bytes with no
 `/ \ : * ? " < > |`, no control characters, no leading space, no trailing dot or space, not
@@ -142,6 +142,8 @@ the lock screen or the sign-in screen is in front it answers `nobody`. Nothing i
 | controller | `{"t":"list","id":N,"path":"..."}` | What is in this folder? An empty path: where to begin. |
 | host | `{"t":"listing","id":N,"path":"...","parent":"...","places":[{"n","p"}],"entries":[{"n","k","s","m"}],"cut":false,"last":true}` | Up to 200 entries a message; `last` ends it. `k` is `d` (folder), `f` (file) or `o` (other); `s` the size, `m` when it changed (Unix seconds), both left out when 0. `parent` is left out at the top. `places` (name and path) come with an empty path. `cut`: the folder holds more than the 10,000 that are listed. |
 | controller | `{"t":"fetch","id":N,"path":"..."}` | Offer me this file. The host answers with an `offer` that has `"for":N`. |
+| controller | `{"t":"make","id":N,"path":"...","name":"..."}` | Make a folder of this name in that folder (since 0.12; the host then says `"makes":true` in the listing that has `places`). |
+| host | `{"t":"made","id":N,"path":"..."}` | It is there. A taken name gets a number, so nothing is ever put into a folder that was there before. The name follows the rules for file names. |
 | host | `{"t":"refused","id":N,"code":"..."}` | `not_allowed`, `not_found`, `not_a_file`, `bad_path`, `nobody`, `busy`, `too_large`, `session_limit`, `failed`. |
 | controller | `offer` with `"to":"..."` | Save it in this folder instead of the one for received files. |
 | host | `{"t":"got","id":N,"bytes":B}` | So much of a file with `to` is on the disk, about every MiB. The controller sends at most 4 MiB ahead of it. |
@@ -170,6 +172,6 @@ If the host cannot record its sound, the session continues without it and the ho
 ## Not in this version
 
 Text input by character (for keyboard layouts that differ between the two computers),
-clipboard pictures and files, folders, resuming a broken transfer and showing several
+clipboard pictures and files, fetching whole folders, resuming a broken transfer and showing several
 screens at once are later work. They will be added as new `t` values
 or new channels; a host that does not know a value ignores the message.

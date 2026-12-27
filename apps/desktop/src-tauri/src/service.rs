@@ -638,6 +638,9 @@ pub struct Status {
     /// Why the PC was not added the last time an administrator tried.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub problem: String,
+    /// It left its server, but could not tell it: the entry there is still to be removed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_told: bool,
     /// Why its server does not accept it any more: `removed`, `unknown`, or empty.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub removed: String,
@@ -1363,7 +1366,7 @@ mod tests {
         let commands = stand_back();
         assert!(matches!(commands[0], Command::SetUnattended { enabled: false }));
         assert!(matches!(commands[1], Command::SetHosting { enabled: false }));
-        assert!(!commands.iter().any(|command| matches!(command, Command::Unenroll)));
+        assert!(!commands.iter().any(|command| matches!(command, Command::Unenroll { .. })));
     }
 
     #[test]

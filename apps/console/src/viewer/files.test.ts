@@ -179,3 +179,58 @@ describe("names and paths", () => {
     expect(sorted([of("b"), of("a10"), of("A2")]).map((e) => e.name)).toEqual(["A2", "a10", "b"]);
   });
 });
+
+describe("a whole folder to the computer", () => {
+  const file = (name: string, text = "") => new File([text], name);
+  const tree = { name: "Photos", files: [file("a.txt")], folders: [{ name: "Trip", files: [file("b.txt"), file("c.txt")], folders: [{ name: "Empty", files: [], folders: [] }] }] };
+
+  it("makes each folder where the computer says it is, and shows one line for all of it", async () => {
+    const { files, said, hear, now } = setup();
+    files.sendFolder(tree, "/to");
+    let read = 0;
+    const answer = async () => {
+      for (let quiet = 0; quiet < 3; quiet++) {
+        await settle();
+        while (read < said.length) {
+          const m = said[read++]!;
+          quiet = 0;
+          if (m.t === "make") hear({ t: "made", id: m.id, path: `${m.path as string}/${m.name === "Photos" ? "Photos (2)" : m.name as string}` });
+          if (m.t === "offer") hear({ t: "accept", id: m.id });
+          if (m.t === "done") hear({ t: "saved", id: m.id });
+        }
+      }
+    };
+    await answer();
+    expect(said.filter((m) => m.t === "make").map((m) => `${m.path as string}|${m.name as string}`)).toEqual(["/to|Photos", "/to/Photos (2)|Trip", "/to/Photos (2)/Trip|Empty"]);
+    expect(said.filter((m) => m.t === "offer").map((m) => `${m.to as string}/${m.name as string}`)).toEqual(["/to/Photos (2)/a.txt", "/to/Photos (2)/Trip/b.txt", "/to/Photos (2)/Trip/c.txt"]);
+    expect(now()).toMatchObject([{ name: "Photos", state: "done", files: { all: 3, there: 3, bad: 0 } }]);
+  });
+
+  it("goes on without what could not be sent, and says how many that were", async () => {
+    const { files, said, hear, now } = setup();
+    files.sendFolder(tree, "/to");
+    hear({ t: "made", id: said[0]!.id, path: "/to/Photos" });
+    await settle();
+    hear({ t: "reject", id: said.find((m) => m.t === "offer")!.id, code: "bad_name" });
+    await settle();
+    hear({ t: "refused", id: said.filter((m) => m.t === "make")[1]!.id, code: "not_allowed" });
+    await settle();
+    expect(now()).toMatchObject([{ state: "failed", error: "bad_name", files: { all: 3, there: 0, bad: 3 } }]);
+  });
+
+  it("stops as a whole, by the person and with the session", async () => {
+    const { files, said, hear, now } = setup();
+    files.sendFolder(tree, "/to");
+    hear({ t: "made", id: said[0]!.id, path: "/to/Photos" });
+    await settle();
+    files.cancel(now()[0]!.key);
+    await settle();
+    expect(said.at(-1)).toMatchObject({ t: "cancel" });
+    expect(now()).toMatchObject([{ state: "cancelled" }]);
+    files.sendFolder(tree, "/to");
+    files.close();
+    await settle();
+    expect(now().at(-1)).toMatchObject({ state: "failed", error: "closed" });
+    expect(said.filter((m) => m.t === "offer")).toHaveLength(1);
+  });
+});

@@ -166,6 +166,13 @@ func (s *Server) Handler() http.Handler {
 	route("POST /account/totp/setup", mfaSetup, s.totpSetup)
 	route("POST /account/totp/confirm", mfaSetup, s.totpConfirm)
 	route("POST /account/password", signedIn, s.changePassword)
+	route("PATCH /account", signedIn, s.updateAccount)
+	route("PUT /account/picture", signedIn, s.setPicture)
+	route("DELETE /account/picture", signedIn, s.deletePicture)
+	route("GET /users/{id}/picture", signedIn, s.getPicture)
+	route("POST /auth/forgot", public, s.forgotPassword)
+	route("POST /auth/reset", public, s.resetPassword)
+	route("POST /settings/email/test", signedIn, s.testEmail, "owner", "admin")
 	route("POST /invitations/accept", public, s.acceptInvitation)
 	route("POST /owner-reset", public, s.ownerReset)
 	route("POST /auth/step-up", signedIn, s.stepUp)
@@ -224,6 +231,7 @@ func (s *Server) Handler() http.Handler {
 	route("POST /agent/join/{id}/leave", public, s.agentLeaveJoin)
 	route("POST /agent/heartbeat", deviceToken, s.agentHeartbeat)
 	route("POST /agent/handover", deviceToken, s.agentHandover)
+	route("POST /agent/leave", deviceToken, s.agentLeave)
 
 	route("POST /sessions", signedIn, s.requestSession, "owner", "admin", "technician", "viewer")
 	route("GET /sessions", signedIn, s.listSessions)
@@ -247,7 +255,8 @@ func (s *Server) Handler() http.Handler {
 func Routes() []string {
 	return []string{
 		"GET /server/info", "POST /auth/login", "POST /auth/mfa", "POST /auth/logout", "GET /me",
-		"POST /account/totp/setup", "POST /account/totp/confirm", "POST /account/password", "POST /invitations/accept", "POST /owner-reset",
+		"POST /account/totp/setup", "POST /account/totp/confirm", "POST /account/password", "PATCH /account", "PUT /account/picture", "DELETE /account/picture", "GET /users/{id}/picture",
+		"POST /auth/forgot", "POST /auth/reset", "POST /settings/email/test", "POST /invitations/accept", "POST /owner-reset",
 		"POST /auth/step-up", "POST /auth/step-up/passkey/options", "POST /auth/step-up/passkey", "POST /auth/passkey/options", "POST /auth/passkey",
 		"GET /account/passkeys", "POST /account/passkeys/options", "POST /account/passkeys", "DELETE /account/passkeys/{id}",
 		"GET /account/apps", "DELETE /account/apps/{id}", "POST /apps/authorize", "POST /apps/token",
@@ -259,7 +268,7 @@ func Routes() []string {
 		"GET /devices", "GET /devices/{id}", "PATCH /devices/{id}", "DELETE /devices/{id}", "POST /enrollments",
 		"GET /viewer/devices", "POST /viewer/devices", "DELETE /viewer/devices/{id}",
 		"POST /agent/challenge", "POST /agent/enroll", "POST /agent/auth", "POST /agent/join", "POST /agent/join/{id}", "POST /agent/join/{id}/leave",
-		"GET /join-requests", "POST /join-requests/{id}/accept", "POST /join-requests/{id}/reject", "POST /agent/heartbeat", "POST /agent/handover",
+		"GET /join-requests", "POST /join-requests/{id}/accept", "POST /join-requests/{id}/reject", "POST /agent/heartbeat", "POST /agent/handover", "POST /agent/leave",
 		"POST /sessions", "GET /sessions", "GET /sessions/{id}", "POST /sessions/{id}/end",
 		"GET /overview", "GET /audit", "GET /audit/export",
 	}

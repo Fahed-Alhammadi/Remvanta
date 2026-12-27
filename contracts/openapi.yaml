@@ -109,6 +109,71 @@ paths:
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/RecoveryCodes" } } } }
         default: { $ref: "#/components/responses/Error" }
+  /account:
+    patch:
+      tags: [account]
+      operationId: updateAccount
+      summary: Change your own name and email address. Another address needs a recent step-up.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/AccountPatch" } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /account/picture:
+    put:
+      tags: [account]
+      operationId: setPicture
+      summary: Your picture, a PNG or JPEG of at most 512 by 512 pixels and 1 MiB. The server stores what it drew from it.
+      requestBody:
+        required: true
+        content:
+          image/png: { schema: { type: string, format: binary } }
+          image/jpeg: { schema: { type: string, format: binary } }
+      responses:
+        "204": { description: Stored }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [account]
+      operationId: deletePicture
+      responses:
+        "204": { description: Removed }
+        default: { $ref: "#/components/responses/Error" }
+  /auth/forgot:
+    post:
+      tags: [auth]
+      operationId: forgotPassword
+      summary: >
+        Send an email with a link for a new password. The answer is the same whether there is such a user or not.
+        409 EMAIL_OFF when this server sends no email.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [identifier]
+              properties:
+                identifier: { type: string, maxLength: 254, description: "The username or the email address." }
+      responses:
+        "204": { description: Taken }
+        default: { $ref: "#/components/responses/Error" }
+  /auth/reset:
+    post:
+      tags: [auth]
+      operationId: resetPassword
+      summary: >
+        Set a new password with the link from the email. It works once, for 30 minutes; after that 400 RESET_INVALID.
+        It ends every sign-in and remote session of that user and leaves the second step alone.
+      security: []
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/OwnerResetRequest" } } }
+      responses:
+        "204": { description: Changed }
+        default: { $ref: "#/components/responses/Error" }
   /account/password:
     post:
       tags: [account]
@@ -294,9 +359,26 @@ paths:
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Settings" } } } }
         default: { $ref: "#/components/responses/Error" }
+  /settings/email/test:
+    post:
+      tags: [settings]
+      operationId: testEmail
+      summary: Send a test to your own address with the stored settings. Needs a recent step-up. 502 EMAIL_FAILED says why it did not work.
+      responses:
+        "200":
+          description: The mail server took it.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [to]
+                properties:
+                  to: { type: string }
+        default: { $ref: "#/components/responses/Error" }
   /settings/{section}:
     parameters:
-      - { name: section, in: path, required: true, schema: { type: string, enum: [general, security, relay, retention, backup, devices] } }
+      - { name: section, in: path, required: true, schema: { type: string, enum: [general, security, relay, retention, backup, devices, email] } }
     put:
       tags: [settings]
       operationId: updateSettings
@@ -317,6 +399,7 @@ paths:
                 - { $ref: "#/components/schemas/RetentionSettingsInput" }
                 - { $ref: "#/components/schemas/BackupSettingsInput" }
                 - { $ref: "#/components/schemas/DevicesSettingsInput" }
+                - { $ref: "#/components/schemas/EmailSettingsInput" }
       responses:
         "200":
           description: OK
@@ -330,6 +413,7 @@ paths:
                   - { $ref: "#/components/schemas/RetentionSettings" }
                   - { $ref: "#/components/schemas/BackupSettings" }
                   - { $ref: "#/components/schemas/DevicesSettings" }
+                  - { $ref: "#/components/schemas/EmailSettings" }
         default: { $ref: "#/components/responses/Error" }
   /backups:
     get:
@@ -366,6 +450,14 @@ paths:
         content: { application/json: { schema: { $ref: "#/components/schemas/UserInviteRequest" } } }
       responses:
         "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/UserInvited" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /users/{id}/picture:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    get:
+      tags: [users]
+      operationId: getPicture
+      responses:
+        "200": { description: OK, content: { image/png: { schema: { type: string, format: binary } } } }
         default: { $ref: "#/components/responses/Error" }
   /users/{id}:
     parameters: [{ $ref: "#/components/parameters/Id" }]
@@ -794,6 +886,19 @@ paths:
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/HeartbeatResult" } } } }
         default: { $ref: "#/components/responses/Error" }
+  /agent/leave:
+    post:
+      tags: [agent]
+      operationId: deviceLeave
+      summary: Take this device off the server.
+      description: >
+        Asked by an enrolled computer with its own token, when it was removed there. The same happens as with
+        `DELETE /devices/{id}`: its token stops working, its sessions end, and with a PC that the system service
+        shares the entry of the app on it goes too. A browser gets 403. The audit log records `device.left`.
+      security: [{ deviceToken: [] }]
+      responses:
+        "204": { description: No content }
+        default: { $ref: "#/components/responses/Error" }
   /agent/handover:
     post:
       tags: [agent]
@@ -1009,7 +1114,7 @@ components:
     ServerInfo:
       type: object
       additionalProperties: false
-      required: [name, version, organization, protocol, min_supported_protocol, setup_complete, signing_key]
+      required: [name, version, organization, protocol, min_supported_protocol, setup_complete, signing_key, sends_email]
       properties:
         name: { type: string, enum: [Remvanta] }
         version: { type: string }
@@ -1017,6 +1122,7 @@ components:
         protocol: { type: integer, minimum: 1 }
         min_supported_protocol: { type: integer, minimum: 1 }
         setup_complete: { type: boolean, description: "False until an owner account exists." }
+        sends_email: { type: boolean, description: "A forgotten password can be replaced by email." }
         signing_key: { type: string, description: "Ed25519 public key that signs session grants, base64url." }
 
     LoginRequest:
@@ -1282,10 +1388,42 @@ components:
       properties:
         allow_requests: { type: boolean, description: "New computers may ask to be added." }
         revision: { type: integer }
+    EmailSettingsInput:
+      type: object
+      additionalProperties: false
+      required: [host, port, security, username, from, address]
+      properties:
+        host: { type: string, maxLength: 253, description: "The mail server. Empty turns email off and forgets the rest." }
+        port: { type: integer, minimum: 0, maximum: 65535 }
+        security: { type: string, enum: [tls, starttls, none] }
+        username: { type: string, maxLength: 254 }
+        password: { type: string, maxLength: 1024, description: "Left out: the stored one stays, which works only while the server, port, security and username stay as well. Empty: none." }
+        from: { type: string, maxLength: 254, description: "An address, or a name and an address." }
+        address: { type: string, maxLength: 300, description: "This server as a browser reaches it. Links in emails begin with it." }
+    EmailSettings:
+      type: object
+      additionalProperties: false
+      required: [host, port, security, username, from, address, password_set, revision]
+      properties:
+        host: { type: string }
+        port: { type: integer }
+        security: { type: string, enum: [tls, starttls, none] }
+        username: { type: string }
+        from: { type: string }
+        address: { type: string }
+        password_set: { type: boolean, description: "The password itself is never sent back." }
+        revision: { type: integer }
+    AccountPatch:
+      type: object
+      additionalProperties: false
+      properties:
+        first_name: { type: string }
+        last_name: { type: string }
+        email: { type: string, description: "Empty removes it." }
     Settings:
       type: object
       additionalProperties: false
-      required: [general, security, relay, retention, backup, devices]
+      required: [general, security, relay, retention, backup, devices, email]
       properties:
         general: { $ref: "#/components/schemas/GeneralSettings" }
         security: { $ref: "#/components/schemas/SecuritySettings" }
@@ -1293,6 +1431,7 @@ components:
         retention: { $ref: "#/components/schemas/RetentionSettings" }
         backup: { $ref: "#/components/schemas/BackupSettings" }
         devices: { $ref: "#/components/schemas/DevicesSettings" }
+        email: { $ref: "#/components/schemas/EmailSettings" }
     Backup:
       type: object
       additionalProperties: false
@@ -1319,7 +1458,10 @@ components:
         id: { $ref: "#/components/schemas/Uuid" }
         username: { type: string }
         email: { type: string, format: email }
-        display_name: { type: string }
+        first_name: { type: string }
+        last_name: { type: string }
+        display_name: { type: string, description: "First and last name together." }
+        picture: { type: integer, format: int64, description: "When the picture was changed, in milliseconds. Left out: there is none." }
         role: { $ref: "#/components/schemas/Role" }
         status: { type: string, enum: [active, invited, disabled] }
         mfa_enabled: { type: boolean }
@@ -1339,21 +1481,25 @@ components:
       properties:
         username: { type: string, pattern: "^[a-z0-9][a-z0-9._-]{1,62}$" }
         email: { type: string, format: email, maxLength: 254 }
-        display_name: { type: string, maxLength: 128 }
+        first_name: { type: string }
+        last_name: { type: string }
         role: { $ref: "#/components/schemas/Role" }
     UserInvited:
       type: object
       additionalProperties: false
-      required: [user, invitation_token, expires_at]
+      required: [user, invitation_token, expires_at, emailed]
       properties:
         user: { $ref: "#/components/schemas/User" }
         invitation_token: { type: string, description: "Shown once. Valid 24 hours." }
+        emailed: { type: boolean, description: "The link was sent to the person's address." }
+        email_problem: { type: string, description: "Why it could not be sent." }
         expires_at: { $ref: "#/components/schemas/Timestamp" }
     UserPatch:
       type: object
       additionalProperties: false
       properties:
-        display_name: { type: string, maxLength: 128 }
+        first_name: { type: string }
+        last_name: { type: string }
         role: { $ref: "#/components/schemas/Role" }
         status: { type: string, enum: [active, disabled] }
 

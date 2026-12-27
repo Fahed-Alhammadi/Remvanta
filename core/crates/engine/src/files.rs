@@ -32,6 +32,11 @@ pub const MAX_ACTIVE: usize = 2;
 /// Files one side may receive in one session, whatever their size. Without it, a stream of
 /// empty files would cost the sender nothing and fill the folder.
 pub const MAX_FILES: u32 = 500;
+/// The same with `browse`, where whole folders are sent. Each folder counts as well.
+pub const MAX_BROWSED: u32 = 10_000;
+/// The least time between two files with `browse` that are complete. The server is told of each one, and takes no
+/// more than about this many from a computer.
+const APART: Duration = Duration::from_millis(28);
 /// Free space a received file must leave on the disk. A full disk breaks the whole computer.
 pub const RESERVE: u64 = 256 << 20;
 /// File bytes in one message.
@@ -102,8 +107,22 @@ enum Control {
         entries: Vec<Entry>,
         cut: bool,
         last: bool,
+        /// With the first answer: this computer knows `make`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        makes: bool,
     },
     Fetch {
+        id: u32,
+        path: String,
+    },
+    /// Make a folder of this name in that folder.
+    Make {
+        id: u32,
+        path: String,
+        name: String,
+    },
+    /// It is there, and this is its path: the name can have got a number.
+    Made {
         id: u32,
         path: String,
     },
@@ -127,7 +146,7 @@ enum Control {
 pub fn no_answer(data: &[u8], code: &str) -> Option<String> {
     let code = code.to_owned();
     let answer = match serde_json::from_slice::<Control>(data).ok()? {
-        Control::List { id, .. } | Control::Fetch { id, .. } => Control::Refused { id, code },
+        Control::List { id, .. } | Control::Fetch { id, .. } | Control::Make { id, .. } => Control::Refused { id, code },
         Control::Offer { id, .. } => Control::Reject { id, code },
         _ => return None,
     };
@@ -224,6 +243,8 @@ pub struct Transfers {
     next: u32,
     received: u64,
     received_files: u32,
+    /// When the last file with `browse` was complete.
+    completed: Option<Instant>,
     sent: u64,
 }
 
@@ -295,6 +316,7 @@ impl Transfers {
             next: 1,
             received: 0,
             received_files: 0,
+            completed: None,
             sent: 0,
         }
     }
@@ -467,8 +489,9 @@ impl Transfers {
             let mut pieces = disk::pieces(folder.entries).into_iter().peekable();
             while let Some(entries) = pieces.next() {
                 let (path, parent, places) = (folder.path.clone(), folder.parent.clone(), std::mem::take(&mut places));
+                let makes = !places.is_empty();
                 let last = pieces.peek().is_none();
-                if !say(&Control::Listing { id, path, parent, places, entries, cut: folder.cut, last }) {
+                if !say(&Control::Listing { id, path, parent, places, entries, cut: folder.cut, last, makes }) {
                     break;
                 }
             }
@@ -495,6 +518,20 @@ impl Transfers {
     /// not against the next.
     fn no_room_to_send(&self) -> bool {
         self.outgoing.values().filter(|o| !o.over).count() >= MAX_ACTIVE || self.outgoing.len() >= 4 * MAX_ACTIVE
+    }
+
+    /// Makes a folder for files that are sent next.
+    fn make(&mut self, path: &str, name: &str) -> Result<String, &'static str> {
+        if !self.browse {
+            return Err("not_allowed");
+        }
+        let inside = disk::local_path(path)?;
+        let name = safe_name(name).ok_or("bad_name")?;
+        if self.received_files >= MAX_BROWSED {
+            return Err("session_limit");
+        }
+        self.received_files += 1;
+        disk::make_folder(&inside, name)?.to_str().map(str::to_owned).ok_or("bad_path")
     }
 
     /// Offers a file that the controller asked for by its path.
@@ -632,7 +669,7 @@ impl Transfers {
                     "bad_name"
                 } else if size > MAX_FILE {
                     "too_large"
-                } else if self.received + size > MAX_SESSION || self.received_files >= MAX_FILES {
+                } else if self.received + size > MAX_SESSION || self.received_files >= if self.browse { MAX_BROWSED } else { MAX_FILES } {
                     "session_limit"
                 } else if self.incoming.len() >= MAX_ACTIVE {
                     "busy"
@@ -679,6 +716,13 @@ impl Transfers {
                     return self.fail_incoming(id, "disk");
                 };
                 mark_downloaded(&path);
+                if self.browse {
+                    // On the worker's own thread, which has nothing better to do.
+                    if let Some(left) = self.completed.and_then(|last| APART.checked_sub(last.elapsed())) {
+                        std::thread::sleep(left);
+                    }
+                    self.completed = Some(Instant::now());
+                }
                 let i = self.incoming.remove(&id)?;
                 self.say(&Control::Saved { id });
                 let mut update = Self::in_update(id, &i, "done", "", &path.to_string_lossy());
@@ -703,8 +747,16 @@ impl Transfers {
                     None
                 }
             },
+            Control::Make { id, path, name } => {
+                let answer = match self.make(&path, &name) {
+                    Ok(path) => Control::Made { id, path },
+                    Err(code) => Control::Refused { id, code: code.to_owned() },
+                };
+                self.say(&answer);
+                None
+            }
             // Answers to a browser. This side never asks.
-            Control::Listing { .. } | Control::Refused { .. } | Control::Got { .. } | Control::Gone { .. } => None,
+            Control::Listing { .. } | Control::Made { .. } | Control::Refused { .. } | Control::Got { .. } | Control::Gone { .. } => None,
             Control::Accept { id } => self.start_sending(id),
             Control::Reject { id, code } | Control::Failed { id, code } => {
                 let known = ["bad_name", "too_large", "session_limit", "busy", "disk", "no_space", "checksum", "bad_data", "cancelled"];
@@ -1232,13 +1284,41 @@ mod tests {
     fn without_the_right_to_browse_nothing_of_the_disk_is_said() {
         let dir = scratch("nobrowse");
         let mut host = side(&dir.join("own"), true);
-        for message in
-            [serde_json::json!({"t": "list", "id": 1, "path": ""}), serde_json::json!({"t": "fetch", "id": 1, "path": "/etc/hosts"})]
-        {
+        for message in [
+            serde_json::json!({"t": "list", "id": 1, "path": ""}),
+            serde_json::json!({"t": "fetch", "id": 1, "path": "/etc/hosts"}),
+            serde_json::json!({"t": "make", "id": 1, "path": dir.to_str(), "name": "x"}),
+        ] {
             assert_eq!(page(&mut host, message)[0]["code"], "not_allowed");
         }
         let said = page(&mut host, serde_json::json!({"t": "offer", "id": 1, "name": "a", "size": 1, "to": dir.to_str()}));
         assert_eq!((&said[0]["t"], &said[0]["code"]), (&"reject".into(), &"not_allowed".into()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_folder_is_made_for_what_is_sent_next() {
+        let dir = scratch("make");
+        let mut host = browsed(&dir);
+        let first = page(&mut host, serde_json::json!({"t": "list", "id": 1, "path": ""}));
+        assert_eq!(first[0]["makes"], true, "a page can ask before it sends");
+        let mut make =
+            |path: &str, name: &str| page(&mut host, serde_json::json!({"t": "make", "id": 5, "path": path, "name": name})).remove(0);
+        let to = dir.join("from");
+        let made = make(to.to_str().unwrap(), "Photos");
+        assert_eq!((&made["t"], &made["id"], made["path"].as_str()), (&"made".into(), &5.into(), to.join("Photos").to_str()));
+        assert_eq!(make(to.to_str().unwrap(), "Photos")["path"].as_str(), to.join("Photos (2)").to_str());
+        for (path, name, code) in [
+            (to.to_str().unwrap(), "../up", "bad_name"),
+            (to.to_str().unwrap(), ".ssh", "bad_name"),
+            (to.to_str().unwrap(), "", "bad_name"),
+            ("relative", "x", "bad_path"),
+            (to.join("gone").to_str().unwrap(), "x", "not_found"),
+        ] {
+            let said = make(path, name);
+            assert_eq!((&said["t"], &said["code"]), (&"refused".into(), &code.into()), "{path} {name}");
+        }
+        assert!(!dir.join("up").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

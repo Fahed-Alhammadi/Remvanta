@@ -55,7 +55,7 @@ Who sends them:
 | `confirm_asking` | `code` | The person here compared the codes. Only when `asking.confirm` is true. |
 | `stop_asking` | | Takes the request back. |
 | `add_this_device` | `name` | The same, as the signed-in person, without typing a code. Needs a role that may add devices. |
-| `unenroll` | | Forgets the device key and the pinned keys of other devices, and takes an open request of `ask_to_join` back. |
+| `unenroll` | `quiet` (optional) | Takes this computer off its server (`POST /agent/leave`, at most 5 s; an `error` with `SERVER_NOT_TOLD` when that did not work, unless `quiet`). Then forgets the device key and the pinned keys of other devices, and takes an open request of `ask_to_join` back. |
 | `handover` | | Asks the server for a line with which another key takes this computer's place: the computer added with it gets this one's name and group, and this enrollment is removed at that moment. Answered with `handover`. Error `OFFLINE` when the server is not reached. The Windows app uses it when the system service takes over the PC. |
 | `sign_in` | | Starts sign-in in the browser. Answered with `sign_in_url`. |
 | `sign_out` | | Ends this app's sign-in on the server. |

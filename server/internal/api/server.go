@@ -4,6 +4,7 @@ package api
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/x509"
 	"embed"
 	"encoding/hex"
 	"errors"
@@ -113,6 +114,10 @@ type Server struct {
 	joins    joins
 	console  fs.FS
 	relayUp  func(context.Context) bool
+	// mailing holds a place for each email that is on its way without anyone waiting for it. mailRoots is nil
+	// outside tests: the system's authorities.
+	mailing   chan struct{}
+	mailRoots *x509.CertPool
 	// settings is the copy of the console's settings in force now. backupMu keeps two
 	// backups from running at once.
 	settings atomic.Pointer[settings]
@@ -144,7 +149,7 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*Server, error) {
 		return nil, fmt.Errorf("database: %w", err)
 	}
 	s := &Server{cfg: cfg, db: pool, log: log, hub: newHub(), joins: joins{all: map[uuid.UUID]*joinRequest{}}, now: time.Now,
-		console: console.Files(), relayUp: (&relayProbe{}).check}
+		console: console.Files(), relayUp: (&relayProbe{}).check, mailing: make(chan struct{}, 4)}
 	defaults := s.defaultSettings()
 	s.settings.Store(&defaults)
 	s.limiter = newLimiter(func() (int, time.Duration) {

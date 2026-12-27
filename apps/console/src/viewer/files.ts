@@ -17,10 +17,27 @@ const PIECE = 4 * 1024 * 1024;
 
 export interface RemoteEntry { name: string; kind: "folder" | "file" | "other"; size: number; modified: number }
 export interface Place { name: string; path: string }
-export interface Folder { path: string; parent?: string; places: Place[]; entries: RemoteEntry[]; cut: boolean }
+/** `makes`: the computer can make folders, so whole ones can be sent to it. Said where one begins. */
+export interface Folder { path: string; parent?: string; places: Place[]; entries: RemoteEntry[]; cut: boolean; makes?: boolean }
+/** A folder of this computer, to be sent. */
+export interface Tree { name: string; folders: Tree[]; files: File[] }
+/** The most files and folders a computer takes in one session. */
+export const MOST = 10_000;
 export interface Transfer {
   key: string; direction: "from" | "to"; name: string; size: number; done: number;
   state: "waiting" | "active" | "done" | "failed" | "cancelled"; error: string;
+  /** A whole folder: how many files it has, how many are there, and how many could not be sent. */
+  files?: { all: number; there: number; bad: number };
+}
+
+/** How many files and folders are in it, and how many bytes. */
+export function count(tree: Tree): { things: number; files: number; bytes: number } {
+  const all = { things: 1 + tree.files.length, files: tree.files.length, bytes: tree.files.reduce((sum, f) => sum + f.size, 0) };
+  for (const sub of tree.folders) {
+    const more = count(sub);
+    all.things += more.things; all.files += more.files; all.bytes += more.bytes;
+  }
+  return all;
 }
 
 /** The part of a data channel that is used here. */
@@ -31,6 +48,8 @@ export interface Channel {
 }
 
 interface Job extends Transfer {
+  /** The folder it is a part of. Only that is shown. */
+  part?: Whole;
   /** The number it has on the channel: this page's own for a file it sends, the computer's for one it gets. */
   id?: number;
   path?: string;
@@ -45,6 +64,9 @@ interface Job extends Transfer {
   more?: () => void;
   got?: { parts: Blob[]; piece: ArrayBuffer[]; pieceSize: number; hash: ReturnType<typeof sha256.create>; seq: number };
 }
+
+/** A folder on its way. Its files take their turn a few at a time. */
+interface Whole extends Transfer { files: { all: number; there: number; bad: number }; ended: number; walked?: boolean; next?: () => void }
 
 type Text = Record<string, unknown>;
 
@@ -78,6 +100,8 @@ export function localName(name: string): string {
 
 export class Files {
   private jobs: Job[] = [];
+  private wholes: Whole[] = [];
+  private asks = new Map<number, (answer: { path: string } | { error: string }) => void>();
   private next = 1;
   private looks = new Map<number, { folder: Folder; done: (answer: Folder | { error: string }) => void; timer: ReturnType<typeof setTimeout> }>();
   private closed = false;
@@ -100,7 +124,12 @@ export class Files {
     // While bytes run, the page need not draw more than a few times a second.
     if (!now && Date.now() - this.shown < 250) return;
     this.shown = Date.now();
-    this.changed(this.jobs.map(({ key, direction, name, size, done, state, error }) => ({ key, direction, name, size, done, state, error })));
+    const shown: Transfer[] = this.jobs.filter((j) => !j.part).map(({ key, direction, name, size, done, state, error }) => ({ key, direction, name, size, done, state, error }));
+    for (const w of this.wholes) {
+      const now = this.jobs.reduce((sum, j) => (j.part === w ? sum + j.done : sum), 0);
+      shown.push({ key: w.key, direction: "to", name: w.name, size: w.size, done: Math.min(w.size, w.done + now), state: w.state, error: w.error, files: { ...w.files } });
+    }
+    this.changed(shown);
   }
 
   private end(job: Job, state: Transfer["state"], error = "") {
@@ -110,6 +139,7 @@ export class Files {
     job.got = undefined;
     job.accepted?.();
     job.more?.();
+    if (job.part) this.ended(job, job.part);
     this.tell();
     this.go();
   }
@@ -141,6 +171,82 @@ export class Files {
     this.add({ direction: "to", name: file.name, size: file.size, file, to });
   }
 
+  /**
+   * Sends a folder with all that is in it, into this folder there. It becomes a new one: nothing that is
+   * there already is touched.
+   */
+  sendFolder(tree: Tree, to: string) {
+    const all = count(tree);
+    const whole: Whole = { key: `whole-${this.next++}`, direction: "to", name: tree.name, size: all.bytes, done: 0, state: "active", error: "",
+      files: { all: all.files, there: 0, bad: 0 }, ended: 0 };
+    this.wholes.push(whole);
+    this.tell();
+    void this.walk(tree, to, whole).then(() => { whole.walked = true; this.over(whole); });
+  }
+
+  private async walk(tree: Tree, to: string, whole: Whole) {
+    const made = await this.make(to, tree.name);
+    if (whole.state !== "active") return;
+    if ("error" in made) {
+      const { files, bytes } = count(tree);
+      whole.files.bad += files;
+      whole.ended += files;
+      whole.done += bytes;
+      whole.error ||= made.error;
+      return;
+    }
+    for (const file of tree.files) {
+      // Two are on their way and two wait: a folder with thousands of files never fills the list.
+      while (whole.state === "active" && this.jobs.filter((j) => j.part === whole).length >= 2 * AT_ONCE) await new Promise<void>((resolve) => { whole.next = resolve; });
+      if (whole.state !== "active") return;
+      this.add({ direction: "to", name: file.name, size: file.size, file, to: made.path, part: whole });
+    }
+    for (const sub of tree.folders) {
+      if (whole.state !== "active") return;
+      await this.walk(sub, made.path, whole);
+    }
+  }
+
+  /** One file of a folder is over. It leaves the list, so that a large folder stays quick. */
+  private ended(job: Job, whole: Whole) {
+    this.jobs = this.jobs.filter((j) => j !== job);
+    whole.ended++;
+    whole.done += job.state === "done" ? job.size : 0;
+    if (job.state === "done") whole.files.there++;
+    else { whole.files.bad++; if (job.error) whole.error ||= job.error; }
+    whole.next?.();
+    this.over(whole);
+  }
+
+  private over(whole: Whole) {
+    if (whole.state !== "active" || !whole.walked || whole.ended < whole.files.all) return;
+    whole.state = whole.files.bad || whole.error ? "failed" : "done";
+    this.tell();
+  }
+
+  private stop(whole: Whole, state: "cancelled" | "failed", error = "") {
+    if (whole.state !== "active") return;
+    whole.state = state;
+    whole.error = error;
+    whole.next?.();
+  }
+
+  /** Makes a folder there. */
+  private make(path: string, name: string): Promise<{ path: string } | { error: string }> {
+    if (this.closed || this.channel.readyState !== "open") return Promise.resolve({ error: "closed" });
+    const id = this.next++;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => done({ error: "timeout" }), 30_000);
+      const done = (answer: { path: string } | { error: string }) => {
+        clearTimeout(timer);
+        this.asks.delete(id);
+        resolve(answer);
+      };
+      this.asks.set(id, done);
+      this.say({ t: "make", id, path, name });
+    });
+  }
+
   private add(job: Pick<Job, "direction" | "name" | "size"> & Partial<Job>) {
     const made: Job = { key: `${job.direction}-${this.next++}`, done: 0, state: "waiting", error: "", ...job };
     this.jobs.push(made);
@@ -149,6 +255,13 @@ export class Files {
   }
 
   cancel(key: string) {
+    const whole = this.wholes.find((w) => w.key === key);
+    if (whole) {
+      this.stop(whole, "cancelled");
+      for (const job of this.jobs.filter((j) => j.part === whole)) this.cancel(job.key);
+      this.tell();
+      return;
+    }
     const job = this.jobs.find((j) => j.key === key);
     if (!job || (job.state !== "waiting" && job.state !== "active")) return;
     if (job.id !== undefined) this.say(job.direction === "to" ? { t: "cancel", id: job.id } : { t: "reject", id: job.id, code: "cancelled" });
@@ -158,6 +271,7 @@ export class Files {
   /** Takes what is over off the list. */
   clear() {
     this.jobs = this.jobs.filter((j) => j.state === "waiting" || j.state === "active");
+    this.wholes = this.wholes.filter((w) => w.state === "active");
     this.tell();
   }
 
@@ -171,7 +285,7 @@ export class Files {
   private go() {
     if (this.closed) return;
     for (const direction of ["from", "to"] as const) {
-      for (const job of this.jobs) {
+      for (const job of [...this.jobs]) {
         if (this.jobs.filter((j) => j.direction === direction && j.state === "active").length >= AT_ONCE) break;
         if (job.direction !== direction || job.state !== "waiting") continue;
         job.state = "active";
@@ -256,6 +370,7 @@ export class Files {
       case "refused": {
         const code = str(m.code) || "failed";
         this.looks.get(id)?.done({ error: code });
+        this.asks.get(id)?.({ error: code });
         const job = this.jobs.find((j) => j.direction === "from" && j.asked === id && j.state === "active");
         // One that was just stopped still holds its place there for a moment.
         if (job && code === "busy" && (job.tries = (job.tries ?? 0) + 1) <= 20) {
@@ -263,6 +378,7 @@ export class Files {
         } else if (job) this.end(job, "failed", code);
         return;
       }
+      case "made": this.asks.get(id)?.({ path: str(m.path) }); return;
       case "offer": return this.offered(id, m);
       case "accept": sending?.accepted?.(); return;
       case "got": if (sending) { sending.there = num(m.bytes); sending.more?.(); } return;
@@ -278,9 +394,12 @@ export class Files {
   /** The computer does nothing with files any more, until it is asked again. */
   private gone(code: string) {
     for (const look of [...this.looks.values()]) look.done({ error: code });
+    for (const whole of this.wholes) this.stop(whole, "failed", code);
+    for (const ask of [...this.asks.values()]) ask({ error: code });
     // All of them first: ending one would start the next.
     for (const job of this.jobs) if (job.state === "waiting") { job.state = "failed"; job.error = code; }
-    for (const job of this.jobs) this.end(job, "failed", code);
+    for (const job of [...this.jobs]) this.end(job, "failed", code);
+    this.jobs = this.jobs.filter((j) => !j.part);
     this.tell();
   }
 
@@ -299,6 +418,7 @@ export class Files {
       if (one) folder.entries.push(one);
     }
     folder.cut ||= m.cut === true;
+    folder.makes ||= m.makes === true;
     if (m.last === true || folder.entries.length > 20_000) look.done({ ...folder, entries: sorted(folder.entries) });
   }
 

@@ -26,6 +26,8 @@ struct Script {
     signing_key: &'static str,
     /// Keeps every computer but the one it makes itself only as an app. None: it does not say it.
     app_only: Option<bool>,
+    /// Whether it knows that a computer can take itself off. Those before 0.12 do not.
+    lets_go: bool,
     /// The device it makes of a request it accepts.
     gives: Uuid,
 }
@@ -59,6 +61,7 @@ fn server(script: &Arc<Mutex<Script>>) -> TestServer {
             }
             "/agent/heartbeat" => Answer::ok(json!({})),
             "/agent/enroll" => Answer::ok(json!({"device": {"id": script.gives, "name": "Office PC"}})),
+            "/agent/leave" if script.lets_go => Answer::ok(Value::Null),
             "/agent/handover" => Answer::ok(json!({"code": "ONE-CODE"})),
             "/agent/join" => Answer::ok(json!({"id": request, "nonce": protocol::encode(&[9; 32])})),
             path if path == format!("/agent/join/{request}/leave") => Answer::ok(Value::Null),
@@ -192,6 +195,7 @@ impl Added {
             slow: Duration::ZERO,
             signing_key: "b2xk",
             app_only: None,
+            lets_go: true,
             gives: Uuid::new_v4(),
         };
         let script = Arc::new(Mutex::new(script));
@@ -664,7 +668,7 @@ fn a_stop_leaves_a_whole_enrollment_when_the_key_changes_its_place() {
 #[test]
 fn leaving_the_server_takes_an_open_request_back() {
     let other = Added::new("");
-    let leaves = [Command::Unenroll, Command::ForgetServer, Command::SetServer { url: other.server.address.clone() }];
+    let leaves = [Command::Unenroll { quiet: false }, Command::ForgetServer, Command::SetServer { url: other.server.address.clone() }];
     for leave in leaves {
         let what = format!("{leave:?}");
         let added = Added::new("DEVICE_REMOVED");
@@ -685,6 +689,27 @@ fn leaving_the_server_takes_an_open_request_back() {
         assert_eq!(last.last(), Some((false, None)), "{what}");
         let store = Store::open(&added.dir).unwrap();
         assert!(store.identity().device_id.is_none() && store.read("asking.json").is_none(), "{what}");
+    }
+}
+
+#[test]
+fn a_computer_that_leaves_tells_its_server_and_says_when_it_could_not() {
+    let asked = |added: &Added| added.server.asked().iter().filter(|path| path.ends_with("/agent/leave")).count();
+    // (the server knows the word, the command is quiet, an error is told)
+    for (lets_go, quiet, told) in [(true, false, false), (false, false, true), (false, true, false)] {
+        let added = Added::new("");
+        added.change(|script| script.lets_go = lets_go);
+        let core = Running::start(&added.dir);
+        core.until("the computer", |seen| seen.ok().filter(|seen| seen.device.is_some()).map(drop));
+        core.engine.send(Command::Unenroll { quiet });
+        core.engine.shutdown();
+        let events: Vec<Event> = core.events.try_iter().collect();
+        let errors: Vec<_> =
+            events.iter().filter_map(|e| if let Event::Error { code, .. } = e { Some(code.as_str()) } else { None }).collect();
+        assert_eq!(errors, if told { vec!["SERVER_NOT_TOLD"] } else { vec![] }, "{lets_go} {quiet}");
+        assert_eq!(asked(&added), 1);
+        // Whatever the server says, this computer has forgotten it.
+        assert!(Store::open(&added.dir).unwrap().identity().device_id.is_none());
     }
 }
 

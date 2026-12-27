@@ -66,6 +66,8 @@ pub struct Standing {
     pub asking: Option<Asking>,
     /// Why the service was not added the last time.
     pub problem: String,
+    /// The service left its server without being able to tell it.
+    pub not_told: bool,
     /// Who is connected right now.
     pub connected: Vec<String>,
     /// Empty when there is no service, or when it has said nothing yet.
@@ -179,6 +181,7 @@ pub fn stand(facts: &Facts) -> Standing {
         .unwrap_or_default(),
         can_have_service: facts.lacks.is_empty() && facts.shares,
         no_service_why: if facts.shares { facts.lacks } else { "" },
+        not_told: said.is_some_and(|status| status.not_told),
         ..Standing::default()
     };
     // The code must be seen, whatever else is so. A service that stopped left its last word behind.
@@ -861,7 +864,7 @@ mod tests {
         let text = serde_json::to_value(&now).unwrap();
         let mut names: Vec<_> = text.as_object().unwrap().keys().cloned().collect();
         names.sort();
-        let expected = "access after_restart asking busy by_service can_have_service connected files kind name no_service_why online problem server service_version verification_code";
+        let expected = "access after_restart asking busy by_service can_have_service connected files kind name no_service_why not_told online problem server service_version verification_code";
         assert_eq!(names.join(" "), expected);
         assert_eq!((text["kind"].as_str(), text["after_restart"].as_str()), (Some("connected"), Some("signed_in")));
         for (kind, word) in [

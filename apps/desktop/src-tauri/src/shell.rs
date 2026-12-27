@@ -242,7 +242,7 @@ fn add(app: &AppHandle, server: &str, unattended: bool, wanted: bool) -> Result<
         // not say it, and one that is away cannot. It would call this computer added already.
         let said = pipe.said().unwrap_or_default();
         if said.enrolled && said.app_only != Some(true) && said.refused.is_empty() && standing::was_handed_over(shell.state_dir()) {
-            pipe.send(Command::Unenroll);
+            pipe.send(Command::Unenroll { quiet: true });
         }
         let ask = Command::AskToJoin { server: found.address, name: String::new(), unattended, request: String::new() };
         return if pipe.send(ask) { Ok(()) } else { Err(pipe::NO_CORE.into()) };
@@ -287,7 +287,7 @@ pub async fn service_repair(app: AppHandle) -> Result<(), String> {
     with_administrator(app, SETUP, |_| service::repair()).await
 }
 
-/// Lets the service forget its server. Its entry there stays until somebody removes it on the web page.
+/// Takes the PC the service shares off its server.
 #[tauri::command]
 pub async fn service_leave(app: AppHandle) -> Result<(), String> {
     with_administrator(app, ASKED, |_| {

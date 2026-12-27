@@ -261,9 +261,24 @@ func (s *Server) revokeDevice(q *request) error {
 	if err := q.requireRecent(); err != nil {
 		return err
 	}
+	return s.takeOff(q, id, "device.revoked")
+}
+
+// agentLeave is a computer that its own person (or an administrator there) removed from this server. It says so
+// itself, so that nobody has to remove it on the web page as well.
+func (s *Server) agentLeave(q *request) error {
+	// A browser is taken off by its user, on the Account page.
+	if q.dev.Platform == "browser" {
+		return errForbidden
+	}
+	return s.takeOff(q, q.dev.ID, "device.left")
+}
+
+// takeOff removes a computer from this server, and with a PC the entry of the app on it.
+func (s *Server) takeOff(q *request, id uuid.UUID, event string) error {
 	var app *uuid.UUID
 	if err := s.inTx(q.ctx(), func(tx pgx.Tx, out *outbox) error {
-		if err := s.revokeOne(q, tx, out, id); err != nil {
+		if err := s.revokeOne(q, tx, out, id, event); err != nil {
 			return err
 		}
 		// A PC the system service shared: the app on it has an entry of its own.
@@ -284,7 +299,7 @@ func (s *Server) revokeDevice(q *request) error {
 		// A new app offers to add the PC again, as a new entry, so its old one goes too.
 		if !versionOlder(version, readdsItselfSince) {
 			app = &appID
-			return s.revokeOne(q, tx, out, appID)
+			return s.revokeOne(q, tx, out, appID, event)
 		}
 		// An older one is an ordinary computer again, under the PC's name, and says itself what
 		// it can share.
@@ -300,7 +315,7 @@ func (s *Server) revokeDevice(q *request) error {
 	return q.noContent()
 }
 
-func (s *Server) revokeOne(q *request, tx pgx.Tx, out *outbox, id uuid.UUID) error {
+func (s *Server) revokeOne(q *request, tx pgx.Tx, out *outbox, id uuid.UUID, event string) error {
 	var name string
 	err := tx.QueryRow(q.ctx(), `UPDATE devices SET revoked_at=$3 WHERE id=$1 AND tenant_id=$2 AND revoked_at IS NULL RETURNING name`,
 		id, s.tenantID, s.now()).Scan(&name)
@@ -315,7 +330,7 @@ func (s *Server) revokeOne(q *request, tx pgx.Tx, out *outbox, id uuid.UUID) err
 	if err := s.revokeSessions(q.ctx(), tx, out, "device_revoked", `(s.host_device_id=$2 OR s.controller_device_id=$2)`, id); err != nil {
 		return err
 	}
-	return s.audit(q.ctx(), tx, q.auditAs(auditEntry{Event: "device.revoked", DeviceID: &id, DeviceName: name}))
+	return s.audit(q.ctx(), tx, q.auditAs(auditEntry{Event: event, DeviceID: &id, DeviceName: name}))
 }
 
 // ---------------------------------------------------------------- enrollment

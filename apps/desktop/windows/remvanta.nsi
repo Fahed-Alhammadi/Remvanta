@@ -95,6 +95,11 @@ Var Server
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipWhenPassive
 !define MUI_FINISHPAGE_RUN "$INSTDIR\${EXE}"
 !define MUI_FINISHPAGE_RUN_TEXT "Start ${APP}"
+; The page has no place of its own for this. The box that was meant for a readme does it.
+!define MUI_FINISHPAGE_SHOWREADME ""
+!define MUI_FINISHPAGE_SHOWREADME_TEXT "Create a desktop icon"
+!define MUI_FINISHPAGE_SHOWREADME_FUNCTION DesktopIcon
+!define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
 !insertmacro MUI_PAGE_FINISH
 
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -359,6 +364,10 @@ Section "Remvanta" SecMain
   ${EndIf}
 SectionEnd
 
+Function DesktopIcon
+  CreateShortcut "$DESKTOP\${APP}.lnk" "$INSTDIR\${EXE}"
+FunctionEnd
+
 ; After an update the app starts again, as the person asked when they chose "Restart to update".
 Function .onInstSuccess
   ${If} $Restart == 1
@@ -398,6 +407,7 @@ Section "Uninstall"
     ${EndIf}
   ${EndIf}
   Delete "$SMPROGRAMS\${APP}.lnk"
+  Delete "$DESKTOP\${APP}.lnk"
   ${If} ${FileExists} "$INSTDIR\${EXE}"
     RMDir /r "$INSTDIR"
   ${EndIf}

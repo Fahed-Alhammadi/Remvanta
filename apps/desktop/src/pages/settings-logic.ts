@@ -111,7 +111,7 @@ export function canRemove(now: Stands | null, enrolled: boolean): boolean {
 export function removeText(here: string, now: Stands): string {
   const parts = now.kind === "removed"
     ? [`The server does not accept ${here} any more. This removes what ${here} still knows of it.`]
-    : [`Nobody can connect to ${here} until it is added and accepted again. Its entry stays on the server's web page: remove it there too.`];
+    : [`Nobody can connect to ${here} until it is added and accepted again. It also leaves the list on the server's web page.`];
   if (now.by_service) parts.push("An administrator has to agree.");
   return parts.join(" ");
 }

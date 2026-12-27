@@ -132,7 +132,7 @@ func TestStepUp(t *testing.T) {
 		t.Fatal(res.code())
 	}
 	// A name is not a dangerous change.
-	owner.do("PATCH", "/users/"+techID, map[string]any{"display_name": "Tess"}, 200)
+	owner.do("PATCH", "/users/"+techID, map[string]any{"first_name": "Tess"}, 200)
 
 	owner.do("POST", "/auth/step-up", map[string]any{"code": "000000"}, 401)
 	owner.do("POST", "/auth/step-up", map[string]any{"password": ownerPassword}, 400) // an account with two-step sign-in cannot fall back to its password

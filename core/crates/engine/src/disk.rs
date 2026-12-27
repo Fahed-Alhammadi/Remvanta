@@ -147,6 +147,21 @@ pub fn list(path: &Path) -> Result<Folder, &'static str> {
     Ok(folder)
 }
 
+/// Makes a folder of this name, or of the next free one like it, in a folder that is there. Nothing is ever
+/// put into a folder that was there before: what is sent next goes into the one that is given back.
+pub fn make_folder(inside: &Path, name: &str) -> Result<PathBuf, &'static str> {
+    for attempt in 1..=999 {
+        let path = inside.join(if attempt == 1 { name.to_owned() } else { format!("{name} ({attempt})") });
+        match std::fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) if why(&error) == "failed" => return Err("disk"),
+            Err(error) => return Err(why(&error)),
+        }
+    }
+    Err("disk")
+}
+
 /// Opens a file to send it. What it is, is asked of the opened file and not of its name, which may
 /// lead elsewhere a moment later.
 pub fn open(path: &Path) -> Result<(File, String, u64), &'static str> {
@@ -293,6 +308,17 @@ mod tests {
         assert_eq!(kind("sub"), Some(('d', 0)));
         assert_eq!(kind("a.txt"), Some(('f', 5)));
         assert_eq!(list(&dir.join("gone")).err(), Some("not_found"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_new_folder_never_is_one_that_was_there() {
+        let dir = scratch("make");
+        std::fs::write(dir.join("taken"), b"a file").unwrap();
+        assert_eq!(make_folder(&dir, "v1.2"), Ok(dir.join("v1.2")));
+        assert_eq!(make_folder(&dir, "v1.2"), Ok(dir.join("v1.2 (2)")));
+        assert_eq!(make_folder(&dir, "taken"), Ok(dir.join("taken (2)")));
+        assert_eq!(make_folder(&dir.join("gone"), "x"), Err("not_found"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

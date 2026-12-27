@@ -120,11 +120,11 @@ describe("removing this computer", () => {
     for (const kind of ["not_added", "asking", "starting", "service_stopped"] as const) expect(canRemove({ kind, by_service: true }, true), kind).toBe(false);
     expect(canRemove(null, true)).toBe(false);
   });
-  it("says that the entry stays on the web page, unless the server has removed it", () => {
-    expect(removeText("this PC", app)).toContain("remove it there too");
+  it("says that it leaves the web page too, unless the server has removed it", () => {
+    expect(removeText("this PC", app)).toContain("also leaves the list");
     expect(removeText("this PC", app)).not.toContain("administrator");
     expect(removeText("this PC", service)).toContain("An administrator has to agree.");
-    expect(removeText("this PC", service)).toContain("remove it there too");
-    expect(removeText("this PC", { kind: "removed", by_service: false })).not.toContain("remove it there too");
+    expect(removeText("this PC", service)).toContain("also leaves the list");
+    expect(removeText("this PC", { kind: "removed", by_service: false })).not.toContain("also leaves the list");
   });
 });

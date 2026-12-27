@@ -11,7 +11,7 @@ import { Badge, Button, Check, CopyButton, Dialog, Empty, LoadError, MoreRows, P
 const events = [
   "auth.login", "auth.mfa", "auth.step_up", "account.mfa_enabled", "account.password_changed",
   "viewer.registered", "session.requested", "session.unattended", "session.approved", "session.clipboard", "session.file", "session.declined", "session.connected", "session.ended", "session.expired", "session.failed", "session.revoked",
-  "device.enrolled", "device.updated", "device.revoked", "enrollment.created",
+  "device.enrolled", "device.updated", "device.revoked", "device.left", "enrollment.created",
   "group.created", "group.updated", "group.deleted", "group.members_changed", "policy.created", "policy.updated",
   "user.invited", "user.invitation_accepted", "user.updated", "audit.exported", "owner.created", "owner.reset_link", "owner.reset",
 ];

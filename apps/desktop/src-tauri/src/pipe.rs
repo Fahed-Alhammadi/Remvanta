@@ -447,7 +447,7 @@ fn may_ask(command: &Command, dev: bool) -> bool {
             | Command::AskToJoin { .. }
             | Command::ConfirmAsking { .. }
             | Command::StopAsking
-            | Command::Unenroll
+            | Command::Unenroll { .. }
             | Command::Decide { .. }
             | Command::End { .. }
             | Command::SetUnattended { .. }

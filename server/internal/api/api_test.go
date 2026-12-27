@@ -990,6 +990,25 @@ func mustPrefixes(values ...string) []netip.Prefix {
 // A computer hands itself over to a new key: the Windows app, when the system service
 // takes over the PC it added. The new device has the old one's name and group, the old
 // one is gone, and nobody had to make a code in the console.
+func TestAComputerTakesItselfOff(t *testing.T) {
+	hn := newHarness(t)
+	owner, _, _ := hn.owner()
+	group := hn.defaultGroup(owner)
+	hn.client().do("POST", "/agent/leave", nil, 401)
+	stays, goes := hn.enroll(owner, group), hn.enroll(owner, group)
+	agent := hn.client()
+	agent.bearer = hn.deviceToken(goes)
+	agent.do("POST", "/agent/leave", nil, 204)
+	// It is off the list, its token is worth nothing, and nobody else is touched.
+	owner.do("GET", "/devices/"+goes.id, nil, 404)
+	agent.do("POST", "/agent/leave", nil, 401)
+	owner.do("GET", "/devices/"+stays.id, nil, 200)
+	items := owner.do("GET", "/audit?event=device.left", nil, 200).body["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["device_id"] != goes.id {
+		t.Fatalf("audit %v", items)
+	}
+}
+
 func TestHandoverMovesADeviceToANewKey(t *testing.T) {
 	hn := newHarness(t)
 	owner, _, _ := hn.owner()
