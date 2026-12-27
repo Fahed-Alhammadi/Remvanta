@@ -168,7 +168,12 @@ export class Session {
   }
 
   /** This browser's registration, made on first use without a question. */
-  private async ensureIdentity(): Promise<Identity> {
+  private ensureIdentity(): Promise<Identity> {
+    // Two windows that open at once must not register this browser twice.
+    return navigator.locks ? navigator.locks.request("remvanta.identity", () => this.identityNow()) as Promise<Identity> : this.identityNow();
+  }
+
+  private async identityNow(): Promise<Identity> {
     const saved = await store.identity(this.userId);
     if (saved) {
       const mine = await api.get<{ items: { id: string }[] }>("/viewer/devices");
@@ -193,7 +198,7 @@ export class Session {
 
   private openSignaling(token: string): Promise<void> {
     return new Promise((resolve, reject) => {
-      const address = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/v1`;
+      const address = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/v1?window=${this.hostId}`;
       // A page cannot set a header on a WebSocket, so the token goes as a subprotocol.
       const ws = new WebSocket(address, ["remvanta.v1", `bearer.${token}`]);
       this.ws = ws;

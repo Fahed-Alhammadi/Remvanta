@@ -7,9 +7,8 @@ import { AGAIN_EVERY, AGAIN_FOR, HELD, LEASE, inTime, interrupted, serverAway, t
 import { idle } from "./session";
 import type { Session, SessionState } from "./session";
 
-/** What the tabs of one browser tell each other. The word is also the reason why a session ends. */
-type Word = "other_tab" | "signed_out";
-const words: unknown[] = ["other_tab", "signed_out"] satisfies Word[];
+/** What the tabs of one browser tell each other: signed out, or which computer a tab connects to now. */
+type Word = "signed_out" | { computer: string };
 
 const tabs = (userId: string) => new BroadcastChannel(`remvanta.viewer.${userId}`);
 
@@ -36,17 +35,21 @@ export class Connection {
 
   /** `make` gives a new session. `again`: it takes the place of one that broke off. */
   constructor(
-    userId: string, private readonly make: (onChange: (state: SessionState) => void, again: boolean) => Session,
+    userId: string, private readonly computer: string, private readonly make: (onChange: (state: SessionState) => void, again: boolean) => Session,
     private readonly onChange: (state: SessionState) => void,
   ) {
-    // The server knows a browser once, so the tabs would take the connection from each other
-    // for ever, each coming back by itself. The tab where a person connected last has it.
+    // A computer has one session at a time, so two tabs would take it from each other for ever, each
+    // coming back by itself. The tab where a person connected to it last has it.
     this.tabs = tabs(userId);
-    this.tabs.onmessage = (event: MessageEvent) => { if (words.includes(event.data)) this.end(event.data as Word); };
+    this.tabs.onmessage = (event: MessageEvent) => { 
+      const word = event.data as Word;
+      if (word === "signed_out") this.end("signed_out");
+      else if (typeof word === "object" && word?.computer === this.computer) this.end("other_tab");
+    };
   }
 
   start() {
-    this.tabs.postMessage("other_tab" satisfies Word);
+    this.tabs.postMessage({ computer: this.computer } satisfies Word);
     this.open(false);
   }
 

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, query } from "../api";
 import type { Device, Group, Page } from "../api";
 import { browserReach, downloads, platformNames, relativeTime, suggestedDownload } from "../format";
+import { ConnectLink } from "../sessionwindow";
 import { useDebounced, useLoad, usePaged } from "../hooks";
 import type { Loaded } from "../hooks";
 import { Icon } from "../icons";
@@ -91,7 +92,7 @@ export function Devices() {
                     <td className="actions">
                       <span className="row end">
                         {user.role !== "auditor" && d.status !== "OFFLINE" && !cannotReach && (
-                          <Link to={`/devices/${d.id}/connect`} className="button primary compact">{user.role !== "viewer" && d.control_from_browser ? "Connect" : "Watch"}</Link>
+                          <ConnectLink id={d.id} className="button primary compact">{user.role !== "viewer" && d.control_from_browser ? "Connect" : "Watch"}</ConnectLink>
                         )}
                         <Link to={`/devices/${d.id}`} className="button secondary compact">Details</Link>
                       </span>

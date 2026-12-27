@@ -72,12 +72,23 @@ func (s *Server) envelope(typ string, sessionID uuid.UUID, version int64, payloa
 
 // ---------------------------------------------------------------- the hub
 
-// hub knows which devices are connected. One connection per device: a new one replaces the
-// old one. It lives in memory, which is right for a server that is a single process.
+// hub knows which devices are connected. A computer has one connection: a new one replaces the
+// old one. A browser has one for each computer it controls, in a window of its own. It lives in
+// memory, which is right for a server that is a single process.
 type hub struct {
 	mu    sync.Mutex
-	conns map[uuid.UUID]*signalConn
-	held  map[uuid.UUID][]queued // never an empty list
+	conns map[place]*signalConn
+	held  map[place][]queued // never an empty list
+	// left holds the windows of each browser: zero while one is connected, else when it went
+	// away. It counts until what was held for it is too old.
+	left map[uuid.UUID]map[string]time.Time
+}
+
+// place is one end of a connection. The window is the computer a browser controls in it, and
+// empty for a computer and for a page from before 0.12.
+type place struct {
+	device uuid.UUID
+	window string
 }
 
 type queued struct {
@@ -88,6 +99,7 @@ type queued struct {
 
 type signalConn struct {
 	device deviceAuth
+	window string
 	host   string // the name the device used to reach this server; the relay is at the same name
 	queue  chan queued
 	cancel context.CancelFunc
@@ -100,17 +112,51 @@ type signalConn struct {
 	unsent *queued
 }
 
+func (c *signalConn) place() place { return place{c.device.ID, c.window} }
+
 func newHub() *hub {
-	return &hub{conns: map[uuid.UUID]*signalConn{}, held: map[uuid.UUID][]queued{}}
+	return &hub{conns: map[place]*signalConn{}, held: map[place][]queued{}, left: map[uuid.UUID]map[string]time.Time{}}
+}
+
+// maxWindows is how many computers one browser controls at once.
+const maxWindows = 16
+
+// room says whether a browser may open this window as well.
+func (h *hub) room(at place) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.conns[at] != nil || len(h.left[at.device]) < maxWindows
 }
 
 func (h *hub) add(c *signalConn) {
 	h.mu.Lock()
-	old := h.conns[c.device.ID]
-	h.conns[c.device.ID] = c
+	at := c.place()
+	old := h.conns[at]
+	h.conns[at] = c
+	if at.window != "" {
+		if h.left[at.device] == nil {
+			h.left[at.device] = map[string]time.Time{}
+		}
+		h.left[at.device][at.window] = time.Time{}
+	}
 	h.mu.Unlock()
 	if old != nil {
 		old.cancel()
+	}
+}
+
+// gone notes that a window went away, or forgets it.
+func (h *hub) gone(at place, forget bool) {
+	windows := h.left[at.device]
+	if _, known := windows[at.window]; !known {
+		return
+	}
+	windows[at.window] = time.Now()
+	if forget {
+		delete(windows, at.window)
+	}
+	if len(windows) == 0 {
+		delete(h.left, at.device)
 	}
 }
 
@@ -119,8 +165,10 @@ func (h *hub) add(c *signalConn) {
 func (h *hub) remove(c *signalConn) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.conns[c.device.ID] == c {
-		delete(h.conns, c.device.ID)
+	at := c.place()
+	if h.conns[at] == c {
+		delete(h.conns, at)
+		h.gone(at, c.dropped)
 	}
 	if c.dropped {
 		return
@@ -134,17 +182,17 @@ func (h *hub) remove(c *signalConn) {
 			left = append(left, m)
 		}
 	}
-	now := h.conns[c.device.ID]
+	now := h.conns[at]
 	if now != nil && now.dropped {
 		return
 	}
 	// It is older than what waits already.
 	if now == nil || !now.caughtUp {
-		h.hold(c.device.ID, append(left, h.held[c.device.ID]...))
+		h.hold(at, append(left, h.held[at]...))
 		return
 	}
 	for _, m := range left {
-		h.give(c.device.ID, m)
+		h.give(at, m)
 	}
 }
 
@@ -153,15 +201,16 @@ func (h *hub) remove(c *signalConn) {
 func (h *hub) catchUp(c *signalConn) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.conns[c.device.ID] != c {
+	at := c.place()
+	if h.conns[at] != c {
 		return
 	}
 	c.caughtUp = true
-	held := h.held[c.device.ID]
-	delete(h.held, c.device.ID)
+	held := h.held[at]
+	delete(h.held, at)
 	for _, m := range held {
 		if time.Since(m.at) < heldFor {
-			h.give(c.device.ID, m)
+			h.give(at, m)
 		}
 	}
 }
@@ -170,9 +219,16 @@ func (h *hub) catchUp(c *signalConn) {
 func (h *hub) tidy(now time.Time) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for id, held := range h.held {
+	for at, held := range h.held {
 		if now.Sub(held[len(held)-1].at) >= heldFor {
-			delete(h.held, id)
+			delete(h.held, at)
+		}
+	}
+	for device, windows := range h.left {
+		for window, since := range windows {
+			if !since.IsZero() && now.Sub(since) >= heldFor {
+				h.gone(place{device, window}, true)
+			}
 		}
 	}
 }
@@ -180,36 +236,77 @@ func (h *hub) tidy(now time.Time) {
 func (h *hub) waiting(device uuid.UUID) int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return len(h.held[device])
+	n := 0
+	for at, held := range h.held {
+		if at.device == device {
+			n += len(held)
+		}
+	}
+	return n
+}
+
+// any gives one of a device's connections.
+func (h *hub) any(device uuid.UUID) *signalConn {
+	if c := h.conns[place{device: device}]; c != nil {
+		return c
+	}
+	for window := range h.left[device] {
+		if c := h.conns[place{device, window}]; c != nil {
+			return c
+		}
+	}
+	return nil
 }
 
 func (h *hub) connected(device uuid.UUID) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.conns[device] != nil
+	return h.any(device) != nil
 }
 
-func (h *hub) relayHost(device uuid.UUID) string {
+// relayHost is the name this device reached the server by, in the window for this computer.
+func (h *hub) relayHost(device, computer uuid.UUID) string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if c := h.conns[device]; c != nil {
-		return c.host
+	c := h.conns[h.about(device, computer)]
+	if c == nil {
+		c = h.any(device)
 	}
-	return ""
+	if c == nil {
+		return ""
+	}
+	return c.host
+}
+
+// about is where a device hears of a session with this computer: a browser in the window it
+// has for it.
+func (h *hub) about(device, computer uuid.UUID) place {
+	at := place{device, computer.String()}
+	if _, known := h.left[device][at.window]; known {
+		return at
+	}
+	return place{device: device}
 }
 
 // send queues a message for a device. A device that is not connected gets it when it comes
 // back soon, if it is one to keep, and misses it otherwise; a device too slow to keep up is
 // disconnected, never waited for.
-func (h *hub) send(device uuid.UUID, message []byte, keep bool) {
+func (h *hub) send(at place, message []byte, keep bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.give(device, queued{message, keep, time.Now()})
+	h.give(at, queued{message, keep, time.Now()})
+}
+
+// tell is send for a message about a session with this computer.
+func (h *hub) tell(device, computer uuid.UUID, message []byte, keep bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.give(h.about(device, computer), queued{message, keep, time.Now()})
 }
 
 // give is send for a caller that holds the lock.
-func (h *hub) give(device uuid.UUID, m queued) {
-	c := h.conns[device]
+func (h *hub) give(at place, m queued) {
+	c := h.conns[at]
 	if c != nil && c.dropped {
 		return
 	}
@@ -223,13 +320,13 @@ func (h *hub) give(device uuid.UUID, m queued) {
 		}
 	}
 	if m.keep {
-		h.hold(device, append(h.held[device], m))
+		h.hold(at, append(h.held[at], m))
 	}
 }
 
 // hold sets what waits for a device, oldest first, and drops the oldest beyond the limits.
 // A message too large to wait at all is left out: real ones are a few KB.
-func (h *hub) hold(device uuid.UUID, messages []queued) {
+func (h *hub) hold(at place, messages []queued) {
 	held, size := make([]queued, 0, len(messages)), 0
 	for _, m := range messages {
 		if len(m.raw) <= heldBytes {
@@ -241,22 +338,31 @@ func (h *hub) hold(device uuid.UUID, messages []queued) {
 		held = held[1:]
 	}
 	if len(held) == 0 {
-		delete(h.held, device)
+		delete(h.held, at)
 		return
 	}
-	h.held[device] = held
+	h.held[at] = held
 }
 
 // drop disconnects a device, for example when it is revoked. Nothing waits for it.
 func (h *hub) drop(device uuid.UUID) {
 	h.mu.Lock()
-	delete(h.held, device)
-	c := h.conns[device]
-	if c != nil {
-		c.dropped = true
+	places := []place{{device: device}}
+	for window := range h.left[device] {
+		places = append(places, place{device, window})
+	}
+	var ended []*signalConn
+	for _, at := range places {
+		delete(h.held, at)
+		if c := h.conns[at]; c != nil {
+			c.dropped = true
+			ended = append(ended, c)
+		} else {
+			h.gone(at, true)
+		}
 	}
 	h.mu.Unlock()
-	if c != nil {
+	for _, c := range ended {
 		c.cancel()
 	}
 }
@@ -281,6 +387,16 @@ func (s *Server) socketOptions(protocol string) *websocket.AcceptOptions {
 
 // signaling upgrades an authenticated device's request to a WebSocket and serves it.
 func (s *Server) signaling(q *request) error {
+	// A browser controls each computer in a window of its own, and names it here.
+	window := ""
+	if q.dev.Platform == "browser" {
+		if computer, err := uuid.Parse(q.r.URL.Query().Get("window")); err == nil {
+			window = computer.String()
+		}
+		if window != "" && !s.hub.room(place{q.dev.ID, window}) {
+			return errConflict("TOO_MANY_WINDOWS", "This browser controls as many computers as it can.")
+		}
+	}
 	ws, err := websocket.Accept(q.w, q.r, s.socketOptions(signalProtocol))
 	if err != nil {
 		return nil // Accept has already answered
@@ -302,7 +418,7 @@ func (s *Server) signaling(q *request) error {
 			host = q.r.Host
 		}
 	}
-	conn := &signalConn{device: *q.dev, host: host, queue: make(chan queued, signalQueue), cancel: cancel}
+	conn := &signalConn{device: *q.dev, window: window, host: host, queue: make(chan queued, signalQueue), cancel: cancel}
 	s.hub.add(conn)
 	written := make(chan struct{})
 	defer func() {
@@ -340,10 +456,10 @@ func (s *Server) signaling(q *request) error {
 		}
 	}()
 
-	s.hub.send(conn.device.ID, s.envelope("hello", uuid.Nil, 0, map[string]any{
+	s.hub.send(conn.place(), s.envelope("hello", uuid.Nil, 0, map[string]any{
 		"device_id": conn.device.ID, "lease_seconds": int(leaseDuration.Seconds()), "lease_renew_seconds": int(leaseRenewEvery.Seconds()),
 		"max_message_bytes": signalMaxBytes}), false)
-	if err := s.resync(ctx, conn.device.ID); err != nil {
+	if err := s.resync(ctx, conn.device.ID, window); err != nil {
 		s.log.Error("signaling resync failed", "device_id", conn.device.ID, "error", err.Error())
 	}
 
@@ -389,7 +505,7 @@ func (s *Server) handleSignal(ctx context.Context, conn *signalConn, data []byte
 			e.InReplyTo = &in.MessageID
 		}
 		out, _ := json.Marshal(e)
-		s.hub.send(conn.device.ID, out, false)
+		s.hub.send(conn.place(), out, false)
 	}
 	if err := json.Unmarshal(data, &in); err != nil || in.V != 1 || in.Type == "" {
 		fail(errInvalid("Not a version 1 message.", nil))
@@ -467,7 +583,7 @@ func (s *Server) refreshRelay(ctx context.Context, device deviceAuth, id uuid.UU
 	if !granted(sess.State) {
 		return errConflict("INVALID_STATE", "This session has ended.")
 	}
-	s.hub.send(device.ID, s.envelope("relay.credentials", sess.ID, sess.version, map[string]any{"ice_servers": s.iceServers(sess.ID, device.ID)}), false)
+	s.hub.tell(device.ID, sess.DeviceID, s.envelope("relay.credentials", sess.ID, sess.version, map[string]any{"ice_servers": s.iceServers(sess, device.ID)}), false)
 	return nil
 }
 

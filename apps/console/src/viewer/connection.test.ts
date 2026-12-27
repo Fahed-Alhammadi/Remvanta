@@ -24,8 +24,8 @@ let made: Fake[];
 let seen: SessionState[];
 let ended: string[];
 let open: Connection[];
-const connect = (user = "u") => {
-  const c = new Connection(user, (tell, again) => { const f = new Fake(tell, again); made.push(f); return f as unknown as Session; }, (s) => seen.push(s));
+const connect = (user = "u", computer = "den") => {
+  const c = new Connection(user, computer, (tell, again) => { const f = new Fake(tell, again); made.push(f); return f as unknown as Session; }, (s) => seen.push(s));
   open.push(c);
   c.start();
   return c;
@@ -262,6 +262,17 @@ it("gives up when the server says nothing for the whole time", async () => {
   await pass(150_000);
   expect(made.length).toBe(1);
   expect(last()).toMatchObject({ phase: "ended", reason: "connection_lost" });
+});
+
+it("goes on while another window controls another computer, until signing out", async () => {
+  connect();
+  made[0]!.connect();
+  connect("u", "office");
+  await delivered();
+  expect(made.map((m) => m.state.phase)).not.toContain("ended");
+  endInAllTabs("u");
+  await delivered();
+  expect(made.map((m) => [m.state.phase, m.state.reason])).toEqual([["ended", "signed_out"], ["ended", "signed_out"]]);
 });
 
 it("yields to another tab, also while it waits, and to signing out", async () => {

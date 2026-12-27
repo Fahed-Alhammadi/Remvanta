@@ -117,6 +117,8 @@ export function App() {
 function Signed({ info, auth, signOut, refresh }: { info: ServerInfo; auth: AuthState; signOut: () => Promise<void>; refresh: () => Promise<void> }) {
   const user = auth.user!;
   const { path } = useLocation();
+  // The screen of a computer takes the whole window.
+  const screenOf = match("/devices/:id/connect", path);
   const isAdmin = user.role === "owner" || user.role === "admin";
   const { simple, onePerson, showGroups, recheck, unsure } = useSimple(isAdmin);
   // A look that failed is tried again on the next page.
@@ -130,7 +132,7 @@ function Signed({ info, auth, signOut, refresh }: { info: ServerInfo; auth: Auth
   );
   return (
     <Session.Provider value={context}>
-      <Toasts>{path === "/authorize" ? <AuthorizeApp /> : <Shell context={context} />}</Toasts>
+      <Toasts>{path === "/authorize" ? <AuthorizeApp /> : screenOf ? <main className="session-window">{user.role === "auditor" ? <NoAccess /> : <Reach id={screenOf.id!} />}</main> : <Shell context={context} />}</Toasts>
       <StepUp />
     </Session.Provider>
   );
@@ -151,7 +153,6 @@ function Shell({ context }: { context: SessionContext }) {
   useEffect(() => {
     if (watching) navigate(`/devices/${watching.id}/connect`, true);
   }, [watching?.id]);
-  const connecting = match("/devices/:id/connect", path);
   const routes: [string, string, () => ReactNode][] = [
     ["/", "Overview", () => <OverviewPage />],
     ["/devices", "Devices", () => <Devices />],
@@ -166,9 +167,6 @@ function Shell({ context }: { context: SessionContext }) {
   if (found) {
     title = found[1];
     page = allowed(found[0]) ? found[2]() : <NoAccess />;
-  } else if (connecting) {
-    title = "Connect";
-    page = allowed("/devices") && user.role !== "auditor" ? <Reach id={connecting.id!} /> : <NoAccess />;
   } else if (device) {
     title = "Device";
     page = allowed("/devices") ? <DeviceDetail id={device.id!} /> : <NoAccess />;

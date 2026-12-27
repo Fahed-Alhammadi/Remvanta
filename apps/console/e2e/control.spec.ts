@@ -9,7 +9,8 @@
 import { expect, test } from "@playwright/test";
 import type { Locator, Page } from "@playwright/test";
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const env = (name: string) => {
@@ -91,6 +92,13 @@ async function picture(page: Page, name: string): Promise<Locator> {
 }
 
 interface Live { controller_platform: string; granted_capabilities: string[]; unattended: boolean; host_device_name?: string }
+/** Drops a file from this computer on the remote screen, as a person drags it there. */
+const drop = (page: Page, name: string, text: string) => page.locator(".stage").evaluate((stage, [name, text]) => {
+  const data = new DataTransfer();
+  data.items.add(new File([text!], name!));
+  for (const type of ["dragover", "drop"]) stage.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: data }));
+}, [name, text]);
+
 const liveSessions = async (page: Page) =>
   ((await (await page.request.get("/api/v1/sessions?state=CONNECTED")).json()) as { items: Live[] }).items;
 
@@ -103,6 +111,12 @@ test("app computers are controlled from the browser, with nobody there", async (
     p.on("pageerror", (e) => problems.push(String(e)));
   };
   watch(page);
+  /** Presses Connect, which opens the computer in a window of its own. */
+  const openScreen = async (from: Page, link: Locator) => {
+    const [opened] = await Promise.all([from.waitForEvent("popup"), link.click()]);
+    watch(opened);
+    return opened;
+  };
   const signIn = async (p: Page, name: string, pass: string, secret: string) => {
     await p.getByLabel("Username or email").fill(name);
     await p.getByLabel("Password").fill(pass);
@@ -142,7 +156,9 @@ test("app computers are controlled from the browser, with nobody there", async (
   await settle(remote, ownerSecret, remote.getByText("Encrypted · Not yet verified"));
   let screen = await picture(remote, "Front desk PC");
   await expect(remote.getByRole("region", { name: "The computer's screen" }).getByText(/^(Direct|Relay)$/)).toBeVisible();
+  await remote.getByTitle("Is this the right computer?").click();
   await expect(remote.locator(".verify-code")).toHaveText(/^[A-Z2-7]{4}(-[A-Z2-7]{4}){4}$/);
+  await remote.getByRole("dialog", { name: "Is this the right computer?" }).getByRole("button", { name: "Not now" }).click();
   expect((await liveSessions(page)).map((s) => [s.controller_platform, s.granted_capabilities, s.unattended]))
     .toEqual([["browser", ["view", "control", "clipboard"], false]]);
 
@@ -189,11 +205,11 @@ test("app computers are controlled from the browser, with nobody there", async (
     .toEqual(["AltLeft+", "Tab+", "Tab-", "AltLeft-"]);
 
   // The clipboard goes each way only when asked for.
-  await remote.getByRole("button", { name: "Get its clipboard" }).click();
+  await remote.getByLabel("Clipboard").selectOption("Get its text");
   await expect(remote.getByText("The text from that computer's clipboard is ready.")).toBeVisible();
   await remote.getByRole("button", { name: "Copy that text here" }).click();
   await expect.poll(() => remote.evaluate(() => navigator.clipboard.readText())).toBe("from the front desk");
-  await remote.getByRole("button", { name: "Send text" }).click();
+  await remote.getByLabel("Clipboard").selectOption("Send text to it");
   const send = remote.getByRole("dialog", { name: "Send text to that computer" });
   // The box starts with what is on this computer's clipboard; typing before that has arrived
   // would put both texts in it.
@@ -213,57 +229,71 @@ test("app computers are controlled from the browser, with nobody there", async (
 
   // ---- the main case: a computer nobody is sitting at
   await page.reload();
-  await row("Den PC").getByRole("link", { name: "Connect" }).click();
-  await expect(page.getByRole("heading", { name: "Den PC", level: 1 })).toBeVisible();
-  await expect(page.getByText("From this browser. Nobody at that computer is asked.")).toBeVisible();
-  await settle(page, ownerSecret, page.getByText(/^Encrypted · /));
-  screen = await picture(page, "Den PC");
+  const den1 = await openScreen(page, row("Den PC").getByRole("link", { name: "Connect" }));
+  await expect(den1.getByRole("heading", { name: "Den PC", level: 1 })).toBeVisible();
+  await expect(den1.getByText("From this browser. Nobody at that computer is asked.")).toBeVisible();
+  await settle(den1, ownerSecret, den1.getByText(/^Encrypted · /));
+  screen = await picture(den1, "Den PC");
   const den = (await screen.boundingBox())!;
-  await page.mouse.click(den.x + den.width / 4, den.y + den.height / 4);
-  await page.keyboard.press("Enter");
+  await den1.mouse.click(den.x + den.width / 4, den.y + den.height / 4);
+  await den1.keyboard.press("Enter");
   await expect.poll(() => inputOf("den").some((l) => l.includes('"code":"Enter"') && l.includes('"down":false'))).toBe(true);
   expect((await liveSessions(page)).map((s) => [s.controller_platform, s.granted_capabilities, s.unattended]))
     .toEqual([["browser", ["view", "control", "clipboard", "files", "browse"], true]]);
 
-  await shot(page, "14-control");
+  await shot(den1, "14-control");
 
   // ---- its files: look, fetch one, send one to a chosen folder
-  await page.getByRole("button", { name: "Files", exact: true }).click();
-  const files = page.getByRole("region", { name: "Files" });
+  await den1.getByRole("button", { name: "Get files" }).click();
+  const files = den1.getByRole("region", { name: "Files" });
   await files.getByRole("button", { name: "Home", exact: true }).click();
   await files.getByRole("button", { name: "den-disk" }).click();
-  await files.getByRole("button", { name: "A folder" }).click();
+  await files.getByRole("button", { name: "A folder", exact: true }).click();
   await expect(files.getByRole("row").filter({ hasText: "photo.bin" })).toContainText("5.0 MB");
   // What only root may read is seen as a link to it at most, and is no file to fetch.
   await expect(files.getByRole("row").filter({ hasText: "not yours" })).toBeVisible();
   const folder = join(work, "den-disk", "A folder");
   const digest = (data: Buffer) => createHash("sha256").update(data).digest("hex");
-  const coming = page.waitForEvent("download");
+  const coming = den1.waitForEvent("download");
   await files.getByRole("button", { name: "Download photo.bin" }).click();
   const got = await coming;
   expect(got.suggestedFilename()).toBe("photo.bin");
   expect(digest(readFileSync(await got.path()))).toBe(digest(readFileSync(join(folder, "photo.bin"))));
   await expect(files.getByText("Saved by this browser")).toBeVisible();
   const sent = randomBytes(3_000_000);
-  await files.locator("input[type=file]").setInputFiles([{ name: "note 1.txt", mimeType: "text/plain", buffer: Buffer.from("from the browser") }, { name: "sent.bin", mimeType: "", buffer: sent }]);
+  await files.locator("input[type=file]:not([data-folder])").setInputFiles([{ name: "note 1.txt", mimeType: "text/plain", buffer: Buffer.from("from the browser") }, { name: "sent.bin", mimeType: "", buffer: sent }]);
   await expect(files.getByText("On that computer", { exact: true })).toHaveCount(2, { timeout: 20_000 });
   expect(digest(readFileSync(join(folder, "sent.bin")))).toBe(digest(sent));
   // Nothing is replaced: the same name gets a number.
   expect(readFileSync(join(folder, "note 1.txt"), "utf8")).toBe("hello\n");
   expect(readFileSync(join(folder, "note 1 (2).txt"), "utf8")).toBe("from the browser");
   await expect(files.getByRole("row").filter({ hasText: "sent.bin" })).toBeVisible();
-  await shot(page, "21-files");
+  await shot(den1, "21-files");
+  // A whole folder, picked: it becomes a new one, with what is in it.
+  const mine = join(mkdtempSync(join(tmpdir(), "remvanta-")), "Holiday");
+  mkdirSync(join(mine, "Day 1"), { recursive: true });
+  writeFileSync(join(mine, "list.txt"), "a list");
+  writeFileSync(join(mine, "Day 1", "beach.jpg"), sent);
+  await files.locator("input[data-folder]").setInputFiles(mine);
+  await expect(files.getByText("All 2 files are there")).toBeVisible({ timeout: 20_000 });
+  expect(digest(readFileSync(join(folder, "Holiday", "Day 1", "beach.jpg")))).toBe(digest(sent));
+  expect(readFileSync(join(folder, "Holiday", "list.txt"), "utf8")).toBe("a list");
   await files.getByRole("button", { name: "Up one folder" }).click();
-  await expect(files.getByRole("button", { name: "A folder" })).toBeVisible();
+  await expect(files.getByRole("button", { name: "A folder", exact: true })).toBeVisible();
   await files.getByRole("button", { name: "Close files" }).click();
-  await expect.poll(async () => ((await (await page.request.get("/api/v1/audit?event=session.file")).json()) as { items: unknown[] }).items.length).toBe(3);
+  await expect.poll(async () => ((await (await page.request.get("/api/v1/audit?event=session.file")).json()) as { items: unknown[] }).items.length).toBe(5);
+  // Dropped on the screen while no folder is open: it goes to the Desktop, or home where there is none, and the window stays.
+  await drop(den1, "dropped here.txt", "from a drag");
+  await expect(den1.getByRole("group", { name: "Transfers" }).getByText("dropped here.txt")).toBeVisible();
+  await expect(den1.getByRole("group", { name: "Transfers" }).getByText("On that computer", { exact: true }).last()).toBeVisible({ timeout: 20_000 });
+  await shot(den1, "23-dropped");
 
   // ---- its sound: off until asked for, then a new session brings it. The computer plays a tone of 440 Hz.
-  expect(await page.locator("video").evaluate((v: HTMLVideoElement) => [v.muted, (v.srcObject as MediaStream).getAudioTracks().length])).toEqual([true, 0]);
-  await page.getByRole("button", { name: "Sound on" }).click();
-  await expect(page.getByRole("button", { name: "Sound off" })).toBeVisible({ timeout: 60_000 });
-  await picture(page, "Den PC");
-  await expect.poll(() => page.locator("video").evaluate(async (v: HTMLVideoElement) => {
+  expect(await den1.locator("video").evaluate((v: HTMLVideoElement) => [v.muted, (v.srcObject as MediaStream).getAudioTracks().length])).toEqual([true, 0]);
+  await den1.getByRole("button", { name: "Sound", pressed: false }).click();
+  await expect(den1.getByRole("button", { name: "Sound", pressed: true })).toBeVisible({ timeout: 60_000 });
+  await picture(den1, "Den PC");
+  await expect.poll(() => den1.locator("video").evaluate(async (v: HTMLVideoElement) => {
     const context = new AudioContext();
     const analyser = context.createAnalyser();
     analyser.fftSize = 8192;
@@ -276,17 +306,17 @@ test("app computers are controlled from the browser, with nobody there", async (
     await context.close();
     return v.muted || levels[loudest]! < -60 ? 0 : Math.round(hertz / 20) * 20;
   }), { timeout: 30_000 }).toBe(440);
-  await page.getByRole("button", { name: "Sound off" }).click();
-  expect(await page.locator("video").evaluate((v: HTMLVideoElement) => v.muted)).toBe(true);
+  await den1.getByRole("button", { name: "Sound", pressed: true }).click();
+  expect(await den1.locator("video").evaluate((v: HTMLVideoElement) => v.muted)).toBe(true);
   // ---- full screen: the whole panel, so that the way out and the way to stop stay in sight
-  const panel = page.getByRole("region", { name: "The computer's screen" });
+  const panel = den1.getByRole("region", { name: "The computer's screen" });
   await panel.getByRole("button", { name: "Full screen", exact: true }).click();
   await expect(panel.getByRole("button", { name: "Leave full screen" })).toBeVisible();
-  expect(await page.evaluate(() => document.fullscreenElement?.classList.contains("screen-panel"))).toBe(true);
+  expect(await den1.evaluate(() => document.fullscreenElement?.classList.contains("screen-panel"))).toBe(true);
   await expect(panel.getByRole("button", { name: "Disconnect" })).toBeVisible();
   await expect(panel.getByLabel("Send keys")).toBeVisible();
   await panel.getByRole("button", { name: "Leave full screen" }).click();
-  await expect.poll(() => page.evaluate(() => document.fullscreenElement)).toBeNull();
+  await expect.poll(() => den1.evaluate(() => document.fullscreenElement)).toBeNull();
   await expect(panel.getByRole("button", { name: "Full screen", exact: true })).toBeVisible();
 
   // The session list and the audit log both say that nobody answered.
@@ -297,15 +327,35 @@ test("app computers are controlled from the browser, with nobody there", async (
   const audit = (await (await list.request.get("/api/v1/audit?event=session.unattended")).json()) as { items: unknown[] };
   expect(audit.items.length).toBe(2); // the second one brought the sound
   await list.close();
-  await page.getByRole("button", { name: "Disconnect" }).click();
-  await expect(page.getByRole("heading", { name: "You disconnected" })).toBeVisible();
+
+  // ---- a second computer beside it, in a window of its own: both go on
+  const beside = await openScreen(page, row("Old laptop").getByRole("link", { name: "Watch" }));
+  await settle(beside, ownerSecret, beside.getByText(/^Encrypted · /));
+  await picture(beside, "Old laptop");
+  await expect.poll(async () => (await liveSessions(page)).length).toBe(2);
+  await picture(den1, "Den PC");
+  // Connect again only brings its window back: the session in it is still the same.
+  const before = await page.request.get("/api/v1/sessions?state=CONNECTED").then((a) => a.text());
+  await row("Old laptop").getByRole("link", { name: "Watch" }).click();
+  await page.waitForTimeout(1500);
+  expect(await page.request.get("/api/v1/sessions?state=CONNECTED").then((a) => a.text())).toBe(before);
+  expect(page.context().pages().length).toBe(3);
+  await beside.getByRole("button", { name: "Disconnect" }).click();
+  await beside.getByRole("button", { name: "Close this window" }).click();
+  await expect.poll(async () => (await liveSessions(page)).length).toBe(1);
+  await expect(den1.getByRole("button", { name: "Disconnect" })).toBeVisible();
+
+  const denAt = new URL(den1.url()).pathname;
+  await den1.getByRole("button", { name: "Disconnect" }).click();
+  await expect(den1.getByRole("heading", { name: "You disconnected" })).toBeVisible();
+  await den1.close();
   await expect.poll(async () => (await liveSessions(page)).length).toBe(0);
 
   // ---- with sound remembered, a page nobody has clicked in shows the picture at once, and the sound joins at a click
   await page.evaluate(() => localStorage.setItem("remvanta.sound", "on"));
   const fresh = await page.context().newPage();
   watch(fresh);
-  await fresh.goto(new URL(page.url()).pathname);
+  await fresh.goto(denAt);
   // Playwright counts as a person each time it looks into a page: this one is left alone until it plays.
   await expect.poll(async () => (await liveSessions(page)).length, { timeout: 60_000 }).toBe(1);
   await page.waitForTimeout(5000);
@@ -323,21 +373,22 @@ test("app computers are controlled from the browser, with nobody there", async (
 
   // ---- a computer with an old app can be watched, and nothing typed here reaches it
   await page.goto("/devices");
-  await row("Old laptop").getByRole("link", { name: "Watch" }).click();
-  await expect(page.getByText("View only. Update Remvanta on that computer to control it from a browser.")).toBeVisible();
-  await settle(page, ownerSecret, page.getByText(/^Encrypted · /));
-  screen = await picture(page, "Old laptop");
-  await expect(page.getByText("View only", { exact: true })).toBeVisible();
-  await expect(page.getByLabel("Send keys")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Send text" })).toHaveCount(0);
+  const oldie = await openScreen(page, row("Old laptop").getByRole("link", { name: "Watch" }));
+  await expect(oldie.getByText("View only. Update Remvanta on that computer to control it from a browser.")).toBeVisible();
+  await settle(oldie, ownerSecret, oldie.getByText(/^Encrypted · /));
+  screen = await picture(oldie, "Old laptop");
+  await expect(oldie.getByText("View only", { exact: true })).toBeVisible();
+  await expect(oldie.getByLabel("Send keys")).toHaveCount(0);
+  await expect(oldie.getByLabel("Clipboard")).toHaveCount(0);
   const old = (await screen.boundingBox())!;
-  await page.mouse.click(old.x + old.width / 2, old.y + old.height / 2);
-  await page.keyboard.type("no");
-  await page.waitForTimeout(1000);
+  await oldie.mouse.click(old.x + old.width / 2, old.y + old.height / 2);
+  await oldie.keyboard.type("no");
+  await oldie.waitForTimeout(1000);
   expect(inputOf("old")).toEqual([]);
   expect((await liveSessions(page)).map((s) => s.granted_capabilities)).toEqual([["view"]]);
-  await page.getByRole("button", { name: "Disconnect" }).click();
-  await expect(page.getByRole("heading", { name: "You disconnected" })).toBeVisible();
+  await oldie.getByRole("button", { name: "Disconnect" }).click();
+  await expect(oldie.getByRole("heading", { name: "You disconnected" })).toBeVisible();
+  await oldie.close();
 
   // ---- a technician: outside the group she sees nothing; inside it she connects the same way
   // The link to this page is hidden while one person uses the server. The page is not.
@@ -346,7 +397,8 @@ test("app computers are controlled from the browser, with nobody there", async (
   await page.getByRole("button", { name: "Invite user" }).click();
   let dialog = page.getByRole("dialog", { name: "Invite user" });
   await dialog.getByLabel("Username").fill("aisha");
-  await dialog.getByLabel("Display name (optional)").fill("Aisha Rahman");
+  await dialog.getByLabel("First name (optional)").fill("Aisha");
+  await dialog.getByLabel("Last name (optional)").fill("Rahman");
   await dialog.getByLabel("Role").selectOption({ label: "Technician" });
   await dialog.getByRole("button", { name: "Invite user" }).click();
   const link = (await page.getByTestId("invitation-link").textContent())!;
@@ -392,9 +444,9 @@ test("app computers are controlled from the browser, with nobody there", async (
   await expect(tech.getByRole("status").getByText("Two-step sign-in is on")).toBeVisible();
 
   await tech.goto("/devices");
-  await techRow("Den PC").getByRole("link", { name: "Connect" }).click();
-  await settle(tech, techSecret, tech.getByText(/^Encrypted · /));
-  await picture(tech, "Den PC");
+  const hers = await openScreen(tech, techRow("Den PC").getByRole("link", { name: "Connect" }));
+  await settle(hers, techSecret, hers.getByText(/^Encrypted · /));
+  await picture(hers, "Den PC");
   expect((await liveSessions(page)).map((s) => [s.controller_platform, s.unattended])).toEqual([["browser", true]]);
 
   // ---- the owner turns the policy's switch off: the open session ends, and the next one asks
@@ -407,10 +459,10 @@ test("app computers are controlled from the browser, with nobody there", async (
   const again = dialog.getByRole("button", { name: "Save changes" });
   if (await again.isVisible().catch(() => false)) await again.click();
   await settle(page, ownerSecret, page.getByRole("status").getByText(/saved/i));
-  await expect(tech.getByRole("heading", { name: "The rules changed" })).toBeVisible({ timeout: 30_000 });
-  await tech.getByRole("button", { name: "Connect again" }).click();
-  await expect(tech.getByRole("heading", { name: "Waiting for someone at that computer" })).toBeVisible({ timeout: 30_000 });
-  await tech.getByRole("button", { name: "Cancel" }).click();
+  await expect(hers.getByRole("heading", { name: "The rules changed" })).toBeVisible({ timeout: 30_000 });
+  await hers.getByRole("button", { name: "Connect again" }).click();
+  await expect(hers.getByRole("heading", { name: "Waiting for someone at that computer" })).toBeVisible({ timeout: 30_000 });
+  await hers.getByRole("button", { name: "Cancel" }).click();
   await techContext.close();
 
   // ---- a browser that was removed from the account registers itself again
@@ -421,11 +473,12 @@ test("app computers are controlled from the browser, with nobody there", async (
   await page.getByRole("dialog", { name: "Remove this browser?" }).getByRole("button", { name: "Remove" }).click();
   await expect(browsers.getByRole("listitem")).toHaveCount(0);
   await page.goto("/devices");
-  await row("Front desk PC").getByRole("link", { name: "Connect" }).click();
-  await settle(page, ownerSecret, page.getByText(/^Encrypted · /));
-  await picture(page, "Front desk PC");
-  await page.getByRole("button", { name: "Disconnect" }).click();
-  await expect(page.getByRole("heading", { name: "You disconnected" })).toBeVisible();
+  const front = await openScreen(page, row("Front desk PC").getByRole("link", { name: "Connect" }));
+  await settle(front, ownerSecret, front.getByText(/^Encrypted · /));
+  await picture(front, "Front desk PC");
+  await front.getByRole("button", { name: "Disconnect" }).click();
+  await expect(front.getByRole("heading", { name: "You disconnected" })).toBeVisible();
+  await front.close();
   await page.goto("/account");
   await expect(page.getByRole("list", { name: "Browsers registered to you" }).getByRole("listitem")).toHaveCount(1);
 

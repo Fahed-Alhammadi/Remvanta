@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { DragEvent } from "react";
 import { dateTime, fileSize } from "../format";
 import { Icon } from "../icons";
 import { Button, IconButton, useToast } from "../ui";
-import { join } from "../viewer/files";
+import { picked } from "../viewer/dropped";
+import { MOST, join } from "../viewer/files";
 import type { Files, Folder, Transfer } from "../viewer/files";
 
 const errors: Record<string, string> = {
@@ -28,16 +28,20 @@ const errors: Record<string, string> = {
   closed: "The session ended.",
   stopped: "That computer stopped it.",
 };
-const why = (code: string) => errors[code] ?? "It did not work.";
+export const why = (code: string) => errors[code] ?? "It did not work.";
+export const TOO_MANY = `This is empty, or more than ${MOST.toLocaleString("en")} files. Send it in parts, or as one zip file.`;
 
-/** The files of the computer in a session: look, fetch, send. `browse`: more than sending is allowed. */
-export function FilesPanel({ files, transfers, browse, onClose }: { files: Files; transfers: Transfer[]; browse: boolean; onClose: () => void }) {
+/** The files of the computer in a session: look, fetch, send. `browse`: more than sending is allowed. `onFolder`: which one is open. */
+export function FilesPanel({ files, transfers, browse, onClose, onFolder }: {
+  files: Files; transfers: Transfer[]; browse: boolean; onClose: () => void; onFolder?: (path: string | undefined) => void;
+}) {
   const [folder, setFolder] = useState<Folder>();
   const [places, setPlaces] = useState<Folder["places"]>([]);
+  const [makes, setMakes] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const [over, setOver] = useState(false);
   const pick = useRef<HTMLInputElement>(null);
+  const pickFolder = useRef<HTMLInputElement>(null);
   const latest = useRef(0);
   const toast = useToast();
 
@@ -50,9 +54,11 @@ export function FilesPanel({ files, transfers, browse, onClose }: { files: Files
     if ("error" in answer) return setError(why(answer.error));
     setError("");
     setFolder(answer);
-    if (answer.places.length) setPlaces(answer.places);
+    if (answer.places.length) { setPlaces(answer.places); setMakes(answer.makes === true); }
   }, [files]);
   useEffect(() => { if (browse) void open(""); }, [browse, open]);
+  // What is dropped on the screen goes to the folder that is open here.
+  useEffect(() => { onFolder?.(folder?.path); return () => onFolder?.(undefined); }, [folder?.path]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A sent file is shown in its folder once it is there.
   const arrived = transfers.filter((t) => t.direction === "to" && t.state === "done").length;
@@ -62,23 +68,22 @@ export function FilesPanel({ files, transfers, browse, onClose }: { files: Files
   const send = (list: FileList | null) => {
     for (const file of Array.from(list ?? [])) files.send(file, browse ? folder?.path : undefined);
   };
-  const drop = (e: DragEvent) => {
-    e.preventDefault();
-    setOver(false);
-    // A folder looks like a file here, and cannot be read as one.
-    const items = Array.from(e.dataTransfer.items);
-    if (items.some((i) => i.webkitGetAsEntry?.()?.isDirectory)) toast("Folders cannot be sent. Send the files in them.");
-    else send(e.dataTransfer.files);
+  const sendFolder = (list: FileList | null) => {
+    if (!list?.length || !folder) return;
+    const tree = picked(Array.from(list));
+    if (tree) files.sendFolder(tree, folder.path);
+    else toast(TOO_MANY);
   };
   const cannotSend = browse && !folder;
 
   return (
-    <section className={`panel files${over ? " over" : ""}`} aria-label="Files"
-      onDragOver={(e) => { if (!cannotSend && e.dataTransfer.types.includes("Files")) { e.preventDefault(); setOver(true); } }} onDragLeave={() => setOver(false)} onDrop={drop}>
+    <section className="panel files" aria-label="Files">
       <div className="panel-head">
         <h2 className="grow">Files on that computer</h2>
         <input ref={pick} type="file" multiple hidden onChange={(e) => { send(e.target.files); e.target.value = ""; }} />
-        <Button compact variant="primary" icon="plus" disabled={cannotSend} onClick={() => pick.current?.click()}>Send files{browse ? " here" : ""}</Button>
+        <input ref={pickFolder} type="file" hidden data-folder onChange={(e) => { sendFolder(e.target.files); e.target.value = ""; }} {...{ webkitdirectory: "" }} />
+        <Button compact icon="plus" disabled={cannotSend} onClick={() => pick.current?.click()}>Send files</Button>
+        {browse && makes && <Button compact icon="folder" disabled={cannotSend} onClick={() => pickFolder.current?.click()}>Send a folder</Button>}
         <IconButton icon="close" label="Close files" onClick={onClose} />
       </div>
       {browse ? (
@@ -120,24 +125,40 @@ export function FilesPanel({ files, transfers, browse, onClose }: { files: Files
           )}
           {!folder && !error && <p className="panel-body muted" role="status">Looking…</p>}
         </>
-      ) : <p className="panel-body muted">You may send files to that computer. They are saved in its folder for received files. You can also drop them here.</p>}
-      {transfers.length > 0 && (
-        <div className="panel-body stack-sm" aria-label="Transfers" role="group">
-          {transfers.map((t) => (
-            <div key={t.key} className="row transfer">
-              <span className="grow break"><Icon name={t.direction === "from" ? "download" : "up"} size={16} /> <bdi>{t.name}</bdi></span>
-              {t.state === "active" && <progress max={t.size || 1} value={t.done} aria-label={`${t.name}: ${fileSize(t.done)} of ${fileSize(t.size)}`} />}
-              <span className={`small ${t.state === "failed" ? "bad" : "muted"}`}>
-                {t.state === "active" ? `${fileSize(t.done)} of ${fileSize(t.size)}` : t.state === "waiting" ? "Waiting" : t.state === "cancelled" ? "Stopped"
-                  : t.state === "failed" ? why(t.error) : t.direction === "from" ? "Saved by this browser" : "On that computer"}
-              </span>
-              {(t.state === "active" || t.state === "waiting") && <IconButton icon="close" label={`Stop ${t.name}`} onClick={() => files.cancel(t.key)} />}
-            </div>
-          ))}
-          {transfers.some((t) => t.state !== "active" && t.state !== "waiting") && <div><button type="button" className="link" onClick={() => files.clear()}>Clear finished</button></div>}
-        </div>
-      )}
+      ) : <p className="panel-body muted">You may send files to that computer. They are saved in its folder for received files. You can also drop them on the screen.</p>}
+      <Transfers files={files} transfers={transfers} />
     </section>
+  );
+}
+
+/** What became of one: a folder says how far its files are. */
+function state(t: Transfer): string {
+  if (t.files) {
+    const { all, there, bad } = t.files;
+    if (t.state === "active") return `${there + bad} of ${all} files`;
+    if (t.state === "cancelled") return `Stopped. ${there} of ${all} files are there`;
+    if (t.state === "failed") return bad && t.files.all > bad ? `${bad} of ${all} files are missing. ${why(t.error)}` : why(t.error);
+    return all === 1 ? "Its file is there" : `All ${all} files are there`;
+  }
+  return t.state === "active" ? `${fileSize(t.done)} of ${fileSize(t.size)}` : t.state === "waiting" ? "Waiting" : t.state === "cancelled" ? "Stopped"
+    : t.state === "failed" ? why(t.error) : t.direction === "from" ? "Saved by this browser" : "On that computer";
+}
+
+/** Everything that moves or has moved, newest last. */
+export function Transfers({ files, transfers }: { files: Files; transfers: Transfer[] }) {
+  if (!transfers.length) return null;
+  return (
+    <div className="panel-body stack-sm transfers" aria-label="Transfers" role="group">
+      {transfers.map((t) => (
+        <div key={t.key} className="row transfer">
+          <span className="grow break"><Icon name={t.files ? "folder" : t.direction === "from" ? "download" : "up"} size={16} /> <bdi>{t.name}</bdi></span>
+          {t.state === "active" && <progress max={t.size || 1} value={t.done} aria-label={`${t.name}: ${fileSize(t.done)} of ${fileSize(t.size)}`} />}
+          <span className={`small ${t.state === "failed" ? "bad" : "muted"}`}>{state(t)}</span>
+          {(t.state === "active" || t.state === "waiting") && <IconButton icon="close" label={`Stop ${t.name}`} onClick={() => files.cancel(t.key)} />}
+        </div>
+      ))}
+      {transfers.some((t) => t.state !== "active" && t.state !== "waiting") && <div><button type="button" className="link" onClick={() => files.clear()}>Clear finished</button></div>}
+    </div>
   );
 }
 

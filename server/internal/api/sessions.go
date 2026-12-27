@@ -156,6 +156,7 @@ type outbox []outMessage
 
 type outMessage struct {
 	to        uuid.UUID
+	computer  uuid.UUID // the one that is controlled
 	typ       string
 	sessionID uuid.UUID
 	version   int64
@@ -163,7 +164,7 @@ type outMessage struct {
 }
 
 func (o *outbox) add(to uuid.UUID, typ string, sess *session, payload any) {
-	*o = append(*o, outMessage{to: to, typ: typ, sessionID: sess.ID, version: sess.version, payload: payload})
+	*o = append(*o, outMessage{to: to, computer: sess.DeviceID, typ: typ, sessionID: sess.ID, version: sess.version, payload: payload})
 }
 
 func (o *outbox) both(typ string, sess *session, payload any) {
@@ -204,7 +205,7 @@ func (s *Server) inTx(ctx context.Context, fn func(pgx.Tx, *outbox) error) error
 	for _, m := range out {
 		// A session of an older version by RDP or VNC has no controller to tell.
 		if m.to != uuid.Nil {
-			s.hub.send(m.to, s.envelope(m.typ, m.sessionID, m.version, m.payload), kept(m.typ))
+			s.hub.tell(m.to, m.computer, s.envelope(m.typ, m.sessionID, m.version, m.payload), kept(m.typ))
 		}
 	}
 	return nil
@@ -332,19 +333,19 @@ func (s *Server) authorizedPayload(ctx context.Context, db querier, sess *sessio
 		"unattended":          sess.Unattended,
 		"lease_expires_at":    lease.UTC().Format(time.RFC3339),
 		"lease_renew_seconds": int(leaseRenewEvery.Seconds()),
-		"ice_servers":         s.iceServers(sess.ID, to),
+		"ice_servers":         s.iceServers(sess, to),
 	}, nil
 }
 
 // iceServers gives one endpoint short-lived relay credentials in the form coturn's
 // use-auth-secret mode checks: the user name starts with the expiry time, and the password
 // is the HMAC-SHA1 of the user name with the shared secret.
-func (s *Server) iceServers(sessionID, deviceID uuid.UUID) []map[string]any {
-	host := s.hub.relayHost(deviceID)
+func (s *Server) iceServers(sess *session, deviceID uuid.UUID) []map[string]any {
+	host := s.hub.relayHost(deviceID, sess.DeviceID)
 	if host == "" {
 		return []map[string]any{}
 	}
-	username, credential := relayCredentials(s.turnSecret, s.now().Add(relayCredentialTTL), sessionID.String()+"."+deviceID.String())
+	username, credential := relayCredentials(s.turnSecret, s.now().Add(relayCredentialTTL), sess.ID.String()+"."+deviceID.String())
 	return []map[string]any{
 		{"urls": []string{"stun:" + host + ":3478"}},
 		{"urls": relayURLs(host, s.cfg.RelayTLS),
@@ -1080,7 +1081,7 @@ func (s *Server) endByEndpoint(ctx context.Context, device deviceAuth, id uuid.U
 
 // resync sends a device what it needs to know after it connects or reconnects: requests
 // still waiting for its answer, and the grants of sessions it is part of.
-func (s *Server) resync(ctx context.Context, device uuid.UUID) error {
+func (s *Server) resync(ctx context.Context, device uuid.UUID, window string) error {
 	return s.inTx(ctx, func(tx pgx.Tx, out *outbox) error {
 		rows, err := tx.Query(ctx, `SELECT id FROM sessions s WHERE s.tenant_id=$1 AND s.active AND (s.host_device_id=$2 OR s.controller_device_id=$2) ORDER BY id`, s.tenantID, device)
 		if err != nil {
@@ -1094,6 +1095,10 @@ func (s *Server) resync(ctx context.Context, device uuid.UUID) error {
 			sess, err := s.lockSession(ctx, tx, id)
 			if err != nil {
 				return err
+			}
+			// What a browser does in another window is no news for this one.
+			if window != "" && sess.DeviceID.String() != window {
+				continue
 			}
 			switch {
 			case sess.State == "AWAITING_APPROVAL" && device == sess.DeviceID:

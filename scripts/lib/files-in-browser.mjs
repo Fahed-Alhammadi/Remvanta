@@ -31,9 +31,10 @@ await page.getByLabel("Password").fill(PASSWORD);
 await page.getByRole("button", { name: "Sign in" }).click();
 await page.getByLabel("Code from your authenticator app").fill(await code());
 await page.getByRole("button", { name: "Verify" }).click();
-await page.getByRole("row").filter({ hasText: PC }).filter({ hasNotText: "App only" }).getByRole("link", { name: "Connect" }).click();
-await page.getByRole("button", { name: "Files", exact: true }).click({ timeout: 60000 });
-const files = page.getByRole("region", { name: "Files" });
+const connect = page.getByRole("row").filter({ hasText: PC }).filter({ hasNotText: "App only" }).getByRole("link", { name: "Connect" });
+const [screen] = await Promise.all([page.waitForEvent("popup"), connect.click()]);
+await screen.getByRole("button", { name: "Get files" }).click({ timeout: 60000 });
+const files = screen.getByRole("region", { name: "Files" });
 const banner = files.locator(".banner");
 const path = files.locator(".files-path bdi");
 await path.or(banner).first().waitFor({ timeout: 30000 });
@@ -42,10 +43,10 @@ if (await banner.count()) {
   console.error(await banner.textContent());
 } else {
   console.log(`home ${await path.textContent()}`);
-  const pick = files.locator("input[type=file]");
+  const pick = files.locator("input[type=file]:not([data-folder])");
   await pick.setInputFiles([{ name: "from-browser.txt", mimeType: "", buffer: Buffer.from("hello from far") }]);
   await files.getByText("On that computer", { exact: true }).waitFor({ timeout: 20000 });
-  const coming = page.waitForEvent("download");
+  const coming = screen.waitForEvent("download");
   await files.getByRole("button", { name: "Download from-browser.txt" }).click();
   console.log(`back ${readFileSync(await (await coming).path(), "utf8")}`);
   /** Goes down to a folder from the top, one click at a time, as a person does. */
@@ -68,5 +69,5 @@ if (await banner.count()) {
   await files.locator(".transfer .bad").or(files.getByText("On that computer", { exact: true }).nth(1)).first().waitFor({ timeout: 15000 });
   console.log(`${await files.locator(".transfer .bad").count() ? "denied" : "WRITTEN"} into ${INTO}`);
 }
-await page.getByRole("button", { name: "Disconnect" }).click();
+await screen.getByRole("button", { name: "Disconnect" }).click();
 await browser.close();

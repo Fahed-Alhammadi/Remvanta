@@ -382,3 +382,97 @@ func TestLookingAtTheDiskNeedsFilesAndAFreshProof(t *testing.T) {
 	}
 	ask(201, "view", "files")
 }
+
+// openWindow connects the same browser once more, for one computer.
+func (w *browserWorld) openWindow(computer string) *endpoint {
+	w.hn.t.Helper()
+	e := &endpoint{hn: w.hn, dev: w.browser.dev, token: w.browser.token, browser: true, window: computer, inbox: make(chan signalMessage, 256), closed: make(chan struct{})}
+	e.dial(w.srv)
+	e.expect("hello")
+	return e
+}
+
+func TestABrowserControlsSeveralComputersInWindowsOfTheirOwn(t *testing.T) {
+	w := newBrowserWorld(t, "0.12.0")
+	second := w.hn.connect(w.srv, w.hn.enroll(w.owner, w.group))
+	w.beatAs(second, "0.12.0", false, "view", "control")
+	hosts := []*endpoint{w.host, second}
+	windows := []*endpoint{w.openWindow(w.host.dev.id), w.openWindow(second.dev.id)}
+	var ids []string
+	for i, host := range hosts {
+		id := w.owner.do("POST", "/sessions", map[string]any{"device_id": host.dev.id, "capabilities": []string{"view"}}, 201).body["id"].(string)
+		host.expect("session.requested")
+		host.send("session.decision", id, map[string]any{"approve": true, "capabilities": []string{"view"}})
+		host.expect("session.authorized")
+		if m := windows[i].expect("session.authorized"); m.SessionID != id {
+			t.Fatalf("window %d heard of %s", i, m.SessionID)
+		}
+		ids = append(ids, id)
+	}
+	quiet := func(e *endpoint) {
+		t.Helper()
+		time.Sleep(100 * time.Millisecond)
+		for len(e.inbox) > 0 {
+			if m := <-e.inbox; m.SessionID != "" && m.SessionID != ids[1] {
+				t.Fatalf("the second window heard %s of the first", m.Type)
+			}
+		}
+	}
+	quiet(windows[1])
+	// The first one is away for a moment: what it must not miss waits for it, and only for it.
+	windows[0].ws.CloseNow() //nolint:errcheck
+	<-windows[0].closed
+	browser := uuid.MustParse(w.browser.dev.id)
+	for i := 0; ; i++ {
+		w.hn.s.hub.mu.Lock()
+		gone := w.hn.s.hub.conns[place{browser, w.host.dev.id}] == nil
+		w.hn.s.hub.mu.Unlock()
+		if gone {
+			break
+		} else if i > 100 {
+			t.Fatal("the server did not notice")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	w.owner.do("POST", "/sessions/"+ids[0]+"/end", nil, 200)
+	quiet(windows[1])
+	back := w.openWindow(w.host.dev.id)
+	if m := back.expect("session.ended"); m.SessionID != ids[0] {
+		t.Fatalf("it was told of %s", m.SessionID)
+	}
+	// The other computer is still controlled, and removing the browser ends that in every window.
+	if state := w.state(ids[1])["state"]; state == "ENDED" {
+		t.Fatalf("the second session is %v", state)
+	}
+	w.owner.do("DELETE", "/viewer/devices/"+w.browser.dev.id, nil, 204)
+	for _, e := range []*endpoint{w.browser, windows[1], back} {
+		select {
+		case <-e.closed:
+		case <-time.After(5 * time.Second):
+			t.Fatal("a window of a removed browser stays connected")
+		}
+	}
+	if n := w.hn.s.hub.waiting(browser); n != 0 {
+		t.Fatalf("%d messages wait for a removed browser", n)
+	}
+}
+
+func TestABrowserHasRoomForSoManyWindows(t *testing.T) {
+	h, id := newHub(), uuid.New()
+	var last place
+	for range maxWindows {
+		last = place{id, uuid.NewString()}
+		if !h.room(last) {
+			t.Fatal("full too early")
+		}
+		h.add(&signalConn{device: deviceAuth{ID: id}, window: last.window, queue: make(chan queued, 1), cancel: func() {}})
+	}
+	if h.room(place{id, uuid.NewString()}) || !h.room(last) || !h.room(place{uuid.New(), "x"}) {
+		t.Fatal("the wrong ones are let in")
+	}
+	h.remove(h.conns[last])
+	h.tidy(time.Now().Add(heldFor + time.Second))
+	if !h.room(place{id, uuid.NewString()}) {
+		t.Fatal("a window that is gone still takes a place")
+	}
+}

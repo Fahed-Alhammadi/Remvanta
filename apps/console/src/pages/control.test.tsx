@@ -62,7 +62,7 @@ it("full screen takes the bar along, with the browser's own keys while typing", 
   const panel = shown as HTMLElement;
   expect(panel.getAttribute("aria-label")).toBe("The computer's screen");
   // The bar has the keys, Disconnect and the way out, and nothing else to press.
-  expect([...panel.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Disconnect", "Leave full screen"]);
+  expect([...panel.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["Encrypted · Verified device", "Disconnect", "Leave full screen"]);
   expect(panel.querySelector("[aria-label='Send keys']")).not.toBeNull();
   const stage = panel.querySelector<HTMLElement>(".stage")!;
   expect(document.activeElement).toBe(stage);
@@ -78,7 +78,7 @@ it("full screen takes the bar along, with the browser's own keys while typing", 
 
   await act(async () => button("Leave full screen")!.click());
   expect(keyboard.unlock).toHaveBeenCalledTimes(2);
-  expect(button("Send text")).toBeDefined();
+  expect(box.querySelector("[aria-label='Clipboard']")).not.toBeNull();
   expect(made[0]!.ended).toBe("");
 });
 
@@ -133,7 +133,7 @@ it("does not take the keyboard for a new session when the person went elsewhere"
 
 it("in full screen a broken connection stands first, in place of the trust", async () => {
   await connect();
-  const status = () => [...box.querySelectorAll(".panel-head [role=status] .badge")].map((b) => b.textContent);
+  const status = () => [...box.querySelectorAll(".session-bar [role=status] .badge")].map((b) => b.textContent);
   await act(async () => made[0]!.tell({ server: "away" }));
   expect(status().slice(0, 2)).toEqual(["Server away, reconnecting", "Encrypted · Verified device"]);
   await act(async () => button("Full screen")!.click());
@@ -176,7 +176,7 @@ it("Stop ends the waiting, and the page says how it ended", async () => {
 it("Disconnect in full screen ends it and shows the page", async () => {
   await connect();
   await act(async () => button("Full screen")!.click());
-  await act(async () => [...(shown as HTMLElement).querySelectorAll("button")][0]!.click());
+  await act(async () => button("Disconnect")!.click());
   expect(made[0]!.ended).toBe("ended_by_controller");
   expect(shown).toBeNull();
   expect(box.textContent).toContain("You disconnected");
@@ -198,4 +198,51 @@ it("closing the tab and leaving the page end it, also while it connects again", 
   await act(async () => { made[2]!.tell({ phase: "ended", reason: "connection_lost" }); window.dispatchEvent(new Event("pagehide")); });
   await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
   expect(made.length).toBe(3);
+});
+
+/** What a person drags over the page. */
+function dragging(type: string, files: { name: string; folder?: boolean }[]) {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  const items = files.map((f) => ({ kind: "file", getAsFile: () => (f.folder ? null : new File(["x"], f.name)),
+    webkitGetAsEntry: () => ({ name: f.name, isDirectory: f.folder === true, createReader: () => ({ readEntries: (done: (e: unknown[]) => void) => done([]) }) }) }));
+  Object.assign(event, { dataTransfer: { types: ["Files"], items, files: [], dropEffect: "" } });
+  return event;
+}
+const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+
+it("sends what is dropped on the screen to the Desktop, whole folders too", async () => {
+  await connect();
+  const sent: string[] = [];
+  const files = { list: async () => ({ path: "/home/me", places: [{ name: "Home", path: "/home/me" }, { name: "Desktop", path: "/home/me/Desktop" }], entries: [], cut: false, makes: true }),
+    send: (f: File, to?: string) => sent.push(`${f.name} > ${to}`), sendFolder: (f: { name: string }, to: string) => sent.push(`${f.name}/ > ${to}`) };
+  Object.assign(made[0]!, { files });
+  await act(async () => made[0]!.tell({ browse: true }));
+  const stage = box.querySelector(".stage")!;
+  const over = dragging("dragover", [{ name: "a.txt" }]);
+  await act(async () => { stage.dispatchEvent(over); });
+  expect(over.defaultPrevented).toBe(true);
+  expect(box.textContent).toContain("Drop to send to Den PC");
+  await act(async () => { stage.dispatchEvent(dragging("drop", [{ name: "a.txt" }, { name: "Photos", folder: true }])); });
+  await settle();
+  expect(sent).toEqual(["a.txt > /home/me/Desktop", "Photos/ > /home/me/Desktop"]);
+  expect(box.textContent).not.toContain("Drop to send");
+  expect(made[0]!.ended).toBe("");
+
+  // A computer from before 0.12 makes no folders: the files go, and the page says why the folder did not.
+  sent.length = 0;
+  const older = { ...await files.list(), makes: false };
+  files.list = async () => older;
+  await act(async () => { stage.dispatchEvent(dragging("drop", [{ name: "b.txt" }, { name: "Photos", folder: true }])); });
+  await settle();
+  expect(sent).toEqual(["b.txt > /home/me/Desktop"]);
+});
+
+it("a file that is dropped where none can be sent does not replace the page", async () => {
+  const stage = box.querySelector(".stage")!;
+  for (const type of ["dragover", "drop"]) {
+    const event = dragging(type, [{ name: "a.txt" }]);
+    await act(async () => { stage.dispatchEvent(event); });
+    expect(event.defaultPrevented, type).toBe(true);
+  }
+  expect(box.textContent).not.toContain("Drop to send");
 });

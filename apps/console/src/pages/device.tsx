@@ -1,3 +1,4 @@
+import { ConnectLink } from "../sessionwindow";
 import { Fragment, useState } from "react";
 import { api } from "../api";
 import type { Device, Group, Page, Policy, Session } from "../api";
@@ -55,7 +56,7 @@ export function DeviceDetail({ id }: { id: string }) {
     <>
       <nav className="crumbs" aria-label="Breadcrumb"><Link to="/devices">Devices</Link><span aria-hidden="true">/</span><span>{d.name}</span></nav>
       <PageHead title={d.name} sub={<span className="row"><DeviceStatusBadge status={d.status} /><span>{d.status === "OFFLINE" ? `Last seen ${relativeTime(d.last_seen_at).toLowerCase()}` : "Connected to this server"}</span></span>}>
-        {!d.app_only && canReach && d.status !== "OFFLINE" && <Link to={`/devices/${id}/connect`} className="button primary">{user.role !== "viewer" && d.control_from_browser ? "Connect" : "Watch"}</Link>}
+        {!d.app_only && canReach && d.status !== "OFFLINE" && <><ConnectLink id={id} className="button primary">{user.role !== "viewer" && d.control_from_browser ? "Connect" : "Watch"}</ConnectLink><a href={`/devices/${id}/connect`} target="_blank" rel="noopener" className="button tertiary">Open in a tab</a></>}
         {cannotReach && user.role !== "auditor" && <span className="muted small">{cannotReach}</span>}
         {isAdmin && <Button icon="edit" onClick={() => setEditing(true)}>Edit</Button>}
         {isAdmin && <Menu label="More actions" items={[{ label: "Revoke device", icon: "revoke", danger: true, onSelect: () => setRevoking(true) }]} />}

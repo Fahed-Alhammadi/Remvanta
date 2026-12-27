@@ -45,9 +45,11 @@ type endpoint struct {
 	token string
 	// Connects the way a browser page has to.
 	browser bool
-	ws      *websocket.Conn
-	inbox   chan signalMessage
-	closed  chan struct{}
+	// The computer this window of a browser is for.
+	window string
+	ws     *websocket.Conn
+	inbox  chan signalMessage
+	closed chan struct{}
 }
 
 func (hn *harness) wsServer() *httptest.Server {
@@ -79,7 +81,11 @@ func (e *endpoint) dial(srv *httptest.Server) {
 		// A browser cannot set a header: the token travels as a subprotocol, with the Origin a page sends.
 		options = &websocket.DialOptions{Subprotocols: []string{"remvanta.v1", "bearer." + e.token}, HTTPHeader: http.Header{"Origin": {srv.URL}}}
 	}
-	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/ws/v1", options)
+	address := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws/v1"
+	if e.window != "" {
+		address += "?window=" + e.window
+	}
+	ws, _, err := websocket.Dial(ctx, address, options)
 	if err != nil {
 		t.Fatalf("signaling connection: %v", err)
 	}
@@ -1239,7 +1245,7 @@ func TestTheRelayIsNamedByThePublicAddressBehindAProxy(t *testing.T) {
 	w := &world{hn: hn, srv: hn.wsServer()}
 	w.owner, w.secret, _ = hn.owner()
 	w.host = hn.connect(w.srv, hn.enroll(w.owner, hn.defaultGroup(w.owner)))
-	if got := hn.s.hub.relayHost(uuid.MustParse(w.host.dev.id)); got != "remote.example" {
+	if got := hn.s.hub.relayHost(uuid.MustParse(w.host.dev.id), uuid.MustParse(w.host.dev.id)); got != "remote.example" {
 		t.Fatalf("the relay is named %q", got)
 	}
 }
@@ -1317,19 +1323,19 @@ func TestADeviceThatWasRemovedKeepsNoMessages(t *testing.T) {
 func TestTheHubKeepsAFewMessagesForAShortTime(t *testing.T) {
 	h, id := newHub(), uuid.New()
 	for range heldMost + 10 {
-		h.send(id, []byte("x"), true)
+		h.send(place{device: id}, []byte("x"), true)
 	}
 	if n := h.waiting(id); n != heldMost {
 		t.Fatalf("%d messages wait", n)
 	}
 	big := uuid.New()
 	for range 10 {
-		h.send(big, make([]byte, signalMaxBytes), true)
+		h.send(place{device: big}, make([]byte, signalMaxBytes), true)
 	}
 	if n := h.waiting(big); n*signalMaxBytes > heldBytes || n == 0 {
 		t.Fatalf("%d large messages wait", n)
 	}
-	h.send(uuid.New(), []byte("x"), false)
+	h.send(place{device: uuid.New()}, []byte("x"), false)
 	h.tidy(time.Now().Add(heldFor + time.Second))
 	if len(h.held) != 0 {
 		t.Fatalf("old messages still wait: %d devices", len(h.held))
@@ -1338,14 +1344,14 @@ func TestTheHubKeepsAFewMessagesForAShortTime(t *testing.T) {
 
 func TestOneMessageTooLargeToHoldDoesNotStopTheServer(t *testing.T) {
 	h, id := newHub(), uuid.New()
-	h.send(id, make([]byte, heldBytes+1), true)
+	h.send(place{device: id}, make([]byte, heldBytes+1), true)
 	h.tidy(time.Now())
 	if n := h.waiting(id); n != 0 {
 		t.Fatalf("%d messages wait", n)
 	}
 	// Nor does it push out what waits already.
-	h.send(id, []byte("x"), true)
-	h.send(id, make([]byte, heldBytes+1), true)
+	h.send(place{device: id}, []byte("x"), true)
+	h.send(place{device: id}, make([]byte, heldBytes+1), true)
 	h.tidy(time.Now())
 	if n := h.waiting(id); n != 1 {
 		t.Fatalf("%d messages wait", n)
@@ -1357,7 +1363,7 @@ func heldTexts(h *hub, device uuid.UUID) string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	var texts []string
-	for _, m := range h.held[device] {
+	for _, m := range h.held[place{device: device}] {
 		texts = append(texts, string(m.raw))
 	}
 	return strings.Join(texts, " ")
@@ -1373,12 +1379,12 @@ func TestAMessageForADeviceThatIsTooSlowWaits(t *testing.T) {
 	h.add(slow)
 	h.catchUp(slow)
 	for _, text := range []string{"1", "2", "3", "4"} {
-		h.send(id, []byte(text), true)
+		h.send(place{device: id}, []byte(text), true)
 	}
 	// Room again, but the connection is given up: what comes now must not overtake.
 	first := <-slow.queue
 	slow.unsent = &first
-	h.send(id, []byte("5"), true)
+	h.send(place{device: id}, []byte("5"), true)
 	h.remove(slow)
 	if got := heldTexts(h, id); got != "1 2 3 4 5" {
 		t.Fatalf("waiting: %q", got)
@@ -1390,10 +1396,10 @@ func TestWhatAReplacedConnectionDidNotSendGoesFirst(t *testing.T) {
 	old := hubConn(id, 4)
 	h.add(old)
 	h.catchUp(old)
-	h.send(id, []byte("1"), true)
-	h.send(id, []byte("2"), true)
+	h.send(place{device: id}, []byte("1"), true)
+	h.send(place{device: id}, []byte("2"), true)
 	h.add(hubConn(id, 4))
-	h.send(id, []byte("3"), true)
+	h.send(place{device: id}, []byte("3"), true)
 	h.remove(old)
 	if got := heldTexts(h, id); got != "1 2 3" {
 		t.Fatalf("waiting: %q", got)
@@ -1405,10 +1411,10 @@ func TestNothingWaitsForARemovedDeviceWhateverItsConnectionsDo(t *testing.T) {
 	old, new := hubConn(id, 4), hubConn(id, 1)
 	h.add(old)
 	h.catchUp(old)
-	h.send(id, []byte("1"), true)
+	h.send(place{device: id}, []byte("1"), true)
 	h.add(new)
 	h.drop(id)
-	h.send(id, []byte("2"), true)
+	h.send(place{device: id}, []byte("2"), true)
 	h.remove(old)
 	h.remove(new)
 	if got := heldTexts(h, id); got != "" {

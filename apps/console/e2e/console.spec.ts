@@ -221,7 +221,8 @@ test("the console, from first sign-in to a live session", async ({ page, browser
   await page.getByRole("button", { name: "Invite user" }).click();
   dialog = page.getByRole("dialog", { name: "Invite user" });
   await dialog.getByLabel("Username").fill("aisha");
-  await dialog.getByLabel("Display name (optional)").fill("Aisha Rahman");
+  await dialog.getByLabel("First name (optional)").fill("Aisha");
+  await dialog.getByLabel("Last name (optional)").fill("Rahman");
   await dialog.getByLabel("Role").selectOption({ label: "Technician" });
   await dialog.getByRole("button", { name: "Invite user" }).click();
   const link = (await page.getByTestId("invitation-link").textContent())!;
@@ -398,6 +399,30 @@ test("the console, from first sign-in to a live session", async ({ page, browser
   await general.getByRole("button", { name: "Save" }).click();
   await expect(page.locator(".topbar")).not.toContainText("Home Lab 2");
 
+  // ---- email: what is typed is checked, the password never comes back, and an empty server turns it off
+  const email = page.getByRole("region", { name: "Email" });
+  await email.getByLabel("Mail server (SMTP)").fill("smtp.example.com");
+  await expect(email.getByLabel("Address of this server")).toHaveValue(new URL(page.url()).origin);
+  await email.getByLabel("Encryption").selectOption({ label: "TLS from the start" });
+  await expect(email.getByLabel("Port")).toHaveValue("465");
+  await email.getByLabel("Username").fill("remvanta");
+  await email.getByLabel("Password").fill("not-a-real-one");
+  await email.getByLabel("Sender").fill("nobody");
+  await email.getByRole("button", { name: "Save" }).click();
+  await expect(email.getByText("Use an address, or a name and an address")).toBeVisible();
+  await email.getByLabel("Sender").fill("Remvanta <remvanta@example.com>");
+  await email.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("status").getByText("Email saved")).toBeVisible();
+  await expect(email.getByLabel("Password")).toHaveValue("");
+  await expect(email.getByText("One is stored. Type a new one to replace it.")).toBeVisible();
+  await expect(email.getByText("To send a test, add your email address")).toBeVisible();
+  await email.scrollIntoViewIfNeeded();
+  await shot(page, "24-email");
+  expect(((await (await page.request.get("/api/v1/server/info")).json()) as { sends_email: boolean }).sends_email).toBe(true);
+  await email.getByLabel("Mail server (SMTP)").fill("");
+  await email.getByRole("button", { name: "Save" }).click();
+  await expect(email.getByText("Off", { exact: true })).toBeVisible();
+
   // ---- a backup made by hand appears in the list
   const backups = page.getByRole("region", { name: "Backups" });
   await backups.getByRole("button", { name: "Back up now" }).click();
@@ -492,6 +517,21 @@ test("the console, from first sign-in to a live session", async ({ page, browser
   await expect(page.getByRole("region", { name: "Passkeys" }).getByRole("listitem").filter({ hasText: "Test key" })).toContainText("Last used");
   const apps = page.getByRole("region", { name: "Signed-in apps" });
   await expect(apps.getByRole("listitem")).toContainText("Test Mac");
+  // ---- a name and a picture, shown wherever this person is
+  const profile = page.getByRole("region", { name: "Profile" });
+  await profile.getByLabel("First name").fill("Sara");
+  await profile.getByLabel("Last name").fill("Haddad");
+  await profile.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByRole("status").getByText("Profile saved")).toBeVisible();
+  await expect(page.locator(".account-name")).toHaveText("Sara Haddad");
+  await expect(page.locator(".account-link .avatar")).toHaveText("SH");
+  await shot(page, "25-profile");
+  await profile.locator("input[type=file]").setInputFiles({ name: "me.png", mimeType: "image/png", buffer: await page.screenshot() });
+  await expect(page.getByRole("status").getByText("Picture saved")).toBeVisible();
+  const small = page.locator(".account-link img.avatar");
+  await expect.poll(() => small.evaluate((i: HTMLImageElement) => i.naturalWidth)).toBe(256);
+  await profile.getByRole("button", { name: "Remove picture" }).click();
+  await expect(small).toHaveCount(0);
   await page.getByRole("region", { name: "Passkeys" }).scrollIntoViewIfNeeded();
   await apps.scrollIntoViewIfNeeded();
   await shot(page, "13-account");
