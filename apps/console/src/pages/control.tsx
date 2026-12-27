@@ -5,6 +5,7 @@ import { navigate, useTitle } from "../router";
 import { useSession } from "../session";
 import { Badge, Button, CopyButton, Link, PageHead, RouteBadge, useToast } from "../ui";
 import { Connection } from "../viewer/connection";
+import { play } from "../viewer/playback";
 import { displayLabel } from "../viewer/displays";
 import { chord, keyMessage, keysToSend, pictureBox, pointerMessage, wheelMessage } from "../viewer/input";
 import { lockKeyboard, unlockKeyboard } from "../viewer/keyboard";
@@ -73,6 +74,8 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
   const [showFiles, setShowFiles] = useState(false);
   // Sound is asked for only when the person wants it: a computer starts recording what it plays for it.
   const [sound, setSound] = useState(() => localStorage.getItem(SOUND) === "on");
+  // The browser holds the sound back until somebody clicks on this page.
+  const [hushed, setHushed] = useState(false);
   const [full, setFull] = useState(false);
   const [locked, setLocked] = useState(false);
   const connection = useRef<Connection | undefined>(undefined);
@@ -108,8 +111,9 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
 
   useEffect(() => {
     // Not an attribute: React sets `muted` only when the element is made.
-    if (video.current) video.current.muted = !sound;
-  }, [sound, state.stream]);
+    if (video.current && state.stream) return play(video.current, sound && state.sound, setHushed);
+    setHushed(false);
+  }, [sound, state.sound, state.stream]);
   const switchSound = () => {
     const on = !sound;
     localStorage.setItem(SOUND, on ? "on" : "off");
@@ -272,6 +276,7 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
             {live && !full && !state.control && <Badge tone="neutral" icon="info">View only</Badge>}
             {live && !full && state.route && <RouteBadge route={state.route} />}
             {full && locked && <span className="small muted">Hold Escape to leave full screen.</span>}
+            {live && hushed && <Badge tone="info" icon="info">Click anywhere to hear it</Badge>}
             {live && typing && <Badge tone="info" icon="info">Your keyboard is on that computer</Badge>}
           </div>
           {live && state.displays.length > 1 && (

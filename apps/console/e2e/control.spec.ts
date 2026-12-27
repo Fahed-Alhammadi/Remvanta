@@ -301,6 +301,26 @@ test("app computers are controlled from the browser, with nobody there", async (
   await expect(page.getByRole("heading", { name: "You disconnected" })).toBeVisible();
   await expect.poll(async () => (await liveSessions(page)).length).toBe(0);
 
+  // ---- with sound remembered, a page nobody has clicked in shows the picture at once, and the sound joins at a click
+  await page.evaluate(() => localStorage.setItem("remvanta.sound", "on"));
+  const fresh = await page.context().newPage();
+  watch(fresh);
+  await fresh.goto(new URL(page.url()).pathname);
+  // Playwright counts as a person each time it looks into a page: this one is left alone until it plays.
+  await expect.poll(async () => (await liveSessions(page)).length, { timeout: 60_000 }).toBe(1);
+  await page.waitForTimeout(5000);
+  await expect(fresh.getByText("Click anywhere to hear it")).toBeVisible({ timeout: 60_000 });
+  await picture(fresh, "Den PC");
+  const playing = () => fresh.locator("video").evaluate((v: HTMLVideoElement) => [v.paused, v.muted, v.currentTime > 0]);
+  await expect.poll(playing).toEqual([false, true, true]);
+  await fresh.getByRole("heading", { name: "Den PC" }).click();
+  await expect.poll(playing).toEqual([false, false, true]);
+  await expect(fresh.getByText("Click anywhere to hear it")).toHaveCount(0);
+  await fresh.getByRole("button", { name: "Disconnect" }).click();
+  await fresh.close();
+  await page.evaluate(() => localStorage.setItem("remvanta.sound", "off"));
+  await expect.poll(async () => (await liveSessions(page)).length).toBe(0);
+
   // ---- a computer with an old app can be watched, and nothing typed here reaches it
   await page.goto("/devices");
   await row("Old laptop").getByRole("link", { name: "Watch" }).click();

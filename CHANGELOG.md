@@ -2,6 +2,12 @@
 
 Newest first.
 
+## Unreleased
+
+Fixed:
+
+- With sound on, a session page that was reloaded, or opened from a bookmark, stayed black. The picture now comes at once, and the sound with the first click.
+
 ## 0.11.0 (2026-12-27)
 
 **One server, one web page. The app only connects a computer to it.**

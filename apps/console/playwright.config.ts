@@ -20,6 +20,8 @@ export default defineConfig({
     viewport: { width: 1440, height: 900 },
     deviceScaleFactor: process.env.REMVANTA_SCREENSHOTS ? 2 : 1,
     colorScheme: "light",
-    ...(proxyName ? { ignoreHTTPSErrors: true, launchOptions: { args: [`--host-resolver-rules=MAP ${proxyName} 127.0.0.1`] } } : {}),
+    ...(proxyName ? { ignoreHTTPSErrors: true } : {}),
+    // The rule people's browsers have, and a headless one does not: no sound before a click.
+    launchOptions: { args: ["--autoplay-policy=document-user-activation-required", ...(proxyName ? [`--host-resolver-rules=MAP ${proxyName} 127.0.0.1`] : [])] },
   },
 });
