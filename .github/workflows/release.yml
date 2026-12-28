@@ -25,15 +25,22 @@ concurrency:
 
 jobs:
   check:
-    name: The tag, the version and the changelog agree
+    name: The tag, the version and the changelog agree, and CI passed
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # whether CI passed
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: CI passed with these files, and skipped nothing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/ci-plan.sh --release
       - id: version
         run: |
           version="${GITHUB_REF_NAME#v}"
