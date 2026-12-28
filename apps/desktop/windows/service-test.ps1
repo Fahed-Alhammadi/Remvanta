@@ -15,6 +15,7 @@
 #   pwsh apps\desktop\windows\service-test.ps1 yes            presses Yes in the question on the desktop
 #   pwsh apps\desktop\windows\service-test.ps1 asked          checks that the yes let the session in and no second question came
 #   pwsh apps\desktop\windows\service-test.ps1 olddirect|nodirect  an older version: direct connections on, and gone after its update
+#   pwsh apps\desktop\windows\service-test.ps1 over           runs the installer of this folder over an older version
 #   pwsh apps\desktop\windows\service-test.ps1 updates <key>     broken versions and a good one offered to the service
 #   pwsh apps\desktop\windows\service-test.ps1 appupdates <key>  the same for the app, and an installer that cannot go on
 #   pwsh apps\desktop\windows\service-test.ps1 remove        uninstalls and removes all of it
@@ -22,7 +23,7 @@
 # The steps that look at the desktop use the GUI helper of the test PC (C:\tools\gui-helper)
 # and hold C:\work\_gui.lock from install to remove.
 param(
-    [Parameter(Mandatory, Position = 0)][ValidateSet('install', 'device', 'session', 'name', 'shot', 'known', 'transfer', 'browsed', 'status', 'switch', 'question', 'again', 'yes', 'asked', 'olddirect', 'nodirect', 'updates', 'appupdates', 'leave', 'remove')][string]$Step,
+    [Parameter(Mandatory, Position = 0)][ValidateSet('install', 'device', 'session', 'name', 'shot', 'known', 'transfer', 'browsed', 'status', 'switch', 'question', 'again', 'yes', 'asked', 'olddirect', 'nodirect', 'over', 'updates', 'appupdates', 'leave', 'remove')][string]$Step,
     [Parameter(Position = 1)][string]$Line = '',
     [Parameter(Position = 2)][string]$Name = ''
 )
@@ -79,6 +80,11 @@ function Wait-For([int]$seconds, [scriptblock]$what) {
     for ($i = 0; $i -lt $seconds * 2; $i++) { if (& $what) { return $true }; Start-Sleep -Milliseconds 500 }
     return $false
 }
+# The newest installer of this folder, without the test versions.
+function Get-Setup {
+    Get-ChildItem (Join-Path $PSScriptRoot "..\build\$installer") -ErrorAction SilentlyContinue |
+        Where-Object Name -NotLike '*-99.*' | Sort-Object LastWriteTime | Select-Object -Last 1
+}
 function Hash([string]$file) { (Get-FileHash $file -ErrorAction SilentlyContinue).Hash }
 
 switch ($Step) {
@@ -87,8 +93,7 @@ switch ($Step) {
         if (Get-Service $service -ErrorAction SilentlyContinue) { Fail "$service is already there: run the remove step first" }
         if (Test-Path $lock) { Fail "another test uses this PC's desktop: $(Get-Content $lock)" }
         Set-Content $lock 'Remvanta: system service test'
-        $setup = Get-ChildItem (Join-Path $PSScriptRoot "..\build\$installer") -ErrorAction SilentlyContinue |
-            Where-Object Name -NotLike '*-99.*' | Sort-Object LastWriteTime | Select-Object -Last 1
+        $setup = Get-Setup
         $option = "/SERVER=$Line"
         # An older release. Before 0.11 its option for the same was /LINE=.
         if ($env:REMVANTA_TEST_OLD) {
@@ -282,6 +287,28 @@ if ("$window" -eq 'none') { 'none' } else { 'second' }
         if ((Get-Content $statusFile -Raw) -match '"direct"') { Fail 'the status still speaks of direct connections' }
         if (Get-NetTCPConnection -LocalPort 47820 -State Listen -ErrorAction SilentlyContinue) { Fail 'the port of direct connections is still open' }
         Ok 'what direct connections kept is gone, with its key in the TPM, and the port is closed'
+    }
+    'over' {
+        # As a person who downloads the new version: the service is set up again by it, without a server's address.
+        $setup = Get-Setup
+        if (-not $setup) { Fail 'there is no new installer in apps\desktop\build' }
+        $version = $setup.VersionInfo.ProductVersion.Trim()
+        $files = 'identity.json', 'device.hwkey' | ForEach-Object { Join-Path $state $_ }
+        $saved = $files | ForEach-Object { Hash $_ }
+        $was = (Get-Content $statusFile -Raw | ConvertFrom-Json).version
+        if ($was -eq $version) { Fail "the version before is $version too" }
+        Write-Output "$($setup.Name), SHA-256 $((Hash $setup.FullName).ToLower())"
+        Stop-TestApp
+        $run = Start-Process $setup.FullName -ArgumentList '/S', '/SERVICE' -Wait -PassThru
+        if ($run.ExitCode -ne 0) { Fail "the new installer ended with $($run.ExitCode)" }
+        $status = { try { Get-Content $statusFile -Raw -ErrorAction Stop | ConvertFrom-Json } catch { $null } }
+        if (-not (Wait-For 60 { $now = & $status; $now.online -and $now.version -eq $version })) {
+            Fail "after the new installer the service is not connected as ${version}: $(Get-Content $log -Tail 4)"
+        }
+        if (Compare-Object $saved ($files | ForEach-Object { Hash $_ })) { Fail 'the new installer changed what the PC saved' }
+        $listed = (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$app").DisplayVersion
+        if ($listed -ne $version) { Fail "Windows lists version $listed" }
+        Ok "the installer of $version ran over ${was}: the service is connected as the new version, with the same key"
     }
     'updates' {
         # The service, offered versions that are broken on purpose (src-tauri/src/hooks.rs) and then a good one.

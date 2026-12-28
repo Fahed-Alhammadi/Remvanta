@@ -4,6 +4,8 @@
 #
 #   scripts/release.sh sums <folder>                   prints the SHA-256 of each file; refuses when one is missing or too many
 #   scripts/release.sh same <folder> <checked>         the folder holds exactly the files named in <checked>/sums.txt
+#   scripts/release.sh apps <folder> <checked>         the same for the apps alone: the folder has no latest.json
+#   scripts/release.sh open                            refuses when TAG is published, or its image has the version's name already
 #   scripts/release.sh draft <folder> <notes>          makes the draft of TAG, in the place of an older draft of it
 #   scripts/release.sh fetch <folder>                  downloads the files of TAG, from the draft or the published release
 #   scripts/release.sh before <folder>                 the same for the published version before; prints that version
@@ -36,21 +38,25 @@ names() {
 }
 hash_of() { if command -v sha256sum >/dev/null; then sha256sum <"$1"; else shasum -a 256 <"$1"; fi | cut -d' ' -f1; }
 
-sums() { # FOLDER
-  local name there
+sums() { # FOLDER [apps]
+  local name there wanted
+  wanted="$(names)"
+  if [ "${2:-}" = apps ]; then wanted="$(grep -v '^latest\.json$' <<<"$wanted")"; fi
   there="$(cd "$1" && find . -mindepth 1 | sed 's,^\./,,' | LC_ALL=C sort)"
-  [ "$there" = "$(names | LC_ALL=C sort)" ] || refuse "these are not the files of a release: $(tr '\n' ' ' <<<"$there")"
+  [ "$there" = "$(LC_ALL=C sort <<<"$wanted")" ] || refuse "these are not the files of a release: $(tr '\n' ' ' <<<"$there")"
   while read -r name; do
     [ -s "$1/$name" ] || refuse "$name is empty"
     echo "$(hash_of "$1/$name")  $name"
-  done < <(names)
+  done <<<"$wanted"
 }
 
-same() { # FOLDER CHECKED
-  local now
-  now="$(sums "$1")" || exit 1
+same() { # FOLDER CHECKED [apps]
+  local now checked
+  now="$(sums "$1" "${3:-}")" || exit 1
   [ -s "$2/sums.txt" ] || refuse "there are no checked sums in $2"
-  [ "$now" = "$(tr -d '\r' <"$2/sums.txt")" ] || refuse "these are not the files that were checked:"$'\n'"$(diff <(echo "$now") "$2/sums.txt" || true)"
+  checked="$(tr -d '\r' <"$2/sums.txt")"
+  if [ "${3:-}" = apps ]; then checked="$(grep -v '  latest\.json$' <<<"$checked")"; fi
+  [ "$now" = "$checked" ] || refuse "these are not the files that were checked:"$'\n'"$(diff <(echo "$now") <(echo "$checked") || true)"
   echo "The files are the checked ones."
 }
 
@@ -79,6 +85,17 @@ versions() {
   sed -nE 's/^v([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' <<<"$answer" | sort -V
 }
 older() { [ "$1" != "$2" ] && [ "$(printf '%s\n' "$1" "$2" | sort -V | head -1)" = "$1" ]; }
+
+# still_open: asked before anything is built, and again before the kept sums are written over. After publish.yml has begun,
+# another build of the same version could never be published, and would stand in the way of the one that was checked.
+still_open() {
+  local releases named
+  releases="$(release_of)" || exit 1
+  if grep -q ' published$' <<<"$releases"; then refuse "$TAG is published already. Its files are never replaced: use the next version number."; fi
+  named="$(digest_of "$IMAGE:$VERSION")" || exit 1
+  [ "$named" = none ] || refuse "publishing $TAG has begun: its image has the name $VERSION. Start publish.yml again, not this run."
+  echo "Nothing of $VERSION is published."
+}
 
 draft() { # FOLDER NOTES
   local releases id state
@@ -149,8 +166,20 @@ published() { # CHECKED
   gh api "repos/$GITHUB_REPOSITORY/releases/${release% *}" --jq '.assets[] | "\(.digest | ltrimstr("sha256:"))  \(.name)"' | LC_ALL=C sort -k2 >"$1/sums.txt"
 }
 
+# made_nothing: this attempt ended before it could change the draft or the kept sums. True only when still_open refused it:
+# in the first job, or in the job of the draft. Both names are those in release.yml (release-test.sh compares them).
+made_nothing() { # RUN ATTEMPT
+  local answer
+  answer="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1/attempts/$2/jobs?per_page=100" --jq '
+    ([.jobs[] | select(any(.steps[]?; .name == "Nothing of this version is published" and .conclusion == "failure"))] | length > 0)
+    and ([.jobs[] | select(.name == "Sign the updates and make the draft")
+      | .conclusion == "skipped" or any(.steps[]?; .name == "Nothing of this version is published" and .conclusion == "failure")] == [true])')" \
+    || refuse "GitHub does not say what attempt $2 of run $1 did"
+  [ "$answer" = true ]
+}
+
 passed() {
-  local object commit run jobs
+  local object commit run attempt last end jobs
   object="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '"\(.object.type) \(.object.sha)"')" || refuse "there is no tag $TAG"
   if [[ "$object" == "tag "* ]]; then
     object="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/${object#* }" --jq '"\(.object.type) \(.object.sha)"')" || refuse "the tag $TAG cannot be read"
@@ -158,14 +187,20 @@ passed() {
   commit="${object#commit }"
   [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || refuse "the tag $TAG names no commit: $object"
   run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?event=push&branch=$TAG&per_page=100" \
-    --jq "[.workflow_runs[] | select(.head_branch == \"$TAG\" and .head_sha == \"$commit\")] | sort_by(.id) | last | \"\(.id) \(.status) \(.conclusion)\"")" \
+    --jq "[.workflow_runs[] | select(.head_branch == \"$TAG\" and .head_sha == \"$commit\")] | sort_by(.id) | last | \"\(.id) \(.run_attempt) \(.status) \(.conclusion)\"")" \
     || refuse "GitHub does not say how the run of $TAG ended"
-  [[ "$run" =~ ^[0-9]+\ completed\ success$ ]] || refuse "the run of $TAG has not passed: $run"
+  [[ "$run" =~ ^[0-9]+\ [0-9]+\ completed\ (success|failure)$ ]] || refuse "the run of $TAG has not passed (run, attempt, state, end): $run"
+  read -r run last _ end <<<"$run"
+  attempt="$last"
+  # Somebody ran the whole run again after publishing had begun: still_open refused it, so it is red and made no draft. The
+  # attempt before it is then the one whose draft and sums are there.
+  while [ "$attempt" -gt 1 ] && made_nothing "$run" "$attempt"; do attempt=$((attempt - 1)); done
+  [ "$end" = success ] || [ "$attempt" -lt "$last" ] || refuse "the run of $TAG has not passed: run $run ended with $end"
   # A run can be green with a job that was skipped. A skipped check is no check.
-  jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/${run%% *}/jobs?per_page=100" \
-    --jq '"\(.total_count) \([.jobs[] | select(.conclusion == "success")] | length)"')" || refuse "GitHub does not say which jobs of run ${run%% *} passed"
-  [[ "$jobs" =~ ^[1-9][0-9]*\ [0-9]+$ ]] && [ "${jobs% *}" = "${jobs#* }" ] || refuse "not every job of run ${run%% *} passed (all, passed: $jobs)"
-  echo "${run%% *}"
+  jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/attempts/$attempt/jobs?per_page=100" \
+    --jq '"\(.total_count) \([.jobs[] | select(.conclusion == "success")] | length)"')" || refuse "GitHub does not say which jobs of run $run passed"
+  [[ "$jobs" =~ ^[1-9][0-9]*\ [0-9]+$ ]] && [ "${jobs% *}" = "${jobs#* }" ] || refuse "the run of $TAG has not passed: not every job of run $run, attempt $attempt (all, passed: $jobs)"
+  echo "$run"
 }
 
 name_image() { # NAME DIGEST
@@ -231,7 +266,9 @@ look() { # CHECKED
 
 step="${1:-}"
 case "$step $#" in
-  "sums 2" | "same 3" | "draft 3" | "fetch 2" | "before 2" | "published 2" | "passed 1" | "publish 2" | "look 2") "$@" ;;
+  "sums 2" | "same 3" | "passed 1" | "draft 3" | "fetch 2" | "before 2" | "published 2" | "publish 2" | "look 2") "$@" ;;
+  "apps 3") same "$2" "$3" apps ;;
+  "open 1") still_open ;;
   "image 2") checked_image "$2" ;;
   *) sed -n 's/^#   //p' "$0" >&2 && exit 64 ;;
 esac

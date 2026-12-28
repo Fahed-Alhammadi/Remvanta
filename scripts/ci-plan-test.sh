@@ -26,7 +26,7 @@ paths() { # WANT PATH...
 paths "" README.md SECURITY.md docs/guides/install.md docs/a.sh Website/index.html screenshots/web/01-sign-in.png \
   .github/ISSUE_TEMPLATE/bug_report.yml .github/PULL_REQUEST_TEMPLATE.md .github/dependabot.yml
 # Making a release: tested by scripts/release-test.sh, which always runs. Not what builds the files.
-paths "" scripts/release.sh scripts/release-test.sh scripts/release-server.sh scripts/release-windows.ps1 \
+paths "" scripts/release.sh scripts/release-test.sh scripts/release-server.sh scripts/release-windows.ps1 scripts/lib/page.swift \
   .github/workflows/release-check.yml .github/workflows/publish.yml
 paths "server" server/internal/api/api_test.go README.md
 paths "core" core/crates/protocol/tests/vectors.rs

@@ -56,6 +56,9 @@ jobs:
         run: |
           scripts/release.sh fetch files/new
           scripts/release.sh same files/new files/checked
+          # No later job reads it, and any signed-in user of GitHub can download what is handed over below. The signed
+          # file that offers a version to the installed apps stays in the draft until the version is published.
+          rm files/new/latest.json
       - id: about
         name: The published version before
         run: |
@@ -117,7 +120,7 @@ jobs:
         with:
           name: files-to-check
           path: files
-      - run: scripts/release.sh same files/new files/checked
+      - run: scripts/release.sh apps files/new files/checked
       - name: Open it, add the computer to a server, and update one that was added
         run: |
           sh scripts/release-appimage.sh "files/new/Remvanta-$VERSION-x86_64.AppImage" "$VERSION" \
@@ -146,7 +149,7 @@ jobs:
           name: files-to-check
           path: files
       - shell: bash
-        run: scripts/release.sh same files/new files/checked
+        run: scripts/release.sh apps files/new files/checked
       - name: Install it and open it
         shell: powershell
         run: |
@@ -171,8 +174,14 @@ jobs:
         with:
           name: files-to-check
           path: files
-      - run: scripts/release.sh same files/new files/checked
-      - name: Signature, notarization and ticket, then open it
+      - run: scripts/release.sh apps files/new files/checked
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: The database of the test server (a Mac runner has no Docker, so no image)
+        run: brew install postgresql@17
+      - name: Signature, notarization and ticket, then open it, add the Mac to a server, and update one that was added
         run: |
           sh scripts/release-mac.sh "files/new/Remvanta-$VERSION-macos-arm64.zip" "files/new/Remvanta-$VERSION-macos-arm64.app.tar.gz" \
             "$VERSION" "files/before/Remvanta-$BEFORE-macos-arm64.zip"

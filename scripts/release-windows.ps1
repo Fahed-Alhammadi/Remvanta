@@ -4,7 +4,9 @@
 #   powershell -File scripts/release-windows.ps1 -Setup <new Setup.exe> -Version 0.14.0 [-Before <Setup.exe before>]
 #
 # With -Before the old version is installed and opened first and gets settings that differ from the usual ones. After
-# the new installer ran over it, the settings and the log must still be there. The first page is looked for as in
+# the new installer ran over it, the settings file and the log must still be there. No server is reached here (a Windows
+# runner cannot run the image), so this does not show that the new version still is the same computer: before a release is
+# published, a person runs scripts/e2e-windows-service.sh with the same installers (CONTRIBUTING.md). The first page is looked for as in
 # apps/desktop/windows/start-check.ps1. It uses the real app's name and data folder, so it refuses to run on a PC that
 # has them: it is for a clean CI runner. Used by .github/workflows/release-check.yml with exactly the files that are
 # published afterwards. Windows PowerShell 5.1, as start-check.ps1.
@@ -61,7 +63,7 @@ if ($Before) {
     $kept = Get-Content $settings -Raw | ConvertFrom-Json
     if ($kept.automatic_updates -ne $false -or $kept.start_with_computer -ne $false) { throw 'the settings from before the update are gone' }
     if ((Starts $old) -lt 1) { throw 'the log of the version before is gone' }
-    Write-Host "ok: $Version installs over $old and opens, with its data folder and its settings"
+    Write-Host "ok: $Version installs over $old and opens, with its data folder and its settings file. No server was reached."
 } else {
     Write-Host "ok: $Version installs on a PC that never had it, opens and stays open"
 }

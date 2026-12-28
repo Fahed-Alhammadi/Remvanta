@@ -4,8 +4,9 @@ name: Release
 # file the apps read to update themselves (latest.json), and a DRAFT of the GitHub release
 # that holds them. Each is built once. Then exactly these files are checked (release-check.yml).
 #
-# Nothing a user or an installed app can see changes here: the image has no tag, and a draft
-# is seen only by those who may write to the repository. publish.yml, started by hand, makes
+# No download link, no installed app and no server changes here: the image has no tag, and a draft
+# is seen only by those who may write to the repository. The files themselves are no secret: they are
+# also artifacts of this run, which any signed-in user of GitHub can download. publish.yml, started by hand, makes
 # the same files public. CONTRIBUTING.md, "Make a release", has the steps.
 #
 # Secrets, all in the environment "desktop-release":
@@ -41,6 +42,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Before anything is built: this run may be one that is run again. release.sh knows this name.
+      - name: Nothing of this version is published
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release.sh open
       - name: CI passed with these files, and skipped nothing
         env:
           GH_TOKEN: ${{ github.token }}
@@ -139,6 +146,7 @@ jobs:
           name: linux
           path: out/*.AppImage
           if-no-files-found: error
+          retention-days: 7 # any signed-in user of GitHub can download it; the release has it for good
 
   windows:
     name: Windows app (installer)
@@ -171,6 +179,7 @@ jobs:
           name: windows
           path: apps/desktop/build/Remvanta-*-x64-Setup.exe
           if-no-files-found: error
+          retention-days: 7
 
   macos:
     name: macOS app (signed and notarized)
@@ -257,6 +266,7 @@ jobs:
             out/*.zip
             out/*.app.tar.gz
           if-no-files-found: error
+          retention-days: 7
 
   draft:
     name: Sign the updates and make the draft
@@ -306,6 +316,12 @@ jobs:
       - name: Remove the key files
         if: always()
         run: rm -f "$RUNNER_TEMP/update.pem"
+      # Again, before the sums of an earlier try are written over. release.sh knows this name.
+      - name: Nothing of this version is published
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release.sh open
       - name: What is checked and published from here on, and nothing else
         env:
           TAG: ${{ github.ref_name }}

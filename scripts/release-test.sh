@@ -37,7 +37,7 @@ case "$1 $2" in
       "repos/Owner/App/git/ref/tags/$TAG") file=ref ;;
       repos/Owner/App/git/tags/*) file=tag ;;
       "repos/Owner/App/actions/workflows/release.yml/runs?event=push&branch=$TAG&per_page=100") file=runs ;;
-      "repos/Owner/App/actions/runs/7/jobs?per_page=100") file=jobs ;;
+      "repos/Owner/App/actions/runs/7/attempts/"*"/jobs?per_page=100") file="${path#*/attempts/}"; file="jobs${file%%/*}" ;;
       *) echo "unexpected: $*" >&2; exit 2 ;;
     esac
     [ -e "$hub/$file" ] || { echo '{"message":"Not Found"}'; exit 1; }
@@ -84,6 +84,12 @@ cp "$WORK/github/public/$from" "$2"
 FAKE
 chmod +x "$WORK"/bin/*
 
+# The names release.sh looks for in the answer of GitHub, as they are in release.yml.
+WORKFLOW="$(dirname "$RELEASE")/../.github/workflows/release.yml"
+CHECK="The tag, the version and the changelog agree, and CI passed"
+DRAFT="Sign the updates and make the draft"
+STEP="Nothing of this version is published"
+
 # world: the run of the tag has passed, its draft holds the checked files, and 1.9.0 is what users have.
 world() {
   local name
@@ -104,8 +110,10 @@ world() {
   echo '[{"id": 2, "tag_name": "v1.10.0", "draft": true, "prerelease": false}, {"id": 1, "tag_name": "v1.9.0", "draft": false, "prerelease": false},
     {"id": 0, "tag_name": "v1.8.0", "draft": false, "prerelease": false}, {"id": 9, "tag_name": "v1.9.5", "draft": true, "prerelease": false}]' >"$WORK/github/releases"
   echo "{\"object\": {\"type\": \"commit\", \"sha\": \"$COMMIT\"}}" >"$WORK/github/ref"
-  echo "{\"workflow_runs\": [{\"id\": 7, \"head_branch\": \"$TAG\", \"head_sha\": \"$COMMIT\", \"status\": \"completed\", \"conclusion\": \"success\"}]}" >"$WORK/github/runs"
-  echo '{"total_count": 2, "jobs": [{"conclusion": "success"}, {"conclusion": "success"}]}' >"$WORK/github/jobs"
+  echo "{\"workflow_runs\": [{\"id\": 7, \"head_branch\": \"$TAG\", \"head_sha\": \"$COMMIT\", \"run_attempt\": 1, \"status\": \"completed\", \"conclusion\": \"success\"}]}" >"$WORK/github/runs"
+  jq -n --arg check "$CHECK" --arg draft "$DRAFT" --arg step "$STEP" '{total_count: 3, jobs: [
+    {name: $check, conclusion: "success", steps: [{name: $step, conclusion: "success"}]}, {name: "Server image", conclusion: "success", steps: []},
+    {name: $draft, conclusion: "success", steps: [{name: $step, conclusion: "success"}, {name: "The draft", conclusion: "success"}]}]}' >"$WORK/github/jobs1"
   echo "$A" >"$WORK/registry/${IMAGE//\//_}@${A/:/_}"
   echo "$B" >"$WORK/registry/${IMAGE//\//_}@${B/:/_}"
   echo "$B" >"$WORK/registry/${IMAGE//\//_}_latest"
@@ -148,6 +156,12 @@ world; : >"$WORK/files/something.txt"
 refuses "a file too many" "not the files of a release" sums "$WORK/files"
 world; : >"$WORK/files/latest.json"
 refuses "an empty file" "latest.json is empty" sums "$WORK/files"
+world
+refuses "the apps with latest.json beside them" "not the files of a release" apps "$WORK/files" "$WORK/checked"
+rm "$WORK/files/latest.json"
+passes "the apps alone" "" apps "$WORK/files" "$WORK/checked"
+echo x >>"$WORK/files/Remvanta-1.10.0-macos-arm64.zip"
+refuses "an app with another sum" "not the files that were checked" apps "$WORK/files" "$WORK/checked"
 world; : >"$WORK/checked/sums.txt"
 refuses "no checked sums" "no checked sums" same "$WORK/files" "$WORK/checked"
 world
@@ -191,10 +205,46 @@ world; change runs '.workflow_runs += [.workflow_runs[0] | .id = 8 | .conclusion
 refuses "a newer run failed" "has not passed" passed
 world; change runs '.workflow_runs = []'
 refuses "no run" "has not passed" passed
-world; change jobs '.jobs[1].conclusion = "skipped"'
+world; change jobs1 '.jobs[1].conclusion = "skipped"'
 refuses "a job was skipped" "not every job" passed
-world; change jobs '.total_count = 0 | .jobs = []'
+world; change jobs1 '.total_count = 0 | .jobs = []'
 refuses "no jobs" "not every job" passed
+
+# --- the run started again
+again() { # what the second attempt did: a change of the first one's jobs
+  world
+  change runs '.workflow_runs[0] |= (.run_attempt = 2 | .conclusion = "failure")'
+  jq "$1" "$WORK/github/jobs1" >"$WORK/github/jobs2"
+}
+BEGUN='(.jobs[0] | .conclusion, .steps[0].conclusion) = "failure" | (.jobs[1:][] | .conclusion) = "skipped" | (.jobs[1:][] | .steps) = []'
+again "$BEGUN"
+passes "run again after publishing had begun, which made nothing" "" passed
+passes "and publishing goes on" "$PUBLISHED" publish "$WORK/checked"
+again '(.jobs[2] | .conclusion, .steps[0].conclusion) = "failure" | .jobs[2].steps[1].conclusion = "skipped"'
+passes "a build and the draft run again after publishing had begun" "" passed
+again "$BEGUN"; change jobs1 '.jobs[1].conclusion = "failure"'
+refuses "run again, and the attempt before had not passed" "not every job" passed
+again '.jobs[1].conclusion = "failure" | .jobs[2].conclusion = "skipped"'
+refuses "run again, and a build failed" "ended with failure" passed
+again '.jobs += [{"name": "a check", "conclusion": "failure", "steps": []}] | .total_count = 4'
+refuses "run again with a new draft, and a check failed" "ended with failure" passed
+again '(.jobs[2] | .conclusion, .steps[1].conclusion) = "failure"'
+refuses "run again, and the draft failed after the question" "ended with failure" passed
+again "$BEGUN"; rm "$WORK/github/jobs2"
+refuses "GitHub does not say what the second attempt did" "does not say what attempt 2" passed
+expect "release.yml has these names" "1 1 2" "$(for name in "$CHECK" "$DRAFT" "$STEP"; do grep -c "name: $name\$" "$WORKFLOW"; done | tr '\n' ' ' | sed 's/ $//')"
+
+# --- before something is built
+world
+passes "nothing of the version is published" "" open
+world; echo "$A" >"$WORK/registry/ghcr.io_owner_app_1.10.0"
+refuses "the image has the version's name already" "Start publish.yml again" open
+world; change releases 'map(.draft = false)'
+refuses "the version is published" "is published already" open
+world; : >"$WORK/registry/error"
+refuses "the registry says nothing about the version" "gives no answer" open
+world; : >"$WORK/github/error"
+refuses "GitHub says nothing about the version" "GitHub does not say" open
 world; rm "$WORK/github/ref"
 refuses "no tag" "there is no tag" passed
 world; : >"$WORK/github/error"
