@@ -38,6 +38,8 @@ classify() {
       core/crates/*/tests/*) need core ;;
       apps/console/src/*.test.ts | apps/console/src/*.test.tsx) need console ;;
       apps/desktop/src/*.test.ts | apps/desktop/src/*.test.tsx) need desktop_linux ;;
+      # Making a release: no job here uses it. scripts/release-test.sh runs with every change (job "changes").
+      scripts/release.sh | scripts/release-*.sh | scripts/release-*.ps1 | scripts/lib/page.swift | .github/workflows/release-check.yml | .github/workflows/publish.yml) ;;
       # The end-to-end tests on Linux run against the server's image.
       server/*) need server image core_linux desktop_linux ;;
       # The console is in the image, a browser controls the core with it, and the app uses its styles.

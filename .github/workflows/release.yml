@@ -1,8 +1,13 @@
 name: Release
 
 # Makes a release from a tag such as v0.2.0: the server image, the three desktop apps, the
-# file the apps read to update themselves (latest.json), and the GitHub
-# release that holds them.
+# file the apps read to update themselves (latest.json), and a DRAFT of the GitHub release
+# that holds them. Each is built once. Then exactly these files are checked (release-check.yml).
+#
+# No download link, no installed app and no server changes here: the image has no tag, and a draft
+# is seen only by those who may write to the repository. The files themselves are no secret: they are
+# also artifacts of this run, which any signed-in user of GitHub can download. publish.yml, started by hand, makes
+# the same files public. CONTRIBUTING.md, "Make a release", has the steps.
 #
 # Secrets, all in the environment "desktop-release":
 #   UPDATE_SIGNING_KEY          this project's own Ed25519 update key (PKCS#8 PEM)
@@ -37,6 +42,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Before anything is built: this run may be one that is run again. release.sh knows this name.
+      - name: Nothing of this version is published
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release.sh open
       - name: CI passed with these files, and skipped nothing
         env:
           GH_TOKEN: ${{ github.token }}
@@ -87,27 +98,19 @@ jobs:
           password: ${{ github.token }}
       - id: name
         run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
-      - name: Build once and smoke test before anything is pushed
-        env:
-          VERSION: ${{ needs.check.outputs.version }}
-        run: docker build --build-arg "VERSION=$VERSION" -t remvanta:release . && sh scripts/smoke.sh remvanta:release "$VERSION"
       - id: push
+        # Without any tag: nobody gets this image by a name before publish.yml gives it one. Its smoke
+        # test is in release-check.yml, on exactly this digest.
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          push: true
+          outputs: type=image,name=${{ steps.name.outputs.image }},push-by-digest=true,name-canonical=true,push=true
           build-args: VERSION=${{ needs.check.outputs.version }}
+          # From nothing, with the system packages of today.
+          no-cache: true
+          pull: true
           sbom: true
           provenance: mode=max
-          # Not "latest" yet: its console offers this version's apps, which are published later.
-          tags: ${{ steps.name.outputs.image }}:${{ needs.check.outputs.version }}
-      - name: The pushed image says which version it is
-        env:
-          PUSHED: ${{ steps.name.outputs.image }}@${{ steps.push.outputs.digest }}
-          VERSION: ${{ needs.check.outputs.version }}
-        run: |
-          said="$(docker run --rm --entrypoint remvanta "$PUSHED" version)"
-          if [ "$said" != "$VERSION" ]; then echo "the image says '$said', expected $VERSION" >&2; exit 1; fi
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.name.outputs.image }}
@@ -143,6 +146,7 @@ jobs:
           name: linux
           path: out/*.AppImage
           if-no-files-found: error
+          retention-days: 7 # any signed-in user of GitHub can download it; the release has it for good
 
   windows:
     name: Windows app (installer)
@@ -175,6 +179,7 @@ jobs:
           name: windows
           path: apps/desktop/build/Remvanta-*-x64-Setup.exe
           if-no-files-found: error
+          retention-days: 7
 
   macos:
     name: macOS app (signed and notarized)
@@ -261,15 +266,16 @@ jobs:
             out/*.zip
             out/*.app.tar.gz
           if-no-files-found: error
+          retention-days: 7
 
-  publish:
-    name: Sign the updates and publish the release
+  draft:
+    name: Sign the updates and make the draft
     needs: [check, image, linux, windows, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: desktop-release
     permissions:
-      contents: write # creates the release
+      contents: write # creates the draft
     env:
       VERSION: ${{ needs.check.outputs.version }}
       DOWNLOADS: ${{ github.server_url }}/${{ github.repository }}/releases/download/${{ github.ref_name }}
@@ -310,33 +316,39 @@ jobs:
       - name: Remove the key files
         if: always()
         run: rm -f "$RUNNER_TEMP/update.pem"
-      - name: Publish (the newest release must carry latest.json)
+      # Again, before the sums of an earlier try are written over. release.sh knows this name.
+      - name: Nothing of this version is published
         env:
+          TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}
+        run: scripts/release.sh open
+      - name: What is checked and published from here on, and nothing else
+        env:
+          TAG: ${{ github.ref_name }}
+          IMAGE: ${{ needs.image.outputs.image }}@${{ needs.image.outputs.digest }}
         run: |
-          test -s release/latest.json
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "Remvanta $VERSION" \
-            --notes-file in/notes/notes.md --latest release/*
-
-  latest:
-    name: The image is the latest one, now that the apps can be downloaded
-    needs: [check, image, publish]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      packages: write # moves the tag "latest" on GHCR
-    env:
-      IMAGE: ${{ needs.image.outputs.image }}
-      DIGEST: ${{ needs.image.outputs.digest }}
-    steps:
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+          mkdir checked
+          scripts/release.sh sums release > checked/sums.txt
+          echo "$IMAGE" > checked/image.txt
+          scripts/release.sh image checked
+          { echo '```'; cat checked/sums.txt checked/image.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-      - name: Give the pushed image its second name
-        run: |
-          docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
-          now="$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{.Manifest.Digest}}')"
-          if [ "$now" != "$DIGEST" ]; then echo "latest is $now, expected $DIGEST" >&2; exit 1; fi
+          name: sums # publish.yml compares the draft and the image with it
+          path: checked/*.txt
+          if-no-files-found: error
+          overwrite: true # when this job runs again
+      - name: The draft
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release.sh draft release in/notes/notes.md
+
+  checks:
+    name: The files of the draft
+    needs: draft
+    permissions:
+      contents: write # one job in it reads the draft, which GitHub shows only with this right
+    uses: ./.github/workflows/release-check.yml
+    with:
+      tag: ${{ github.ref_name }}

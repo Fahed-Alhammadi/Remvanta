@@ -3,6 +3,7 @@
 // of the image.
 //
 //	remvanta-testowner -state FILE -server URL -password P setup      signs in, sets up two-step sign-in
+//	remvanta-testowner -state FILE -password P login                  signs in again, with the two-step secret from setup
 //	remvanta-testowner -state FILE code                               prints a new enrollment code
 //	remvanta-testowner -state FILE accept|reject [NAME]               answers a computer that asks to be added
 //	remvanta-testowner -state FILE allow view control                 sets what the default policy allows
@@ -152,7 +153,7 @@ func main() {
 	username := flag.String("username", "admin", "the bootstrap owner's name, for setup")
 	flag.Parse()
 	if *file == "" || flag.NArg() == 0 {
-		fail(errors.New("usage: remvanta-testowner -state FILE [setup|code|accept NAME|reject NAME|allow CAPABILITY...|unattended on|off|audit EVENT|approve URL|revoke DEVICE_ID]"))
+		fail(errors.New("usage: remvanta-testowner -state FILE [setup|login|code|accept NAME|reject NAME|allow CAPABILITY...|unattended on|off|audit EVENT|approve URL|revoke DEVICE_ID]"))
 	}
 	if raw, err := os.ReadFile(*file); err == nil {
 		_ = json.Unmarshal(raw, &st)
@@ -163,6 +164,12 @@ func main() {
 		must("POST", "/auth/login", map[string]any{"identifier": *username, "password": *password}, 200)
 		st.Secret = must("POST", "/account/totp/setup", nil, 200)["secret"].(string)
 		must("POST", "/account/totp/confirm", map[string]any{"code": freshCode()}, 200)
+	case "login":
+		st.Cookie, st.CSRF = "", ""
+		if status := must("POST", "/auth/login", map[string]any{"identifier": *username, "password": *password}, 200)["status"]; status != "mfa_required" {
+			fail(fmt.Errorf("signing in again: %v, not the question for the two-step code", status))
+		}
+		must("POST", "/auth/mfa", map[string]any{"code": freshCode()}, 200)
 	case "code":
 		groups := must("GET", "/groups", nil, 200)["items"].([]any)
 		code := recent("POST", "/enrollments", map[string]any{"group_id": groups[0].(map[string]any)["id"]}, 201)["code"]

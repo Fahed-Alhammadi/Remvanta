@@ -45,6 +45,8 @@ RELEASE=${REMVANTA_E2E_RELEASE:-0}
 # REMVANTA_E2E_OLD=<installer on the PC>: the development installer of an OLDER release, for example
 # C:\work\Remvanta-old\apps\desktop\build\Remvanta-Dev-0.10.0-x64-Setup.exe. That version is set up, with direct connections
 # on, and then takes the version 99.0.0 of this folder: the service and the app beside it. The other steps are left out.
+# With REMVANTA_E2E_RELEASE=1 as well it checks the files of a release (CONTRIBUTING.md, "Make a release"): the published installer sets the PC up, then the new one, put into this folder's
+# apps\desktop\build, runs over it, and the PC must be reached as the same computer.
 OLD=${REMVANTA_E2E_OLD:-}
 # Only the versions before 0.11 could be reached by their address.
 case "$OLD" in *-0.[0-9].* | *-0.10.*) DIRECT=1 ;; *) DIRECT= ;; esac
@@ -135,6 +137,11 @@ reach() { ssh "$LINUX" "docker exec $NAME-b sh -c 'timeout 60 /target/debug/remv
 if [ -n "$OLD" ]; then
     reach || fail "the old version cannot be reached"
     [ -z "$DIRECT" ] || windows olddirect || fail "direct connections of the old version"
+    if [ "$RELEASE" = 1 ]; then
+        windows over || fail "the new installer over the old version"
+        reach || fail "the PC cannot be reached after the new installer ran over the old version"
+        pass "the new installer took the place of the old version, and the PC is reached as before"
+    fi
 else
 # Ctrl+Alt+Del, a look, Escape, then a click on the banner at the top of the screen. The
 # banner ends the session, so the agent must report that the host ended it.

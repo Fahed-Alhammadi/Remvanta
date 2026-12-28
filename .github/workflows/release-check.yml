@@ -1,0 +1,187 @@
+name: Release check
+
+# Takes the files of a release and uses them on clean computers, as a person would: the image starts and takes over
+# the data of the published version before, and each app is installed and opened, also over the version before.
+#
+# release.yml calls it for the draft of a tag. By hand it goes through the same steps with a version that is
+# published, to try the checks themselves before the next tag. It changes and publishes nothing.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: The version tag whose draft is checked
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: A published version, such as v0.13.1, to try these checks with
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  files:
+    name: The release holds exactly the files that were built
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      # Only to read: GitHub shows a draft to nobody without this right. So this one job takes the files out of the
+      # draft and compares them, and the jobs that start them get them from here and have no such right.
+      contents: write
+    outputs:
+      version: ${{ steps.about.outputs.version }}
+      before: ${{ steps.about.outputs.before }}
+      image: ${{ steps.about.outputs.image }}
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: What was built (written down by the job that made the draft)
+        if: github.event_name != 'workflow_dispatch'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sums
+          path: files/checked
+      - name: What is published (when tried by hand)
+        if: github.event_name == 'workflow_dispatch'
+        run: scripts/release.sh published files/checked
+      - name: The files out of the release
+        run: |
+          scripts/release.sh fetch files/new
+          scripts/release.sh same files/new files/checked
+          # No later job reads it, and any signed-in user of GitHub can download what is handed over below. The signed
+          # file that offers a version to the installed apps stays in the draft until the version is published.
+          rm files/new/latest.json
+      - id: about
+        name: The published version before
+        run: |
+          before="$(scripts/release.sh before files/before)"
+          image="$(scripts/release.sh image files/checked)"
+          { echo "version=${TAG#v}"; echo "before=$before"; echo "image=$image"; } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: files-to-check
+          path: files
+          if-no-files-found: error
+          compression-level: 0 # they are packed already
+          retention-days: 7
+          overwrite: true # when this job runs again
+
+  server:
+    name: The image, new and on the data of the version before
+    needs: files
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      IMAGE: ${{ needs.files.outputs.image }}
+      VERSION: ${{ needs.files.outputs.version }}
+      BEFORE: ${{ needs.files.outputs.before }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      # Without signing in: the package is public, and its digest is no secret.
+      - run: docker pull "$IMAGE"
+      - name: Smoke test
+        run: sh scripts/smoke.sh "$IMAGE" "$VERSION"
+      - name: An update of a server
+        run: sh scripts/release-server.sh "$IMAGE" "${IMAGE%@*}:$BEFORE"
+
+  linux:
+    name: The AppImage, new and over the version before
+    needs: files
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TAG: ${{ inputs.tag }}
+      IMAGE: ${{ needs.files.outputs.image }}
+      VERSION: ${{ needs.files.outputs.version }}
+      BEFORE: ${{ needs.files.outputs.before }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: files-to-check
+          path: files
+      - run: scripts/release.sh apps files/new files/checked
+      - name: Open it, add the computer to a server, and update one that was added
+        run: |
+          sh scripts/release-appimage.sh "files/new/Remvanta-$VERSION-x86_64.AppImage" "$VERSION" \
+            "files/before/Remvanta-$BEFORE-x86_64.AppImage" "$IMAGE"
+
+  windows:
+    name: The Windows installer, ${{ matrix.where }}
+    needs: files
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        where: [on a new PC, over the version before]
+    env:
+      TAG: ${{ inputs.tag }}
+      VERSION: ${{ needs.files.outputs.version }}
+      BEFORE: ${{ needs.files.outputs.before }}
+      WHERE: ${{ matrix.where }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: files-to-check
+          path: files
+      - shell: bash
+        run: scripts/release.sh apps files/new files/checked
+      - name: Install it and open it
+        shell: powershell
+        run: |
+          $with = @{ Setup = "files/new/Remvanta-$env:VERSION-x64-Setup.exe"; Version = $env:VERSION }
+          if ($env:WHERE -ne 'on a new PC') { $with.Before = "files/before/Remvanta-$env:BEFORE-x64-Setup.exe" }
+          ./scripts/release-windows.ps1 @with
+
+  macos:
+    name: The Mac app, new and over the version before
+    needs: files
+    runs-on: xcode-27 # the Mac the release is built for; macos-latest is an older macOS
+    timeout-minutes: 30
+    env:
+      TAG: ${{ inputs.tag }}
+      VERSION: ${{ needs.files.outputs.version }}
+      BEFORE: ${{ needs.files.outputs.before }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: files-to-check
+          path: files
+      - run: scripts/release.sh apps files/new files/checked
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: The database of the test server (a Mac runner has no Docker, so no image)
+        run: brew install postgresql@17
+      - name: Signature, notarization and ticket, then open it, add the Mac to a server, and update one that was added
+        run: |
+          sh scripts/release-mac.sh "files/new/Remvanta-$VERSION-macos-arm64.zip" "files/new/Remvanta-$VERSION-macos-arm64.app.tar.gz" \
+            "$VERSION" "files/before/Remvanta-$BEFORE-macos-arm64.zip"

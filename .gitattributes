@@ -1,0 +1,2 @@
+# Shell scripts keep their line endings on Windows too: bash there runs some of them (a checkout would write CRLF).
+*.sh text eol=lf
