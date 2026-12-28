@@ -1,0 +1,83 @@
+name: Publish
+
+# Makes the draft of a version public: gh workflow run publish.yml -f tag=v0.14.0
+#
+# It builds and signs nothing. It refuses unless every job of the tag's run (release.yml) passed, and the draft and
+# the image are exactly the ones that run has checked. After a stop half way it can be started again and goes on.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The version tag to publish, such as v0.14.0
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+# Never beside a run that makes a release.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: The checked files and the checked image become public
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read # how the tag's run ended, and the sums it kept
+      contents: write # reads the draft and publishes it
+      packages: write # gives the image its two names on GHCR
+    outputs:
+      run: ${{ steps.passed.outputs.run }}
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: passed
+        name: Every job of the tag's run passed
+        run: |
+          run="$(scripts/release.sh passed)"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sums
+          path: checked
+          run-id: ${{ steps.passed.outputs.run }}
+          github-token: ${{ github.token }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Compare, then publish
+        run: scripts/release.sh publish checked
+
+  look:
+    name: What everybody gets now
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read # the sums the tag's run kept
+      contents: read
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sums
+          path: checked
+          run-id: ${{ needs.publish.outputs.run }}
+          github-token: ${{ github.token }}
+      - name: The downloads, latest.json and the image, without signing in
+        run: scripts/release.sh look checked

@@ -41,8 +41,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0 # to compare with earlier commits
-      - run: shellcheck scripts/ci-plan.sh scripts/ci-plan-test.sh
+      - run: shellcheck -x scripts/ci-plan.sh scripts/ci-plan-test.sh scripts/release.sh scripts/release-*.sh
       - run: scripts/ci-plan-test.sh
+      - run: scripts/release-test.sh
       - id: plan
         env:
           BEFORE: ${{ github.event.before }}

@@ -124,6 +124,33 @@ CI runs these checks, and more, on every pull request and on every push to main.
 The other end-to-end tests are the `scripts/e2e-*.sh` files. Each says at its top what it needs and what it shows. They start
 containers of their own and remove them afterwards. The pictures of the README are made by `scripts/readme-pictures.mjs`.
 
+## Make a release
+
+For those who may write to the repository. The tag builds and checks, a second step publishes, and in between nobody else sees anything.
+
+1. Set the version, move "Unreleased" in the changelog under it, and wait for a CI run of that commit in which every job ran.
+2. Push the tag. [`release.yml`](.github/workflows/release.yml) builds every file once, pushes the image without a tag, and ends with a
+   **draft** release. Its summary shows the SHA-256 of each file and the digest of the image.
+3. The same run takes the files out of the draft and uses them on clean computers ([`release-check.yml`](.github/workflows/release-check.yml)):
+   the image starts new and on data of the published version before, and each app is installed and opened, also over the version before.
+4. Look at the draft yourself, then publish it. This builds nothing: it refuses unless the whole run passed and the files and the image are the
+   checked ones. If it stops half way, start it again:
+
+```bash
+gh workflow run publish.yml -f tag=v0.14.0
+```
+
+**A check failed?** When the runner was at fault, run the failed jobs again. Otherwise nothing gets published: delete the draft
+(`gh release delete v0.14.0`), fix the fault, and use the next version number. A tag is never moved.
+
+**You changed the checks?** They can be tried without a release, with a version that is out:
+
+```bash
+gh workflow run release-check.yml -f tag=v0.13.1
+```
+
+`scripts/release-test.sh` tests the refusals. It needs only bash and jq.
+
 ## What a good pull request looks like
 
 - **One thing at a time.** Two small pull requests are easier than one big one.
