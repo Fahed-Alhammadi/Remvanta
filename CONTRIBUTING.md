@@ -149,7 +149,9 @@ download the artifacts of a run, for 7 days also when a check failed.
    - **On a Mac** no check starts a session with these files: that needs a person's yes to Screen Recording. Try it on a Mac that is
      free for tests, or say so in [docs/tested.md](docs/tested.md).
 5. Publish. This builds nothing: it refuses unless the whole run passed and the files and the image are the checked ones. It cannot know
-   whether step 4 was done. If it stops half way, start `publish.yml` again, not the run of the tag:
+   whether step 4 was done. If it stops half way, start `publish.yml` again. From here on **never use "Re-run all jobs" on the run of the
+   tag**: GitHub then removes the sums that run has kept, and `publish.yml` cannot compare any more. If it happened, go on with the next
+   version number:
 
 ```bash
 gh workflow run publish.yml -f tag=v0.14.0

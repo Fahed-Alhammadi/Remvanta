@@ -193,7 +193,8 @@ passed() {
   read -r run last _ end <<<"$run"
   attempt="$last"
   # Somebody ran the whole run again after publishing had begun: still_open refused it, so it is red and made no draft. The
-  # attempt before it is then the one whose draft and sums are there.
+  # attempt before it is then the one that made the draft. Its sums are there only as long as GitHub keeps the artifacts of an
+  # earlier attempt; when they are gone, publish.yml stops at the download and changes nothing (CONTRIBUTING.md, "Make a release").
   while [ "$attempt" -gt 1 ] && made_nothing "$run" "$attempt"; do attempt=$((attempt - 1)); done
   [ "$end" = success ] || [ "$attempt" -lt "$last" ] || refuse "the run of $TAG has not passed: run $run ended with $end"
   # A run can be green with a job that was skipped. A skipped check is no check.
