@@ -13,7 +13,8 @@
 #      A browser opens that person's files. The app's window there shows what the service says,
 #      offers a repair while the service does not run, and a PC that was removed on the web page
 #      asks again.
-#   4. The PC is restarted: with nobody signed in, it is back and can be reached again.
+#   4. The PC is restarted: with nobody signed in, it is back and can be reached again. A browser that
+#      goes through the server alone sees the sign-in screen, signs the person in, and has their files.
 #   5. The service finds a newer version on a feed made for this run, checks it, puts it in
 #      place and starts again as it; the PC is still the same computer.
 #   6. Removing the service leaves no unit and no program behind.
@@ -207,7 +208,7 @@ banner_in() {
 
 # 1. One step as an administrator: install the service and add the PC.
 # The PC does not have the sound library: the package brings it.
-if pc "ldconfig -p | grep -q libasound.so.2"; then fail "the test PC has more than a small system"; fi
+if pc "/sbin/ldconfig -p | grep -q libasound.so.2"; then fail "the test PC has more than a small system"; fi
 # It gets only the server's address, shows a code and waits until the owner accepts it.
 # Without https it also wants to hear that the codes are the same.
 pc "echo yes | sudo ./Remvanta.AppImage service-setup '$URL' 'PC in the den' 2>&1" >"$WORK/setup.log" &
@@ -244,10 +245,10 @@ docker cp -q "$B:/work/owner.json" "$WORK/owner.json"
 cp "$ROOT/scripts/lib/files-in-browser.mjs" "$WORK/files-in-browser.mjs"
 PLAYWRIGHT=$(sed -n 's/.*"@playwright\/test": *"\([^"]*\)".*/\1/p' "$ROOT/apps/console/package.json")
 # In the server's own network, so that the page is on localhost: a browser needs that or https.
-in_browser() {
-    docker run --rm --name "$NAME-browser" --network "container:$NAME" -v "$WORK":/w:ro -e URL=http://localhost:8080 -e OWNER=/w/owner.json \
+in_browser() { # name and password for the sign-in screen, if it is to sign in there
+    docker run --rm --name "$NAME-browser" --network "container:$NAME" -v "$WORK":/w:ro -e SIGN_IN="${1:-}" -e URL=http://localhost:8080 -e OWNER=/w/owner.json \
         -e PASSWORD="$PASSWORD" -e PC="PC in the den" -e DENIED="/root|/var/lib/remvanta-dev" -e INTO=/etc "mcr.microsoft.com/playwright:v$PLAYWRIGHT-noble" \
-        sh -c "mkdir /t && cd /t && npm init -y >/dev/null && npm install playwright@$PLAYWRIGHT >/dev/null 2>&1 && cp /w/files-in-browser.mjs . && timeout 150 node files-in-browser.mjs" 2>&1
+        sh -c "mkdir /t && cd /t && npm init -y >/dev/null && npm install playwright@$PLAYWRIGHT >/dev/null 2>&1 && cp /w/files-in-browser.mjs . && timeout 240 node files-in-browser.mjs" 2>&1
 }
 SEEN=$(in_browser) || fail "the browser could not use the PC's files: $(echo "$SEEN" | tail -4)"
 for line in "home /home/tester" "back hello from far" "denied /root" "denied /var/lib/remvanta-dev" "denied into /etc"; do
@@ -308,6 +309,18 @@ banner_in 03-after-restart.png || fail "no banner shows after the restart"
 SEEN=$(in_browser) || fail "the browser could not connect after the restart: $(echo "$SEEN" | tail -4)"
 [ "$(echo "$SEEN" | head -1)" = shut ] || fail "files are open at the sign-in screen: $SEEN"
 pass "at the sign-in screen there are no files"
+pc "rm -f /home/tester/from-browser.txt"
+sleep 30 # the server takes each code of the owner once, and the browser before used the one of now
+SEEN=$(in_browser tester:testpc) || fail "the browser could not sign in through the server: $(echo "$SEEN" | tail -6)"
+for line in "sign-in screen Through the server (443)" "desktop in the same session" "home /home/tester" "back hello from far" "denied /root" "denied into /etc" "to the end Through the server (443)"; do
+    echo "$SEEN" | grep -qxF "$line" || fail "through the server: no \"$line\" in: $SEEN"
+done
+at_seat() { pc "loginctl list-sessions --no-legend | grep tester | grep seat0"; }
+at_seat >/dev/null || fail "nobody is signed in after the browser typed the password: $(pc 'loginctl list-sessions --no-legend')"
+# Signed out again: what follows needs the sign-in screen.
+pc "sudo loginctl terminate-session $(at_seat | awk '{ print $1 }')"
+within 60 pc "pgrep -x lightdm-gtk-gre" || fail "the sign-in screen did not come back"
+pass "through the server alone, a browser sees the sign-in screen, signs the person in and has their files, in one session"
 pass "after a restart, with nobody signed in, the PC is back and can be reached"
 
 # 5. An update, from a feed on the PC itself that a key made for this run signed.

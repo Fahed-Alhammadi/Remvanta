@@ -22,7 +22,8 @@
 //!     place of PATH. For tests: the real apps get the feed and the key from the core.
 //!
 //! `host --audio` offers the sound this computer plays. `host --audio-tone` offers a steady
-//! 440 Hz tone instead, so that a test never records what a person listens to. The agent
+//! 440 Hz tone instead, so that a test never records what a person listens to. `host --audio-clock`:
+//! the pitch of the tone says when it was made (`AudioMode::Clock`). The agent
 //! never plays sound: `connect --hear` prints the pitch of what arrives.
 //!                                               [--clipboard-send | --clipboard-fetch]
 //!                                               [--send-file FILE | --receive-file]
@@ -44,7 +45,7 @@
 //! is connected.
 //!
 //! `--test-pattern` sends a drawn picture instead of the real screen, so no permission is
-//! needed and nothing private is shown.
+//! needed and nothing private is shown. With `--film` all of that picture moves.
 //!
 //! `host --commands FILE` carries out the commands it finds in FILE while it runs, and
 //! `tell JSON` gives one command.
@@ -71,6 +72,9 @@ use uuid::Uuid;
 type Picture = Arc<Mutex<Option<(u32, u32, Vec<u8>)>>>;
 type Pick = Box<dyn FnMut(&Event) -> Option<Result<()>>>;
 
+/// How often a host offers its file in one session.
+const MOST_OFFERS: u32 = 50;
+
 fn main() -> Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let mut take = |flag: &str| -> Option<String> {
@@ -96,7 +100,8 @@ fn main() -> Result<()> {
     let (approve, control, test_pattern, system_input, unattended) =
         (flag("--approve"), flag("--control"), flag("--test-pattern"), flag("--system-input"), flag("--unattended"));
     let (clipboard_send, clipboard_fetch, receive_file) = (flag("--clipboard-send"), flag("--clipboard-fetch"), flag("--receive-file"));
-    let (audio, audio_tone, hear) = (flag("--audio"), flag("--audio-tone"), flag("--hear"));
+    let (audio, audio_tone, audio_clock, hear) = (flag("--audio"), flag("--audio-tone"), flag("--audio-clock"), flag("--hear"));
+    remvanta_engine::capture::FILM.store(flag("--film"), Ordering::Relaxed);
     let (fail_capture, ask) = (flag("--fail-capture"), flag("--ask"));
     let action =
         args.first().cloned().context("an action is required: server, enroll, join, sign-in, devices, host, connect or capture-check")?;
@@ -133,6 +138,8 @@ fn main() -> Result<()> {
         test_pattern,
         audio: if audio_tone {
             remvanta_engine::AudioMode::Tone
+        } else if audio_clock {
+            remvanta_engine::AudioMode::Clock
         } else if audio {
             remvanta_engine::AudioMode::System
         } else {
@@ -362,6 +369,9 @@ fn main() -> Result<()> {
             // Runs until it is stopped from outside. With --approve it says yes to
             // everything, which only a test may do.
             engine.send(Command::SetUnattended { enabled: unattended });
+            // The sessions the file was offered in, and how often. A web page hears nothing about files
+            // before it has asked for some itself, so the offer has an end.
+            let mut offers = std::collections::HashMap::<Uuid, u32>::new();
             loop {
                 if let Some(text) = commands.as_ref().and_then(|file| std::fs::read_to_string(file).ok()) {
                     let _ = commands.as_ref().map(std::fs::remove_file);
@@ -374,13 +384,18 @@ fn main() -> Result<()> {
                         engine.send(Command::Decide { session_id, approve: true, capabilities })
                     }
                     Ok(Event::Session { session_id, role, state, .. }) if role == "host" && state == "connected" => {
-                        if let Some(file) = &offer_file {
+                        // Said again when the route changes.
+                        if let Some(file) = offer_file.as_ref().filter(|_| offers.insert(session_id, 1).is_none()) {
                             engine.send(Command::FileSend { session_id, path: file.into() });
                         }
                     }
                     // The channel for files opens a moment after the session connects.
                     Ok(Event::File { session_id, error, .. }) if error == "not_ready" => {
-                        if let Some(file) = &offer_file {
+                        let tries = offers.entry(session_id).or_default();
+                        *tries += 1;
+                        if *tries == MOST_OFFERS {
+                            eprintln!("the file was offered {tries} times and not taken; it is not offered again");
+                        } else if let Some(file) = offer_file.as_ref().filter(|_| *tries < MOST_OFFERS) {
                             std::thread::sleep(Duration::from_millis(200));
                             engine.send(Command::FileSend { session_id, path: file.into() });
                         }

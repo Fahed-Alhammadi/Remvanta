@@ -1,8 +1,9 @@
 # The control channel
 
 Input from the controller to the host travels on WebRTC data channels inside the session's
-encrypted connection. It never passes through the server. The host opens both channels in
-its offer; the controller opens none.
+encrypted connection. The host opens both channels in its offer; the controller opens none.
+A web page can also use the session's tunnel, a second path that goes through the server in frames the
+server cannot open. It carries the same messages: see "The tunnel" below.
 
 | Label | Delivery | Carries |
 | --- | --- | --- |
@@ -126,8 +127,9 @@ macOS a saved file is marked as a download, so the system checks it before it fi
 `/ \ : * ? " < > |`, no control characters, no leading space, no trailing dot or space, not
 `.` or `..` and not a Windows device name. A file with a taken name is saved as `name (2)`.
 
-After each saved file the host sends the server `session.activity` with the direction and
-the size, which becomes the audit event `session.file`. Names and contents never go to
+After each saved file the host sends the server `session.activity` with the direction and the size, which becomes the audit
+event `session.file`. After 20 files at once and 5 a second, and while the server is away, it adds them up and sends sums instead, once a
+second and before the end of the session, with the number of `files` each stands for. Names and contents never go to
 the server.
 
 ### Browsing
@@ -151,7 +153,116 @@ the lock screen or the sign-in screen is in front it answers `nobody`. Nothing i
 
 A path is absolute, at most 4,096 bytes, without `..`, on a disk of the host: no network path and no device. The
 name in an `offer` with `for` is the file's own and can hold anything the host's system allows: the receiver makes it
-safe. Names and paths never go to the server. The host tells it about each file as before.
+safe. Names and paths never go to the server. The host tells it the sizes as before.
+
+## The tunnel
+
+A session between a computer and the web page can have two paths: WebRTC, and the tunnel. Both ends open a
+WebSocket to the server (`/ws/v1/tunnel` in `openapi.yaml`), and the server passes on what it cannot open. The keys,
+`tunnel.offer` and `tunnel.answer` are in `docs/security/peer-binding.md`.
+
+**Who has one.** A page that can decode H.264 adds `"tunnel": 1` to its `rtc.hello`. Only then does the host offer a tunnel,
+and it does so before its `rtc.offer`. So a page that gets an `rtc.offer` first knows that this host has none, and the
+session uses WebRTC only.
+
+**Again after a cut.** Only the host offers. When a tunnel broke, or the page's first frame did not come within 10 seconds,
+the host offers the next one with `n` + 1 and new keys, after 0, 1, 2 and then every 5 seconds, for as long as the
+session lives. It takes only an answer with exactly the `n` it offered last: a lower one is left out, a higher one
+and every failed check end the session with `peer_unverified`. When the server answers the connection with something that
+means it has no tunnel (200, 400, 403, 404, 409), the host offers no more.
+
+### Frames
+
+A frame is one binary message: 1 byte kind, 8 bytes counter, then the sealed content, at most 32,768 bytes of it. Anything
+but exactly the next counter ends the tunnel.
+
+| Kind | Content |
+| --- | --- |
+| 1 `control` | One message of the control channel, or one of those below. |
+| 2 `clipboard` | A piece of a message of the clipboard channel. |
+| 3, 4 `files` | A piece of a text (3) or binary (4) message of the files channel. |
+| 5 `picture` | 1 byte flags (1: last piece, 2: whole picture), 4 bytes picture number (big-endian), then a piece of H.264 (Annex B). |
+| 6 `sound` | 4 bytes packet number (big-endian), then one Opus packet of 20 ms. |
+
+A piece of kinds 2 to 4 begins with one byte: 1 for the last piece of its message, 0 for every other. Pieces of one kind
+come in order; frames of other kinds may stand between them. The host sends what waits in the order control, sound,
+clipboard, picture, files. An end that gets a longer message than this ends the tunnel:
+
+| | Page to host | Host to page |
+| --- | --- | --- |
+| Clipboard | 200,000 bytes | 200,000 bytes |
+| Files, text | 65,536 bytes | 1 MiB |
+| Files, binary | 40,000 bytes | 40,000 bytes |
+| Picture | | 16 MiB |
+
+A piece shorter than 1,024 bytes that is not the last of its message ends the tunnel too.
+
+### The path
+
+| From | Message | Meaning |
+| --- | --- | --- |
+| host | `{"t":"can","clipboard":true,"files":true}` | The first message on each tunnel: what a WebRTC session would have a channel for. The page offers neither before it. |
+| page | `{"t":"path","to":"tunnel","m":M}` | From now on this path is used: `tunnel` or `rtc`. |
+| page | `{"t":"sound"}` | The page can play the sound that comes on this tunnel, and wants it. |
+| page | `{"t":"soundless"}` | It turned out that it cannot play it: no more sound on this tunnel. |
+| page | `{"t":"ack","n":N}` | Picture N was shown. It counts for all before it. |
+| page | `{"t":"key","n":N}` | Send a whole picture. N is the last one that arrived, shown or not, 0 for none. |
+| page | `{"t":"held"}` | A key or button is still held down through the tunnel. Once a second as long as that is so. |
+| both | `{"t":"read","bytes":B,"at":T}` | So many bytes of files (the content of kinds 3 and 4) were read on this tunnel so far, the newest of them at T: whole milliseconds of the sender's own clock, which never goes back. |
+
+The page alone chooses the path. A session begins on the tunnel. The page moves to `rtc` once WebRTC has shown a picture,
+and back when WebRTC breaks or nothing at all came by it for 2.5 seconds. `M` begins at 1 and grows with each move, over all tunnels of the session.
+
+- The page's first message on each tunnel is `path` with the present path and its number. The host sends nothing but
+  control before it, and drops everything else that comes before it.
+- A move to `rtc` is sent on WebRTC's control channel first, before any input there, and on the tunnel too. A move to
+  `tunnel` is sent on the tunnel only. After each move the page asks `displays` again.
+- The host keeps the highest number. A lower one changes nothing, and neither does one that names the path already in use:
+  only its number is kept. With each change of the path the host lets go of every key and button, and so it does when
+  the path in use breaks. So the page puts off a move to `rtc` while something is held down on a tunnel that works, for 30
+  seconds at most.
+- More than 10 `path` messages at once and 2 a second after that end the tunnel. On WebRTC they are ignored.
+- While something is held down that was pressed through the tunnel, and nothing was read from the tunnel for 4 seconds, the host
+  lets go of everything. So a line that goes away without a word leaves no key down.
+- Input, `display` and clipboard messages count on WebRTC only when the last `path` that came there has the highest
+  number and while WebRTC is connected, and on the tunnel only when the highest number says `tunnel`. So keys that were stuck in one path do
+  nothing later. In a session without a tunnel there is no `path`, and everything counts as before.
+- A clipboard message can overtake the `path` on WebRTC, because it has a channel of its own. The host keeps one for up
+  to a second until the `path` came, and answers `busy` after that.
+- The host sends its screens (`displays`) unasked each time its capture has begun, because a question can come before they are known.
+- The host answers on the path in use, clipboard requests on the path they came by. The page takes `displays` and clipboard
+  answers from either.
+- Both ends report the route to the server after a move, `server` for the tunnel. The host does so once a second at most, and then what is true at that moment.
+- With neither path for 30 seconds the session ends with `connection_lost`. Whatever ends a session ends both paths at once.
+  Nothing from before a cut is sent again.
+
+### Pictures
+
+Numbers begin at 1 on each tunnel and grow by exactly one. The first picture is a whole one, and so is the first after each
+move to the tunnel. The size may change with any whole picture. The host encodes only while the tunnel is the path in use: it stops
+within a second of a move to `rtc`. It sends no more than a few pictures ahead of the page's `ack`, and a screen that
+does not change costs nothing. A page in the background neither decodes nor acknowledges; it asks with `key` when it is back.
+
+While both paths are up and the tunnel is used, WebRTC gets every picture too, the last one at once and again several
+times a second when the screen stands still, so that the page can move.
+
+### Files
+
+The page chooses the path with its first files message, and it stays for the rest of the session, also when the picture moves.
+When that path is cut, every file under way fails and what was received of it is removed. The page may then choose
+again; a path that was left is not used again. The limits of the session count on, also with `browse`: what passed
+before a cut still counts. The host offers no file of its own before the page has chosen.
+
+On the tunnel files make room for the mouse and the picture, which go through the same connection. Their messages go in pieces of
+at most 8,192 bytes, with the byte in front. The end that receives files says how much it has read and when (`read`), after each 8 KB or 100 ms, whichever is first.
+The sender lets at most a window of bytes be on the way: 64 KB at first. For each `read` it takes `at` minus the time by its own clock at which it sent
+the newest of those bytes. The two clocks need not agree: only how this difference changes counts. The smallest one is the way, of the
+present 30 seconds and the 30 before them. The first of these stretches ends after 2 seconds already, as a file can begin behind a picture and would take
+that wait for the way. Each new one begins with at most 16 KB on the way, until a piece sent after its beginning was read, else what still stands
+in the line would become the way. Until then the window does not grow, but it can shrink: the line can have become slow just then. With less than 100 ms more than the way the window grows by what was read, up to 4 MB, but
+only when at least half of it was on the way before this `read`: many small files must not open it without having tested the line. With more than 250 ms
+more it shrinks to 0.7 of itself, at most once for each time of the way there and back, and never under 16 KB. So a `read` that is held up behind
+pictures does not count against the file, and a way that became longer for good is learnt. Both ends are held to the examples in `vectors/files-window.json`.
 
 ## Sound
 
@@ -164,9 +275,24 @@ grant has `audio`.
 
 The controller plays the track on its own speakers and can stop playing it at any time.
 Stopping is local. A browser asks for `audio` only once the person turned it on, and sends
-`{"t":"nosound"}` on `control` when they turn it off: the host then stops recording for the rest of the session.
+`{"t":"nosound"}` on `control` when they turn it off: the host then stops recording for the rest of the session. In a session
+with a tunnel it says so again after each `path` that moves and on each new tunnel, as the host may have missed it.
 
-If the host cannot record its sound, the session continues without it and the host shows
+**On the tunnel** the host sends sound only in a session with `audio`, only while the tunnel is the path in use, and only after the page
+sent `sound` on this very tunnel, and since the last move. A page sends it once its player runs, so not while the browser still waits for a click. One that cannot
+play it does not send it, and tells the person. When that turns out later it sends `soundless`: the host stops recording for this tunnel and
+takes no `sound` on it any more. WebRTC's own sound and the next tunnel are not touched by that. There is one recording, which goes to the path in
+use: over a move sound may be missing for up to half a second, and it is never sent twice. While neither path that is used wants sound, nothing is recorded.
+
+- A packet is Opus, 20 ms, 48 kHz, two channels, about 128 kbit/s, at most 1,276 bytes. A longer or empty one, or a number that does not grow, ends the tunnel.
+- The number is a place in time. The first packet of a tunnel is 1, and each 20 ms after it is one more, also when nothing is sent for them: silence
+  after its first 200 ms, what the computer did not hand over, sound that was left out, and the time on the other path.
+- Sound that waited at the host for more than 200 ms is not sent. It never ends the tunnel, however slow that is.
+- The page plays each packet at its number, with a reserve of 60 ms. What comes up to 200 ms after its moment makes the reserve longer. What comes later is left out,
+  until for a whole second everything did: then the way has become longer, and the page begins anew. A reserve that was longer than needed for 5 to 10 seconds is cut.
+
+The host records its default output, and goes over to the new one when that changes or is lost (headphones, a dock): sound is missing for a moment then.
+If it cannot record its sound, also not after trying for about 10 seconds, the session continues without it and the host shows
 `AUDIO_UNAVAILABLE`.
 
 ## Not in this version

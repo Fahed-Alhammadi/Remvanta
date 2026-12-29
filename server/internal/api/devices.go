@@ -635,9 +635,10 @@ type deviceAuth struct {
 }
 
 // A browser cannot put a header on a WebSocket request, so it sends the device token as a
-// subprotocol: "remvanta.v1" and "bearer.<token>". Nothing else may send it that way.
+// subprotocol: "remvanta.v1" (or the tunnel's) and "bearer.<token>". Nothing else may send it that way.
 const (
 	signalProtocol = "remvanta.v1"
+	tunnelProtocol = "remvanta.tunnel.v1"
 	bearerProtocol = "bearer."
 )
 
@@ -645,7 +646,7 @@ func deviceTokenOf(r *http.Request) string {
 	if token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
 		return token
 	}
-	if r.URL.Path != "/ws/v1" {
+	if r.URL.Path != "/ws/v1" && r.URL.Path != "/ws/v1/tunnel" {
 		return ""
 	}
 	for _, value := range r.Header.Values("Sec-WebSocket-Protocol") {

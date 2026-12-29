@@ -1,19 +1,18 @@
 //! The WebRTC side of one session, on top of libwebrtc.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
 use futures_util::StreamExt;
 use libwebrtc::{
     MediaType,
+    audio_frame::AudioFrame,
     audio_source::{AudioSourceOptions, native::NativeAudioSource},
     audio_stream::native::NativeAudioStream,
     peer_connection_factory::native::PeerConnectionFactoryExt,
     prelude::*,
     stats::RtcStats,
+    video_frame::{I420Buffer, VideoFrame, VideoRotation},
     video_source::native::NativeVideoSource,
     video_stream::native::NativeVideoStream,
 };
@@ -22,7 +21,8 @@ use uuid::Uuid;
 
 use crate::runtime::{Frame, FrameSink};
 
-/// What a peer connection tells the session loop.
+/// What a path of a session tells the session loop: the peer connection, or the tunnel through
+/// the server (`tunnel.rs`). The loop treats what came by either in the same place.
 pub enum RtcEvent {
     Ice(wire::RtcIce),
     State(PeerConnectionState),
@@ -42,6 +42,10 @@ pub enum RtcEvent {
     AudioCapture(bool),
     /// The controller measured what it hears, about twice a second.
     Heard(crate::audio::Heard),
+    /// This tunnel is over.
+    TunnelGone(crate::tunnel::Gone),
+    /// A clipboard message with this number has waited long enough for the news of a move.
+    ClipboardLate(u64),
 }
 
 pub type Emit = Arc<dyn Fn(RtcEvent) + Send + Sync>;
@@ -59,10 +63,6 @@ pub struct Peer {
     audio_source: Option<NativeAudioSource>,
     /// Controller: the host's sound, once it arrived.
     heard: Arc<std::sync::Mutex<Option<RtcAudioTrack>>>,
-    capture_stop: Arc<AtomicBool>,
-    /// Set when the sound is no longer wanted, or with the end.
-    sound_stop: Arc<AtomicBool>,
-    capturing: bool,
     /// Channels opened by the other side arrive here.
     incoming: Arc<std::sync::Mutex<Vec<DataChannel>>>,
 }
@@ -131,6 +131,14 @@ impl Peer {
             .map_err(|e| anyhow!("add transceiver: {e:?}"))?;
         }
         let source = NativeVideoSource::new(VideoResolution { width: 1920, height: 1080 }, true);
+        // Until its first picture it sends a black one ten times a second, and the page would take that for the
+        // screen and leave a way that works. This picture ends that. No track has the source yet, so nobody gets it.
+        source.capture_frame(&VideoFrame {
+            rotation: VideoRotation::VideoRotation0,
+            timestamp_us: 1, // 0 would mean the time of day, and the screen's pictures count from the start
+            frame_metadata: None,
+            buffer: I420Buffer::new_black(16, 16),
+        });
         let track = factory.create_video_track("screen", source.clone());
         let transceiver = pc
             .add_transceiver(
@@ -186,9 +194,6 @@ impl Peer {
             source: Some(source),
             audio_source,
             heard: Arc::default(),
-            capture_stop: Arc::default(),
-            sound_stop: Arc::default(),
-            capturing: false,
             incoming: Arc::default(),
         })
     }
@@ -254,20 +259,7 @@ impl Peer {
                 }
             });
         })));
-        Ok(Peer {
-            pc,
-            control: None,
-            pointer: None,
-            clipboard: None,
-            files: None,
-            source: None,
-            audio_source: None,
-            heard,
-            capture_stop: Arc::default(),
-            sound_stop: Arc::default(),
-            capturing: false,
-            incoming,
-        })
+        Ok(Peer { pc, control: None, pointer: None, clipboard: None, files: None, source: None, audio_source: None, heard, incoming })
     }
 
     /// Picks up the channels the host opened, once they have arrived.
@@ -310,7 +302,6 @@ impl Peer {
         self.pc.add_ice_candidate(candidate).await.map_err(|e| anyhow!("add candidate: {e:?}"))
     }
 
-    /// Starts sending the screen. Only called after the peer is verified and connected.
     /// Controller: stops or resumes playing the host's sound.
     pub fn set_muted(&self, muted: bool) {
         if let Some(track) = self.heard.lock().expect("sound").as_ref() {
@@ -318,31 +309,20 @@ impl Peer {
         }
     }
 
-    /// Host: stops recording what this computer plays, for the rest of the session.
-    pub fn stop_sound(&self) {
-        self.sound_stop.store(true, Ordering::Relaxed);
+    /// Host: where the pictures for this connection go.
+    pub fn pictures(&self) -> Option<Box<dyn crate::capture::PictureSink>> {
+        self.source.clone().map(|source| Box::new(source) as _)
     }
 
-    pub fn start_capture(&mut self, emit: &Emit, pattern: bool, audio: crate::audio::AudioMode) {
-        let Some(source) = self.source.clone() else {
-            return;
-        };
-        if self.capturing {
-            return;
-        }
-        self.capturing = true;
-        if let Some(sound) = self.audio_source.clone().filter(|_| audio != crate::audio::AudioMode::Off) {
-            let emit = emit.clone();
-            crate::audio::start(sound, self.sound_stop.clone(), audio, tokio::runtime::Handle::current(), move |ok| {
-                emit(RtcEvent::AudioCapture(ok))
-            });
-        }
-        let emit = emit.clone();
-        if pattern {
-            crate::capture::start_pattern(source, self.capture_stop.clone(), move |ok| emit(RtcEvent::Capture(ok)));
-        } else {
-            crate::capture::start(source, self.capture_stop.clone(), move |ok| emit(RtcEvent::Capture(ok)));
-        }
+    /// Host: where the sound for this connection goes. None in a session that was not granted it.
+    pub fn sound(&self) -> Option<crate::audio::SoundSink> {
+        let (source, runtime) = (self.audio_source.clone()?, tokio::runtime::Handle::current());
+        Some(Box::new(move |piece| {
+            let (sample_rate, num_channels) = (crate::audio::RATE, crate::audio::CHANNELS);
+            let frame = AudioFrame { data: piece.into(), sample_rate, num_channels, samples_per_channel: sample_rate / 100 };
+            // The source keeps no queue, so this waits for nothing.
+            let _ = runtime.block_on(source.capture_frame(&frame));
+        }))
     }
 
     /// "direct" when the two computers talk to each other, "relay" when through the relay.
@@ -398,8 +378,6 @@ impl Peer {
     }
 
     pub fn close(&mut self) {
-        self.sound_stop.store(true, Ordering::Relaxed);
-        self.capture_stop.store(true, Ordering::Relaxed);
         self.pc.close();
     }
 }

@@ -98,7 +98,7 @@ Click the screen, then your mouse and keyboard work there. Press Ctrl+Alt+Shift 
   compare them once and choose **The codes match**. From then on the page refuses another computer in its place.
 - **Confirm that it is you.** Before a connection with nobody there the page asks for your passkey or a code, when the last time is more than 10 minutes ago
   (Settings can change that).
-- **Keys** has the keys your browser or system keeps for itself, such as Alt+Tab. Ctrl+Alt+Del for a Windows PC needs the service there.
+- **Keys** has the keys your browser or system keeps for itself, such as Alt+Tab. Ctrl+Alt+Del for a Windows PC needs the service there. So does Windows+L, which locks it.
 - **Full screen** keeps a small bar with Keys, the screens and Disconnect. Where the browser allows it, keys such as Alt+Tab then go to that
   computer too. Hold Escape to leave.
 - **Clipboard** moves text when you ask, never by itself: **Send text to it** and **Get its text**.
@@ -111,6 +111,9 @@ Click the screen, then your mouse and keyboard work there. Press Ctrl+Alt+Shift 
 - **Sound** is off until you choose **Sound**, and the computer records what it plays only then. This browser remembers the choice: every computer
   you connect to from it sends its sound at once, until you choose **Sound** again. If the browser waits for a click first, the page says so. Turning it on in a session that began without sound connects
   again, so files on their way stop and have to be sent again. A Linux PC that the service shares sends none.
+- **How it is connected.** The bar says **Direct**, **Through the relay** or **Through the server (443)**. The page chooses the best way by itself, and changes it while you work: the picture can stand still for a few
+  seconds then. To use only your server's web address, open **Details** of the computer and turn on **Always through the server** under Connection. It counts for this browser and that computer, from the next
+  connection on. It needs 0.14.0 on the computer. [Ports](install.md#ports) says more.
 - **When the connection breaks,** the page tries again by itself for about two minutes. Files that were on their way have to be sent again.
 
 <p align="center">
@@ -147,6 +150,6 @@ Uninstalling the app alone does not remove the computer. It stays in the list as
   [A Linux PC at its sign-in screen](sign-in-screen.md#a-linux-pc-at-its-sign-in-screen).
 - **Versions.** Update the server first, then the apps. A new app needs a server from 0.11.0 to be added. A computer whose app is older than 0.3.0
   can only be watched, files on the web page need 0.11.0 on the computer,
-  and whole folders 0.12.0.
+  whole folders 0.12.0, and a session through the server 0.14.0. Older ones need [port 3478](install.md#ports).
 - **Updates with nobody there.** A computer that can be used when nobody is there installs a new
   version of the app by itself, when nobody is connected. See [Updating](updating-and-backup.md#updating).

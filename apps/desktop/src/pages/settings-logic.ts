@@ -60,6 +60,23 @@ export function changelog(text: string): Block[] {
   return blocks;
 }
 
+/** A piece of a line of the changelog. `guide`: a page of the project's docs, to open in the browser. */
+export interface Piece { text: string; bold?: boolean; guide?: string }
+
+/** Bold between two pairs of stars, and links. Of a link to anything but the docs only the words stay. */
+export function pieces(line: string): Piece[] {
+  const found: Piece[] = [];
+  let at = 0;
+  for (const match of line.matchAll(/\*\*(.+?)\*\*|\[([^\]]+)\]\(([^)\s]+)\)/g)) {
+    if (match.index > at) found.push({ text: line.slice(at, match.index) });
+    const [whole, bold, words, to] = match;
+    found.push(bold ? { text: bold, bold: true } : to!.startsWith("docs/") ? { text: words!, guide: to! } : { text: words! });
+    at = match.index + whole.length;
+  }
+  if (at < line.length) found.push({ text: line.slice(at) });
+  return found;
+}
+
 /** One row of About: `link` opens a page in the browser (↗), `page` a page inside the app (›). */
 export interface AboutRow { title: string; icon: string; link?: string; page?: "news" | "license" | "notices"; detail?: string }
 export interface AboutSection { title: string; rows: AboutRow[] }

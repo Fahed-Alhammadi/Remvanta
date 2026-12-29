@@ -53,8 +53,9 @@ shows that you are there.
   its own switch is on. With the switch off, someone there is asked first.
 - **One way in.** Your server's web page, with a second sign-in step. Your computers only call out to the server, and there is
   no password on them that lets somebody in from far.
-- **The server does not see the screen.** Between the browser and the computer the picture is encrypted from end to end, also
-  when it has to pass through your relay.
+- **The server does not see the screen.** Between the browser and the computer everything is encrypted from end to end, also
+  when it has to pass through your server.
+- **One port is enough.** Port 443 at your reverse proxy carries the page and, when nothing else gets through, the whole session.
 - **It never hides.** A banner stays on the computer's screen for the whole session, and one click there ends it.
 
 One way in also means that your server must be up: while it is down, none of your computers can be reached.
@@ -88,8 +89,8 @@ Open `http://YOUR_SERVER:8080`, sign in, and set up two-step sign-in. Use the se
 
 Now choose **Connect** beside the computer. That needs https, as the note below says.
 
-Port 3478 (UDP and TCP) must be open on the server: it helps the browser and the computer find each other, also at home. To
-reach your computers from outside without a VPN, forward it in your router too. [Ports](docs/guides/install.md#ports) explains it.
+To reach your computers from outside without a VPN, forward port 443 in your router to the reverse proxy of the note below. From 0.14.0 on no other port is needed. A few
+more can help on a slow line, and [apps older than 0.14.0 need one](docs/guides/install.md#ports).
 
 > [!IMPORTANT]
 > A browser connects to a computer only when the web page is opened by `https://` (or on `localhost`). Put a
@@ -110,6 +111,7 @@ reach your computers from outside without a VPN, forward it in your router too. 
 - When a computer has several screens, choose which one you see
 - Sound, off until you turn it on. This browser remembers the choice for all computers
 - When the server was away for a moment, the page connects again by itself
+- Text stays sharp on a slow line. [Films there are not smooth](docs/features.md#when-a-session-goes-through-the-server)
 - An optional service reaches a Windows or Linux (X11) PC [at its sign-in screen](docs/guides/sign-in-screen.md), after a restart
 
 ### Reach its files
@@ -119,7 +121,7 @@ reach your computers from outside without a VPN, forward it in your router too. 
 - Drop files or whole folders on its screen to send them, and look through its disk to download
 - You can open what the person signed in there can open, and nothing while the screen is locked
 - A switch on each computer keeps files out
-- The audit log notes the size of a file and the computer, never its name
+- The audit log notes the size of each file and the computer, never its name. When many files come at once, a line can stand for several and says how many
 
 ### Add a computer once
 
@@ -145,7 +147,7 @@ reach your computers from outside without a VPN, forward it in your router too. 
 
 - An audit log of who did what and when, with CSV export. Never what was on a screen
 - The web page says why a session ended, and each app keeps a log on its own computer
-- A session is labelled "Direct" or "Relay"
+- A session says which way it goes: "Direct", "Through the relay" or "Through the server (443)"
 
 [**See the full list of features and the known limits**](docs/features.md)
 
@@ -155,12 +157,13 @@ reach your computers from outside without a VPN, forward it in your router too. 
 flowchart LR
     you(["You<br>any browser"]) -. "sign in, ask" .-> server["<b>Your server</b><br>web page, sign-in, relay"]
     pc["<b>Your computer</b><br>with the app"] -. "connects outward" .-> server
-    you == "screen, mouse, keys, files: encrypted, direct" ==> pc
+    you == "screen, mouse, keys, files: encrypted, direct when possible" ==> pc
+    you -. "else sealed, through the server" .-> server
 ```
 
 Your computers connect outward to your server and stay connected. When you ask for one, the server checks your rights and tells
-the browser and the computer how to reach each other. They then connect to each other. When their networks do not allow that, the
-encrypted traffic goes through the relay in the same container. The server knows who connected to which computer, when and for
+the browser and the computer how to reach each other. The session begins through the server at once, and moves to a direct connection when there
+is one. When there is none, it stays with the server, which passes on what it cannot read. The server knows who connected to which computer, when and for
 how long, and keeps that in the audit log.
 
 With nobody at the computer, it trusts your server about who is asking. Your browser also runs the page that your server
@@ -194,7 +197,7 @@ docker exec remvanta remvanta backup - > remvanta-backup.tar
 | Guide | What is in it |
 | --- | --- |
 | [Installing the server](docs/guides/install.md) | The two files, every setting, Docker secrets, ports |
-| [HTTPS with a reverse proxy](docs/guides/https.md) | Caddy, nginx, Nginx Proxy Manager, your own certificate |
+| [HTTPS with a reverse proxy](docs/guides/https.md) | Caddy, nginx, Nginx Proxy Manager, what a proxy must let through, your own certificate |
 | [Adding and using your computers](docs/guides/computers.md) | The app for each system, accepting a computer that asks, files and sound |
 | [Your name, your picture and email](docs/guides/email-and-account.md) | Your profile, a mail server, a forgotten password |
 | [At the sign-in screen](docs/guides/sign-in-screen.md) | The service for Windows and Linux, and what a Mac can do |
@@ -216,13 +219,13 @@ docker exec remvanta remvanta backup - > remvanta-backup.tar
 
 </details>
 
-The pictures show version 0.13.0, with simulated devices and test computers. [More screenshots](docs/screenshots.md)
+The pictures show version 0.14.0, with simulated devices and test computers. [More screenshots](docs/screenshots.md)
 
 ## Development
 
 The server is written in Go, the web page in React and TypeScript, the core and the app in Rust with Tauri. The server image
 builds with `docker build -t remvanta:test .`. [CONTRIBUTING.md](CONTRIBUTING.md) has the setup, the checks and a map of the
-code. Remvanta stands on libwebrtc, LiveKit's Rust crate for it, coturn, PostgreSQL and Tauri. Thank you.
+code. Remvanta stands on libwebrtc, LiveKit's Rust crate for it, OpenH264, Opus, coturn, PostgreSQL and Tauri. Thank you.
 
 ## Security
 

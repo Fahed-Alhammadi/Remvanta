@@ -245,6 +245,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok\n")) }) //nolint:errcheck
 	mux.HandleFunc("GET /readyz", s.ready)
 	mux.Handle("GET /ws/v1", s.signalingRoute())
+	mux.Handle("GET /ws/v1/tunnel", s.tunnelRoute())
 	mux.Handle("/api/", s.wrap(public, nil, func(*request) error { return errNotFound }))
 	mux.HandleFunc("/", s.serveConsole)
 	return mux
@@ -271,6 +272,7 @@ func Routes() []string {
 		"GET /join-requests", "POST /join-requests/{id}/accept", "POST /join-requests/{id}/reject", "POST /agent/heartbeat", "POST /agent/handover", "POST /agent/leave",
 		"POST /sessions", "GET /sessions", "GET /sessions/{id}", "POST /sessions/{id}/end",
 		"GET /overview", "GET /audit", "GET /audit/export",
+		"GET /ws/v1/tunnel", // not under /api/v1
 	}
 }
 

@@ -3,6 +3,7 @@
 
 import { api } from "../api";
 import { finalReason } from "../endtext";
+import { after } from "./clock";
 import { AGAIN_EVERY, AGAIN_FOR, HELD, LEASE, inTime, interrupted, serverAway, tryAgain } from "./reconnect";
 import { idle } from "./session";
 import type { Session, SessionState } from "./session";
@@ -19,6 +20,19 @@ export function endInAllTabs(userId: string) {
   channel.close();
 }
 
+const place = (computer: string) => `remvanta.left.${computer}`;
+
+/**
+ * The session of a page that was closed. A browser does not always send what a page says then (Firefox), and the server
+ * takes some seconds to notice: until then it would tell the next page that somebody is connected already.
+ */
+const left = {
+  note: (computer: string, session: string) => localStorage.setItem(place(computer), session),
+  read: (computer: string) => localStorage.getItem(place(computer)),
+  /** Another page may have noted a newer one meanwhile. That one stays. */
+  forget: (computer: string, session: string) => { if (left.read(computer) === session) localStorage.removeItem(place(computer)); },
+};
+
 export class Connection {
   /** The session of now. The one before stays here until the next one starts. */
   session?: Session;
@@ -28,7 +42,7 @@ export class Connection {
   private until = 0;
   /** When the session of now was connected first. */
   private since = 0;
-  private timer?: ReturnType<typeof setTimeout>;
+  private rest?: () => void;
   /** The session that broke off, until the server has said how it ended. */
   private broken = "";
   private readonly tabs: BroadcastChannel;
@@ -50,13 +64,21 @@ export class Connection {
 
   start() {
     this.tabs.postMessage({ computer: this.computer } satisfies Word);
-    this.open(false);
+    const before = left.read(this.computer);
+    if (!before) return this.open(false);
+    // The note stays until the server has answered: this page may be loaded again before that, and the request is lost then.
+    // No answer, or that it is over already: both leave the last word to the new request.
+    void inTime(api.post(`/sessions/${before}/end`))
+      .then(() => left.forget(this.computer, before), (error: unknown) => { if (!serverAway(error)) left.forget(this.computer, before); })
+      .then(() => { if (!this.over) this.open(false); });
   }
 
-  /** Ends it for good, also while the page waits to connect again. */
-  end(reason = "ended_by_controller") {
+  /** Ends it for good, also while the page waits to connect again. `closing`: the page goes away. */
+  end(reason = "ended_by_controller", closing = false) {
     if (this.over) return;
-    this.session?.end(reason);
+    const session = this.broken || this.state.id;
+    if (closing && session) left.note(this.computer, session);
+    this.session?.end(reason, closing);
     // Between two sessions there is none that could say so.
     if (!this.over) this.stop({ ...this.state, phase: "ended", again: false, reason, message: "", refusal: "" });
   }
@@ -68,7 +90,7 @@ export class Connection {
 
   private stop(state: SessionState) {
     this.over = true;
-    clearTimeout(this.timer);
+    this.rest?.();
     this.tabs.close();
     this.set(state);
   }
@@ -78,7 +100,7 @@ export class Connection {
     const session: Session = this.make((state) => { if (this.session === session && !this.over) this.changed(session, state); }, again);
     this.session = session;
     // A request that hangs, or a computer that slept meanwhile, must not start a session long after the interruption.
-    if (again) this.timer = setTimeout(() => { if (this.session === session && this.late()) session.end("connection_lost"); }, this.until - Date.now());
+    if (again) this.rest = after(this.until - Date.now(), () => { if (this.session === session && this.late()) session.end("connection_lost"); });
     void session.start();
   }
 
@@ -93,7 +115,7 @@ export class Connection {
       if (state.phase === "connected") this.since ||= Date.now();
       return this.set({ ...state, again: !this.since && this.until > 0 });
     }
-    clearTimeout(this.timer);
+    this.rest?.();
     const now = Date.now();
     let wait = AGAIN_EVERY;
     if (this.since) {
@@ -121,7 +143,7 @@ export class Connection {
         .catch((error: unknown) => (serverAway(error) ? undefined : {} as { end_reason?: string; end_detail?: string }));
       if (this.over) return;
       if (!said) {
-        this.timer = setTimeout(() => { if (Date.now() < this.until) void this.next(old, 0); else this.stop(old); }, AGAIN_EVERY);
+        this.rest = after(AGAIN_EVERY, () => { if (Date.now() < this.until) void this.next(old, 0); else this.stop(old); });
         return;
       }
       this.broken = "";
@@ -129,6 +151,6 @@ export class Connection {
       if (reason && reason !== "ended_by_controller" && !interrupted(reason)) return this.stop({ ...old, reason });
     }
     // Looked at again when it is time: this computer may have slept while it waited.
-    this.timer = setTimeout(() => { if (Date.now() < this.until) this.open(true); else this.stop(old); }, wait);
+    this.rest = after(wait, () => { if (Date.now() < this.until) this.open(true); else this.stop(old); });
   }
 }

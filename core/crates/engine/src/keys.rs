@@ -4,6 +4,8 @@
 //! keyboard, not the letter. The host presses the key at that place, so the host's own
 //! keyboard layout decides which letter appears, as it does for the keyboard on its desk.
 
+use std::collections::HashSet;
+
 /// One key: its W3C code, its Linux evdev number, and its Windows scan code (set 1) with
 /// whether that code needs the "extended" prefix. A Windows code of 0 means "no such key".
 pub struct Key {
@@ -73,10 +75,90 @@ pub fn secure_attention(control_held: bool, alt_held: bool, code: &str, down: bo
     down && control_held && alt_held && matches!(code, "Delete" | "NumpadDecimal")
 }
 
+/// Whether this key press is Windows+L. Windows does not lock for it when a program types it, so a host
+/// handles it apart. With Ctrl, Alt or Shift held as well it is another combination.
+pub fn locks(windows_held: bool, other_held: bool, code: &str, down: bool) -> bool {
+    down && windows_held && !other_held && code == "KeyL"
+}
+
+/// A key as Windows knows it: its scan code and whether that code is "extended".
+pub type Place = (u16, bool);
+
+/// What a Windows host does with a key from a controller.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Press {
+    /// Type it, or let go of it.
+    Send,
+    Nothing,
+    SecureAttention,
+    Lock,
+}
+
+/// The keys a controller holds on a Windows host.
+#[derive(Default)]
+pub struct Held {
+    down: HashSet<Place>,
+    /// Let go of here before the screen was locked, while the person far away still holds them. What
+    /// still comes from them, repeated presses too, is not typed on the lock screen.
+    quiet: HashSet<Place>,
+}
+
+impl Held {
+    /// What this event of a key means. The keys held change with `Send` only.
+    pub fn event(&mut self, key: &Key, down: bool) -> Press {
+        let place = (key.windows, key.extended);
+        // Scan codes 29 and 56 are Ctrl and Alt, 42 and 54 the two Shift keys, 0x5b and 0x5c the Windows keys.
+        let holds = |scans: &[u16]| self.down.iter().any(|(held, _)| scans.contains(held));
+        if secure_attention(holds(&[29]), holds(&[56]), key.code, down) {
+            return Press::SecureAttention;
+        }
+        if self.quiet.contains(&place) {
+            if !down {
+                self.quiet.remove(&place);
+                // A browser on a Mac does not say that a key was let go while Command was held. The next press
+                // of it is a new one, perhaps in a password.
+                if matches!(place.0, 0x5b | 0x5c) {
+                    self.quiet.clear();
+                }
+            }
+            return Press::Nothing;
+        }
+        let windows = holds(&[0x5b, 0x5c]) || self.quiet.iter().any(|(scan, _)| matches!(scan, 0x5b | 0x5c));
+        if !self.down.contains(&place) && locks(windows, holds(&[29, 56, 42, 54]), key.code, down) {
+            return Press::Lock;
+        }
+        self.send(key, down)
+    }
+
+    /// Typed as any other key.
+    pub fn send(&mut self, key: &Key, down: bool) -> Press {
+        let place = (key.windows, key.extended);
+        if down {
+            self.down.insert(place);
+        } else if !self.down.remove(&place) {
+            return Press::Nothing;
+        }
+        Press::Send
+    }
+
+    /// Before the screen is locked with this key: what has to be let go of here.
+    pub fn quiet(&mut self, key: &Key) -> Vec<Place> {
+        let held: Vec<Place> = self.down.drain().collect();
+        self.quiet.extend(&held);
+        self.quiet.insert((key.windows, key.extended));
+        held
+    }
+
+    /// The controller holds nothing any more: what has to be let go of here.
+    pub fn release(&mut self) -> Vec<Place> {
+        self.quiet.clear();
+        self.down.drain().collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashSet;
 
     #[test]
     fn the_table_has_no_repeats() {
@@ -111,5 +193,89 @@ mod tests {
         assert!(!secure_attention(false, true, "Delete", true));
         assert!(!secure_attention(true, false, "Delete", true));
         assert!(!secure_attention(true, true, "Backspace", true));
+    }
+
+    #[test]
+    fn windows_and_l_without_another_modifier_locks() {
+        assert!(locks(true, false, "KeyL", true));
+        assert!(!locks(true, false, "KeyL", false), "letting go is not a second one");
+        assert!(!locks(false, false, "KeyL", true));
+        assert!(!locks(true, true, "KeyL", true));
+        assert!(!locks(true, false, "KeyK", true));
+    }
+
+    /// Plays keys as a Windows host does that locks when asked: "+MetaLeft" presses it, "-MetaLeft" lets go.
+    /// Gives what Windows gets, "lock" and "sas" for the two that are not typed.
+    fn played(held: &mut Held, events: &[&str]) -> Vec<String> {
+        let mut out = Vec::new();
+        for event in events {
+            let (down, key) = (event.starts_with('+'), find(&event[1..]).unwrap());
+            match held.event(key, down) {
+                Press::Send => out.push(event.to_string()),
+                Press::Nothing => {}
+                Press::SecureAttention => out.push("sas".into()),
+                Press::Lock => {
+                    let mut up: Vec<_> = held.quiet(key).iter().map(|p| format!("-{}", from_windows(p.0, p.1).unwrap().code)).collect();
+                    up.sort();
+                    out.extend(up);
+                    out.push("lock".into());
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_lock_lets_go_of_every_key_first_and_never_types_the_l() {
+        let mut held = Held::default();
+        assert_eq!(played(&mut held, &["+MetaLeft", "+KeyL", "-KeyL", "-MetaLeft"]), ["+MetaLeft", "-MetaLeft", "lock"]);
+        assert_eq!(played(&mut held, &["+KeyL", "-KeyL"]), ["+KeyL", "-KeyL"], "the letter in a password");
+        assert_eq!(played(&mut held, &["+KeyA", "+MetaRight", "+KeyL"]), ["+KeyA", "+MetaRight", "-KeyA", "-MetaRight", "lock"]);
+        assert!(held.release().is_empty(), "nothing stays held");
+    }
+
+    #[test]
+    fn a_held_l_locks_once() {
+        let mut held = Held::default();
+        assert_eq!(played(&mut held, &["+MetaLeft", "+KeyL", "+KeyL", "+KeyL", "-KeyL"]), ["+MetaLeft", "-MetaLeft", "lock"]);
+        // Pressed again with the Windows key still down it is asked for again, and still not typed.
+        assert_eq!(played(&mut held, &["+KeyL", "-KeyL", "-MetaLeft"]), ["lock"]);
+    }
+
+    #[test]
+    fn an_l_that_was_never_said_to_be_let_go_can_be_typed_after_the_lock() {
+        let mut held = Held::default();
+        played(&mut held, &["+MetaLeft", "+KeyL", "-MetaLeft"]);
+        assert_eq!(played(&mut held, &["+KeyL", "-KeyL"]), ["+KeyL", "-KeyL"]);
+        // The viewer lost the focus in between.
+        played(&mut held, &["+MetaLeft", "+KeyL"]);
+        assert!(held.release().is_empty());
+        assert_eq!(played(&mut held, &["+KeyL", "-KeyL"]), ["+KeyL", "-KeyL"]);
+    }
+
+    #[test]
+    fn other_combinations_are_typed() {
+        for other in ["ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "AltLeft", "AltRight"] {
+            let events = ["+MetaLeft", &format!("+{other}"), "+KeyL", "-KeyL", &format!("-{other}"), "-MetaLeft"];
+            assert_eq!(played(&mut Held::default(), &events), events);
+        }
+        // The Windows key pressed when the L is down already.
+        let events = ["+KeyL", "+MetaLeft", "+KeyL", "-KeyL", "-MetaLeft", "-KeyA"];
+        assert_eq!(played(&mut Held::default(), &events), events[..5]);
+        assert_eq!(
+            played(&mut Held::default(), &["+ControlRight", "+AltLeft", "+Delete", "-Delete"]),
+            ["+ControlRight", "+AltLeft", "sas"]
+        );
+    }
+
+    #[test]
+    fn a_host_that_does_not_lock_types_it_as_before() {
+        let mut held = Held::default();
+        played(&mut held, &["+MetaLeft"]);
+        let l = find("KeyL").unwrap();
+        assert_eq!(held.event(l, true), Press::Lock);
+        assert_eq!(held.send(l, true), Press::Send);
+        assert_eq!(held.event(l, true), Press::Send, "said once in the log");
+        assert_eq!(held.event(l, false), Press::Send);
     }
 }

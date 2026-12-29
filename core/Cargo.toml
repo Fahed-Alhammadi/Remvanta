@@ -4,7 +4,7 @@ members = ["crates/protocol", "crates/engine", "agent"]
 exclude = ["proof"]
 
 [workspace.package]
-version = "0.13.1"
+version = "0.14.0"
 edition = "2024"
 license = "MIT"
 rust-version = "1.99"
@@ -27,16 +27,32 @@ windows-sys = { version = "0.101.0", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
+# The tunnel's frames and keys (crates/protocol/src/tunnel.rs). Its HKDF comes with p256's "ecdh".
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
+zeroize = "1.9.2"
 ed25519-dalek = "3.0.0"
 futures-util = "0.3.34"
 getrandom = "0.4.4"
 libc = "0.2.192"
 hex = "0.4.3"
 libwebrtc = "0.5.1"
-p256 = { version = "0.14.0", features = ["ecdsa"] }
+# The H.264 encoder for pictures that do not go through WebRTC (encode.rs), built from
+# source. On x86_64 that needs nasm: crates/engine/build.rs stops without it. The second
+# crate only for the names of the encoder's options. libwebrtc for Linux and Windows holds
+# OpenH264 too, and the linker takes this one for both. So before updating either, compare
+# the headers in codec/api/wels of the two: only the version in codec_ver.h may differ.
+openh264 = "0.9.10"
+openh264-sys2 = "0.9.10"
+# The sound encoder for the tunnel (sound_out.rs). Its library is built from source, which needs
+# cmake. libwebrtc holds Opus too, and the linker takes this one for both, on all three systems (seen
+# in link maps on 2026-12-28). libwebrtc calls only Opus' public functions. After an update of either
+# the test `runs_beside_libwebrtc` in sound_out.rs says whether both still work.
+opus = "0.4.0"
+p256 = { version = "0.14.0", features = ["ecdsa", "ecdh"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-sha2 = "0.11.3"
+# "zeroize" also wipes what the tunnel's key derivation leaves in the hash.
+sha2 = { version = "0.11.3", features = ["zeroize"] }
 thiserror = "2.0.21"
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util", "signal"] }
 tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
@@ -51,3 +67,12 @@ uuid = { version = "1.29.3", features = ["v4", "serde"] }
 
 [profile.release]
 lto = "thin"
+
+# nasm 3.02 for Windows crashes when it has to write debug information. The encoder's build
+# then goes on without the assembled parts, and is slow (core/check-nasm.sh finds that).
+[profile.dev.package.openh264-sys2]
+debug = false
+
+# The tests of pace.rs play hours of pictures: 3 s in place of 10. A build after a change takes 2 s longer at most.
+[profile.dev.package.remvanta-engine]
+opt-level = 1

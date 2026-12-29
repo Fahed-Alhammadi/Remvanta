@@ -5,16 +5,20 @@
 # What it shows: the installer sets the service up and adds the PC in one step, in the place
 # of a computer that was added before (the hand-over the app uses); another
 # computer then controls the PC with nobody asked, sends Ctrl+Alt+Del, leaves Windows'
-# protected screen again with Escape, and a click on the banner ends the session; clipboard
+# protected screen again with Escape, and a click on the banner ends the session; a desktop that is closed
+# to the system, where no banner can stand, ends one too; clipboard
 # text and a file arrive; a browser opens the files of the person signed in, and only what that
-# person may open; the app can read the service's state; an administrator's switch
+# person may open; the same browser through the server alone sees the desktop, clicks, types, passes clipboard
+# text, drags Windows' on-screen keyboard over the banner, sees Windows' protected screen and an administrator's
+# question (answered with No), has the picture back after a pause, and uses the files; the app can read the service's state; an administrator's switch
 # turns nobody-is-here off, and the person signed in is then asked; versions that are broken
 # are tried and not installed, a good one is, for the service and for the app; and
 # uninstalling removes all of it. It uses the DEVELOPMENT build, an app of its own, unless
 # REMVANTA_E2E_RELEASE=1 asks for the release build (only on a PC with no Remvanta of its own).
 #
 # It does not lock the PC or restart it: the lock screen, the sign-in screen after a
-# restart and typing a password are tried by a person.
+# restart and typing a password are tried by a person. The Ctrl+Alt+Del screen, which it does
+# use, is the same protected desktop.
 #
 # Before it:
 #   - the project is copied to both machines (see CLAUDE.md or the README's build notes);
@@ -56,10 +60,20 @@ windows() { ssh "$WINDOWS" "\$env:REMVANTA_TEST_RELEASE='$RELEASE'; \$env:REMVAN
 # this name in place of the address (one marked line in the PC's hosts file, taken out after).
 SHOT_NAME=${REMVANTA_E2E_SHOT_NAME:-}
 
+SCREEN=
+KEYBOARD=
+# Closed as a person does: Windows starts one that was only stopped again when the desktop comes back.
+close_keyboard() {
+    ssh "$WINDOWS" 'C:\tools\gui-helper\gui.ps1 -Command {
+        (Get-GuiWindow -Title "On-Screen Keyboard" -Timeout 5).GetCurrentPattern([Windows.Automation.WindowPattern]::Pattern).Close()
+    }' && KEYBOARD=
+}
 cleanup() {
+    [ -z "$KEYBOARD" ] || close_keyboard || true
     windows remove >/dev/null 2>&1 || true
     [ -z "$SHOT_NAME" ] || windows known >/dev/null 2>&1 || echo "WARNING: the test's line may still be in the Windows PC's hosts file" >&2
-    ssh "$LINUX" "docker rm -fv $NAME $NAME-b $NAME-browser >/dev/null 2>&1; docker network rm $NAME >/dev/null 2>&1; rm -rf ~/Remvanta/_vm/winsvc" || true
+    [ -z "$SCREEN" ] || rm -f "$SCREEN"
+    ssh "$LINUX" "docker rm -fv $NAME-cut $NAME $NAME-b $NAME-browser >/dev/null 2>&1; docker network rm $NAME >/dev/null 2>&1; rm -rf ~/Remvanta/_vm/winsvc" || true
 }
 trap cleanup EXIT INT TERM
 
@@ -151,6 +165,17 @@ case $ENDED in *ended_by_host*) pass "the second computer controlled the PC with
 
 windows session || fail "the PC's own log does not show the session"
 
+# A program of the person signed in shows a desktop that is closed to the system. No banner can stand there. The second
+# computer connects again at once, while that desktop is still shown.
+ssh "$LINUX" "docker exec -d $NAME-b sh -c 'for log in hidden again; do timeout 90 /target/debug/remvanta-agent --state /work/controller connect $DEVICE --unattended --frames 100000 > /work/\$log.log 2>&1; done'"
+windows shut || fail "a desktop without a banner"
+ssh "$LINUX" "docker exec $NAME-b sh -c 'i=0; until grep -q ended_by_host /work/again.log || [ \$i -ge 20 ]; do i=\$((i + 1)); sleep 0.5; done; grep -q ended_by_host /work/hidden.log && grep -q ended_by_host /work/again.log'" ||
+    fail "the second computer did not hear that the PC ended both sessions"
+# The second session got no new time without a banner. What follows shows that the PC lets people in again.
+AGAIN=$(ssh "$LINUX" "docker exec --user 1000 $NAME psql -h /run/remvanta -U remvanta -d remvanta -Atc \"SELECT coalesce(round(extract(epoch FROM ended_at - connected_at) * 1000), 0) FROM sessions ORDER BY created_at DESC LIMIT 1\"")
+[ "$AGAIN" -lt 1000 ] || fail "a new session went on for $AGAIN ms on a desktop without a banner"
+pass "a new session on such a desktop ends at once ($AGAIN ms)"
+
 # Clipboard text and a file, sent from far with nobody asked.
 TEXT="sent by the test $(date +%s)"
 FILE="remvanta-test-$(date +%s).txt"
@@ -161,19 +186,23 @@ ssh "$LINUX" "docker exec $NAME-b sh -c 'printf %s \"$TEXT\" > /work/clip; echo 
 windows transfer "'$TEXT'" "$FILE" || fail "the clipboard or the file did not arrive"
 
 # The PC's files from a real browser. Its page is on localhost: a browser needs that or https.
-SEEN=$(ssh "$LINUX" "NAME='$NAME' PORT='$PORT' sh -s" <<'REMOTE'
+# in_browser [STEPS]: with STEPS through the server alone, and first what windows-in-browser.mjs does.
+in_browser() {
+    ssh "$LINUX" "NAME='$NAME' PORT='$PORT' STEPS='${1:-}' SHOTS='${REMVANTA_E2E_SHOTS:-}' sh -s" <<'REMOTE'
 set -eu
 cd ~/Remvanta
 WORK=$PWD/_vm/winsvc
-cp scripts/lib/files-in-browser.mjs "$WORK/"
+cp scripts/lib/files-in-browser.mjs scripts/lib/windows-in-browser.mjs "$WORK/"
 docker cp -q "$NAME-b:/work/owner.json" "$WORK/owner.json"
+rm -rf "$WORK/go" && mkdir -p "$WORK/go" "$PWD/_vm/shots"
 PLAYWRIGHT=$(sed -n 's/.*"@playwright\/test": *"\([^"]*\)".*/\1/p' apps/console/package.json)
-docker run --rm --name "$NAME-browser" --network host -v "$WORK":/w:ro -e URL="http://localhost:$PORT" -e OWNER=/w/owner.json \
-    -e PASSWORD="$(cat "$WORK/password")" -e PC="PC in the study" -e INTO='C:\Windows' \
+docker run --rm --name "$NAME-browser" --network host -v "$WORK":/w:ro -v "$PWD/_vm/shots":/shots -e URL="http://localhost:$PORT" -e OWNER=/w/owner.json \
+    -e PASSWORD="$(cat "$WORK/password")" -e PC="PC in the study" -e INTO='C:\Windows' -e STEPS="$STEPS" -e GO=/w/go -e SHOTS="$SHOTS" \
     -e DENIED='C:\Windows\System32\config' "mcr.microsoft.com/playwright:v$PLAYWRIGHT-noble" \
-    sh -c "mkdir /t && cd /t && npm init -y >/dev/null && npm install playwright@$PLAYWRIGHT >/dev/null 2>&1 && cp /w/files-in-browser.mjs . && timeout 150 node files-in-browser.mjs" 2>&1
+    sh -c "mkdir /t && cd /t && npm init -y >/dev/null && npm install playwright@$PLAYWRIGHT >/dev/null 2>&1 && cp /w/*.mjs . && { timeout 300 node files-in-browser.mjs; ended=\$?; chown -R $(id -u):$(id -g) /shots; exit \$ended; }" 2>&1
 REMOTE
-) || fail "the browser could not use the PC's files: $(echo "$SEEN" | tail -4)"
+}
+SEEN=$(in_browser) || fail "the browser could not use the PC's files: $(echo "$SEEN" | tail -4)"
 for line in 'back hello from far' 'denied C:\Windows\System32\config' 'denied into C:\Windows'; do
     printf '%s\n' "$SEEN" | grep -qxF "$line" || fail "in the browser: no \"$line\" in: $SEEN"
 done
@@ -188,6 +217,84 @@ fi
 SHUT=$(ssh "$LINUX" "docker exec $NAME-b sh -c 'grep -v OpenH264 /work/shut.log | tail -1'" | cut -c1-200)
 ssh "$LINUX" "docker exec $NAME-b sh -c 'timeout 60 /target/debug/remvanta-agent --state /work/controller connect $DEVICE --unattended --keys Escape,wait:1500 --frames 5 > /dev/null 2>&1'" || fail "the protected screen was not left"
 case $SHUT in *CLIPBOARD*|*clipboard*) pass "the clipboard stays shut at Windows' protected screen" ;; *) fail "the clipboard request at the protected screen ended in another way: $SHUT" ;; esac
+
+# The same PC through the server alone. Where the browser waits for something on the PC, it says "now ...: <word>".
+windows window red || fail "the test's window"
+SCREEN=$(mktemp)
+# cut reset: every connection to the server is closed, and none can be made. "cut open WORD": they can again, and the
+# browser hears WORD at that moment.
+cut() { ssh "$LINUX" "cd ~/Remvanta/_vm/winsvc && echo $1 >net && until [ \"\$(cat net.now)\" = $1 ]; do sleep 0.05; done && if [ -n '${2:-}' ]; then touch go/${2:-}; fi"; }
+ssh "$LINUX" "NAME='$NAME' sh -s" <<'REMOTE' || fail "the line to the server cannot be cut"
+set -eu
+cd ~/Remvanta
+docker build -q -t remvanta-e2e-line -f scripts/lib/line.Dockerfile scripts/lib >/dev/null
+echo open >_vm/winsvc/net
+docker run -d --name "$NAME-cut" --network "container:$NAME" --cap-add NET_ADMIN --user 0 -v "$PWD/_vm/winsvc":/w -v "$PWD/scripts/lib/cut.sh":/cut.sh:ro \
+    remvanta-e2e-line sh /cut.sh /w/net "$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$NAME")" >/dev/null
+REMOTE
+in_browser ./windows-in-browser.mjs >"$SCREEN" 2>&1 &
+BROWSING=$!
+# Its answer goes to the browser.
+ANSWER=
+on_the_pc() {
+    ANSWER=
+    case $1 in
+        # Where Windows' on-screen keyboard is: left, top, right and bottom.
+        keyboard | covered)
+            KEYBOARD=1
+            ANSWER=$(ssh "$WINDOWS" 'C:\tools\gui-helper\gui.ps1 -Command {
+                $on = (Get-GuiWindow -Title "On-Screen Keyboard").Current.BoundingRectangle
+                "at " + [int]$on.Left + " " + [int]$on.Top + " " + [int]$on.Right + " " + [int]$on.Bottom
+            }' |
+                tr -d '\r' | sed -n 's/^at //p')
+            [ -n "$ANSWER" ] || { echo "Windows' on-screen keyboard is not there"; return 1; }
+            ;;
+        closed) close_keyboard ;;
+        typed) windows typed ;;
+        clipboard) windows swap ;;
+        protected) windows protected LogonUI ;;
+        question) windows protected consent ;;
+        refused) windows refused ;;
+        pause)
+            CAPTURES=$(windows captures | tr -d '\r\n')
+            cut reset
+            # The PC hears that the line is closed when it sends the next picture, so there has to be one.
+            windows window white
+            sleep 5 # the PC lets go of its screen after 3 s in which nobody takes a picture
+            windows window lime
+            sleep 2
+            cut open pause
+            ;;
+        blue)
+            NOW=$(windows captures | tr -d '\r\n')
+            [ "$NOW" -gt "$CAPTURES" ] || { echo "the capture did not begin again: $CAPTURES times before the pause, $NOW after it"; return 1; }
+            windows window blue
+            # What both ends told the server about this session.
+            WAY=$(ssh "$LINUX" "docker exec --user 1000 $NAME psql -h /run/remvanta -U remvanta -d remvanta -Atc \"SELECT state, host_route, controller_route FROM sessions ORDER BY created_at DESC LIMIT 1\"")
+            [ "$WAY" = 'CONNECTED|server|server' ] || { echo "the server knows another way: $WAY"; return 1; }
+            ;;
+        *) echo "the browser asks for \"$1\""; return 1 ;;
+    esac
+}
+DONE=" "
+while kill -0 "$BROWSING" 2>/dev/null; do
+    WORD=$(sed -n 's/^now .*: \([a-z]*\)$/\1/p' "$SCREEN" | tail -1)
+    case "$DONE" in *" $WORD "*) sleep 0.3; continue ;; esac
+    [ -n "$WORD" ] || { sleep 0.3; continue; }
+    on_the_pc "$WORD" || fail "at \"$WORD\" through the server: $(tail -3 "$SCREEN")"
+    DONE="$DONE$WORD "
+    ssh "$LINUX" "cd ~/Remvanta/_vm/winsvc/go && echo '$ANSWER' >new && mv new $WORD"
+done
+wait "$BROWSING" || fail "the browser through the server: $(tail -12 "$SCREEN")"
+SEEN=$(cat "$SCREEN")
+windows window close
+ssh "$LINUX" "docker rm -fv $NAME-cut >/dev/null"
+for line in 'the desktop is seen' 'from the clipboard there: from that PC, ü too' 'the picture goes on in the same session' "the banner stands above Windows' own pages" 'the banner comes back above the on-screen keyboard' 'back hello from far' \
+    'denied C:\Windows\System32\config' 'denied into C:\Windows' 'to the end Through the server (443)'; do
+    printf '%s\n' "$SEEN" | grep -qxF "$line" || fail "through the server: no \"$line\" in: $SEEN"
+done
+windows browsed "'$(printf '%s\n' "$SEEN" | sed -n 's/^home //p')'" || fail "what the browser left on the PC, through the server"
+pass "through the server alone: desktop, mouse, keys, clipboard, the protected screen, the administrator's question and the files; $(printf '%s\n' "$SEEN" | grep 'after the pause\|40 looks' | paste -sd ';' -)"
 
 # What the app is told, the administrator's switch, and the question a person answers.
 windows status on || fail "the service's state"

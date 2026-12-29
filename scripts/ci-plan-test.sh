@@ -7,7 +7,7 @@ PLAN="$(cd "$(dirname "$0")" && pwd)/ci-plan.sh"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 failed=0
-ALL="server console image proof core core_linux desktop desktop_linux audit"
+ALL="server console image proof core core_linux desktop desktop_linux tunnel audit"
 
 expect() { # NAME WANT GOT
   if [ "$2" = "$3" ]; then echo "ok    $1"; else
@@ -32,16 +32,18 @@ paths "server" server/internal/api/api_test.go README.md
 paths "core" core/crates/protocol/tests/vectors.rs
 paths "console" apps/console/src/viewer/input.test.ts
 paths "desktop_linux" apps/desktop/src/windows/panel-logic.test.ts
-paths "server image core_linux desktop_linux" server/internal/api/api.go
-paths "console image core_linux desktop desktop_linux" apps/console/src/app.css
+paths "tunnel" docs/guides/https.md README.md
+paths "console tunnel" apps/console/e2e/tunnel.spec.ts apps/console/e2e/tunnel.config.ts apps/console/e2e/moves.spec.ts apps/console/e2e/reload.spec.ts apps/console/e2e/through.ts
+paths "server image core_linux desktop_linux tunnel" server/internal/api/api.go
+paths "console image core_linux desktop desktop_linux tunnel" apps/console/src/app.css
 paths "proof" core/proof/src/main.rs
 paths "proof audit" core/proof/Cargo.lock
-paths "core core_linux desktop desktop_linux" core/crates/engine/src/files.rs
-paths "core core_linux desktop desktop_linux" core/crates/engine/src/testfolder.rs
+paths "core core_linux desktop desktop_linux tunnel" core/crates/engine/src/files.rs
+paths "core core_linux desktop desktop_linux tunnel" core/crates/engine/src/testfolder.rs
 paths "desktop desktop_linux" apps/desktop/src-tauri/src/main.rs apps/desktop/README.md
-paths "server console image core_linux desktop desktop_linux" server/cmd/remvanta/main.go apps/console/index.html
+paths "server console image core_linux desktop desktop_linux tunnel" server/cmd/remvanta/main.go apps/console/index.html
 for path in CHANGELOG.md LICENSE Dockerfile .dockerignore docker-compose.yaml .env.example docker/run.sh contracts/openapi.yaml \
-  contracts/control.md contracts/vectors/join-messages.json scripts/smoke.sh scripts/ci-plan.sh .github/workflows/ci.yml \
+  contracts/control.md contracts/vectors/join-messages.json scripts/smoke.sh scripts/e2e-tunnel.sh scripts/lib/line.py scripts/ci-plan.sh .github/workflows/ci.yml \
   .github/workflows/release.yml core/Cargo.toml core/Cargo.lock core/crates/engine/Cargo.toml core/build.sh core/.cargo/config.toml \
   apps/desktop/src-tauri/Cargo.lock apps/console/package.json apps/desktop/pnpm-lock.yaml server/go.sum .gitattributes something-new \
   new-folder/README.md 'odd "name".rs'; do
@@ -91,7 +93,7 @@ run() { # NAME WANT EVENT
     expect "$1" "$2" "the script failed"
   fi
 }
-SERVER="server image core_linux desktop_linux"
+SERVER="server image core_linux desktop_linux tunnel"
 A="$(commit server/a.go)"
 B="$(commit server/a.go)"
 commit README.md >/dev/null

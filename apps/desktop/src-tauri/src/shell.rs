@@ -385,10 +385,11 @@ pub fn permission_ask(app: AppHandle, name: String) -> Result<(), String> {
     Ok(())
 }
 
-/// Opens one of the app's known pages in the person's browser.
+/// Opens one of the app's known pages, or a page of the project's docs, in the person's browser.
 #[tauri::command]
 pub fn open_link(app: AppHandle, name: String) -> Result<(), String> {
-    let address = links::address(&name).ok_or_else(|| format!("no such page: {name}"))?;
+    let guide = || links::guide(&name, &app.package_info().version.to_string());
+    let address = links::address(&name).map(str::to_owned).or_else(guide).ok_or_else(|| format!("no such page: {name}"))?;
     app.opener().open_url(address, None::<&str>).map_err(|error| error.to_string())
 }
 

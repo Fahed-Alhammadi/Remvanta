@@ -1,7 +1,7 @@
 import { Fragment, useState } from "react";
 import { api, query } from "../api";
 import type { AuditEvent, Page, User } from "../api";
-import { dateTime, eventLabel, rangeStart } from "../format";
+import { dateTime, eventLabel, filesNote, rangeStart } from "../format";
 import { useLoad, usePaged } from "../hooks";
 import { Icon } from "../icons";
 import { useQueryState } from "../router";
@@ -72,7 +72,7 @@ export function Audit() {
                   return (
                     <tr key={e.id}>
                       <td className="num">{dateTime(e.occurred_at, utc)}</td>
-                      <td data-label="Event"><button type="button" className="link plain" onClick={() => setDetail(e)}>{eventLabel(e.event)}</button></td>
+                      <td data-label="Event"><button type="button" className="link plain" onClick={() => setDetail(e)}>{eventLabel(e.event)}</button>{filesNote(e.metadata) && <span className="muted"> {filesNote(e.metadata)}</span>}</td>
                       <td data-label="User">{e.actor_name ?? ""}</td>
                       <td data-label="Device">{e.device_name ?? ""}</td>
                       <td data-label="Outcome"><Badge tone={tone} icon={icon}>{label}</Badge></td>

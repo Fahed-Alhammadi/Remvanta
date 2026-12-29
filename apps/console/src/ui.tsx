@@ -102,12 +102,19 @@ export function SessionStateBadge({ state }: { state: SessionState }) {
   return <Badge tone={tone} icon={icon}>{label}</Badge>;
 }
 
-export function RouteBadge({ route }: { route: Session["route"] }) {
+type Route = NonNullable<Session["route"]>;
+/** The ways a session can go, in the words that are shown everywhere. */
+export const routes: Record<Route, [string, string]> = {
+  direct: ["Direct", "The two computers are connected to each other directly."],
+  relay: ["Through the relay", "The connection goes through this server's relay, still encrypted end to end."],
+  server: ["Through the server (443)", "Everything goes through this server on its web address, still encrypted end to end."],
+  gateway: ["RDP or VNC", "From before 0.11: your server connected to that computer by RDP or VNC."],
+};
+
+export function RouteBadge({ route }: { route?: Route }) {
   if (!route) return <span className="muted">Not connected</span>;
-  if (route === "gateway") return <Badge title="From before 0.11: your server connected to that computer by RDP or VNC.">Through server</Badge>;
-  return route === "direct"
-    ? <Badge title="The two computers are connected to each other directly.">Direct</Badge>
-    : <Badge title="The connection goes through this server's relay, still encrypted end to end.">Relay</Badge>;
+  const [label, title] = routes[route];
+  return <Badge title={title}>{label}</Badge>;
 }
 
 // ---------------------------------------------------------------- forms

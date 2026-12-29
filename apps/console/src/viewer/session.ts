@@ -2,24 +2,33 @@
 // registers this browser, proves its key, asks for a session, and then goes through the
 // same signed exchange with the computer. Nothing is shown and nothing is sent until the
 // computer's offer passed every check. See docs/adr/0012-browser-control.md.
+//
+// The other way between the two, through the server, is in paths.ts.
 
 import { ApiError, api, request } from "../api";
 import { finalReason } from "../endtext";
+import { every, wait } from "./clock";
 import { GET_CLIPBOARD, clipboardAnswer, setClipboard } from "./clipboard";
 import type { ClipboardAnswer } from "./clipboard";
 import { ASK_DISPLAYS, chooseDisplay, parseDisplays } from "./displays";
 import type { RemoteDisplay } from "./displays";
-import { Files } from "./files";
-import type { Transfer } from "./files";
+import type { Way } from "./fileline";
+import type { Files, Transfer } from "./files";
 import { RELEASE } from "./input";
+import { Paths, rtcNow } from "./paths";
+import { canDecode } from "./picture";
 import {
   bindingMessage, deviceAuthMessage, fromBase64Url, grantMessage, newDeviceKey, publicKeyBytes, randomBytes, sameBytes, sdpFingerprint, sign,
   toBase64Url, verificationCode, verifyDevice, verifyServer,
 } from "./protocol";
 import type { Bytes, Grant } from "./protocol";
 import { LEASE, SILENCE, backWait, inTime, serverAway } from "./reconnect";
+import { canPlaySound } from "./sound";
 import { store } from "./store";
 import type { Identity } from "./store";
+import { signAnswer } from "./tunnel";
+import { TunnelKey, tunnelKeys } from "./tunnel-crypto";
+import type { TunnelCheck, TunnelDescription } from "./tunnel-crypto";
 
 export type Phase = "preparing" | "waiting" | "connecting" | "connected" | "reconnecting" | "ended";
 
@@ -36,7 +45,12 @@ export interface SessionState {
   trust: "" | "verified" | "unverified";
   code: string;
   keyProtection: string;
-  route: "" | "direct" | "relay";
+  /** `server`: through the tunnel. */
+  route: "" | "direct" | "relay" | "server";
+  /** Where the picture of now is: in `stream`, on the page's canvas, or nowhere yet. */
+  picture: "" | "stream" | "canvas";
+  /** The person wants it always through the server, and it is not: the computer or this browser cannot do that. */
+  noTunnel: "" | "computer" | "browser";
   /** Why it ended, as a code: `ended`, `declined`, `peer_unverified`, … */
   reason: string;
   /** A message for the person when it ended with an error from the server. */
@@ -58,15 +72,30 @@ export interface SessionState {
   files: boolean;
   browse: boolean;
   transfers: Transfer[];
-  /** The computer sends its sound along. */
+  /** The computer sends its sound along on the path in use, and this browser can play it. */
   sound: boolean;
+  /** It would, but this browser cannot play what comes through the server. */
+  soundless: boolean;
+  /** The browser holds the sound that comes through the server back until somebody clicks on the page. */
+  hushed: boolean;
 }
 
 /** What the page starts from, and what a new try goes back to. */
 export const idle: SessionState = {
-  id: "", phase: "preparing", server: "", again: false, peerName: "", trust: "", code: "", keyProtection: "", route: "", reason: "", message: "", refusal: "", displays: [], currentDisplay: "",
-  unattended: false, control: false, clipboard: false, files: false, browse: false, transfers: [], sound: false,
+  id: "", phase: "preparing", server: "", again: false, peerName: "", trust: "", code: "", keyProtection: "", route: "", picture: "", noTunnel: "", reason: "", message: "", refusal: "", displays: [], currentDisplay: "",
+  unattended: false, control: false, clipboard: false, files: false, browse: false, transfers: [], sound: false, soundless: false, hushed: false,
 };
+
+/** How this page takes the picture that comes through the server. */
+export interface Through {
+  /** "Always through the server": WebRTC is not used when there is a tunnel. */
+  always: boolean;
+  /** Where that picture is drawn. */
+  canvas: () => HTMLCanvasElement | null;
+}
+
+/** Files wait when so much is on its way out on WebRTC. */
+const MOST_RTC = 1 << 20;
 
 interface Envelope { v: number; type: string; session_id?: string; payload?: Record<string, unknown> }
 interface SignalBinding { v: number; device_id: string; nonce: string; signature: string }
@@ -89,8 +118,19 @@ export function browserName(agent = navigator.userAgent): string {
   return system ? `${browser} on ${system}` : browser;
 }
 
+const socketBase = () => `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/v1`;
+
 class Refused extends Error {
   constructor(readonly reason: string) { super(reason); }
+}
+
+/** A check of who the computer is. What it cannot read or refuses ends the session as not verified. */
+async function checked<T>(check: () => T | Promise<T>): Promise<T> {
+  try {
+    return await check();
+  } catch {
+    throw new Refused("peer_unverified");
+  }
 }
 
 export class Session {
@@ -99,8 +139,8 @@ export class Session {
   private control?: RTCDataChannel;
   private pointer?: RTCDataChannel;
   private clipboard?: RTCDataChannel;
-  /** The files of this session, once the computer opened their channel. */
-  files?: Files;
+  /** The files of this session, once there is a way for them. */
+  get files(): Files | undefined { return this.paths.files; }
   /** The one clipboard request that waits for its answer. */
   private asked?: { kind: "set" | "get"; done: (answer: ClipboardAnswer | null) => void; timer: ReturnType<typeof setTimeout> };
   private pc?: RTCPeerConnection;
@@ -113,10 +153,10 @@ export class Session {
   private peerNonce?: Bytes;
   private verified = false;
   private earlyIce: RTCIceCandidateInit[] = [];
-  private renew?: ReturnType<typeof setInterval>;
+  private renew?: () => void;
   /** When the server last said that this session may go on, by both of the browser's clocks. */
   private word?: { wall: number; steady: number };
-  private watch?: ReturnType<typeof setInterval>;
+  private watch?: () => void;
   /** The page is trying to get back to the server. */
   private returning = false;
   /** When it last did. A new connection gets its own time to prove itself. */
@@ -126,6 +166,19 @@ export class Session {
   private over = false;
   private queue: Promise<void> = Promise.resolve();
   private early: Envelope[] = [];
+  private token?: { value: string; at: number };
+
+  /** This browser can take the picture through the server, and told the computer so. */
+  private able = false;
+  /** And the sound. */
+  private hears = false;
+  private readonly paths = new Paths({
+    state: () => this.state, set: (change) => this.set(change), over: () => this.over, expired: () => this.expired(), lost: () => this.finish("connection_lost", ""),
+    may: (what) => !!this.grant?.capabilities.includes(what), plays: () => this.hears, report: (state) => this.send("rtc.state", state), dialling: (n) => this.dialling(n),
+    rtc: () => ({ pc: this.pc, control: this.control }), closeRtc: () => this.closeRtc(), release: () => this.release(),
+    told: (message) => this.told(message), answered: (message) => this.answered(clipboardAnswer(message)), unanswered: () => this.asked?.done(null),
+    save: (name, data) => this.save(name, data), always: () => this.through.always, canvas: () => this.through.canvas(),
+  });
 
   /**
    * `want` is what to ask for. The server gives what the policy, the role and the computer allow.
@@ -134,6 +187,7 @@ export class Session {
   constructor(
     private readonly userId: string, private readonly hostId: string, private readonly want: string[], private readonly onChange: (state: SessionState) => void,
     private readonly save: (name: string, data: Blob) => void = () => {}, private readonly alone = false,
+    private readonly through: Through = { always: false, canvas: () => null },
   ) {}
 
   private set(change: Partial<SessionState>) {
@@ -193,12 +247,13 @@ export class Session {
     const challenge = await api.post<{ challenge_id: string; nonce: string }>("/agent/challenge");
     const signature = await sign(identity.privateKey, deviceAuthMessage(identity.deviceId, fromBase64Url(challenge.nonce)));
     const answer = await api.post<{ token: string }>("/agent/auth", { challenge_id: challenge.challenge_id, device_id: identity.deviceId, signature });
+    this.token = { value: answer.token, at: Date.now() };
     return answer.token;
   }
 
   private openSignaling(token: string): Promise<void> {
     return new Promise((resolve, reject) => {
-      const address = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/v1?window=${this.hostId}`;
+      const address = `${socketBase()}?window=${this.hostId}`;
       // A page cannot set a header on a WebSocket, so the token goes as a subprotocol.
       const ws = new WebSocket(address, ["remvanta.v1", `bearer.${token}`]);
       this.ws = ws;
@@ -258,7 +313,7 @@ export class Session {
       }
       if (!running) return this.finish("connection_lost", "");
       next = () => this.comeBack();
-      await new Promise((resolve) => setTimeout(resolve, backWait(n)));
+      await wait(backWait(n));
     }
   }
 
@@ -285,7 +340,7 @@ export class Session {
     if (!["AUTHORIZED", "NEGOTIATING", "CONNECTED", "RECONNECTING"].includes(session.state)) throw new Refused(finalReason(session.end_reason ?? "ended", session.end_detail));
     this.send("lease.renew", {});
     // The server heard nothing of what the connection to the computer did.
-    if (this.pc?.connectionState === "connected") this.send("rtc.state", { state: "connected", route: this.state.route || "direct" });
+    if (this.state.phase === "connected") this.send("rtc.state", { state: "connected", route: this.state.route || "direct" });
     else if (this.state.phase === "reconnecting") this.send("rtc.state", { state: "reconnecting" });
   }
 
@@ -309,8 +364,15 @@ export class Session {
     // After a sleep an old word may be read before the watch has looked. It comes too late.
     if (this.silentFor() >= LEASE) return this.checkLease();
     this.word = { wall: Date.now(), steady: performance.now() };
-    clearInterval(this.watch);
-    this.watch = setInterval(() => this.checkLease(), 1000);
+    this.watch?.();
+    this.watch = every(1000, () => this.checkLease());
+  }
+
+  /** Whether the lease has run out. The session ends then. */
+  private expired(): boolean {
+    if (this.silentFor() < LEASE) return false;
+    this.checkLease();
+    return true;
   }
 
   /** Nothing is shown for longer than the lease after the server's last word. The computer stops then as well. */
@@ -348,12 +410,17 @@ export class Session {
         case "rtc.hello":
           // The nonce is fixed for the session: a second hello cannot replace it.
           if (!this.peerNonce) {
-            const nonce = fromBase64Url(String(payload.nonce ?? ""));
+            const nonce = await checked(() => fromBase64Url(String(payload.nonce ?? "")));
             if (nonce.length !== 32) throw new Refused("peer_unverified");
             this.peerNonce = nonce;
           }
           break;
+        case "tunnel.offer":
+          await this.tunnelOffer(payload as unknown as TunnelDescription);
+          break;
         case "rtc.offer":
+          // A computer that knows the tunnel has offered it before this.
+          if (this.through.always && !this.paths.lastN) this.set({ noTunnel: this.able ? "computer" : "browser" });
           await this.offer(String(payload.sdp ?? ""), payload.binding as SignalBinding);
           break;
         case "rtc.ice": {
@@ -378,7 +445,8 @@ export class Session {
           break;
       }
     } catch (e) {
-      this.finish(e instanceof Refused ? e.reason : "peer_unverified", "");
+      // Only a failed check says something about the computer. Every other error is this page's own.
+      this.finish(e instanceof Refused ? e.reason : "page_error", "");
     }
   }
 
@@ -388,29 +456,35 @@ export class Session {
     // It comes again after each new connection to the server. Only the first one is read.
     if (this.grant) return this.vouched();
     if (!identity) return;
-    const auth = a.authorization;
-    const grant: Grant = {
-      sessionId: auth.session_id, hostDeviceId: auth.host_device_id, controllerDeviceId: auth.controller_device_id,
-      capabilities: auth.capabilities, policyRevision: auth.policy_revision, grantExpiry: Math.floor(Date.parse(auth.grant_expires_at) / 1000),
-    };
-    const signed = await verifyServer(this.signingKey, await grantMessage(grant), auth.signature);
-    const fits = auth.v === 1 && a.role === "controller" && grant.sessionId === this.sessionId && grant.controllerDeviceId === identity.deviceId
-      && grant.hostDeviceId === this.hostId && a.peer.device_id === this.hostId && grant.grantExpiry > Date.now() / 1000
-      // Seeing comes first, and a grant for more than this page asked for is not its grant.
-      && grant.capabilities.includes("view") && grant.capabilities.every((c) => this.want.includes(c))
-      && new Set(grant.capabilities).size === grant.capabilities.length;
-    const peerKey = fromBase64Url(a.peer.public_key);
-    if (!signed || !fits || peerKey.length !== 65 || peerKey[0] !== 4) throw new Refused("peer_unverified");
+    const { grant, peerKey, code } = await checked(async () => {
+      const auth = a.authorization;
+      const grant: Grant = {
+        sessionId: auth.session_id, hostDeviceId: auth.host_device_id, controllerDeviceId: auth.controller_device_id,
+        capabilities: auth.capabilities, policyRevision: auth.policy_revision, grantExpiry: Math.floor(Date.parse(auth.grant_expires_at) / 1000),
+      };
+      const signed = await verifyServer(this.signingKey, await grantMessage(grant), auth.signature);
+      const fits = auth.v === 1 && a.role === "controller" && grant.sessionId === this.sessionId && grant.controllerDeviceId === identity.deviceId
+        && grant.hostDeviceId === this.hostId && a.peer.device_id === this.hostId && grant.grantExpiry > Date.now() / 1000
+        // Seeing comes first, and a grant for more than this page asked for is not its grant.
+        && grant.capabilities.includes("view") && grant.capabilities.every((c) => this.want.includes(c))
+        && new Set(grant.capabilities).size === grant.capabilities.length;
+      const peerKey = fromBase64Url(a.peer.public_key);
+      if (!signed || !fits || peerKey.length !== 65 || peerKey[0] !== 4) throw new Error("not this session's grant");
+      return { grant, peerKey, code: await verificationCode(peerKey) };
+    });
 
     // The first key seen for a device is remembered. A different one later is refused.
     const pin = await store.pin(this.userId, this.hostId);
     if (pin && !sameBytes(fromBase64Url(pin.key), peerKey)) throw new Refused("peer_unverified");
     if (!pin) await store.savePin(this.userId, this.hostId, a.peer.public_key, false);
-    const code = await verificationCode(peerKey);
+    const able = await inTime(canDecode(), 2000).catch(() => false);
+    const hears = able && grant.capabilities.includes("audio") && await inTime(canPlaySound(), 2000).catch(() => false);
     // The person left meanwhile: nothing may be started that nobody would stop.
     if (this.over) return;
     this.grant = grant;
     this.peerKey = peerKey;
+    this.able = able;
+    this.hears = hears;
     this.vouched();
     this.set({
       phase: "connecting", peerName: a.peer.name, trust: pin?.verified ? "verified" : "unverified",
@@ -419,15 +493,27 @@ export class Session {
     // Whoever was told may have ended it.
     if (this.over) return;
 
-    const pc = new RTCPeerConnection({ iceServers: a.ice_servers.map((s) => ({ urls: s.urls, username: s.username, credential: s.credential })) });
+    const seconds = Math.min(60, Math.max(2, a.lease_renew_seconds || 10));
+    // After a sleep it can be due before the watch looks. Then there is nothing left to renew.
+    this.renew = every(seconds * 1000, () => (this.silentFor() >= LEASE ? this.checkLease() : this.send("lease.renew", {})));
+    try {
+      this.prepareRtc(grant, a.ice_servers);
+    } catch {
+      // Missing or blocked in this browser. The tunnel may do without it.
+      if (!able) throw new Refused("connection_failed");
+    }
+    this.send("rtc.hello", { nonce: toBase64Url(this.ownNonce), ...(able ? { tunnel: 1 } : {}) });
+  }
+
+  private prepareRtc(grant: Grant, servers: Authorized["ice_servers"]) {
+    const pc = new RTCPeerConnection({ iceServers: servers.map((s) => ({ urls: s.urls, username: s.username, credential: s.credential })) });
     this.pc = pc;
-    this.control = this.pointer = this.clipboard = undefined;
     pc.onicecandidate = (event) => {
       if (event.candidate) this.send("rtc.ice", { candidate: event.candidate.candidate, sdp_mid: event.candidate.sdpMid ?? undefined, sdp_mline_index: event.candidate.sdpMLineIndex ?? undefined });
     };
     pc.ontrack = (event) => {
-      if (event.track.kind === "video") this.set({ stream: event.streams[0] ?? new MediaStream([event.track]) });
-      else if (event.track.kind === "audio" && grant.capabilities.includes("audio")) this.set({ sound: true });
+      if (event.track.kind === "video") this.set({ stream: event.streams[0] ?? new MediaStream([event.track]), ...(this.paths.lastN ? {} : { picture: "stream" }) });
+      else if (event.track.kind === "audio" && grant.capabilities.includes("audio")) this.paths.rtcSounds(event.track);
     };
     // The computer opens the channels. `control` also carries the questions about its
     // screens, which every session may ask. `pointer` is used only by a session that may
@@ -436,49 +522,70 @@ export class Session {
       const channel = event.channel;
       if (channel.label === "control" && !this.control) {
         this.control = channel;
-        channel.onopen = () => channel.send(ASK_DISPLAYS);
-        channel.onmessage = (message) => {
-          const list = typeof message.data === "string" ? parseDisplays(message.data) : null;
-          if (list && this.pc === pc) this.set({ displays: list.displays, currentDisplay: list.current });
-        };
+        channel.onopen = () => { if (!this.paths.onTunnel) channel.send(ASK_DISPLAYS); };
+        channel.onmessage = (message) => { if (this.pc === pc && typeof message.data === "string") this.told(message.data); };
       } else if (channel.label === "pointer" && !this.pointer && grant.capabilities.includes("control")) {
         this.pointer = channel;
       } else if (channel.label === "clipboard" && !this.clipboard && grant.capabilities.includes("clipboard")) {
         this.clipboard = channel;
         channel.onopen = () => { if (this.pc === pc) this.set({ clipboard: true }); };
-        channel.onclose = () => { if (this.pc === pc && !this.over) this.set({ clipboard: false }); };
+        channel.onclose = () => { if (this.pc === pc && !this.over && !this.paths.lastN) this.set({ clipboard: false }); };
         channel.onmessage = (message) => this.answered(typeof message.data === "string" ? clipboardAnswer(message.data) : null);
-      } else if (channel.label === "files" && !this.files && grant.capabilities.includes("files")) {
+      } else if (channel.label === "files" && !this.paths.hasRtcFiles && grant.capabilities.includes("files")) {
         channel.binaryType = "arraybuffer";
-        const files = new Files(channel, (transfers) => { if (this.pc === pc) this.set({ transfers }); }, this.save);
-        this.files = files;
-        channel.onopen = () => { if (this.pc === pc) this.set({ files: true, browse: grant.capabilities.includes("browse") }); };
-        channel.onclose = () => { files.close(); if (this.pc === pc && !this.over) this.set({ files: false }); };
-        channel.onmessage = (message) => files.message(message.data);
+        channel.bufferedAmountLowThreshold = MOST_RTC / 4;
+        const way: Way = {
+          get bufferedAmount() { return channel.bufferedAmount; }, most: MOST_RTC,
+          send: (data) => { if (channel.readyState === "open") channel.send(data as string); },
+          low: (then) => channel.addEventListener("bufferedamountlow", then, { once: true }),
+        };
+        const files = this.paths.useFiles();
+        channel.onopen = () => {
+          if (this.pc !== pc) return;
+          this.set({ files: true, browse: grant.capabilities.includes("browse") });
+          this.paths.rtcOpened(way);
+        };
+        channel.onclose = () => {
+          this.paths.rtcClosed(way);
+          if (this.pc === pc && !this.over && !this.paths.lastN) this.set({ files: false });
+        };
+        channel.onmessage = (message) => { if (!this.paths.lastN || this.paths.uses(way)) files.message(message.data); };
       } else {
         channel.close();
       }
     };
     pc.onconnectionstatechange = () => void this.connectionChanged();
-    const seconds = Math.min(60, Math.max(2, a.lease_renew_seconds || 10));
-    this.renew = setInterval(() => this.send("lease.renew", {}), seconds * 1000);
-    this.send("rtc.hello", { nonce: toBase64Url(this.ownNonce) });
   }
 
   /** The host's offer. It must be signed by the pinned key over this session, both nonces and its own certificate. */
   private async offer(sdp: string, binding: SignalBinding) {
     const { pc, grant, identity, peerKey, peerNonce } = this;
-    if (!pc || !grant || !identity || !peerKey || this.verified) return;
-    if (!peerNonce || !binding || binding.v !== 1 || binding.device_id !== this.hostId || !sameBytes(fromBase64Url(binding.nonce), peerNonce)) {
-      throw new Refused("peer_unverified");
-    }
-    const theirs = await bindingMessage({
-      role: "offer", grant, signerDeviceId: this.hostId, peerDeviceId: identity.deviceId,
-      fingerprint: sdpFingerprint(sdp), signerNonce: peerNonce, peerNonce: this.ownNonce,
+    if (!grant || !identity || !peerKey || this.verified) return;
+    // Without WebRTC only the tunnel is left, and this computer has none.
+    if (!pc && !this.paths.lastN) throw new Refused("connection_failed");
+    if (!pc) return;
+    if (!peerNonce) throw new Refused("peer_unverified");
+    const honest = await checked(async () => {
+      if (!binding || binding.v !== 1 || binding.device_id !== this.hostId || !sameBytes(fromBase64Url(binding.nonce), peerNonce)) return false;
+      const theirs = await bindingMessage({
+        role: "offer", grant, signerDeviceId: this.hostId, peerDeviceId: identity.deviceId,
+        fingerprint: sdpFingerprint(sdp), signerNonce: peerNonce, peerNonce: this.ownNonce,
+      });
+      return verifyDevice(peerKey, theirs, binding.signature);
     });
-    if (!(await verifyDevice(peerKey, theirs, binding.signature))) throw new Refused("peer_unverified");
+    if (!honest) throw new Refused("peer_unverified");
     this.verified = true;
 
+    // The computer passed the checks. What goes wrong from here on is no word about who it is.
+    try {
+      await this.answerRtc(pc, sdp, grant, identity, peerNonce);
+    } catch {
+      if (!this.paths.lastN) throw new Refused("connection_failed");
+      this.paths.dropRtc();
+    }
+  }
+
+  private async answerRtc(pc: RTCPeerConnection, sdp: string, grant: Grant, identity: Identity, peerNonce: Bytes) {
     await pc.setRemoteDescription({ type: "offer", sdp });
     await pc.setLocalDescription(await pc.createAnswer());
     const answer = pc.localDescription?.sdp ?? "";
@@ -496,25 +603,54 @@ export class Session {
   private async connectionChanged() {
     const pc = this.pc;
     if (!pc || this.over) return;
+    if (this.paths.lastN) return this.paths.besideTunnel(pc);
     if (pc.connectionState === "connected") {
-      let route: "direct" | "relay" = "direct";
-      const stats = await pc.getStats().catch(() => undefined);
-      stats?.forEach((report: { type?: string; state?: string; nominated?: boolean; localCandidateId?: string; remoteCandidateId?: string }) => {
-        if (report.type !== "candidate-pair" || report.state !== "succeeded" || !report.nominated) return;
-        for (const id of [report.localCandidateId, report.remoteCandidateId]) {
-          if ((stats.get(id ?? "") as { candidateType?: string } | undefined)?.candidateType === "relay") route = "relay";
-        }
-      });
+      const { route } = await rtcNow(pc);
       // Both may have changed while the browser counted.
       if (this.over || pc.connectionState !== "connected") return;
-      this.send("rtc.state", { state: "connected", route });
-      this.set({ phase: "connected", route });
+      this.paths.pathWorks(route);
     } else if (pc.connectionState === "disconnected" && this.state.phase === "connected") {
       this.send("rtc.state", { state: "reconnecting" });
       this.set({ phase: "reconnecting" });
     } else if (pc.connectionState === "failed") {
       this.finish("connection_failed", "");
     }
+  }
+
+  /** The computer offers a tunnel: the first of the session, or a new one after a cut. */
+  private async tunnelOffer(offer: TunnelDescription) {
+    const { grant, identity, peerKey, peerNonce } = this;
+    if (!this.able || !grant || !identity || !peerKey) return;
+    if (!peerNonce) throw new Refused("peer_unverified");
+    // What this page makes itself is no check of the computer: its key before, its signature after.
+    const own = await TunnelKey.generate();
+    const check: TunnelCheck = {
+      role: "offer", grant, ownDeviceId: identity.deviceId, peerDeviceId: this.hostId, peerPublicKey: peerKey, ownNonce: this.ownNonce, peerNonce,
+      now: Date.now() / 1000, lastN: this.paths.lastN,
+    };
+    const keys = await checked(() => tunnelKeys(check, offer, own));
+    const answer = await signAnswer(check, offer, own, identity.privateKey);
+    if (this.over) return;
+    this.paths.offered(offer.n, keys, () => this.send("tunnel.answer", { ...answer }));
+  }
+
+  /** Where tunnel `n` is dialled. A device token is short-lived, so an old one is not used again. */
+  private async dialling(n: number): Promise<{ address: string; token: string } | undefined> {
+    const old = this.token && Math.abs(Date.now() - this.token.at) < 300_000 ? this.token.value : undefined;
+    const token = old ?? (this.identity && await inTime(this.deviceToken(this.identity)).catch(() => undefined));
+    return token ? { address: `${socketBase()}/tunnel?session=${this.sessionId}&n=${n}`, token } : undefined;
+  }
+
+  private closeRtc() {
+    const pc = this.pc;
+    this.pc = this.control = this.pointer = this.clipboard = undefined;
+    pc?.close();
+  }
+
+  /** What the computer tells there. This page only knows the list of screens. */
+  private told(message: string) {
+    const list = parseDisplays(message);
+    if (list) this.set({ displays: list.displays, currentDisplay: list.current });
   }
 
   /** The person compared the code with the one on the device. This browser remembers it. */
@@ -530,19 +666,16 @@ export class Session {
    * the other one is behind.
    */
   input(message: string | null, move = false) {
-    if (!message || this.state.phase !== "connected" || !this.state.control || !this.verified) return;
-    const control = this.control?.readyState === "open" ? this.control : undefined;
-    if (move) {
-      if (this.pointer?.readyState === "open") this.pointer.send(message);
-      else if (control && control.bufferedAmount < 16_384) control.send(message);
-    } else {
-      control?.send(message);
-    }
+    if (!message || this.state.phase !== "connected" || !this.state.control) return;
+    if (!move) return this.paths.afterMove(message);
+    if (this.paths.onTunnel) this.paths.move(message);
+    else if (this.pointer?.readyState === "open") this.pointer.send(message);
+    else if (this.control && this.control.bufferedAmount < 16_384) this.paths.say(message);
   }
 
   /** Lets go of every key and button on the computer. Sent when the page loses the keyboard. */
   release() {
-    if (this.state.control && this.control?.readyState === "open") this.control.send(RELEASE);
+    if (this.state.control) this.paths.afterMove(RELEASE);
   }
 
   /** Puts text on the computer's clipboard. Answers "ok", or why not as a code. */
@@ -561,8 +694,9 @@ export class Session {
 
   private ask(kind: "set" | "get", message: string): Promise<ClipboardAnswer | null> {
     const channel = this.clipboard;
+    const send = this.paths.onTunnel ? this.paths.clipboard : channel?.readyState === "open" ? (text: string) => channel.send(text) : undefined;
     if (this.asked) return Promise.resolve({ t: "error", code: "busy" });
-    if (this.state.phase !== "connected" || channel?.readyState !== "open") return Promise.resolve(null);
+    if (this.state.phase !== "connected" || !send) return Promise.resolve(null);
     return new Promise((resolve) => {
       const done = (answer: ClipboardAnswer | null) => {
         if (this.asked?.done !== done) return;
@@ -571,7 +705,7 @@ export class Session {
         resolve(answer);
       };
       this.asked = { kind, done, timer: setTimeout(() => done(null), 10_000) };
-      channel.send(message);
+      send(message);
     });
   }
 
@@ -582,8 +716,9 @@ export class Session {
     if (answer.t === "error" || (asked.kind === "set" && answer.t === "ok") || (asked.kind === "get" && answer.t === "text")) asked.done(answer);
   }
 
-  /** Ends the session from this side. */
-  end(reason = "ended_by_controller") {
+  /** Ends the session from this side. `closing`: the page goes away, and what it says on a WebSocket now may never leave (Firefox). */
+  end(reason = "ended_by_controller", closing = false) {
+    if (closing && !this.over && this.sessionId) this.endOnServer();
     this.finish(reason, "");
   }
 
@@ -593,35 +728,30 @@ export class Session {
   }
 
   /** The computer stops recording what it plays. A new session brings it back. */
-  noSound() {
-    if (this.control?.readyState === "open") this.control.send('{"t":"nosound"}');
-    this.set({ sound: false });
-  }
+  noSound() { this.paths.noSound(); }
 
   /** Shows another of the device's screens. The device answers with its list again. */
   selectDisplay(id: string) {
-    if (this.state.phase === "connected" && this.control?.readyState === "open" && this.state.displays.some((d) => d.id === id)) {
-      this.control.send(chooseDisplay(id));
-    }
+    if (this.state.phase === "connected" && this.state.displays.some((d) => d.id === id)) this.paths.afterMove(chooseDisplay(id));
   }
 
   /** `tell`: the server does not know yet. */
   private finish(reason: string, message: string, tell = true, refusal = "") {
     if (this.over) return;
     this.asked?.done(null);
-    this.files?.close();
     if (tell && this.sessionId) {
       if (this.ws?.readyState === WebSocket.OPEN) this.send("session.end", {});
       else this.endOnServer();
     }
-    clearInterval(this.renew);
-    clearInterval(this.watch);
+    this.renew?.();
+    this.watch?.();
+    this.paths.close();
     this.pc?.close();
     const ws = this.ws;
     // Give the last message a moment to leave before the connection closes.
     if (ws) setTimeout(() => ws.close(), 200);
     this.over = true;
-    this.state = { ...this.state, phase: "ended", server: "", reason, message, refusal, stream: undefined, clipboard: false, files: false, sound: false };
+    this.state = { ...this.state, phase: "ended", server: "", reason, message, refusal, stream: undefined, picture: "", clipboard: false, files: false, sound: false, soundless: false, hushed: false };
     this.onChange(this.state);
   }
 }

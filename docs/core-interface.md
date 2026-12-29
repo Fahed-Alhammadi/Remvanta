@@ -66,7 +66,7 @@ Who sends them:
 | `input` | `session_id`, `input` | Mouse and keyboard for the remote computer, see `contracts/control.md`. |
 | `verify_peer` | `device_id` | The person compared the codes and they match. |
 | `set_hosting` | `enabled` | Whether this computer accepts requests at all. |
-| `file_send` | `session_id`, `path` | Offers a file to the other computer. Answered with `file` events. |
+| `file_send` | `session_id`, `path` | Offers a file to the other computer. Answered with `file` events. On the host of a session with a tunnel it fails with `not_ready` until the page has used files. |
 | `file_accept` | `session_id`, `transfer_id` | Controller: takes a file the host offered. A host needs no such step. |
 | `file_cancel` | `session_id`, `transfer_id` | Stops a transfer in either direction, or declines an offered file. What was received of it is removed. |
 | `clipboard_send` | `session_id` | Controller: puts this computer's clipboard text on the other computer's clipboard. Answered with a `clipboard` event. |
@@ -129,7 +129,8 @@ specific thing known: the server's reason (`ended_by_host`, `ended_by_controller
 version does not know. `ended_here` means the person at this computer pressed Stop. The error
 `PERMISSION_MISSING` comes with `permission_missing` (macOS only) and `CAPTURE_FAILED` with `capture_failed`.
 `trust`: `unverified` (first time, shown as "Encrypted · Not yet verified"), `pinned`, `verified`.
-`route`: `direct` or `relay`. `key_protection` (of the other device in `session`, of this one in `state`):
+`route`: `direct` or `relay` over WebRTC, `server` through the tunnel. It can change while the session is connected, and the event
+comes again then. `key_protection` (of the other device in `session`, of this one in `state`):
 `hardware` when the key was made in the computer's secure hardware and cannot leave it, `software` when it is
 a file only the user can read. The apps say which.
 
@@ -156,6 +157,12 @@ copied files leave a device that has to enroll again.
 
 - The screen leaves the host only after the grant is checked, the other device's key is checked against the
   connection itself, and the connection is up.
+- A session with a web page can have two paths, WebRTC and the tunnel through the server (`tunnel.rs`; "The tunnel" in
+  `contracts/control.md`). What comes by either goes through the same loop and the same rules (`runtime.rs`), and only
+  input from the path in use counts (`runtime/paths.rs`). One path may fail while the other works. The session's `state` is `connected`
+  while one of them works, `reconnecting` while neither does, and after 30 seconds of that it ends with `connection_lost`. In such a session the
+  event comes once a second at most, so a very short break is not told.
+  The tunnel's socket trusts the certificates that the signaling socket trusts.
 - Input is applied only in a verified, connected session whose grant includes `control`. Everything held down
   is released when a session ends or stalls.
 - A device whose key differs from the pinned one is refused (`PEER_UNVERIFIED`).
@@ -192,6 +199,16 @@ The folder is mode 0700 and the files 0600.
 - **A still screen sends no pictures.** libwebrtc reports "nothing new" while the screen does not change. The
   first version took that for a refused permission and ended the session. Now the newest picture is sent again
   four times a second, and only five seconds with no picture at all counts as a refusal.
+- **One capture feeds both paths.** When no path has needed pictures for 3 seconds nothing is captured, also in the middle of a session. If the
+  capture then does not come back, the session ends with `capture_failed`, as at the start. The tunnel's
+  pictures are encoded on a thread of their own with the core's own encoder (`encode.rs`), and `pace.rs` says how many.
+- **One recording of the sound, too** (`audio.rs`). It goes to WebRTC's audio track or as Opus packets into the tunnel
+  (`sound_out.rs`), whichever path is used and wants it, and ends when none does. For the tunnel the page has to ask.
+  Everything there goes through one line, where nothing overtakes. So beside sound the pieces of a picture go only a little faster than the line
+  carries them, once `pace.rs` knows how much that is, and the sound goes between them.
+  It follows the default output. When there is nothing to record for 10 seconds, `AUDIO_UNAVAILABLE` says so.
+  On Linux the sound server hands it over in lumps of half a second, so it is heard that much later there.
+  Opus is built from source; libwebrtc has a copy of its own inside, and the linker takes ours for both.
 - **On macOS the screen capturer is let go of after every session.** The library has no pause, and macOS goes on
   delivering pictures to a capturer that nobody asks for any (found 2026-12-25, up to 0.8.0; the pictures were thrown
   away). Until then the capturer was kept, because letting go of it had left a second copy of the test agent without

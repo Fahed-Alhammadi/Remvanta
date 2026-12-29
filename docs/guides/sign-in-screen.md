@@ -35,6 +35,8 @@ What to know:
   administrator: `& "C:\Program Files\Remvanta Service\remvanta.exe" service-unattended on` or `off`.
 - With the switch off, the person signed in is asked for each connection. At the sign-in screen and the
   lock screen nobody can answer, so nobody can connect then.
+- Windows+L from the page locks the PC, and your session goes on at the lock screen. With the switch off, do not lock a PC that you cannot
+  walk to: once the session has ended, nobody can connect until somebody unlocks it there.
 - A banner is at the top of the screen while someone is connected. A click on it ends the connection.
 - A file you send goes into the folder you see on the web page. Only when the policy allows sending files but not looking through them does it go to
   `C:\Users\Public\Downloads`. Clipboard text goes to the person signed in; at the
@@ -48,8 +50,8 @@ What to know:
 - The service runs as the system, and so does the part of it that shows the screen. Someone who may connect
   to the PC can therefore answer Windows' administrator questions on it. Give only people you trust with
   the whole PC access to it. See [`docs/adr/0016-system-service-on-windows.md`](../adr/0016-system-service-on-windows.md).
-- Tested on one Windows 11 test machine with development builds, by a script. Not tested: a real sign-in
-  screen and lock screen, typing a password there, Windows' administrator question answered by a person.
+- Tested on one Windows 11 test machine with development builds, by a script and partly by hand. A lock screen was seen and typed into from
+  far. Not tested: a real sign-in screen, unlocking with the password, Windows' administrator question answered with Yes by a person.
 
 ## A Linux PC at its sign-in screen
 

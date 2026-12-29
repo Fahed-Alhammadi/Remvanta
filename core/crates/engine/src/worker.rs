@@ -38,6 +38,10 @@ const TEXT: u8 = 0;
 const BINARY: u8 = 1;
 /// From the worker: a file changed how it stands.
 const UPDATE: u8 = 2;
+/// To the worker, before anything else: what the session has passed already (`files::Counts`).
+const COUNTS: u8 = 3;
+/// What each message counts for beside its bytes while it waits.
+const EACH: usize = 64;
 
 /// How often it is asked who is at the screen, and how old an answer may be before nothing passes on it.
 const ASKED_EVERY: Duration = Duration::from_secs(1);
@@ -212,6 +216,10 @@ pub fn serve(mut from: impl Read + Send + 'static, to: impl Write + Send + 'stat
             Ok(_) if closed.load(Ordering::SeqCst) => break,
             Ok(next) => match next {
                 Next::Message(BINARY, data) => transfers.binary(&data),
+                Next::Message(COUNTS, data) => {
+                    transfers.begin_from(&data);
+                    None
+                }
                 Next::Message(_, data) => transfers.text(&data),
                 Next::News(progress) => transfers.progress(progress),
                 Next::End => break,
@@ -251,8 +259,10 @@ const OVER: u8 = 2;
 /// What the threads of a relay share.
 struct Shared {
     state: AtomicU8,
-    /// Bytes that wait for the worker.
+    /// Bytes that wait for the worker, and something for each message.
     waiting: AtomicUsize,
+    /// What the session has passed, by all of its workers.
+    counts: Arc<files::Counts>,
     /// When it was last known who has the screen.
     asked: Mutex<Instant>,
 }
@@ -294,9 +304,16 @@ pub struct Relay {
 pub type FirstPerson = Arc<Mutex<Option<String>>>;
 
 impl Relay {
-    pub fn start(worker: Worker, first: FirstPerson, wire: Arc<dyn Wire>, updates: impl Fn(Update) + Send + 'static) -> Relay {
+    pub fn start(
+        worker: Worker,
+        first: FirstPerson,
+        counts: Arc<files::Counts>,
+        wire: Arc<dyn Wire>,
+        updates: impl Fn(Update) + Send + 'static,
+    ) -> Relay {
         let (messages, next) = mpsc::channel::<(u8, Vec<u8>)>();
-        let shared = Arc::new(Shared { state: AtomicU8::new(PAUSED), waiting: AtomicUsize::new(0), asked: Mutex::new(Instant::now()) });
+        let (state, asked) = (AtomicU8::new(PAUSED), Mutex::new(Instant::now()));
+        let shared = Arc::new(Shared { state, waiting: AtomicUsize::new(0), counts, asked });
         let ours = shared.clone();
         let spawned = std::thread::Builder::new().name("remvanta-relay".into()).spawn(move || {
             if let Err(code) = relay(&worker, &first, next, &ours, &wire, updates)
@@ -313,10 +330,15 @@ impl Relay {
 
     /// False when it is over, or so far behind that this is no page that keeps to the rules.
     pub fn message(&self, data: &[u8], binary: bool) -> bool {
-        if self.shared.over() || self.shared.waiting.load(Ordering::SeqCst) + data.len() > MOST_WAITING {
+        let size = data.len() + EACH;
+        if self.shared.over() || self.shared.waiting.load(Ordering::SeqCst) + size > MOST_WAITING {
             return false;
         }
-        self.shared.waiting.fetch_add(data.len(), Ordering::SeqCst);
+        // It says nothing.
+        if data.is_empty() {
+            return true;
+        }
+        self.shared.waiting.fetch_add(size, Ordering::SeqCst);
         self.messages.send((if binary { BINARY } else { TEXT }, data.to_vec())).is_ok()
     }
 }
@@ -364,14 +386,22 @@ fn relay(
     });
     let writes = shared.clone();
     let writer = std::thread::Builder::new().name("remvanta-relay-out".into()).spawn(move || {
+        // The session's limits hold for all of its workers together.
+        if write_frame(&mut *to, COUNTS, &writes.counts.now()).is_err() {
+            return;
+        }
         loop {
             match next.recv_timeout(Duration::from_millis(200)) {
                 Ok((kind, data)) => {
                     // Looked at right before each one: what still waits when it is over is not carried out.
-                    if !writes.may_pass() || write_frame(&mut *to, kind, &data).is_err() {
+                    if !writes.may_pass() {
                         return;
                     }
-                    writes.waiting.fetch_sub(data.len(), Ordering::SeqCst);
+                    writes.counts.comes(&data, kind == BINARY);
+                    if write_frame(&mut *to, kind, &data).is_err() {
+                        return;
+                    }
+                    writes.waiting.fetch_sub(data.len() + EACH, Ordering::SeqCst);
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) if !writes.over() => {}
                 // The closed pipe tells the worker that it is over.
@@ -455,10 +485,14 @@ fn pass_on(mut from: Box<dyn Read + Send>, wire: &dyn Wire, shared: &Shared, upd
             }
             continue;
         }
+        if !matches!(kind, TEXT | BINARY) {
+            continue;
+        }
         while wire.buffered() > HIGH_WATER && !shared.over() {
             std::thread::sleep(Duration::from_millis(5));
         }
         if shared.may_pass() {
+            shared.counts.goes(&data, kind == BINARY);
             wire.send(&data, kind == BINARY);
         }
     }
@@ -512,8 +546,9 @@ mod tests {
         let page = Arc::new(Page::default());
         let updates = Arc::new(Mutex::new(Vec::new()));
         let seen = updates.clone();
-        let relay =
-            Relay::start(Worker(Arc::new(Inside)), FirstPerson::default(), page.clone(), move |u| seen.lock().unwrap().push(u.state));
+        let relay = Relay::start(Worker(Arc::new(Inside)), FirstPerson::default(), Arc::default(), page.clone(), move |u| {
+            seen.lock().unwrap().push(u.state)
+        });
         assert!(text(&relay, serde_json::json!({"t": "fetch", "id": 1, "path": dir.join("a.txt").to_str()})));
         let offer = page.hears("offer");
         text(&relay, serde_json::json!({"t": "accept", "id": offer["id"]}));
@@ -561,11 +596,11 @@ mod tests {
         static ENDED: AtomicBool = AtomicBool::new(false);
         for how in [0, 1] {
             let page = Arc::new(Page::default());
-            let relay = Relay::start(Worker(Arc::new(Broken(how))), FirstPerson::default(), page.clone(), |_| {});
+            let relay = Relay::start(Worker(Arc::new(Broken(how))), FirstPerson::default(), Arc::default(), page.clone(), |_| {});
             assert_eq!(page.hears("gone")["code"], "failed");
             assert!(!relay.message(b"{}", false));
         }
-        let relay = Relay::start(Worker(Arc::new(Broken(2))), FirstPerson::default(), Arc::new(Page::default()), |_| {});
+        let relay = Relay::start(Worker(Arc::new(Broken(2))), FirstPerson::default(), Arc::default(), Arc::new(Page::default()), |_| {});
         let piece = vec![0u8; 32 * 1024];
         let since = Instant::now();
         let taken = (0..2000).take_while(|_| relay.message(&piece, true)).count();
@@ -597,7 +632,7 @@ mod tests {
     fn files_wait_while_it_is_not_certain_who_is_there_and_end_when_the_screen_is_locked() {
         let screen = Arc::new(Screen(Mutex::new(Front::Person("me".into()))));
         let (page, first) = (Arc::new(Page::default()), FirstPerson::default());
-        let relay = Relay::start(Worker(screen.clone()), first.clone(), page.clone(), |_| {});
+        let relay = Relay::start(Worker(screen.clone()), first.clone(), Arc::default(), page.clone(), |_| {});
         text(&relay, serde_json::json!({"t": "one"}));
         page.hears("one");
 
@@ -616,7 +651,7 @@ mod tests {
         // Somebody else signs in: this session sees nothing of theirs.
         *screen.0.lock().unwrap() = Front::Person("other".into());
         let page = Arc::new(Page::default());
-        let _relay = Relay::start(Worker(screen), first, page.clone(), |_| {});
+        let _relay = Relay::start(Worker(screen), first, Arc::default(), page.clone(), |_| {});
         assert_eq!(page.hears("gone")["code"], "nobody");
     }
 
@@ -634,8 +669,13 @@ mod tests {
         }
         let dir = TestFolder::new("locked");
         let page = Arc::new(Page::default());
-        let relay =
-            Relay::start(Worker(Arc::new(Slow(Mutex::new(Front::Person("me".into()))))), FirstPerson::default(), page.clone(), |_| {});
+        let relay = Relay::start(
+            Worker(Arc::new(Slow(Mutex::new(Front::Person("me".into()))))),
+            FirstPerson::default(),
+            Arc::default(),
+            page.clone(),
+            |_| {},
+        );
         text(&relay, serde_json::json!({"t": "offer", "id": 1, "name": "a.txt", "size": 9, "to": dir.to_str()}));
         assert_eq!(page.hears("gone")["code"], "nobody");
         std::thread::sleep(Duration::from_millis(300));
@@ -644,10 +684,27 @@ mod tests {
     }
 
     #[test]
+    fn many_tiny_messages_have_an_end_too() {
+        let screen = Worker(Arc::new(Screen(Mutex::new(Front::Unsure))));
+        let relay = Relay::start(screen, FirstPerson::default(), Arc::default(), Arc::new(Page::default()), |_| {});
+        let taken = (0..1_000_000).take_while(|_| relay.message(b"x", true)).count();
+        assert!(taken * 64 <= MOST_WAITING, "{taken} messages wait");
+        let relay = Relay::start(
+            Worker(Arc::new(Screen(Mutex::new(Front::Unsure)))),
+            FirstPerson::default(),
+            Arc::default(),
+            Arc::new(Page::default()),
+            |_| {},
+        );
+        assert!((0..1_000_000).all(|_| relay.message(b"", true)), "an empty one is left out");
+        assert_eq!(relay.shared.waiting.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
     fn what_waits_when_it_is_over_is_not_carried_out() {
         let screen = Arc::new(Screen(Mutex::new(Front::Person("me".into()))));
         let page = Arc::new(Page::default());
-        let relay = Relay::start(Worker(screen.clone()), FirstPerson::default(), page.clone(), |_| {});
+        let relay = Relay::start(Worker(screen.clone()), FirstPerson::default(), Arc::default(), page.clone(), |_| {});
         text(&relay, serde_json::json!({"t": "one"}));
         page.hears("one");
         *screen.0.lock().unwrap() = Front::Unsure;
@@ -686,11 +743,58 @@ mod tests {
         // Many words about one thing do not hide that it is done.
         write_frame(&mut said, UPDATE, &frame("in-4", "done", 5)).unwrap();
         let heard = Mutex::new(Vec::new());
-        let shared = Shared { state: AtomicU8::new(OPEN), waiting: AtomicUsize::new(0), asked: Mutex::new(Instant::now()) };
+        let shared =
+            Shared { state: AtomicU8::new(OPEN), waiting: AtomicUsize::new(0), counts: Arc::default(), asked: Mutex::new(Instant::now()) };
         pass_on(Box::new(std::io::Cursor::new(said)), &Page::default(), &shared, |u| heard.lock().unwrap().push((u.id, u.state)));
         let heard = heard.into_inner().unwrap();
         assert_eq!(heard.iter().filter(|(_, state)| *state == "done").count(), 2);
         assert!(heard.len() as u32 <= UPDATES_A_SECOND + 2);
+    }
+
+    #[test]
+    fn a_new_worker_goes_on_with_the_sessions_counts() {
+        let dir = TestFolder::new("counts");
+        std::fs::write(dir.join("a.txt"), b"hello").unwrap();
+        let counts = Arc::new(files::Counts::default());
+        let start = || {
+            let page = Arc::new(Page::default());
+            (Relay::start(Worker(Arc::new(Inside)), FirstPerson::default(), counts.clone(), page.clone(), |_| {}), page)
+        };
+        let make = |relay: &Relay, id: u32| {
+            text(relay, serde_json::json!({"t": "make", "id": id, "path": dir.to_str(), "name": "folder"}));
+        };
+        let (relay, page) = start();
+        make(&relay, 1);
+        page.hears("made");
+        text(&relay, serde_json::json!({"t": "fetch", "id": 2, "path": dir.join("a.txt").to_str()}));
+        let offer = page.hears("offer");
+        text(&relay, serde_json::json!({"t": "accept", "id": offer["id"]}));
+        page.hears("done");
+        text(&relay, serde_json::json!({"t": "offer", "id": 3, "name": "b.txt", "size": 9, "to": dir.to_str()}));
+        page.hears("accept");
+        relay.message(&[&[0, 0, 0, 3, 0, 0, 0, 0][..], b"123456789"].concat(), true);
+        text(&relay, serde_json::json!({"t": "list", "id": 4, "path": dir.to_str()}));
+        page.hears("listing");
+        assert_eq!(counts.all(), (9, 2, 5), "bytes received, files and folders, bytes sent");
+
+        // Up to the limit, and over it with another worker.
+        counts.raise(0, 9_997, 0);
+        drop(relay);
+        let (relay, page) = start();
+        make(&relay, 5);
+        page.hears("made");
+        drop(relay);
+        let (relay, page) = start();
+        make(&relay, 6);
+        assert_eq!(page.hears("refused")["code"], "session_limit");
+        // The bytes too, in both directions.
+        counts.raise(5 << 30, 0, 5 << 30);
+        drop(relay);
+        let (relay, page) = start();
+        text(&relay, serde_json::json!({"t": "fetch", "id": 7, "path": dir.join("a.txt").to_str()}));
+        assert_eq!(page.hears("refused")["code"], "session_limit");
+        text(&relay, serde_json::json!({"t": "offer", "id": 8, "name": "c.txt", "size": 9, "to": dir.to_str()}));
+        assert_eq!(page.hears("reject")["code"], "session_limit");
     }
 
     #[test]

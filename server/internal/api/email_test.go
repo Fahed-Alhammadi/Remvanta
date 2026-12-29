@@ -327,6 +327,7 @@ func TestPeopleHaveANameAnAddressAndAPicture(t *testing.T) {
 		t.Fatalf("me %v", me)
 	}
 	owner.do("PATCH", "/account", map[string]any{"first_name": "a\u202eb"}, 400)
+	owner.do("PATCH", "/account", map[string]any{"first_name": "a\u061cb"}, 400)
 	owner.do("PATCH", "/account", map[string]any{"first_name": strings.Repeat("x", 65)}, 400)
 	tech, _ := hn.member(owner, "tess", "technician")
 	// A new address is where a link for a new password goes: it needs a fresh proof. A name does not.

@@ -26,6 +26,7 @@ const errors: Record<string, string> = {
   unreadable: "The file could not be read here.",
   timeout: "That computer did not answer in time.",
   closed: "The session ended.",
+  cut: "The connection was interrupted. Try again.",
   stopped: "That computer stopped it.",
 };
 export const why = (code: string) => errors[code] ?? "It did not work.";

@@ -5,7 +5,7 @@ How the server and the apps get a new version, how to keep your data safe, and h
 ## Updating
 
 Update the server first, then the apps. A computer that installs updates by itself may be earlier than you: that is no harm, it stays connected to
-the older server. Only adding a computer anew needs a server of at least 0.11.0.
+the older server. Only adding a computer anew needs a server of at least 0.11.0, and a session through port 443 alone needs 0.14.0 on both.
 
 **Server:**
 
@@ -85,6 +85,9 @@ added again.
 makes right before it updates to 0.11.0. Delete those you no longer need, and change the passwords if a file left your server.
 
 ## Going back
+
+**First open port 3478 again, if you closed it or never opened it.** Before 0.14.0 no session can go through the server, so the older server or app needs 3478 (UDP and TCP), also at home. This counts
+when you go back with the server, and when you go back with the app on one computer only. [How to open it](install.md#when-port-3478-helps), in `docker-compose.yaml` and, for use from outside, in your router.
 
 **A computer without the service:** turn off **Update automatically** in Settings first, or it updates again. Then install the older release from the
 [release page](https://github.com/Fahed-Alhammadi/Remvanta/releases) by hand. The computer stays added. What 0.11.0 removed, such as the password for direct

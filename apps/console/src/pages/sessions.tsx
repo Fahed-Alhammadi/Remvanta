@@ -6,7 +6,7 @@ import { capabilityNames, capabilityOrder, dateTime, duration, rangeStart, reaso
 import { usePaged } from "../hooks";
 import { useQueryState } from "../router";
 import { useSession } from "../session";
-import { Badge, Button, Confirm, CopyButton, Dialog, Empty, Link, LoadError, MoreRows, PageHead, RouteBadge, SessionStateBadge, SkeletonRows, StaleNote, sessionStateNames, useToast } from "../ui";
+import { Badge, Button, Confirm, CopyButton, Dialog, Empty, Link, LoadError, MoreRows, PageHead, RouteBadge, SessionStateBadge, SkeletonRows, StaleNote, routes, sessionStateNames, useToast } from "../ui";
 
 const live = ["REQUESTED", "AWAITING_APPROVAL", "AUTHORIZED", "NEGOTIATING", "CONNECTED", "RECONNECTING"];
 const ranges: [string, string][] = [["today", "Today"], ["7d", "Last 7 days"], ["30d", "Last 30 days"], ["", "All time"]];
@@ -49,7 +49,7 @@ export function Sessions() {
               {sessionStateNames.filter(([v]) => !live.includes(v)).map(([v, label]) => <option key={v} value={v}>{label}</option>)}
             </select>
             <select className="select auto" aria-label="Route" value={route} onChange={(e) => setParams({ route: e.target.value })}>
-              <option value="">All routes</option><option value="direct">Direct</option><option value="relay">Relay</option>
+              <option value="">All routes</option>{(["direct", "relay", "server"] as const).map((r) => <option key={r} value={r}>{routes[r][0]}</option>)}
             </select>
             {device && <Badge>One device only</Badge>}
             {filtered && <button type="button" className="link" onClick={() => setParams({ state: "", route: "", range: "", device: "" })}>Clear filters</button>}

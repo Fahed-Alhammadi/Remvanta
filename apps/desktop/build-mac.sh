@@ -46,7 +46,7 @@ pnpm exec vite build >/dev/null
 # The pages are part of the program: make sure it is put together again with these.
 touch src-tauri/src/main.rs
 if [ -n "$check" ]; then
-    (cd src-tauri && cargo fmt --check && cargo clippy --locked --features custom-protocol -- -D warnings && cargo test --locked)
+    (cd src-tauri && cargo fmt --check && cargo clippy --locked --all-targets --features custom-protocol -- -D warnings && cargo test --locked)
 fi
 # shellcheck disable=SC2086
 (cd src-tauri && cargo build --locked $flag --features custom-protocol)

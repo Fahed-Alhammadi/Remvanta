@@ -111,6 +111,7 @@ type Server struct {
 	tenantID uuid.UUID
 	limiter  *limiter
 	hub      *hub
+	tunnels  tunnels
 	joins    joins
 	console  fs.FS
 	relayUp  func(context.Context) bool
@@ -148,7 +149,7 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("database: %w", err)
 	}
-	s := &Server{cfg: cfg, db: pool, log: log, hub: newHub(), joins: joins{all: map[uuid.UUID]*joinRequest{}}, now: time.Now,
+	s := &Server{cfg: cfg, db: pool, log: log, hub: newHub(), tunnels: tunnels{open: map[uuid.UUID]*tunnelPair{}}, joins: joins{all: map[uuid.UUID]*joinRequest{}}, now: time.Now,
 		console: console.Files(), relayUp: (&relayProbe{}).check, mailing: make(chan struct{}, 4)}
 	defaults := s.defaultSettings()
 	s.settings.Store(&defaults)

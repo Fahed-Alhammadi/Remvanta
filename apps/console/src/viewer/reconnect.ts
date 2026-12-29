@@ -3,6 +3,7 @@
 // (connection.ts). A computer is never shown for longer than the server vouches for it.
 
 import { ApiError } from "../api";
+import { after } from "./clock";
 
 /** The server's lease. This long after its last word the page stops showing the computer. */
 export const LEASE = 30_000;
@@ -51,7 +52,7 @@ export function tryAgain(reason: string, failure: ApiError | undefined): boolean
 /** An answer that must come in time. What comes later is ignored. */
 export function inTime<T>(answer: Promise<T>, ms = PATIENCE): Promise<T> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new ApiError(0, "UNREACHABLE", "Your server did not answer in time.")), ms);
-    answer.then(resolve, reject).finally(() => clearTimeout(timer));
+    const stop = after(ms, () => reject(new ApiError(0, "UNREACHABLE", "Your server did not answer in time.")));
+    answer.then(resolve, reject).finally(stop);
   });
 }

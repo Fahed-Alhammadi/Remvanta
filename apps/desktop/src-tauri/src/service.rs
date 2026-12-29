@@ -365,19 +365,44 @@ pub fn sas_policy(existing: Option<u32>) -> Option<u32> {
 
 /// What the banner says while someone is connected: on every screen Windows shows, the
 /// sign-in screen included, so a person who walks up to the PC sees it. `names` are the
-/// computers connected now. None when nobody is.
+/// computers connected now. None when nobody is. A far computer chooses its own name, so what
+/// is always the same stands first: a long name is cut at its end and pushes nothing away.
 pub fn banner_text(names: &[String]) -> Option<String> {
-    let first = names.first()?;
-    // One line of plain text, however a far computer calls itself.
-    let clean: String = first.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-    let clean = clean.trim();
-    let who: String = if clean.is_empty() { "Someone".into() } else { clean.chars().take(60).collect() };
-    let rest = names.len() - 1;
-    Some(match rest {
-        0 => format!("{who} is connected to this PC with Remvanta. Click here to end it."),
-        1 => format!("{who} and 1 other are connected to this PC with Remvanta. Click here to end it."),
-        _ => format!("{who} and {rest} others are connected to this PC with Remvanta. Click here to end it."),
+    let who: Vec<String> = names.iter().map(|name| shown(name)).collect();
+    let who: String = who.join(", ").chars().take(60).collect();
+    Some(match names.len() {
+        0 => return None,
+        1 => format!("Connected with Remvanta, click here to end it: {who}"),
+        count => format!("{count} connections with Remvanta, click here to end them: {who}"),
     })
+}
+
+/// For how long the banner was wanted and stood nowhere, over all sessions. A program of the signed-in person can make a
+/// desktop that is closed to the system and switch to it: no banner can stand there. The sessions are ended then, and no
+/// new one goes on until a banner could stand again.
+#[derive(Default)]
+pub struct Unseen(std::time::Duration);
+
+impl Unseen {
+    /// Longer than Windows takes to change to another desktop, such as its lock screen.
+    const AT_MOST: std::time::Duration = std::time::Duration::from_secs(3);
+
+    /// One look, `passed` after the one before. `seen`: the banner's window stands on the desktop that is on screen, also
+    /// when nobody is connected and it is not shown. True for as long as no session may go on. A window that stands pays
+    /// only a quarter of its time back: neither a new session nor a moment with the banner gives a program all the time again.
+    pub fn too_long(&mut self, wanted: bool, seen: bool, passed: std::time::Duration) -> bool {
+        self.0 = match (wanted, seen) {
+            (_, true) => self.0.saturating_sub(passed / 4),
+            (true, false) => (self.0 + passed).min(Self::AT_MOST),
+            (false, false) => self.0,
+        };
+        self.0 >= Self::AT_MOST
+    }
+
+    /// Whether it has to be tried if the banner's window can stand, though nobody is connected.
+    pub fn owes(&self) -> bool {
+        !self.0.is_zero()
+    }
 }
 
 /// How often the service looks for a newer version of itself: often enough that it follows soon when a person
@@ -985,25 +1010,62 @@ mod tests {
     }
 
     #[test]
-    fn the_banner_names_who_is_connected_and_says_how_to_end_it() {
+    fn the_banner_says_first_how_to_end_it_and_then_who_is_connected() {
         assert_eq!(banner_text(&[]), None);
-        assert_eq!(
-            banner_text(&["Fahed's Mac".into()]).as_deref(),
-            Some("Fahed's Mac is connected to this PC with Remvanta. Click here to end it.")
-        );
+        assert_eq!(banner_text(&["Fahed's Mac".into()]).as_deref(), Some("Connected with Remvanta, click here to end it: Fahed's Mac"));
         assert_eq!(
             banner_text(&["Fahed's Mac".into(), "Office PC".into()]).as_deref(),
-            Some("Fahed's Mac and 1 other are connected to this PC with Remvanta. Click here to end it.")
+            Some("2 connections with Remvanta, click here to end them: Fahed's Mac, Office PC")
         );
-        assert_eq!(
-            banner_text(&["A".into(), "B".into(), "C".into()]).as_deref(),
-            Some("A and 2 others are connected to this PC with Remvanta. Click here to end it.")
-        );
-        // A name is shown as text on one line, whatever a far computer calls itself.
-        assert_eq!(banner_text(&["  ".into()]).as_deref(), Some("Someone is connected to this PC with Remvanta. Click here to end it."));
-        let long = banner_text(&["x".repeat(500)]).expect("text");
-        assert!(long.chars().count() < 140, "{}", long.chars().count());
-        assert!(!banner_text(&["a\nb\tc".into()]).expect("text").contains(['\n', '\t']));
+        assert_eq!(banner_text(&["  ".into()]).as_deref(), Some("Connected with Remvanta, click here to end it: Someone"));
+    }
+
+    #[test]
+    fn a_name_cannot_change_what_the_banner_says() {
+        const ONE: &str = "Connected with Remvanta, click here to end it: ";
+        let after = |name: &str| banner_text(&[name.into()]).expect("text").strip_prefix(ONE).expect("the same words first").to_owned();
+        assert_eq!(after(&"W".repeat(500)), "W".repeat(60));
+        assert_eq!(after("a\nb\tc"), "a b c");
+        // Marks that turn the direction of writing around, and signs that are not drawn.
+        assert_eq!(after("\u{202E}CP\u{061C} \u{2066}siht\u{2069}\u{200F}\u{FEFF}"), "CP siht");
+        assert_eq!(after("\u{202E}\u{200B}"), "Someone");
+        let many = banner_text(&["W".repeat(500), "\u{202E}x".into(), "y".into()]).expect("text");
+        assert_eq!(many, format!("3 connections with Remvanta, click here to end them: {}", "W".repeat(60)));
+    }
+
+    #[test]
+    fn a_banner_that_stands_nowhere_is_noticed_and_a_change_of_desktop_is_not() {
+        let look = std::time::Duration::from_millis(50);
+        // How many of these looks it takes: `hidden` without the banner, then `shown` with it, again and again.
+        let takes = |hidden: usize, shown: usize| {
+            let mut unseen = Unseen::default();
+            (0..100_000).find(|n| unseen.too_long(true, n % (hidden + shown) >= hidden, look)).map(|n| n + 1)
+        };
+        assert_eq!(takes(1, 0), Some(60), "3 s");
+        assert!(takes(58, 2).is_some_and(|looks| looks <= 70), "up for a moment just before the time is over");
+        assert_eq!(takes(6, 40), None, "a new desktop every 2 s, each with 0.3 s until the banner is there");
+    }
+
+    #[test]
+    fn a_new_session_gets_no_new_time_without_a_banner() {
+        let look = std::time::Duration::from_millis(50);
+        let mut unseen = Unseen::default();
+        assert!(!unseen.owes(), "a PC on which nothing was hidden tries nothing");
+        assert!(!(0..40).any(|_| unseen.too_long(true, false, look)));
+        assert!(!(0..1000).any(|_| unseen.too_long(false, false, look)), "nobody is connected: that is no time without a banner");
+        assert!(unseen.owes());
+        assert_eq!((0..100).find(|_| unseen.too_long(true, false, look)), Some(19), "the next session has only the second that is left");
+        assert!((0..1000).all(|_| unseen.too_long(false, false, look)), "and after that no session is let in");
+        assert!(unseen.too_long(true, false, look));
+        // The desktop is an ordinary one again, whether somebody is connected or not.
+        for wanted in [false, true] {
+            assert!(!unseen.too_long(wanted, true, look), "sessions are let in at once");
+            assert!((0..2).any(|_| unseen.too_long(true, false, look)), "with no new time");
+        }
+        // After a while it has all its time again, and nothing is tried any more.
+        assert!(!(0..240).any(|_| unseen.too_long(false, true, look)));
+        assert!(!unseen.owes());
+        assert_eq!((0..100).find(|_| unseen.too_long(true, false, look)), Some(59));
     }
 
     #[test]
@@ -1461,7 +1523,7 @@ mod tests {
 
     #[test]
     fn with_nobody_to_ask_a_request_that_needs_a_yes_is_refused() {
-        assert!(!ANSWER_WHEN_ASKED);
+        const { assert!(!ANSWER_WHEN_ASKED) };
     }
 
     #[test]

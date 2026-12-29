@@ -71,10 +71,12 @@ chmod a+r "$WORK/feed/latest.json"
 docker volume create "$BARE" >/dev/null # the socket of the screen, for a second machine
 docker run -d --name "$NAME" -v "$WORK:/work" -v "$BARE:/tmp/.X11-unix" remvanta-appimage-test sh -c '
     mkdir -p /work/shots /work/run /work/state && chmod 700 /work/run
-    Xvfb :7 -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
-    Xvfb :8 -screen 0 1280x800x24 -nolisten tcp -ac >/dev/null 2>&1 &
+    Xvfb :7 -screen 0 1280x800x24 -nolisten tcp >/work/xvfb7.log 2>&1 &
+    Xvfb :8 -screen 0 1280x800x24 -nolisten tcp -ac >/work/xvfb8.log 2>&1 &
     exec python3 -m http.server '"$PORT"' --bind 127.0.0.1 --directory /work/feed' >/dev/null
-sleep 2
+# shellcheck source=scripts/lib/screen.sh
+. "$ROOT/scripts/lib/screen.sh"
+for n in 7 8; do screen_ready "$NAME" ":$n" "/work/xvfb$n.log" || fail "the virtual screen :$n did not start"; done
 c() { docker exec -e DISPLAY=:7 "$NAME" "$@"; }
 # No FUSE in a container: the AppImage unpacks itself to run. It still knows its own file.
 app_start() {

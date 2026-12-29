@@ -253,6 +253,19 @@ it("ends with the session's own reason when it was over meanwhile", async () => 
   expect(ws().types()).toEqual([]);
 });
 
+it("takes it for an interruption when the server took the page for closed", async () => {
+  await connected();
+  answers[`/sessions/${ID}`] = { status: 200, body: { state: "ENDED", end_reason: "ended_by_controller", end_detail: "connection_lost" } };
+  ws().drop();
+  await pass(1000);
+  expect(state).toMatchObject({ phase: "ended", reason: "connection_lost" });
+
+  await connected();
+  ws().hear("session.ended", { state: "ENDED", reason: "ended_by_controller", detail: "connection_lost" });
+  await settle();
+  expect(state).toMatchObject({ phase: "ended", reason: "connection_lost" });
+});
+
 it("ends at once when this browser was removed or the sign-in is over", async () => {
   await connected();
   answers["/viewer/devices"] = { status: 200, body: { items: [] } };
@@ -281,6 +294,25 @@ it("does not try to save a session that has no picture yet", async () => {
   await settle();
   expect(state).toMatchObject({ phase: "ended", reason: "connection_lost" });
   expect(calls.at(-1)).toMatchObject({ path: `/sessions/${ID}/end`, keepalive: true });
+});
+
+it("a page that is closed also says it in a way that outlives it, and only once", async () => {
+  await connected();
+  session.end(undefined, true);
+  await settle();
+  const ends = () => calls.filter((c) => c.path === `/sessions/${ID}/end`);
+  expect(ends()).toEqual([{ path: `/sessions/${ID}/end`, body: {}, keepalive: true }]);
+  expect(ws().types().filter((t) => t === "session.end")).toHaveLength(1);
+  session.end(undefined, true);
+  await settle();
+  expect(ends()).toHaveLength(1);
+
+  // A person who presses Disconnect has the page still open.
+  calls = [];
+  await connected();
+  session.end();
+  await settle();
+  expect(ends()).toEqual([]);
 });
 
 it("Disconnect works while the server is away, and nothing comes back after it", async () => {

@@ -18,10 +18,14 @@ info:
     each message type is one of the Signal schemas below; the server's tests check every
     message the server sends against them. Messages from the server: hello, session.requested,
     session.authorized, session.state, session.ended, session.revoked, lease.renewed,
-    relay.credentials, error, and the peer's rtc.hello, rtc.offer, rtc.answer and rtc.ice.
+    relay.credentials, error, and the peer's rtc.hello, rtc.offer, rtc.answer, rtc.ice,
+    tunnel.offer and tunnel.answer.
     Messages from an app: session.decision, rtc.hello, rtc.offer, rtc.answer, rtc.ice,
-    rtc.state, session.activity, lease.renew, relay.refresh, session.end. A message is at most
-    65536 bytes.
+    tunnel.offer, tunnel.answer, rtc.state, session.activity, lease.renew, relay.refresh,
+    session.end. A message is at most 65536 bytes.
+
+    A session's data can also go through the server, in a second WebSocket of each end: see
+    /ws/v1/tunnel below, which is not under /api/v1 either.
 servers:
   - url: /api/v1
 security:
@@ -719,7 +723,13 @@ paths:
               additionalProperties: false
               required: [name, public_key]
               properties:
-                name: { type: string, minLength: 1, maxLength: 128 }
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 64
+                  description: >
+                    Spaces at both ends are taken off, and several in a row count as one. A name with characters
+                    that cannot be seen (control characters, marks for the direction of writing) is refused.
                 public_key: { type: string, description: "65-byte uncompressed P-256 point, base64url." }
       responses:
         "201": { description: Registered, content: { application/json: { schema: { $ref: "#/components/schemas/Viewer" } } } }
@@ -1021,6 +1031,45 @@ paths:
         - { $ref: "#/components/parameters/AuditActor" }
       responses:
         "200": { description: CSV, content: { text/csv: { schema: { type: string } } } }
+        default: { $ref: "#/components/responses/Error" }
+
+  /ws/v1/tunnel:
+    servers: [{ url: / }]
+    get:
+      tags: [sessions]
+      operationId: openTunnel
+      summary: A WebSocket that carries a session's data through the server.
+      description: >
+        For the two ends of a session that has a grant (AUTHORIZED, NEGOTIATING, CONNECTED or
+        RECONNECTING). Sign-in is as on /ws/v1: the device token in the Authorization header, with
+        the subprotocol "remvanta.tunnel.v1"; a browser offers "remvanta.tunnel.v1" and
+        "bearer.<device token>", and the server picks the first. The two ends agree on a tunnel with tunnel.offer
+        and tunnel.answer first.
+
+        The server passes each binary message to the other end, unread and in order. A message is at
+        most 40960 bytes. The end that comes first waits for the other; it may send, and the server
+        reads one message until the other is there. There is no queue: a slow reader slows the sender. An
+        end that cannot take a message in 10 seconds is cut. The server sends a ping
+        when nothing else went to an end for 15 seconds, and it must be answered. The ends send no
+        pings of their own: the answer to one would have only 5 seconds to get through behind the
+        messages, and then the connection is cut.
+
+        When one end goes, or opens a connection again, the other is closed too, because every
+        tunnel has keys of its own. Both then begin again with a new offer and a higher n. The
+        server never joins two ends with a different n: the higher one closes the lower one.
+
+        Close codes. 4001: this tunnel is over but the session is not; begin a new one,
+        unless a newer one has begun already. 4002: the session has ended; stop, and do not come back.
+        1008: a message was not binary. 1009: a message was too large. No code (1006): the connection was
+        lost, or could not be closed in time; as 4001, unless session.ended or session.revoked arrives.
+      security: []
+      parameters:
+        - { name: session, in: query, required: true, schema: { $ref: "#/components/schemas/Uuid" } }
+        - { name: n, in: query, required: true, description: "The number of the tunnel, as in tunnel.offer.", schema: { type: integer, format: int64, minimum: 1, maximum: 4294967295 } }
+      responses:
+        "101": { description: "Upgraded to a WebSocket." }
+        "404": { description: "No such session, or this device is not an end of it.", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "409": { description: "INVALID_STATE: the session has no grant, or has ended.", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
         default: { $ref: "#/components/responses/Error" }
 
 components:
@@ -1775,12 +1824,13 @@ components:
         sessions:
           type: object
           additionalProperties: false
-          required: [active, waiting, direct, relay]
+          required: [active, waiting, direct, relay, server]
           properties:
             active: { type: integer, minimum: 0, description: "Sessions with a grant: being set up, connected or reconnecting." }
             waiting: { type: integer, minimum: 0, description: "Requests the host has not answered yet." }
             direct: { type: integer, minimum: 0 }
             relay: { type: integer, minimum: 0 }
+            server: { type: integer, minimum: 0 }
         health:
           type: object
           additionalProperties: false
@@ -1794,8 +1844,8 @@ components:
       enum: [REQUESTED, AWAITING_APPROVAL, AUTHORIZED, NEGOTIATING, CONNECTED, RECONNECTING, ENDED, DECLINED, EXPIRED, FAILED, REVOKED]
     Route:
       type: string
-      enum: [direct, relay, gateway]
-      description: "direct, relay: between two apps. gateway: only in history, from before 0.11.0 (from the browser through the server to a computer reached by RDP or VNC)."
+      enum: [direct, relay, server, gateway]
+      description: "How the data goes, worked out from what the ends report in rtc.state. A session can move from one route to another. server: through /ws/v1/tunnel; the newest report says so. relay: WebRTC through the relay; the newest report is not server, and at least one end says relay. direct: WebRTC from one end to the other; neither says relay. gateway: only in history, from before 0.11.0 (from the browser through the server to a computer reached by RDP or VNC)."
     SessionRequest:
       type: object
       additionalProperties: false
@@ -2030,6 +2080,12 @@ components:
       required: [nonce]
       properties:
         nonce: { type: string, description: "32 random bytes, base64url." }
+        tunnel:
+          type: integer
+          enum: [1]
+          description: >
+            Only from a controller that can take the session through /ws/v1/tunnel. The host offers a tunnel only then.
+            Apps before 0.14.0 ignore it.
     SignalRtcDescription:
       description: rtc.offer and rtc.answer. The server passes it on without reading it.
       type: object
@@ -2046,21 +2102,35 @@ components:
         candidate: { type: string }
         sdp_mid: { type: string }
         sdp_mline_index: { type: integer }
+    SignalTunnelKey:
+      description: >
+        tunnel.offer from the host and tunnel.answer from the controller. The server passes it on without
+        reading it. See docs/security/peer-binding.md.
+      type: object
+      additionalProperties: false
+      required: [n, key, binding]
+      properties:
+        n: { type: integer, format: int64, minimum: 1, maximum: 4294967295, description: "The number of the tunnel: 1, and one more for each new tunnel of the session." }
+        key: { type: string, description: "A fresh P-256 key for this tunnel, 65-byte uncompressed point, base64url." }
+        binding: { $ref: "#/components/schemas/Binding" }
     SignalActivity:
       description: >
         From the host, when a granted capability other than view and control was used, so that
         it is in the audit log (event session.clipboard or session.file, with the direction and
         the size in bytes, never a text or a file name). The data itself goes from device to
         device and is never sent to the server. Refused with NOT_GRANTED when the session was
-        not allowed to do that.
+        not allowed to do that. The host reports each file for itself. When many
+        come at once, or while the server was away, it sends a sum instead, once a second at most, and says in
+        files how many it stands for.
       type: object
       additionalProperties: false
       required: [kind, bytes]
       properties:
         kind: { type: string, enum: [clipboard_to_host, clipboard_from_host, file_to_host, file_from_host] }
         bytes: { type: integer, minimum: 0, description: "How much was passed. Never the content." }
+        files: { type: integer, minimum: 1, description: "Only with the kinds for files: how many files the bytes are the sum of. Left out for one. Servers before 0.14 ignore it." }
     SignalRtcState:
-      description: From an endpoint, about its media connection.
+      description: From an endpoint, about its connection to the other. connected needs a route, and gateway is refused.
       type: object
       additionalProperties: false
       required: [state]

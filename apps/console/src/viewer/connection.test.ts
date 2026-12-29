@@ -38,6 +38,8 @@ const delivered = () => new Promise((r) => realTimeout(r, 30));
 
 beforeEach(() => {
   made = []; seen = []; ended = []; open = [];
+  const kept = new Map<string, string>();
+  vi.stubGlobal("localStorage", { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v), removeItem: (k: string) => void kept.delete(k) });
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date", "performance"] });
   vi.stubGlobal("fetch", async (path: string) => { ended.push(path); return new Response("{}", { status: 200 }); });
 });
@@ -254,6 +256,15 @@ it("does not come back to a computer where somebody pressed Stop meanwhile", asy
   }
 });
 
+it("comes back when the server had taken the page for closed", async () => {
+  vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ state: "ENDED", end_reason: "ended_by_controller", end_detail: "connection_lost" }), { status: 200 }));
+  connect();
+  made[0]!.connect();
+  made[0]!.drop();
+  await pass(0);
+  expect(made.length).toBe(2);
+});
+
 it("gives up when the server says nothing for the whole time", async () => {
   vi.stubGlobal("fetch", () => new Promise(() => {}));
   connect();
@@ -273,6 +284,68 @@ it("goes on while another window controls another computer, until signing out", 
   endInAllTabs("u");
   await delivered();
   expect(made.map((m) => [m.state.phase, m.state.reason])).toEqual([["ended", "signed_out"], ["ended", "signed_out"]]);
+});
+
+it("ends the session of a page that was closed before it asks again, when the server may not have heard of it", async () => {
+  const page = connect();
+  made[0]!.connect();
+  page.end(undefined, true);
+  // Loaded again. The server would say that somebody is connected already.
+  connect();
+  expect(made.length).toBe(1);
+  await pass(0);
+  expect(ended).toEqual(["/api/v1/sessions/s1/end"]);
+  expect(made.length).toBe(2);
+  expect(made[1]).toMatchObject({ again: false, started: 1 });
+
+  // Once is enough, and a session that a person ended is not such a one.
+  made[1]!.connect();
+  open.at(-1)!.end();
+  connect();
+  expect(made.length).toBe(3);
+
+  // A page that was closed while it waited to connect again, one of another computer, and one that is left meanwhile.
+  made[2]!.connect();
+  made[2]!.drop();
+  open.at(-1)!.end(undefined, true);
+  connect("u", "office");
+  expect(made.length).toBe(4);
+  connect().end();
+  await pass(0);
+  expect(made.length).toBe(4);
+});
+
+it("still knows the session of a closed page when it is loaded again twice at once", async () => {
+  const page = connect();
+  made[0]!.connect();
+  page.end(undefined, true);
+  // The first new page goes away before the server has answered it: the browser gives its request up.
+  let lose = () => {};
+  vi.stubGlobal("fetch", (path: string) => { ended.push(path); return new Promise((_, reject) => { lose = () => reject(new TypeError("aborted")); }); });
+  connect().end(undefined, true);
+  lose();
+  await pass(0);
+  // This one hears that it is over already. That is an answer.
+  vi.stubGlobal("fetch", async (path: string) => { ended.push(path); return new Response('{"error":{"code":"NOT_FOUND","message":"no"}}', { status: 404 }); });
+  connect();
+  await pass(0);
+  expect(ended).toEqual(["/api/v1/sessions/s1/end", "/api/v1/sessions/s1/end"]);
+  expect(made.length).toBe(2);
+  connect();
+  expect(made.length).toBe(3);
+});
+
+it("asks all the same when the server does not answer about the closed page", async () => {
+  connect().end(undefined, true);
+  made[0]!.connect();
+  const page = connect();
+  made.at(-1)!.connect();
+  page.end(undefined, true);
+  vi.stubGlobal("fetch", async () => { throw new TypeError("no network"); });
+  const before = made.length;
+  connect();
+  await pass(0);
+  expect(made.length).toBe(before + 1);
 });
 
 it("yields to another tab, also while it waits, and to signing out", async () => {

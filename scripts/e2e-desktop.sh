@@ -85,7 +85,7 @@ docker run -d --name "$NAME" --network "$NAME" --network-alias remvanta.home \
     -e REMVANTA_RELAY_HOST="$NAME" -e REMVANTA_ADMIN_USERNAME=admin -e REMVANTA_ADMIN_PASSWORD="$PASSWORD" "$IMAGE" >/dev/null
 docker run -d --name "$A" --hostname study-pc --network "$NAME" -v remvanta-desktop-target:/target:ro remvanta-desktop-build sh -c '
     mkdir -p /work/shots /work/run && chmod 700 /work/run
-    Xvfb :7 -screen 0 1280x800x24 >/dev/null 2>&1 &
+    Xvfb :7 -screen 0 1280x800x24 >/work/xvfb.log 2>&1 &
     sleep infinity' >/dev/null
 docker cp -q "$WORK/testowner" "$A:/work/testowner"
 docker run -d --name "$B" --network "$NAME" -v remvanta-linux-target:/target:ro remvanta-linux-build sh -c 'mkdir -p /work && sleep infinity' >/dev/null
@@ -104,6 +104,9 @@ owner() { a /work/testowner -state /work/owner.json "$@"; }
 owner -server "$URL" -password "$PASSWORD" setup
 owner allow view control
 
+# shellcheck source=scripts/lib/screen.sh
+. "$ROOT/scripts/lib/screen.sh"
+screen_ready "$A" :7 /work/xvfb.log || fail "the virtual screen did not start"
 # shellcheck source=scripts/lib/app-window.sh
 . "$ROOT/scripts/lib/app-window.sh"
 
@@ -533,6 +536,7 @@ press "$id" /work/page.txt "Back to About" || fail "there is no way back (Back t
 press "$id" /work/page.txt "What's new" || fail "About has no What's new row"
 page "0.3.0 (2026-12-20)" || fail "What's new does not show the changelog"
 a grep -q "Nothing yet" /work/page.txt && fail "What's new shows the empty Unreleased part"
+page 'control "Closing port 3478, opens in your browser"' || fail "What's new does not show a link to the docs as a link"
 press "$id" /work/page.txt "Back to About" || fail "there is no way back (Back to About)"
 press "$id" /work/page.txt "Back to Settings" || fail "there is no way back (Back to Settings)"
 sleep 1

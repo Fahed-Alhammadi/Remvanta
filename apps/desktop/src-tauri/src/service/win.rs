@@ -19,7 +19,7 @@ use windows_sys::Win32::Security::Authorization::{
 };
 use windows_sys::Win32::Security::{
     CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    SECURITY_ATTRIBUTES, SecurityImpersonation, SetTokenInformation, TokenPrimary, TokenSessionId,
+    SECURITY_ATTRIBUTES, SecurityImpersonation, SetTokenInformation, TokenPrimary, TokenSessionId, TokenUIAccess,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateDirectoryW, FILE_FLAG_FIRST_PIPE_INSTANCE, GetFileVersionInfoSizeW, GetFileVersionInfoW, PIPE_ACCESS_DUPLEX, VS_FIXEDFILEINFO,
@@ -43,6 +43,7 @@ use windows_sys::Win32::System::Services::{
     SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS, SERVICE_RUNNING, SERVICE_START_PENDING, SERVICE_STATUS, SERVICE_STATUS_HANDLE,
     SERVICE_STOP_PENDING, SERVICE_STOPPED, SERVICE_TABLE_ENTRYW, SERVICE_WIN32_OWN_PROCESS, SetServiceStatus, StartServiceCtrlDispatcherW,
 };
+use windows_sys::Win32::System::Shutdown::LockWorkStation;
 use windows_sys::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateEventW, CreateProcessAsUserW, GetCurrentProcess, GetCurrentProcessId, OpenEventW,
     OpenProcess, OpenProcessToken, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
@@ -769,6 +770,22 @@ fn serve_sas() {
     });
 }
 
+// ---------------------------------------------------------------- Windows+L
+
+/// Locks the session this helper runs in. Only a person's own desktop can be locked: at the lock and sign-in
+/// screens, or with a question for an administrator in front, nothing happens.
+fn lock_screen() {
+    if !own_desk_in_front() {
+        return remvanta_engine::note("helper: Windows+L did nothing, nobody's own desktop is in front");
+    }
+    // SAFETY: no arguments. It only asks: Windows locks a moment later.
+    if unsafe { LockWorkStation() } == 0 {
+        // SAFETY: it reads this thread's last error.
+        return remvanta_engine::note(&format!("helper: Windows does not lock the screen ({})", unsafe { GetLastError() }));
+    }
+    remvanta_engine::note("helper: Windows was asked to lock the screen");
+}
+
 // ---------------------------------------------------------------- the service's own updates
 
 /// A new version that is ready to be tried: its number and its program.
@@ -1055,6 +1072,12 @@ fn start_helper(session: u32) -> Result<Helper, String> {
             return Err(format!("CreateRestrictedToken {error}"));
         }
         let copy = lean;
+        // Else Windows' own pages over the whole screen (an offer after a restart, all windows side by side)
+        // would stand above the banner, and nobody at the PC could see or end the connection there.
+        let above = 1u32;
+        if SetTokenInformation(copy, TokenUIAccess, &above as *const u32 as *const _, 4) == 0 {
+            remvanta_engine::note(&format!("service: the banner cannot stand above Windows' own pages ({})", GetLastError()));
+        }
         let mut startup: STARTUPINFOW = std::mem::zeroed();
         startup.cb = size_of::<STARTUPINFOW>() as u32;
         startup.lpDesktop = desktop.as_mut_ptr();
@@ -1584,6 +1607,10 @@ impl host::Seat for Desk {
         self.banner.clicked()
     }
 
+    fn banner_unseen(&self) -> bool {
+        self.banner.unseen()
+    }
+
     fn own_desk(&self) -> bool {
         own_desk_in_front()
     }
@@ -1602,6 +1629,7 @@ fn helper() -> i32 {
     }
     let folder = state_dir();
     remvanta_engine::on_secure_attention(ask_for_sas);
+    remvanta_engine::on_lock(lock_screen);
     // The clipboard is the signed-in person's. At the lock and sign-in screens it stays shut:
     // whoever connects then has not shown that they are that person.
     remvanta_engine::set_clipboard_gate(own_desk_in_front);

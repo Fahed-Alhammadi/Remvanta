@@ -1,3 +1,6 @@
+/** What a browser takes as the sign of a person who may hear something. */
+export const gestures = ["pointerup", "click", "keydown"] as const;
+
 /**
  * Plays what a computer sends, with its sound when `sound` is on.
  *
@@ -8,9 +11,8 @@
  */
 export function play(video: HTMLVideoElement, sound: boolean, hushed: (waits: boolean) => void): () => void {
   let here = true;
-  const events = ["pointerup", "click", "keydown"] as const;
   const listen = (on: boolean) => {
-    for (const type of events) {
+    for (const type of gestures) {
       if (on) window.addEventListener(type, loud, true); else window.removeEventListener(type, loud, true);
     }
   };

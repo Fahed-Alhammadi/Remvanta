@@ -18,9 +18,13 @@ updates:
     schedule: { interval: weekly, day: monday }
     open-pull-requests-limit: 5
     commit-message: { prefix: "Core deps" }
+    # libwebrtc for Linux and Windows holds OpenH264 too, and on all systems Opus, and the linker takes
+    # ours for both. So each of these comes on its own, never in the group. OpenH264: compare the headers
+    # in codec/api/wels of the two before merging (core/Cargo.toml says how).
     groups:
       cargo-minor:
         update-types: [minor, patch]
+        exclude-patterns: [openh264, openh264-sys2, opus, opusic-sys, libwebrtc, webrtc-sys]
 
   # The image the core is built and tested in on Linux
   - package-ecosystem: docker
@@ -61,9 +65,13 @@ updates:
     schedule: { interval: weekly, day: monday }
     open-pull-requests-limit: 5
     commit-message: { prefix: "Desktop deps" }
+    # libwebrtc for Linux and Windows holds OpenH264 too, and on all systems Opus, and the linker takes
+    # ours for both. So each of these comes on its own, never in the group. OpenH264: compare the headers
+    # in codec/api/wels of the two before merging (core/Cargo.toml says how).
     groups:
       desktop-cargo-minor:
         update-types: [minor, patch]
+        exclude-patterns: [openh264, openh264-sys2, opus, opusic-sys, libwebrtc, webrtc-sys]
   - package-ecosystem: npm
     directory: /apps/desktop
     schedule: { interval: weekly, day: monday }

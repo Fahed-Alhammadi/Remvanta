@@ -28,7 +28,7 @@ const (
 func cleanName(name string) (string, bool) {
 	name = strings.Join(strings.Fields(name), " ")
 	for _, c := range name {
-		if c < ' ' || c == 0x7f || c >= 0x80 && c < 0xa0 || c >= 0x200b && c <= 0x200f || c >= 0x202a && c <= 0x202e || c >= 0x2060 && c <= 0x2069 || c == 0xfeff {
+		if c < ' ' || c == 0x7f || c >= 0x80 && c < 0xa0 || c == 0x61c || c >= 0x200b && c <= 0x200f || c >= 0x202a && c <= 0x202e || c >= 0x2060 && c <= 0x2069 || c == 0xfeff {
 			return "", false
 		}
 	}

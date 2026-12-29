@@ -133,6 +133,16 @@ pub struct RtcDescription {
     pub binding: Binding,
 }
 
+/// The payload of `tunnel.offer` and `tunnel.answer`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TunnelDescription {
+    /// Which tunnel of the session this is, from 1.
+    pub n: u32,
+    /// The sender's key for this tunnel alone.
+    pub key: String,
+    pub binding: Binding,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RtcIce {
     pub candidate: String,

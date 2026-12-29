@@ -36,6 +36,7 @@ type overview struct {
 		Waiting int `json:"waiting"`
 		Direct  int `json:"direct"`
 		Relay   int `json:"relay"`
+		Server  int `json:"server"`
 	} `json:"sessions"`
 	Health *health `json:"health,omitempty"`
 }
@@ -81,9 +82,10 @@ func (s *Server) getOverview(q *request) error {
 			count(*) FILTER (WHERE s.state IN ('AUTHORIZED','NEGOTIATING','CONNECTED','RECONNECTING')),
 			count(*) FILTER (WHERE s.state IN ('REQUESTED','AWAITING_APPROVAL')),
 			count(*) FILTER (WHERE s.state IN ('CONNECTED','RECONNECTING') AND s.route = 'direct'),
-			count(*) FILTER (WHERE s.state IN ('CONNECTED','RECONNECTING') AND s.route = 'relay')
+			count(*) FILTER (WHERE s.state IN ('CONNECTED','RECONNECTING') AND s.route = 'relay'),
+			count(*) FILTER (WHERE s.state IN ('CONNECTED','RECONNECTING') AND s.route = 'server')
 		FROM sessions s WHERE s.tenant_id=$1 AND s.active AND ($2 OR s.user_id=$3)`,
-		s.tenantID, sessionVisible(role), q.sess.User.ID).Scan(&o.Sessions.Active, &o.Sessions.Waiting, &o.Sessions.Direct, &o.Sessions.Relay); err != nil {
+		s.tenantID, sessionVisible(role), q.sess.User.ID).Scan(&o.Sessions.Active, &o.Sessions.Waiting, &o.Sessions.Direct, &o.Sessions.Relay, &o.Sessions.Server); err != nil {
 		return err
 	}
 	if role == "owner" || role == "admin" {

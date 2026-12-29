@@ -37,10 +37,13 @@ a() { docker exec -e DISPLAY=:7 "$A" "$@"; }
 
 docker run -d --name "$A" --network none -v remvanta-desktop-target:/target:ro remvanta-desktop-build sh -c '
     mkdir -p /work/shots /work/run && chmod 700 /work/run
-    Xvfb :7 -screen 0 1280x800x24 >/dev/null 2>&1 &
+    Xvfb :7 -screen 0 1280x800x24 >/work/xvfb.log 2>&1 &
     sleep infinity' >/dev/null
 a test -x "$APP" || fail "the desktop app is missing: run apps/desktop/build.sh"
 docker cp -q "$ROOT/scripts/lib/tray-stand-in.py" "$A:/work/tray.py"
+# shellcheck source=scripts/lib/screen.sh
+. "$ROOT/scripts/lib/screen.sh"
+screen_ready "$A" :7 /work/xvfb.log || fail "the virtual screen did not start"
 # shellcheck source=scripts/lib/app-window.sh
 . "$ROOT/scripts/lib/app-window.sh"
 BUS=$(a sh -c 'dbus-daemon --session --fork --print-address' | head -1)
