@@ -111,6 +111,8 @@ from test programs with a drawn picture, in Chrome and Firefox, on a line that a
 - Tested in Chromium, Chrome and Firefox by scripts, mostly against test agents. The browser keeps its
   key in its storage; clearing the site data registers that browser again. With an app older than 0.3.0 on
   the computer, a browser can only watch.
+- **The page notices when it shows the computer it runs on.** A browser does not know which computer that is. So for the first seconds of a session a few black and white stripes stand at the bottom left, and
+  the page looks for them in the picture. It does not notice when the computer shows another of its screens. Which computer it was is kept in the browser, for a warning before the next connection.
 - Connecting to a computer needs the web page on HTTPS or localhost.
   Remvanta makes no certificate itself: see [HTTPS with a reverse proxy](guides/https.md).
 - "Keys" has Ctrl+Alt+Del for a Windows computer only when the Remvanta service runs there. Windows

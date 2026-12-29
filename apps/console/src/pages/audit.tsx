@@ -13,7 +13,7 @@ const events = [
   "viewer.registered", "session.requested", "session.unattended", "session.approved", "session.clipboard", "session.file", "session.declined", "session.connected", "session.ended", "session.expired", "session.failed", "session.revoked",
   "device.enrolled", "device.updated", "device.revoked", "device.left", "enrollment.created",
   "group.created", "group.updated", "group.deleted", "group.members_changed", "policy.created", "policy.updated",
-  "user.invited", "user.invitation_accepted", "user.updated", "audit.exported", "owner.created", "owner.reset_link", "owner.reset",
+  "user.invited", "user.invitation_accepted", "user.updated", "audit.exported", "backup.created", "backup.deleted", "owner.created", "owner.reset_link", "owner.reset",
 ];
 const ranges: [string, string][] = [["today", "Today"], ["7d", "Last 7 days"], ["30d", "Last 30 days"], ["all", "All time"]];
 const outcomes = { success: ["success", "check", "Success"], failure: ["danger", "failed", "Failed"], denied: ["warning", "alert", "Denied"] } as const;

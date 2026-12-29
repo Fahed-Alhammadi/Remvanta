@@ -94,13 +94,14 @@ if (SIGN_IN) {
 await screen.getByRole("button", { name: "Get files" }).click({ timeout: 60000 });
 const files = screen.getByRole("region", { name: "Files" });
 const banner = files.locator(".banner");
-const path = files.locator(".files-path bdi");
+// The folder that is open is the last of its path, and says all of it.
+const path = files.locator(".files-crumb.current");
 await path.or(banner).first().waitFor({ timeout: 30000 });
 if (await banner.count()) {
   console.log("shut");
   console.error(await banner.textContent());
 } else {
-  console.log(`home ${await path.textContent()}`);
+  console.log(`home ${await path.getAttribute("title")}`);
   const pick = files.locator("input[type=file]:not([data-folder])");
   await pick.setInputFiles([{ name: "from-browser.txt", mimeType: "", buffer: Buffer.from("hello from far") }]);
   await files.getByText("On that computer", { exact: true }).waitFor({ timeout: 20000 });
@@ -111,7 +112,7 @@ if (await banner.count()) {
   const go = async (folder) => {
     const windows = /^[A-Z]:\\/.test(folder);
     const [top, rest] = windows ? [folder.slice(0, 3), folder.slice(3)] : ["/", folder];
-    await files.locator(".filters").getByRole("button", { name: top, exact: true }).click();
+    await files.locator(".files-places").getByRole("button", { name: top, exact: true }).click();
     await page.waitForTimeout(700);
     for (const name of rest.split(windows ? "\\" : "/").filter(Boolean)) {
       await files.locator(".files-list").getByRole("button", { name, exact: true }).click();

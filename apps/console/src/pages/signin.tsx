@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { api } from "../api";
 import type { AuthState, ServerInfo } from "../api";
-import { Mark } from "../icons";
+import { Icon, Mark } from "../icons";
 import { navigate, useTitle } from "../router";
 import { passkeysAvailable, getPasskey } from "../passkey";
 import type { PasskeyOptions } from "../api";
@@ -26,9 +26,30 @@ function AuthCard({ info, title, children, wide }: { info?: ServerInfo; title: s
 }
 
 /** For whoever lost the password or the second step. The owner's command replaces both. */
+/** What Remvanta does, beside the sign-in. Nothing here is about this server. */
+const promises: [icon: string, tone: string, title: string, text: string][] = [
+  ["monitor", "blue", "Add it once", "Then nobody has to be there"],
+  ["lock", "green", "Encrypted", "Your server cannot read it"],
+  ["activity", "purple", "One port", "443, or direct if possible"],
+  ["folder", "amber", "More than video", "Files, clipboard and sound"],
+];
+
+const Brand = () => (
+  <div className="auth-brand">
+    <Mark size={38} />
+    <span className="brand-text">
+      <span className="brand-name-shell">Remvanta</span>
+      <span className="brand-sub">Self-hosted remote desktop</span>
+    </span>
+  </div>
+);
+
 function WayBackIn() {
   return (
-    <p className="auth-foot">Lost your password or your second step? Ask an owner of this server to invite you again. If you are the owner, run "<span className="mono">docker exec remvanta remvanta reset-owner</span>" on the server.</p>
+    <details className="auth-help">
+      <summary>Lost your password or your second step?</summary>
+      <p>Ask an owner of this server to invite you again. If you are the owner, run "<span className="mono">docker exec remvanta remvanta reset-owner</span>" on the server.</p>
+    </details>
   );
 }
 
@@ -50,22 +71,52 @@ export function SignIn({ info, onState }: { info: ServerInfo; onState: (s: AuthS
     });
     setWithPasskey(false);
   };
+  useTitle("Sign in");
   return (
-    <AuthCard info={info} title="Sign in">
-      <form onSubmit={submit}>
-        <FormError error={error} />
-        <Field label="Username or email">
-          <input className="input" value={identifier} onChange={(e) => setIdentifier(e.target.value)} autoComplete="username" autoCapitalize="none" spellCheck={false} required autoFocus />
-        </Field>
-        <Field label="Password">
-          <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
-        </Field>
-        <Button variant="primary" type="submit" busy={busy && !withPasskey} disabled={!identifier || !password || busy}>Sign in</Button>
-        {passkeysAvailable() && <Button icon="lock" busy={withPasskey} disabled={busy} onClick={() => void passkey()}>Use a passkey</Button>}
-      </form>
-      {info.sends_email && <Forgot identifier={identifier} />}
-      <WayBackIn />
-    </AuthCard>
+    <main className="auth">
+      <div className="auth-split">
+        <div className="auth-hero">
+          <Brand />
+          <div className="auth-hero-title">
+            Reach. Control.
+            <span>Anywhere, privately.</span>
+          </div>
+          <p className="muted">Your own Mac, Windows and Linux computers in your browser, through the server you run.</p>
+          <ul className="auth-hero-grid">
+            {promises.map(([icon, tone, title, text]) => (
+              <li key={title} className="auth-mini">
+                <span className="auth-mini-head"><span className={`squircle sm ${tone}`}><Icon name={icon} size={15} /></span>{title}</span>
+                <span className="muted small">{text}</span>
+              </li>
+            ))}
+          </ul>
+          <div className="auth-hero-foot">
+            <span>Runs on your own server</span>
+            <span className="num">Version {info.version}</span>
+          </div>
+        </div>
+        <div className="auth-form-pane">
+          <Brand />
+          <div>
+            <h1>Sign in</h1>
+            <p className="muted">{info.organization}</p>
+          </div>
+          <form onSubmit={submit}>
+            <FormError error={error} />
+            <Field label="Username or email">
+              <input className="input" value={identifier} onChange={(e) => setIdentifier(e.target.value)} autoComplete="username" autoCapitalize="none" spellCheck={false} required autoFocus />
+            </Field>
+            <Field label="Password">
+              <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required />
+            </Field>
+            <Button variant="primary" type="submit" busy={busy && !withPasskey} disabled={!identifier || !password || busy}>Sign in</Button>
+            {passkeysAvailable() && <Button icon="lock" busy={withPasskey} disabled={busy} onClick={() => void passkey()}>Use a passkey</Button>}
+          </form>
+          {info.sends_email && <Forgot identifier={identifier} />}
+          <WayBackIn />
+        </div>
+      </div>
+    </main>
   );
 }
 

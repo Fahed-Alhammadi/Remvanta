@@ -423,3 +423,74 @@ it("one click turns the sound on for both ways, and a move between them asks for
   expect(play.mock.calls.length).toBe(plays + 1);
   play.mockRestore();
 });
+
+it("says so when a computer shows this very page, and the next time before it connects", async () => {
+  const { Reach } = await import("./reach");
+  // The picture that comes has the stripes that the page drew a moment ago, 4 points each.
+  let marks: number[] = [];
+  const context2d = {
+    drawImage() { marks = [...box.querySelectorAll<HTMLElement>(".mirror-marks i")].map((i) => parseInt(i.style.width) / 5); },
+    getImageData(_x: number, _y: number, width: number, height: number) {
+      const data = new Uint8ClampedArray(width * height * 4).fill(255);
+      let x = 16;
+      marks.forEach((w, i) => { if (i % 2 === 0) for (let y = 0; y < 6; y++) data.fill(0, (y * width + x) * 4, (y * width + x + w * 4) * 4); x += w * 4; });
+      return { data, width, height };
+    },
+  };
+  Object.assign(HTMLDialogElement.prototype, { showModal(this: HTMLDialogElement) { this.open = true; }, close(this: HTMLDialogElement) { this.open = false; } });
+  const real = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = (() => context2d) as unknown as typeof real;
+  vi.useFakeTimers();
+  try {
+    await act(async () => { made.at(-1)!.tell({ id: "s", phase: "connected", control: true, trust: "verified", route: "server", picture: "canvas" }); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+    expect(box.textContent).not.toContain("the computer you are using now");
+    await act(async () => { await vi.advanceTimersByTimeAsync(450); });
+    expect(box.textContent).toContain("This is the computer you are using now");
+    expect(box.querySelector(".mirror-marks")).toBeNull();
+    await act(async () => [...box.querySelectorAll("button")].filter((b) => b.textContent === "Disconnect").at(-1)!.click());
+    expect(made.at(-1)!.ended).toBe("ended_by_controller");
+  } finally {
+    HTMLCanvasElement.prototype.getContext = real;
+    vi.useRealTimers();
+  }
+  const before = made.length;
+  vi.stubGlobal("fetch", async () => new Response(JSON.stringify(device), { headers: { "Content-Type": "application/json" } }));
+  await act(async () => root.render(<Session.Provider value={context}><Reach id="d" /></Session.Provider>));
+  await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+  expect(box.querySelector("h2")!.textContent).toBe("Den PC is the computer you are using now");
+  expect(made.length).toBe(before);
+  await act(async () => button("Connect anyway")!.click());
+  expect(made.length).toBe(before + 1);
+});
+
+it("another computer is not taken for this one", async () => {
+  const real = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = (() => ({ drawImage() {}, getImageData: (_x: number, _y: number, width: number, height: number) => ({ data: new Uint8ClampedArray(width * height * 4).fill(255), width, height }) })) as unknown as typeof real;
+  vi.useFakeTimers();
+  try {
+    await act(async () => { made.at(-1)!.tell({ id: "s", phase: "connected", control: true, trust: "verified", route: "server", picture: "canvas" }); });
+    expect(box.querySelector(".mirror-marks")).not.toBeNull();
+    // It was remembered as this one. Out of sight the page cannot be in any picture, and that says nothing.
+    localStorage.setItem("remvanta.this-computer", "d");
+    const sight = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(localStorage.getItem("remvanta.this-computer")).toBe("d");
+    sight.mockReturnValue("visible");
+    await act(async () => { await vi.advanceTimersByTimeAsync(11_000); });
+    expect(localStorage.getItem("remvanta.this-computer")).toBeNull();
+    sight.mockRestore();
+    // The stripes go again.
+    expect(box.querySelector(".mirror-marks")).toBeNull();
+    expect(box.textContent).not.toContain("the computer you are using now");
+  } finally {
+    HTMLCanvasElement.prototype.getContext = real;
+    vi.useRealTimers();
+  }
+});
+
+it("says that something refused the connection, when a firewall in front of the server did", async () => {
+  await act(async () => made[0]!.tell({ phase: "ended", refusal: "BAD_RESPONSE", message: "Something in front of your server refused this (answer 403). Look at your reverse proxy or its firewall." }));
+  expect(box.querySelector("h2")!.textContent).toBe("The connection was refused");
+  expect(box.textContent).toContain("answer 403");
+});

@@ -2,8 +2,26 @@
 
 Newest first.
 
-## Unreleased
+## 0.15.0 (2026-12-29)
 
+**A new look in light and dark, and three things that did not work: the picture of yourself behind a firewall, the email settings, and deleting backups.**
+
+New:
+
+- **A new look** for the web page and the app: glass panels in Daylight and Midnight, with a switch at the bottom left. "System" is still there, on the Account page.
+- The overview says in one line how things stand, and the bar at the top says when your server does not answer.
+- The folders above the open one can be clicked in the files of a computer.
+- **Owners and admins can delete backups** under Settings, Backups.
+- **The page notices when you connect to the computer you sit at,** where you would see your own screen in itself without end. It says so, and the next time already before it connects.
+
+Fixed:
+
+- Adding a picture of yourself failed when a reverse proxy with a firewall (OWASP's rules) stood in front of the server. When something in front of the server refuses a request, the page now says so.
+- Settings, Email showed only the mail server until something was typed there. All fields are there now, and the sender has one for the name and one for the address. What is typed without a mail server is no longer thrown away without a word.
+
+Changed:
+
+- Quitting the app on a computer with the Remvanta service now says plainly that people can still connect, and how to stop that.
 - The Linux package is made with fixed tools whose sums are checked. The first part of the AppImage was fetched anew for each build from an address whose file can change.
 
 ## 0.14.0 (2026-12-29)

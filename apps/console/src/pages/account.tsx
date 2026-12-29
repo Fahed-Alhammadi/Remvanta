@@ -2,7 +2,8 @@ import { useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { api } from "../api";
 import type { AppSignIn, Passkey, PasskeyOptions, User, Viewer } from "../api";
-import { Avatar, squarePicture } from "../avatar";
+import { setAppearance, useAppearance } from "../appearance";
+import { Avatar, asJSON, squarePicture } from "../avatar";
 import { dateTime, relativeTime } from "../format";
 import { useLoad } from "../hooks";
 import { createPasskey, passkeysAvailable } from "../passkey";
@@ -10,34 +11,11 @@ import { displayName, roleNames, useSession } from "../session";
 import { Badge, Button, Confirm, Dialog, Field, FormError, PageHead, Segmented, useAction, useToast } from "../ui";
 import { TotpSetup } from "./signin";
 
-type Appearance = "system" | "light" | "dark";
-const key = "remvanta.appearance";
-
-function readAppearance(): Appearance {
-  try {
-    const v = localStorage.getItem(key);
-    return v === "light" || v === "dark" ? v : "system";
-  } catch {
-    return "system";
-  }
-}
-
 export function Account() {
   const { user, signOut, refresh } = useSession();
   const toast = useToast();
-  const [appearance, setAppearance] = useState<Appearance>(readAppearance);
+  const appearance = useAppearance();
   const [totp, setTotp] = useState(false);
-  const choose = (v: Appearance) => {
-    setAppearance(v);
-    if (v === "system") delete document.documentElement.dataset.theme;
-    else document.documentElement.dataset.theme = v;
-    try {
-      if (v === "system") localStorage.removeItem(key);
-      else localStorage.setItem(key, v);
-    } catch {
-      // Private browsing: the choice lasts until the tab closes.
-    }
-  };
   return (
     <>
       <PageHead title="Account" sub="Your own sign-in and how the console looks on this browser.">
@@ -55,7 +33,7 @@ export function Account() {
       <section className="panel" aria-labelledby="appearance">
         <div className="panel-head"><h2 id="appearance">Appearance</h2></div>
         <div className="panel-body stack-sm">
-          <div><Segmented label="Appearance" value={appearance} onChange={choose} options={[["system", "System"], ["light", "Light"], ["dark", "Dark"]]} /></div>
+          <div><Segmented label="Appearance" value={appearance} onChange={setAppearance} options={[["system", "System"], ["light", "Daylight"], ["dark", "Midnight"]]} /></div>
           <p className="muted small">System follows this computer's light or dark setting.</p>
         </div>
       </section>
@@ -110,7 +88,7 @@ function Profile() {
     } catch (e) {
       return setUnreadable((e as Error).message);
     }
-    if (await picture.run(async () => { await api.put("/account/picture", small); await refresh(); })) toast("Picture saved");
+    if (await picture.run(async () => { await api.put("/account/picture", await asJSON(small)); await refresh(); })) toast("Picture saved");
   };
   const removePicture = async () => {
     if (await picture.run(async () => { await api.delete("/account/picture"); await refresh(); })) toast("Picture removed");

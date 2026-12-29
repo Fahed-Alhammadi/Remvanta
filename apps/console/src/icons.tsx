@@ -5,6 +5,9 @@ const shapes: Record<string, ReactNode> = {
   overview: <><rect x="3.5" y="3.5" width="7" height="9" rx="1.5" /><rect x="13.5" y="3.5" width="7" height="5" rx="1.5" /><rect x="13.5" y="11.5" width="7" height="9" rx="1.5" /><rect x="3.5" y="15.5" width="7" height="5" rx="1.5" /></>,
   monitor: <><rect x="3" y="4.5" width="18" height="12" rx="2" /><path d="M9 20h6M12 16.5V20" /></>,
   laptop: <><rect x="5" y="5" width="14" height="10" rx="1.5" /><path d="M2.5 18.5h19" /></>,
+  windows: <><rect x="3.5" y="3.5" width="7.5" height="7.5" rx="1" /><rect x="13" y="3.5" width="7.5" height="7.5" rx="1" /><rect x="3.5" y="13" width="7.5" height="7.5" rx="1" /><rect x="13" y="13" width="7.5" height="7.5" rx="1" /></>,
+  apple: <><path d="M12 6.8c-1.8-1-3.8-.5-5 .8-1.4 1.5-1.5 4.4-.5 7.2.9 2.5 2.4 4.7 4 4.7.8 0 1.2-.5 2.1-.5s1.2.5 2 .5c1.5 0 2.9-2 3.8-4.2-2.2-.9-2.8-3.8-1.2-5.5.4-.5 1-.9 1.6-1.1-1-1.3-2.5-2.1-4.1-2-1 0-1.9.4-2.7.1Z" /><path d="M13.8 3.2c-.8.7-1.4 1.8-1.3 2.9 1.1.1 2.2-.5 2.9-1.3.7-.8 1.2-1.8 1.1-2.8-1 .1-2 .5-2.7 1.2Z" /></>,
+  linux: <><rect x="3.5" y="4.5" width="17" height="15" rx="2.5" /><path d="m8 10 3 2.5-3 2.5M13 15h3.5" /></>,
   layers: <><path d="M12 3.5 3.5 8l8.5 4.5L20.5 8 12 3.5Z" /><path d="m3.5 12 8.5 4.5 8.5-4.5M3.5 16l8.5 4.5 8.5-4.5" /></>,
   activity: <path d="M3 12h4l2.5-7 5 14 2.5-7h4" />,
   users: <><circle cx="9" cy="8.5" r="3.5" /><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6M16 5.3a3.5 3.5 0 0 1 0 6.4M18.5 14.6c1.9.8 3 2.6 3 5.4" /></>,
@@ -38,6 +41,13 @@ const shapes: Record<string, ReactNode> = {
   menu: <path d="M4 7h16M4 12h16M4 17h16" />,
   server: <><rect x="4" y="4" width="16" height="6.5" rx="1.5" /><rect x="4" y="13.5" width="16" height="6.5" rx="1.5" /><path d="M7.5 7.2v.1M7.5 16.7v.1" /></>,
   revoke: <><path d="M12 3 4.5 6v5.5c0 4.6 3 8 7.5 9.5 4.5-1.5 7.5-4.9 7.5-9.5V6L12 3Z" /><path d="m9.5 9.5 5 5M14.5 9.5l-5 5" /></>,
+  volume: <><path d="M11 5.5 6.5 9H4a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1h2.5L11 18.5V5.5Z" /><path d="M15 9.2a4 4 0 0 1 0 5.6M17.8 6.8a7.5 7.5 0 0 1 0 10.4" /></>,
+  "volume-off": <><path d="M11 5.5 6.5 9H4a1 1 0 0 0-1 1v4a1 1 0 0 0 1 1h2.5L11 18.5V5.5Z" /><path d="m15.5 9.5 5 5M20.5 9.5l-5 5" /></>,
+  fullscreen: <path d="M8.5 4.5H5.5a1 1 0 0 0-1 1v3M15.5 4.5h3a1 1 0 0 1 1 1v3M8.5 19.5H5.5a1 1 0 0 1-1-1v-3M15.5 19.5h3a1 1 0 0 0 1-1v-3" />,
+  "exit-fullscreen": <path d="M4.5 8.5h3a1 1 0 0 0 1-1v-3M19.5 8.5h-3a1 1 0 0 1-1-1v-3M4.5 15.5h3a1 1 0 0 1 1 1v3M19.5 15.5h-3a1 1 0 0 0-1 1v3" />,
+  "arrow-up-right": <path d="M7 17 17 7M9 7h8v8" />,
+  sun: <><circle cx="12" cy="12" r="4" /><path d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6" /></>,
+  moon: <path d="M20 14.8A8.5 8.5 0 0 1 9.2 4a8.5 8.5 0 1 0 10.8 10.8Z" />,
 };
 
 export type IconName = keyof typeof shapes;

@@ -1,5 +1,5 @@
 // Shared pieces of the console: buttons, badges, dialogs, tables' empty and loading states.
-import { cloneElement, createContext, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
+import { cloneElement, createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { ButtonHTMLAttributes, FormEvent, MouseEvent, ReactElement, ReactNode } from "react";
 import { ApiError } from "./api";
 import type { DeviceStatus, Session, SessionState } from "./api";
@@ -254,13 +254,30 @@ export interface MenuItem { label: string; icon?: string; danger?: boolean; disa
 export function Menu({ label, items }: { label: string; items: MenuItem[] }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => {
+  const list = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
     if (!open) return;
+    /** Beside its button, also when the page moves. Above it where there is no room below. */
+    const place = () => {
+      const [button, menu] = [ref.current?.getBoundingClientRect(), list.current];
+      if (!button || !menu) return;
+      menu.style.right = `${document.documentElement.clientWidth - button.right}px`;
+      const top = button.bottom + 6;
+      menu.style.top = `${top + menu.offsetHeight > window.innerHeight - 8 ? Math.max(8, button.top - 6 - menu.offsetHeight) : top}px`;
+    };
     const away = (e: Event) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
     const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    // An older browser has none: then it stands where it is, above what is around it (app.css).
+    list.current?.showPopover?.();
+    place();
     document.addEventListener("pointerdown", away);
     document.addEventListener("keydown", esc);
-    return () => { document.removeEventListener("pointerdown", away); document.removeEventListener("keydown", esc); };
+    window.addEventListener("scroll", place, true);
+    window.addEventListener("resize", place);
+    return () => {
+      document.removeEventListener("pointerdown", away); document.removeEventListener("keydown", esc);
+      window.removeEventListener("scroll", place, true); window.removeEventListener("resize", place);
+    };
   }, [open]);
   return (
     <div className="menu" ref={ref}>
@@ -268,7 +285,7 @@ export function Menu({ label, items }: { label: string; items: MenuItem[] }) {
         <Icon name="more" />
       </button>
       {open && (
-        <div className="menu-list" role="menu">
+        <div className="menu-list" role="menu" popover="manual" ref={list}>
           {items.map((item) => (
             <button key={item.label} type="button" role="menuitem" className={item.danger ? "danger" : undefined} disabled={!!item.disabled}
               title={item.disabled || undefined} onClick={() => { setOpen(false); item.onSelect(); }}>

@@ -49,6 +49,11 @@ describe("the server client", () => {
     expect(down.code).toBe("UNREACHABLE");
     const html = await failure(request("GET", "/me", undefined, {}, async () => new Response("<html>", { status: 502 })));
     expect(html.code).toBe("BAD_RESPONSE");
+    // A firewall in front of the server answers with a page of its own.
+    const refused = await failure(request("PUT", "/account/picture", {}, {}, async () => new Response("<html>", { status: 403 })));
+    // Some proxies answer so while the server is away.
+    expect((await failure(request("GET", "/me", undefined, {}, async () => new Response("<html>", { status: 404 })))).message).toContain("Check that the server is running");
+    expect([refused.code, refused.message]).toEqual(["BAD_RESPONSE", "Something in front of your server refused this (answer 403). Look at your reverse proxy or its firewall."]);
     expect(await request("POST", "/auth/logout", {}, {}, answer(204))).toBeUndefined();
   });
 

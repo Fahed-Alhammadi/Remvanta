@@ -357,6 +357,44 @@ func (s *Server) createBackup(q *request) error {
 	return errors.New("the backup was written but cannot be found")
 }
 
+// deleteBackup removes one backup file for good. Only a name that this server gives a backup is taken, so
+// nothing else in the data folder can be reached with it.
+func (s *Server) deleteBackup(q *request) error {
+	if err := q.requireRecent(); err != nil {
+		return err
+	}
+	name := q.r.PathValue("name")
+	m := backupName.FindStringSubmatch(name)
+	if m == nil {
+		return errNotFound
+	}
+	s.backupMu.Lock()
+	defer s.backupMu.Unlock()
+	path := filepath.Join(backupDir(s.cfg.DataDir), name)
+	if info, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) || err == nil && !info.Mode().IsRegular() {
+		return errNotFound
+	} else if err != nil {
+		return err
+	}
+	// First under a name that no list shows, so that it can come back when the line in the audit log is not kept.
+	aside := filepath.Join(backupDir(s.cfg.DataDir), ".deleted-"+name)
+	if err := os.Rename(path, aside); err != nil {
+		return err
+	}
+	if err := s.tx(q.ctx(), func(tx pgx.Tx) error {
+		if err := q.stillSignedIn(tx); err != nil {
+			return err
+		}
+		return s.audit(q.ctx(), tx, q.auditAs(auditEntry{Event: "backup.deleted", Metadata: map[string]string{"file": name, "kind": m[1]}}))
+	}); err != nil {
+		return errors.Join(err, os.Rename(aside, path))
+	}
+	if err := os.Remove(aside); err != nil {
+		return err
+	}
+	return q.noContent()
+}
+
 // automaticBackup makes the daily backup when it is due and removes automatic backups
 // beyond the number to keep. Backups made by hand are never removed, and those made before
 // a database update have a number of their own.

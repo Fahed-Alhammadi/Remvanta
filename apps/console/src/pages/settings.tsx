@@ -2,10 +2,11 @@ import { useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { ApiError, api } from "../api";
 import type { Backup, BackupList, EmailSettings, Overview, Settings as AllSettings } from "../api";
-import { dateTime, fileSize } from "../format";
+import { dateTime, fileSize, joinSender, splitSender } from "../format";
+import type { Sender } from "../format";
 import { useLoad } from "../hooks";
 import { useSession } from "../session";
-import { Badge, Button, Check, Empty, Field, FormError, Link, LoadError, PageHead, useAction, useToast } from "../ui";
+import { Badge, Button, Check, Confirm, Empty, Field, FormError, IconButton, Link, LoadError, PageHead, useAction, useToast } from "../ui";
 
 type Section = keyof AllSettings;
 
@@ -157,42 +158,58 @@ function SectionForm<K extends Section>({ name, title, value, status, after, bod
 const ports = { tls: 465, starttls: 587, none: 25 };
 
 function EmailFields({ v, set, errors }: { v: EmailSettings; set: (changes: Partial<EmailSettings>) => void; errors: Record<string, string> }) {
+  // Two fields, and one setting. What is typed stays as it is typed until it is saved.
+  const [sender, setSender] = useState(() => splitSender(v.from));
+  const [last, setLast] = useState(v.from);
+  if (last !== v.from) {
+    setLast(v.from);
+    setSender(splitSender(v.from));
+  }
+  const type = (change: Partial<Sender>) => {
+    const next = { ...sender, ...change };
+    setSender(next);
+    setLast(joinSender(next));
+    set({ from: joinSender(next) });
+  };
   return (
     <>
-      <p className="muted">With a mail server this server can send invitations, and a link when somebody forgot the password. Leave the mail server empty to turn it off.</p>
-      <Field label="Mail server (SMTP)" error={errors.host}>
-        <input className="input" value={v.host} maxLength={253} spellCheck={false} autoCapitalize="none" placeholder="smtp.example.com"
-          onChange={(e) => set({ host: e.target.value.trim(), ...(v.address ? {} : { address: window.location.origin }) })} />
-      </Field>
-      {v.host && (
-        <>
-          <div className="form-grid">
-            <Field label="Encryption" error={errors.security}>
-              <select className="select" value={v.security} onChange={(e) => {
-                const security = e.target.value as EmailSettings["security"];
-                set({ security, ...(Object.values(ports).includes(v.port) ? { port: ports[security] } : {}) });
-              }}>
-                <option value="starttls">STARTTLS (usual)</option><option value="tls">TLS from the start</option><option value="none">None, without a password</option>
-              </select>
-            </Field>
-            <Field label="Port" error={errors.port}>
-              <input className="input number" type="number" inputMode="numeric" min={1} max={65535} value={Number.isNaN(v.port) ? "" : v.port} onChange={(e) => set({ port: e.target.value === "" ? NaN : Math.trunc(Number(e.target.value)) })} />
-            </Field>
-            <Field label="Username" error={errors.username}>
-              <input className="input" value={v.username} maxLength={254} spellCheck={false} autoCapitalize="none" autoComplete="off" onChange={(e) => set({ username: e.target.value })} />
-            </Field>
-            {v.security !== "none" && <Field label="Password" error={errors.password} hint={v.password_set ? "One is stored. Type a new one to replace it." : "Many mail services want an app password here."}>
-              <input className="input" type="password" value={v.password ?? ""} maxLength={1024} autoComplete="new-password" onChange={(e) => set({ password: e.target.value || undefined })} />
-            </Field>}
-          </div>
-          <Field label="Sender" hint="An address, or a name and an address." error={errors.from}>
-            <input className="input" value={v.from} maxLength={254} spellCheck={false} placeholder="Remvanta <remvanta@example.com>" onChange={(e) => set({ from: e.target.value })} />
-          </Field>
-          <Field label="Address of this server" hint="Links in emails begin with it." error={errors.address}>
-            <input className="input" value={v.address} maxLength={300} spellCheck={false} autoCapitalize="none" onChange={(e) => set({ address: e.target.value.trim() })} />
-          </Field>
-        </>
-      )}
+      <p className="muted">With a mail server this server can send invitations, and a link when somebody forgot the password. Leave the mail server empty to turn it off: then nothing of this is kept.</p>
+      <div className="form-grid">
+        <Field label="Mail server (SMTP)" error={errors.host}>
+          <input className="input" value={v.host} maxLength={253} spellCheck={false} autoCapitalize="none" placeholder="smtp.example.com"
+            onChange={(e) => set({ host: e.target.value.trim(), ...(v.address ? {} : { address: window.location.origin }) })} />
+        </Field>
+        <Field label="Encryption" error={errors.security}>
+          <select className="select" value={v.security} onChange={(e) => {
+            const security = e.target.value as EmailSettings["security"];
+            set({ security, ...(Object.values(ports).includes(v.port) ? { port: ports[security] } : {}) });
+          }}>
+            <option value="starttls">STARTTLS (usual)</option><option value="tls">TLS from the start</option><option value="none">None, without a password</option>
+          </select>
+        </Field>
+        <Field label="Port" error={errors.port}>
+          <input className="input number" type="number" inputMode="numeric" min={1} max={65535} value={Number.isNaN(v.port) ? "" : v.port} onChange={(e) => set({ port: e.target.value === "" ? NaN : Math.trunc(Number(e.target.value)) })} />
+        </Field>
+      </div>
+      <div className="form-grid">
+        <Field label="Username" error={errors.username}>
+          <input className="input" value={v.username} maxLength={254} spellCheck={false} autoCapitalize="none" autoComplete="off" onChange={(e) => set({ username: e.target.value })} />
+        </Field>
+        <Field label="Password" error={errors.password} hint={v.security === "none" ? "Never sent without encryption." : v.password_set ? "One is stored. Type a new one to replace it." : "Many mail services want an app password here."}>
+          <input className="input" type="password" disabled={v.security === "none"} value={v.password ?? ""} maxLength={1024} autoComplete="new-password" onChange={(e) => set({ password: e.target.value || undefined })} />
+        </Field>
+      </div>
+      <div className="form-grid">
+        <Field label="Sender's name" hint="What people see as the sender.">
+          <input className="input" value={sender.name} maxLength={100} placeholder="Remvanta" autoComplete="off" onChange={(e) => type({ name: e.target.value })} />
+        </Field>
+        <Field label="Sender's address" hint="One your mail service lets you send from." error={errors.from}>
+          <input className="input" type="email" value={sender.address} maxLength={254} spellCheck={false} autoCapitalize="none" autoComplete="off" placeholder="remvanta@example.com" onChange={(e) => type({ address: e.target.value.trim() })} />
+        </Field>
+        <Field label="Address of this server" hint="Links in emails begin with it." error={errors.address}>
+          <input className="input" value={v.address} maxLength={300} spellCheck={false} autoCapitalize="none" placeholder={window.location.origin} onChange={(e) => set({ address: e.target.value.trim() })} />
+        </Field>
+      </div>
     </>
   );
 }
@@ -237,8 +254,9 @@ function Keep({ label, unit, min, value, error, onChange }: { label: string; uni
 const backupKinds: Record<Backup["kind"], string> = { auto: "Daily", manual: "By hand", update: "Before an update" };
 
 function Backups() {
-  const { user } = useSession();
+  const { user, isAdmin } = useSession();
   const toast = useToast();
+  const [removing, setRemoving] = useState<Backup>();
   const list = useLoad(() => api.get<BackupList>("/backups"), []);
   const { busy, error, run } = useAction();
   const create = async () => {
@@ -261,7 +279,7 @@ function Backups() {
       {data && data.items.length > 0 && (
         <div className="table-wrap">
           <table className="table">
-            <thead><tr><th scope="col">File</th><th scope="col">Made</th><th scope="col">Kind</th><th scope="col" className="num">Size</th></tr></thead>
+            <thead><tr><th scope="col">File</th><th scope="col">Made</th><th scope="col">Kind</th><th scope="col" className="num">Size</th>{isAdmin && <th scope="col" className="actions"><span className="sr-only">Actions</span></th>}</tr></thead>
             <tbody>
               {data.items.map((b) => (
                 <tr key={b.name}>
@@ -269,11 +287,20 @@ function Backups() {
                   <td className="num">{dateTime(b.created_at)}</td>
                   <td>{backupKinds[b.kind]}</td>
                   <td className="num">{fileSize(b.size_bytes)}</td>
+                  {isAdmin && <td className="actions"><IconButton icon="trash" label={`Delete ${b.name}`} onClick={() => setRemoving(b)} /></td>}
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
+      )}
+      {removing && (
+        <Confirm title="Delete this backup?" action="Delete backup" danger onClose={() => setRemoving(undefined)}
+          onConfirm={async () => { await api.delete(`/backups/${removing.name}`); toast("Backup deleted"); list.reload(); }}>
+          <p><span className="mono">{removing.name}</span>, made {dateTime(removing.created_at)}. The file is deleted from the server for good and cannot be brought back.</p>
+          {removing.kind === "update" && <p>It was made before an update. Without it you cannot go back to the version before that update.</p>}
+          {data?.items.length === 1 && <p><strong>It is the only backup on this server.</strong></p>}
+        </Confirm>
       )}
       <p className="muted small">
         A backup holds the database and this server's keys, so keep it as safe as a password. The files are in the <span className="mono">{data?.folder ?? "backups"}</span> folder

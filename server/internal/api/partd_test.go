@@ -535,6 +535,51 @@ func TestAppSignIn(t *testing.T) {
 
 // ---------------------------------------------------------------- backup
 
+func TestDeletingABackup(t *testing.T) {
+	hn := newHarness(t)
+	owner, secret, _ := hn.owner()
+	admin, _ := hn.member(owner, "adam", "admin")
+	tech, _ := hn.member(owner, "tess", "technician")
+	adminSecret := hn.withTOTP(admin)
+	dir := backupDir(hn.s.cfg.DataDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const one, two = "remvanta-manual-20260101-100000.tar", "remvanta-update-20260102-100000-2.tar"
+	for _, name := range []string{one, two, "notes.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	key := filepath.Join(hn.s.cfg.DataDir, "secrets", "master.key")
+	tech.do("DELETE", "/backups/"+one, nil, 403)
+	hn.client().do("DELETE", "/backups/"+one, nil, 401)
+	hn.stepUp(owner, secret)
+	// Nothing but a backup can be reached.
+	for _, name := range []string{"notes.txt", "..%2Fsecrets%2Fmaster.key", "remvanta-auto-20260101-100000.tar", "%2e%2e"} {
+		owner.do("DELETE", "/backups/"+name, nil, 404)
+	}
+	owner.do("DELETE", "/backups/"+one, nil, 204)
+	owner.do("DELETE", "/backups/"+one, nil, 404)
+	// An admin too, and only after proving again who it is.
+	hn.advance(20 * time.Minute)
+	admin.do("DELETE", "/backups/"+two, nil, 403)
+	hn.stepUp(admin, adminSecret)
+	admin.do("DELETE", "/backups/"+two, nil, 204)
+	if left := owner.do("GET", "/backups", nil, 200).body["items"].([]any); len(left) != 0 {
+		t.Fatalf("left: %v", left)
+	}
+	for _, path := range []string{key, filepath.Join(dir, "notes.txt")} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lines := owner.do("GET", "/audit?event=backup.deleted", nil, 200).body["items"].([]any)
+	if len(lines) != 2 || lines[1].(map[string]any)["metadata"].(map[string]any)["file"] != one {
+		t.Fatalf("audit: %v", lines)
+	}
+}
+
 func TestBackup(t *testing.T) {
 	hn := newHarness(t)
 	owner, secret, _ := hn.owner()
