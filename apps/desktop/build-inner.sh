@@ -76,6 +76,12 @@ sh linux/spare.sh /tmp/spare
 files="\"/usr/lib/libGLESv2.so.2\":\"$gles\""
 files="$files,\"/usr/share/remvanta\":\"/tmp/spare/remvanta\",\"/usr/share/mime\":\"/tmp/spare/mime\""
 rm -rf "/target/$profile/bundle/appimage/"*.AppDir
+# The tools and the starter are fixed files with known sums. Releases are made for this processor only.
+packs=/root/.cache/tauri
+if [ "$(uname -m)" = x86_64 ]; then
+    sh linux/tools.sh "$packs"
+    export LDAI_RUNTIME_FILE="$PWD/linux/runtime-x86_64"
+fi
 # shellcheck disable=SC2086  # one word or none
 pnpm exec tauri bundle $debug --bundles appimage \
     --config "{\"version\":\"$version\",\"bundle\":{\"linux\":{\"appimage\":{\"files\":{$files}}}}}" >/tmp/bundle.log 2>&1 || { tail -40 /tmp/bundle.log >&2; exit 1; }
@@ -96,6 +102,10 @@ sh linux/spare.sh check "$opened"
 rm -f "$made"
 ARCH=$(uname -m) LDAI_OUTPUT="$made" OUTPUT="$made" "$packer" --appdir "$opened" >/tmp/pack.log 2>&1 || { tail -40 /tmp/pack.log >&2; exit 1; }
 [ -s "$made" ] || { tail -40 /tmp/pack.log >&2; echo "no AppImage was made" >&2; exit 1; }
+if [ "$(uname -m)" = x86_64 ]; then
+    sh linux/tools.sh check "$packs"
+    if grep -i 'download' /tmp/bundle.log /tmp/pack.log >&2; then echo "error: the packager downloaded something by itself" >&2; exit 1; fi
+fi
 mkdir -p /target/appimage
 mv -f "$made" "/target/appimage/$name"
 chmod 755 "/target/appimage/$name"

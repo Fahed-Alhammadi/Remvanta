@@ -8,7 +8,7 @@
 # in the folder appimage/. Copy it out with:
 #   docker run --rm -v remvanta-desktop-target:/target:ro -v "$PWD":/out remvanta-desktop-build sh -c 'cp /target/appimage/*.AppImage /out/'
 # The AppImage is what updates itself. It is not signed here: the release signs it with
-# remvanta-updatesign. Tauri's packager fetches its own tools the first time; they are
+# remvanta-updatesign. The packager's tools are fixed files with known sums (linux/tools.sh); they are
 # kept in the volume remvanta-desktop-tools.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
