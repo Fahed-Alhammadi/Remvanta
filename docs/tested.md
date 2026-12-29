@@ -61,7 +61,7 @@ Said plainly, because remote control software has to be trusted.
 - The Windows service on that test machine ([`scripts/e2e-windows-service.sh`](../scripts/e2e-windows-service.sh), by hand
   before a release): set up by the installer, a session with nobody asked, Ctrl+Alt+Del, the banner, a desktop on which no banner can stand (it ends the session, and at once a new one), clipboard text, a
   file, the question answered with Yes, and removal.
-- Windows+L from the page on that test machine, by hand, with a development build and the service: the PC locks, the same session goes on and shows the lock screen with the banner, and a new
+- Windows+L from the page on that test machine, by hand, with the installer of 0.14.0 and the service: the PC locks, the same session goes on and shows the lock screen with the banner, and a new
   session starts there. The password field was empty, and the letters typed into it from far arrived once each. The password itself was not typed, so nobody saw the desktop after such a lock.
 - New versions that are broken on purpose are tried and not installed, and the computer goes on as before: one that ends at
   once, one that never says anything, one that does not reach its server and, for the service, one whose helper ends. Then
@@ -94,6 +94,7 @@ Said plainly, because remote control software has to be trusted.
 - **A real Mac screen through port 443.** The Mac app sent a drawn picture.
 - **Sessions through port 443 over the internet,** a home router, a phone, or a public certificate. The slow line was made by a script.
 - Unlocking a Windows PC with its password during a session, and a question for an administrator answered with Yes through port 443. The lock screen itself was seen with "Always through the server" on, with no reverse proxy between.
+- **Sleep and wake** of a Windows PC with the service, before a session or in one: the test PC cannot sleep.
 - Email through a real mail service, and dragging from a real desktop with a mouse: the test makes the drop inside the page.
 - Several windows by a person, with real computers. A phone or a browser that blocks new windows: only the way around it is written.
 - The box "Create a desktop icon" ticked by a person in the installer.

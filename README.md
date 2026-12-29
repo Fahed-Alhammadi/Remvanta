@@ -30,7 +30,7 @@ wherever you are, without walking over to click "Accept", and without a company 
 computer once. After that you open your server's web page in a browser, choose the computer and use it. The computer always
 shows that you are there.
 
-> **Status:** 0.13.1 is a preview for testing. Most of it was tested by scripts on test machines, not by people on their own
+> **Status:** 0.14.0 is a preview for testing. Most of it was tested by scripts on test machines, not by people on their own
 > computers, and no independent security review has been done. Do not rely on it for important computers yet.
 > [What has been tested](docs/tested.md) says exactly what was tried and what was not.
 

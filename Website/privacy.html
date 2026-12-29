@@ -20,7 +20,7 @@
 <main>
   <a href="./">← Remvanta</a>
   <h1>Privacy</h1>
-  <p>Last updated 27 December 2026. This page describes this website and how the software behaves.</p>
+  <p>Last updated 29 December 2026. This page describes this website and how the software behaves.</p>
 
   <h2>This website</h2>
   <p>The site is static and hosted on GitHub Pages. It sets no cookies and uses no analytics or tracking. GitHub, as the host, receives your IP address and browser details when you load a page, under GitHub's own privacy statement.</p>
@@ -29,7 +29,7 @@
   <p>Remvanta is self-hosted. The server and its data are run by whoever installs it, not by the developer. By design:</p>
   <ul>
     <li>The software sends nothing to the developer. There is no telemetry.</li>
-    <li>Screen content, keystrokes, clipboard text and files go between your browser and the computer, encrypted. The server does not see or record them. A file you fetch is kept by your browser and saved where it saves downloads.</li>
+    <li>Screen content, keystrokes, clipboard text and files go between your browser and the computer, encrypted, also when they pass through the server. The server cannot read them and does not record them. It can see when data passes and how much. A file you fetch is kept by your browser and saved where it saves downloads.</li>
     <li>The server keeps accounts, enrolled devices, and an audit log of who connected to which device, when, for how long, and with which permissions. For a file that was fetched or sent it notes the size and the computer, not the name.</li>
     <li>A computer that asks to be added tells the server its name, its system, the version of the app and its public key. The server also sees the address it asks from. A request ends after 15 minutes.</li>
     <li>The desktop app looks for a new version when it starts and once a day, and downloads it from GitHub, which sees the IP address of the computer that asks. Nothing else is sent. Settings in the app can turn this off. On a Windows or Linux PC with the Remvanta service, the service does the same when it starts and every ten minutes (every six hours before version 0.13.0), and that switch does not turn it off.</li>

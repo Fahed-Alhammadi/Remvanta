@@ -94,7 +94,7 @@
 
 <main>
   <div class="wrap hero">
-    <span class="status">0.13.1. A preview for testing.</span>
+    <span class="status">0.14.0. A preview for testing.</span>
     <h1>Your devices. Anywhere.</h1>
     <p class="lead">Remvanta is remote desktop you host yourself. Run one small server, install a small app on each computer once, and use your computers from any browser, with nobody sitting there.</p>
     <div class="actions">
@@ -118,8 +118,9 @@
         <div class="card"><h3>Nobody has to be there</h3><p>After that the computer lets you in with nobody to click "Yes". A switch on the computer itself decides, and with it off the person there is asked first.</p></div>
         <div class="card"><h3>Always visible</h3><p>A banner stays on the computer's screen for the whole session. One click there ends it.</p></div>
         <div class="card"><h3>No open port on your computers</h3><p>They only call out to your server, and there is no password on them that lets somebody in from far.</p></div>
-        <div class="card"><h3>Encrypted between the two sides</h3><p>Your server introduces the browser and the computer. It never sees the screen. With nobody there, the computer trusts your server about who is asking.</p></div>
-        <div class="card"><h3>Honest labels</h3><p>"Relay" appears when a session is relayed. A computer whose code nobody compared says "Not yet verified".</p></div>
+        <div class="card"><h3>One port is enough</h3><p>Port 443 at your reverse proxy. When the browser and the computer cannot reach each other, the whole session goes that way.</p></div>
+        <div class="card"><h3>Encrypted between the two sides</h3><p>Your server never sees the screen, also when the session goes through it. With nobody there, the computer trusts your server about who is asking.</p></div>
+        <div class="card"><h3>Honest labels</h3><p>Each session says which way it goes: direct, through the relay, or through the server. A computer whose code nobody compared says "Not yet verified".</p></div>
       </div>
     </div>
   </section>
@@ -128,12 +129,12 @@
     <div class="wrap">
       <div>
         <h2>How it works</h2>
-        <p class="sub">The server is a meeting point, not a middleman.</p>
+        <p class="sub">The server brings the two together. When it has to carry a session, it cannot read it.</p>
         <ol class="steps">
           <li><span>Your computers connect outward to your server and stay connected.</span></li>
           <li><span>You open your server's web page, sign in with a second step and choose a computer. Nobody there is asked, as long as the computer's own switch allows that.</span></li>
-          <li><span>The server tells the browser and the computer how to reach each other.</span></li>
-          <li><span>They connect directly. If their networks block that, the encrypted traffic goes through the relay in your server.</span></li>
+          <li><span>The session begins through your server at once, sealed between the browser and the computer.</span></li>
+          <li><span>When the two can reach each other, it moves to a direct connection. When not, it stays with the server, on port 443.</span></li>
         </ol>
       </div>
     </div>
@@ -157,7 +158,7 @@
   <section id="status">
     <div class="wrap">
       <h2>Status</h2>
-      <p class="sub">0.13.1 is a preview. This table is kept honest.</p>
+      <p class="sub">0.14.0 is a preview. This table is kept honest.</p>
       <div class="table-scroll">
       <table>
         <thead><tr><th>Part</th><th>State</th></tr></thead>
@@ -169,9 +170,10 @@
           <tr><td>On Windows (x64 installer)</td><td>Not code signed. Tested on one Windows 11 machine: install, first page, updating, the key in the TPM, and sessions with nobody there, with development builds.</td></tr>
           <tr><td>Updates</td><td>The app updates itself from a signed feed. A computer used with nobody there installs updates by itself when nobody is connected. Since 0.8.0 a new version is first tried on the computer and not installed when it does not work there. The app has updated itself from the real feed on all three systems; the system service has not yet.</td></tr>
           <tr><td>Control from the browser, adding a computer that asks, access with nobody there, files, sound</td><td>Built. Tested by automated tests with a real browser against test programs that stand in for computers, not by a person on real computers.</td></tr>
+          <tr><td>Sessions through port 443 alone</td><td>Built. Tested by scripts behind nginx and Caddy, in Chrome and Firefox, with test programs, and with one Windows test PC and a virtual Linux PC. Not yet over the internet, not in Safari, and not with real sound or a real screen from a Mac. A computer needs 0.14.0. A film is not smooth on a slow line, or when the server is very far away.</td></tr>
           <tr><td>Choosing a screen, the clipboard</td><td>Built. Tested by automated tests. A person has not yet used a computer with two screens from the browser.</td></tr>
           <tr><td>Starting with the computer</td><td>Built for the user's own session. Checked on Linux; not yet seen after a real restart on a Mac or on Windows. A Mac waiting at its login window is not reachable.</td></tr>
-          <tr><td>A Windows PC at its sign-in screen</td><td>New in 0.5.0: an optional service that starts with Windows. Checked by a script on one Windows 11 test machine with development builds. A real sign-in screen and lock screen were not tried.</td></tr>
+          <tr><td>A Windows PC at its sign-in screen</td><td>New in 0.5.0: an optional service that starts with Windows. Checked by a script on one Windows 11 test machine with development builds. A lock screen was seen and typed into from far. A real sign-in screen and unlocking with the password were not tried.</td></tr>
           <tr><td>A Linux PC at its sign-in screen</td><td>New in 0.6.0: an optional service for X11 screens (not Wayland). Checked by scripts on one small virtual PC with LightDM: the sign-in screen seen, the password typed from far, a restart, an update.</td></tr>
           <tr><td>When the server is down</td><td>No computer can be reached until it is back. There is no other way in since 0.11.0.</td></tr>
           <tr><td>Over the internet</td><td>One pair of computers, by hand and for about ten minutes, with the app of 0.8.0 at both ends, through the relay and through a VPN. Not yet from a browser.</td></tr>
