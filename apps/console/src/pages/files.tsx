@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { crumbs } from "../crumbs";
 import { dateTime, fileSize } from "../format";
 import { Icon } from "../icons";
 import { Button, IconButton, useToast } from "../ui";
@@ -90,8 +91,8 @@ export function FilesPanel({ files, transfers, browse, onClose, onFolder }: {
       </div>
       {browse ? (
         <>
-          <div className="filters">
-            {places.map((p) => <Button key={p.path} compact onClick={() => void open(p.path)}>{p.name}</Button>)}
+          <div className="files-places">
+            {places.map((p) => <Button key={p.path} compact className={folder?.path === p.path ? "active" : undefined} onClick={() => void open(p.path)}>{p.name}</Button>)}
           </div>
           {error && <div className="panel-body"><div className="banner warning" role="alert"><Icon name="alert" /><span className="grow">{error}</span>
             <button type="button" className="link" onClick={() => void open(folder?.path ?? "")}>Try again</button></div></div>}
@@ -99,7 +100,15 @@ export function FilesPanel({ files, transfers, browse, onClose, onFolder }: {
             <>
               <div className="panel-body row files-path">
                 <IconButton icon="up" label="Up one folder" disabled={folder.parent === undefined || busy} onClick={() => void open(folder.parent!)} />
-                <span className="mono break grow"><bdi>{folder.path}</bdi></span>
+                <nav className="files-crumbs grow" aria-label="Folder path">
+                  {crumbs(folder.path).map((crumb, idx, arr) => (
+                    <span key={crumb.path} className="files-step">
+                      {idx > 0 && arr[idx - 1]!.label !== "/" && <span className="files-sep" aria-hidden="true">/</span>}
+                      <button type="button" className={`files-crumb${idx === arr.length - 1 ? " current" : ""}`} disabled={busy || idx === arr.length - 1}
+                        title={crumb.path} onClick={() => void open(crumb.path)}><bdi>{crumb.label}</bdi></button>
+                    </span>
+                  ))}
+                </nav>
                 <IconButton icon="refresh" label="Look again" disabled={busy} onClick={() => void open(folder.path)} />
               </div>
               <div className="files-list" aria-busy={busy}>
@@ -110,8 +119,8 @@ export function FilesPanel({ files, transfers, browse, onClose, onFolder }: {
                       <tr key={e.name}>
                         <td className="break">
                           {e.kind === "folder"
-                            ? <button type="button" className="link plain" disabled={busy} onClick={() => void open(join(folder.path, e.name))}><Icon name="folder" size={16} /> <bdi>{e.name}</bdi></button>
-                            : <span className={e.kind === "other" ? "muted" : ""}><Icon name="file" size={16} /> <bdi>{e.name}</bdi></span>}
+                            ? <button type="button" className="link plain folder-link" disabled={busy} onClick={() => void open(join(folder.path, e.name))}><Icon name="folder" size={16} /><bdi>{e.name}</bdi></button>
+                            : <span className={`file-item${e.kind === "other" ? " muted" : ""}`}><Icon name="file" size={16} /><bdi>{e.name}</bdi></span>}
                         </td>
                         <td className="num">{e.kind === "file" ? fileSize(e.size) : ""}</td>
                         <td className="num">{e.modified ? dateTime(new Date(e.modified * 1000).toISOString()) : ""}</td>

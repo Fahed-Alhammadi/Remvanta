@@ -51,7 +51,7 @@ stored two-step secrets, so they travel together. **Keep the file as safe as a p
 
 The server makes one every day and keeps the newest seven, in the `backups` folder of the data volume. Both
 numbers are in Settings, where an owner can also make one at any time. Before an update of the database it makes one more, `remvanta-update-DATE-TIME.tar`, and keeps the newest three of
-that kind. Those files sit on the same disk as the
+that kind. Owners and admins can delete a backup in the same place, for good. The files sit on the same disk as the
 data, so they do not protect against losing the disk. Copy one out regularly:
 
 ```bash

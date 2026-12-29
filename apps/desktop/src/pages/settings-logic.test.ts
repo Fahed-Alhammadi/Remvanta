@@ -97,7 +97,7 @@ describe("the question before quitting", () => {
     expect(quitText("Remvanta", "this PC", app, false)).not.toContain("by itself");
   });
   it("does not say so where the service shares the PC", () => {
-    expect(quitText("Remvanta", "this PC", service, true)).toContain("goes on sharing");
+    expect(quitText("Remvanta", "this PC", service, true)).toBe("People can still connect to this PC after that: the Remvanta service goes on sharing it, also after a restart. To stop that, turn off \"Allow access to this computer\" in Remvanta.");
   });
   it("does not say that a service shares the PC when it does not", () => {
     expect(quitText("Remvanta", "this PC", { kind: "service_stopped", by_service: true }, true)).toContain("is not running");

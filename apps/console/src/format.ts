@@ -153,3 +153,17 @@ export function suggestedDownload(userAgent: string): DesktopSystem | "" {
   if (/Linux|X11/.test(userAgent)) return "linux";
   return "";
 }
+
+export interface Sender { name: string; address: string }
+
+/** The two parts of `Name <address>`, as a mail program writes a sender. */
+export function splitSender(from: string): Sender {
+  const m = /^\s*(?:"((?:[^"\\]|\\.)*)"|([^<]*?))\s*<([^>]*)>\s*$/.exec(from);
+  return m ? { name: m[1] !== undefined ? m[1].replace(/\\(.)/g, "$1") : m[2]!, address: m[3]! } : { name: "", address: from.trim() };
+}
+
+/** Together again. A name with signs that mean something there goes into quotes. */
+export function joinSender({ name, address }: Sender): string {
+  if (!name.trim()) return address;
+  return `${/^[\p{L}\p{N} _'-]*$/u.test(name) ? name : `"${name.replace(/["\\]/g, "\\$&")}"`} <${address}>`;
+}

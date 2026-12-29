@@ -14,6 +14,7 @@ import { displayLabel } from "../viewer/displays";
 import { chord, keyMessage, keysToSend, pictureBox, pointerMessage, wheelMessage } from "../viewer/input";
 import { lockKeyboard, unlockKeyboard } from "../viewer/keyboard";
 import { Session, idle } from "../viewer/session";
+import { useMirror } from "../viewer/mirror";
 import type { SessionState } from "../viewer/session";
 import { always } from "../viewer/tunnel";
 import { FilesPanel, TOO_MANY, Transfers, saveHere, why } from "./files";
@@ -148,6 +149,11 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
   const live = state.phase === "connected" || state.phase === "reconnecting";
   const shown = live ? state.picture : "";
   const controlling = state.control && shown !== "";
+  // It shows the very screen this page is on.
+  const [itself, setItself] = useState(false);
+  /** Somebody read that and went on: it is not said again on this page. */
+  const told = useRef(false);
+  const marks = useMirror(id, shown !== "", state.displays.length < 2, () => (onCanvas.current ? canvas.current : video.current), () => { if (!told.current) setItself(true); told.current = true; });
   const onCanvas = useRef(false);
   /** Sends the mouse move that waits for the browser's next picture. */
   const sendMove = useRef(() => {});
@@ -267,7 +273,9 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
     wasTyping.current = typing;
   }, [typing]);
 
-  const refusal = state.refusal ? refusals[state.refusal] : undefined;
+  // A firewall in front of the server refused it: api.ts says so, and the server is not away.
+  const refusal: [string, string] | undefined = state.refusal === "BAD_RESPONSE" && state.message.includes("refused this") ? ["The connection was refused", state.message]
+    : state.refusal ? refusals[state.refusal] : undefined;
   const ending = refusal ?? endings[state.reason]
     ?? ["The session ended", state.refusal && state.message ? `The server said: ${state.message}` : state.message || "It ended before the screen could be shown."];
   // Where the switch for that is depends on the version of the app there.
@@ -377,12 +385,12 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
             {sendKeys.map(([label]) => <option key={label} value={label}>{label}</option>)}
           </select>
         )}
-        {live && !full && device.capabilities.includes("audio") && <Button compact aria-pressed={soundOn} title={soundOn ? "Turn its sound off" : "Hear what it plays"} onClick={switchSound}>Sound</Button>}
-        {live && !full && <Button compact onClick={() => void panel.current?.requestFullscreen?.().catch(() => {})}>Full screen</Button>}
+        {live && !full && device.capabilities.includes("audio") && <Button compact icon={soundOn ? "volume" : "volume-off"} aria-pressed={soundOn} title={soundOn ? "Turn its sound off" : "Hear what it plays"} onClick={switchSound}>Sound</Button>}
+        {live && !full && <Button compact icon="fullscreen" onClick={() => void panel.current?.requestFullscreen?.().catch(() => {})}>Full screen</Button>}
         {state.phase === "ended"
           ? <Button compact variant="primary" icon="refresh" onClick={() => setAttempt(attempt + 1)}>Connect again</Button>
-          : <button ref={stop} type="button" className="button secondary compact" onClick={() => connection.current?.end()}>{stopWord}</button>}
-        {full && <Button compact onClick={leaveFull}>Leave full screen</Button>}
+          : <button ref={stop} type="button" className="button secondary compact session-stop" onClick={() => connection.current?.end()}>{stopWord}</button>}
+        {full && <Button compact icon="exit-fullscreen" onClick={leaveFull}>Leave full screen</Button>}
       </header>
       {!mayControl && <p className="session-line small">{sub}</p>}
       {live && state.noTunnel && <p className="session-line small">{noTunnel[state.noTunnel]}</p>}
@@ -409,11 +417,13 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
             </div>
           ) : shown === "" && (
             <div className="stage-note" role="status" aria-busy="true">
+              <span className="stage-spinner" aria-hidden="true" />
               <h2>{note?.[0]}</h2>
               {note?.[1] && <p>{note[1]}</p>}
               {mayControl && !state.again && state.phase !== "connected" && <p className="small">{sub}</p>}
             </div>
           )}
+          {marks && <div className="mirror-marks" aria-hidden="true">{marks.map((w, i) => <i key={i} style={{ width: `${w * 5}px` }} />)}</div>}
           {over && <div className="drop-here" aria-hidden="true"><strong>Drop to send to {name}</strong><span>{!state.browse ? "Into its folder for received files" : openFolder.current ? "Into the folder that is open" : "Onto its Desktop"}</span></div>}
         </div>
         {/* Not in the stage: what is typed there goes to the computer. */}
@@ -423,6 +433,12 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
         )}
       </div>
 
+      {itself && live && (
+        <Dialog title="This is the computer you are using now" onClose={() => setItself(false)}
+          footer={<><Button onClick={() => setItself(false)}>Go on anyway</Button><Button variant="primary" onClick={() => { setItself(false); connection.current?.end(); }}>Disconnect</Button></>}>
+          <p>Its screen shows this window, and in it the same screen again, without end. To use {name} from far, open this page on another computer.</p>
+        </Dialog>
+      )}
       {checking && state.trust !== "" && (
         <Dialog title="Is this the right computer?" onClose={() => setChecking(false)}
           footer={verified ? <Button variant="primary" onClick={() => setChecking(false)}>Close</Button>

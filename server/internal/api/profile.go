@@ -2,11 +2,14 @@ package api
 
 import (
 	"bytes"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"image"
 	_ "image/jpeg" // a picture may arrive as one
 	"image/png"
 	"io"
+	"mime"
 	"net/http"
 	"net/mail"
 	"strings"
@@ -136,15 +139,46 @@ func (s *Server) updateAccount(q *request) error {
 	return q.json(http.StatusOK, updated)
 }
 
-// setPicture takes a PNG or JPEG and stores what this server drew from it, never the bytes that were sent.
-func (s *Server) setPicture(q *request) error {
-	raw, err := io.ReadAll(http.MaxBytesReader(q.w, q.r.Body, maxPictureBytes))
+// sentPicture reads the picture of a request: its bytes, or as hexadecimal digits inside JSON. The page sends
+// the second. A firewall in front of the server often takes no pictures as they are, and answers itself.
+func sentPicture(q *request) ([]byte, error) {
+	kind, _, _ := mime.ParseMediaType(q.r.Header.Get("Content-Type"))
+	inJSON := kind == "application/json"
+	limit := int64(maxPictureBytes)
+	if inJSON {
+		limit = int64(hex.EncodedLen(maxPictureBytes)) + 100
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(q.w, q.r.Body, limit))
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
-			return err
+			return nil, err
 		}
-		return errInvalid("The picture did not arrive whole.", nil)
+		return nil, errInvalid("The picture did not arrive whole.", nil)
+	}
+	if !inJSON {
+		return raw, nil
+	}
+	var in struct {
+		Picture string `json:"picture_hex"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil {
+		return nil, errInvalid("The request body is not valid.", nil)
+	}
+	picture, err := hex.DecodeString(in.Picture)
+	if err != nil {
+		return nil, errInvalid("The request body is not valid.", nil)
+	}
+	return picture, nil
+}
+
+// setPicture takes a PNG or JPEG and stores what this server drew from it, never the bytes that were sent.
+func (s *Server) setPicture(q *request) error {
+	raw, err := sentPicture(q)
+	if err != nil {
+		return err
 	}
 	notOne := errInvalid("Use a PNG or JPEG picture of at most 512 by 512 pixels.", nil)
 	// Its size is looked at before it is unpacked: a small file can hold an enormous picture.

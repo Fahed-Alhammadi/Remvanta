@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/hex"
 	"image"
 	"image/color"
 	"image/png"
@@ -209,6 +210,12 @@ func TestEmailSettingsAreChecked(t *testing.T) {
 	if off := saveEmail(owner, "3", map[string]any{"host": ""}, 200); off.body["password_set"] != false || off.body["username"] != "" {
 		t.Fatalf("off %s", off.raw)
 	}
+	// It is off. What is typed without a mail server is not thrown away without a word.
+	for _, typed := range []map[string]any{{"host": ""}, {"host": "", "username": "", "from": "a@example.com"}, {"host": "", "username": "", "from": "", "password": "x"}} {
+		if wrong := saveEmail(owner, "4", typed, 400); !bytes.Contains(wrong.raw, []byte("Type the name of your mail server too.")) {
+			t.Fatalf("no mail server: %s", wrong.raw)
+		}
+	}
 	tech, _ := hn.member(owner, "tess", "technician")
 	saveEmail(tech, "4", nil, 403)
 	tech.do("POST", "/settings/email/test", nil, 403)
@@ -373,6 +380,14 @@ func TestPeopleHaveANameAnAddressAndAPicture(t *testing.T) {
 	if picture := owner.do("GET", "/me", nil, 200).body["user"].(map[string]any)["picture"]; picture == nil {
 		t.Fatal("the page is not told that there is a picture")
 	}
+	// The page sends it inside JSON.
+	owner.do("PUT", "/account/picture", map[string]any{"picture_hex": hex.EncodeToString(draw(32))}, 204)
+	if picture, err := png.Decode(bytes.NewReader(tech.do("GET", "/users/"+id+"/picture", nil, 200).raw)); err != nil || picture.Bounds().Dx() != 32 {
+		t.Fatalf("the picture inside JSON: %v", err)
+	}
+	owner.do("PUT", "/account/picture", map[string]any{"picture_hex": "not digits"}, 400)
+	owner.do("PUT", "/account/picture", map[string]any{}, 400)
+	owner.do("PUT", "/account/picture", map[string]any{"picture_hex": strings.Repeat("00", maxPictureBytes+200)}, 413)
 	send(owner, "image/png", draw(maxPictureSide+1), 400)
 	send(owner, "image/svg+xml", []byte("<svg/>"), 400)
 	send(owner, "image/png", make([]byte, maxPictureBytes+1), 413)

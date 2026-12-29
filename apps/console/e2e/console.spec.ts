@@ -344,7 +344,7 @@ test("the console, from first sign-in to a live session", async ({ page, browser
 
   // ---- appearance: dark, kept across a reload; then a phone-sized window
   await page.getByRole("link", { name: /admin/ }).click();
-  await page.getByRole("radio", { name: "Dark" }).check();
+  await page.getByRole("radio", { name: "Midnight" }).check();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
@@ -363,7 +363,7 @@ test("the console, from first sign-in to a live session", async ({ page, browser
 
   // ---- sign out, and back in with a code. A code is good once, so wait for the next one.
   await page.getByRole("link", { name: /admin/ }).click();
-  await page.getByRole("radio", { name: "Light" }).check();
+  await page.getByRole("radio", { name: "Daylight" }).check();
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
   await page.goto("/audit");
@@ -401,16 +401,19 @@ test("the console, from first sign-in to a live session", async ({ page, browser
 
   // ---- email: what is typed is checked, the password never comes back, and an empty server turns it off
   const email = page.getByRole("region", { name: "Email" });
+  // Every field is there before anything is typed.
+  for (const name of ["Encryption", "Port", "Username", "Password", "Sender's name", "Sender's address", "Address of this server"]) await expect(email.getByLabel(name)).toBeVisible();
   await email.getByLabel("Mail server (SMTP)").fill("smtp.example.com");
   await expect(email.getByLabel("Address of this server")).toHaveValue(new URL(page.url()).origin);
   await email.getByLabel("Encryption").selectOption({ label: "TLS from the start" });
   await expect(email.getByLabel("Port")).toHaveValue("465");
   await email.getByLabel("Username").fill("remvanta");
   await email.getByLabel("Password").fill("not-a-real-one");
-  await email.getByLabel("Sender").fill("nobody");
+  await email.getByLabel("Sender's address").fill("nobody");
   await email.getByRole("button", { name: "Save" }).click();
   await expect(email.getByText("Use an address, or a name and an address")).toBeVisible();
-  await email.getByLabel("Sender").fill("Remvanta <remvanta@example.com>");
+  await email.getByLabel("Sender's address").fill("remvanta@example.com");
+  await email.getByLabel("Sender's name").fill("Remvanta");
   await email.getByRole("button", { name: "Save" }).click();
   await expect(page.getByRole("status").getByText("Email saved")).toBeVisible();
   await expect(email.getByLabel("Password")).toHaveValue("");
@@ -429,6 +432,13 @@ test("the console, from first sign-in to a live session", async ({ page, browser
   await expect(backups.getByRole("row").filter({ hasText: "By hand" })).toHaveCount(1);
   await expect(backups.getByRole("row").filter({ hasText: /remvanta-manual-\d{8}-\d{6}\.tar/ })).toBeVisible();
   await shot(page, "11-settings");
+  // ---- and can be deleted
+  await backups.getByRole("button", { name: /^Delete remvanta-manual-/ }).click();
+  dialog = page.getByRole("dialog", { name: "Delete this backup?" });
+  await expect(dialog).toContainText("It is the only backup on this server.");
+  await dialog.getByRole("button", { name: "Delete backup" }).click();
+  await expect(page.getByRole("status").getByText("Backup deleted")).toBeVisible();
+  await expect(backups.getByText("No backups yet")).toBeVisible();
 
   // ---- one button allows full control, for the one policy that lacks something
   await page.goto("/readiness");

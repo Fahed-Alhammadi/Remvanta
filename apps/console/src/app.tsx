@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { ApiError, api, onUnauthenticated, setCsrfToken, signedOutAnyway } from "./api";
 import type { AuthState, ServerInfo } from "./api";
+import { setAppearance, useTheme } from "./appearance";
 import { Avatar } from "./avatar";
+import { useLoad } from "./hooks";
 import { Icon, Mark } from "./icons";
 import { Account } from "./pages/account";
 import { Audit } from "./pages/audit";
@@ -138,9 +140,24 @@ function Signed({ info, auth, signOut, refresh }: { info: ServerInfo; auth: Auth
   );
 }
 
+/** The colour behind each icon of the menu. */
+const navTones: Record<string, string> = {
+  "/": "blue",
+  "/devices": "indigo",
+  "/groups": "purple",
+  "/sessions": "green",
+  "/users": "cyan",
+  "/policies": "rose",
+  "/audit": "amber",
+  "/settings": "slate",
+};
+
 function Shell({ context }: { context: SessionContext }) {
   const { path } = useLocation();
   const [navOpen, setNavOpen] = useState(false);
+  const theme = useTheme();
+  // Looks whether the server still answers, also on a page that loads nothing by itself.
+  const answers = useLoad(() => api.get<ServerInfo>("/server/info"), [], 30_000);
   const { user, info } = context;
   const section = "/" + (path.split("/")[1] ?? "");
   const allowed = (to: string) => navItems.some((i) => i.to === to && i.roles.includes(user.role));
@@ -185,24 +202,39 @@ function Shell({ context }: { context: SessionContext }) {
     <div className={`shell${navOpen ? " nav-open" : ""}`}>
       <button type="button" className="scrim" aria-label="Close menu" onClick={() => setNavOpen(false)} />
       <aside className="sidebar">
-        <Link to="/" className="brand" onNavigate={() => setNavOpen(false)}><Mark />Remvanta</Link>
-        <nav className="nav" aria-label="Main">
-          {shownNav(user.role, context.simple).map((i) => (
-            <Link key={i.to} to={i.to} current={section === i.to || (i.to === "/devices" && section === "/readiness")} onNavigate={() => setNavOpen(false)}><Icon name={i.icon} size={20} />{i.label}</Link>
-          ))}
-        </nav>
-        <Link to="/account" className="account-link" current={path === "/account"} onNavigate={() => setNavOpen(false)}>
-          <Avatar user={user} />
-          <span className="grow">
-            <span className="account-name" title={displayName(user)}>{displayName(user)}</span>
-            <span className="muted small">{roleNames[user.role]}</span>
+        <Link to="/" className="brand" onNavigate={() => setNavOpen(false)}>
+          <Mark size={34} />
+          <span className="brand-text">
+            <span className="brand-name-shell">Remvanta</span>
+            <span className="brand-sub">Remote Desktop</span>
           </span>
         </Link>
+        <nav className="nav" aria-label="Main">
+          {shownNav(user.role, context.simple).map((i) => (
+            <Link key={i.to} to={i.to} current={section === i.to || (i.to === "/devices" && section === "/readiness")} onNavigate={() => setNavOpen(false)}>
+              <span className={`squircle sm ${navTones[i.to] ?? "slate"}`}><Icon name={i.icon} size={15} /></span>{i.label}
+            </Link>
+          ))}
+        </nav>
+        <div className="sidebar-dock">
+          <div className="theme-dock" role="group" aria-label="Theme">
+            <button type="button" aria-pressed={theme === "light"} onClick={() => setAppearance("light")}><Icon name="sun" size={14} />Daylight</button>
+            <button type="button" aria-pressed={theme === "dark"} onClick={() => setAppearance("dark")}><Icon name="moon" size={14} />Midnight</button>
+          </div>
+          <Link to="/account" className="account-link" current={path === "/account"} onNavigate={() => setNavOpen(false)}>
+            <Avatar user={user} />
+            <span className="grow">
+              <span className="account-name" title={displayName(user)}>{displayName(user)}</span>
+              <span className="account-live">{roleNames[user.role]}</span>
+            </span>
+          </Link>
+        </div>
       </aside>
       <div className="main">
         <header className="topbar">
           <IconButton icon="menu" label="Open menu" className="menu-button" onClick={() => setNavOpen(true)} />
-          <span>{info.organization}</span><span aria-hidden="true">/</span><span>{title}</span>
+          <span>{info.organization}</span><span aria-hidden="true">/</span><span className="topbar-title">{title}</span>
+          <span className={`live-pill${answers.error ? " away" : ""}`} role="status">{answers.error ? "Server not reachable" : "Live"}</span>
         </header>
         <main className="content" key={path}>{page}</main>
       </div>

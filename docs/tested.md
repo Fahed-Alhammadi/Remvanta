@@ -21,6 +21,9 @@ Said plainly, because remote control software has to be trusted.
 - The same way on real systems, by hand, with "Always through the server" on: a Windows 11 PC with the service (real screen, clicks, typing, clipboard, files, Ctrl+Alt+Del and its protected screen, a question for an administrator answered with
   No, a cut line); a sign-in screen on the virtual Linux PC, where a browser typed the name and the password and had the desktop in the same session; and the Mac app as the computer, with a drawn picture and a test tone, in Chromium
   and in WebKit, the engine of Safari.
+- **A computer that connects to itself,** on the Windows 11 test machine with Edge: the page said so after about 1.4 seconds, directly and through the server, and before the next connection. Not tried on a Mac or on Linux.
+- **The new look of 0.15.0:** the web page in Chromium, Firefox and WebKit; the app on Windows, on one Mac and on Linux. Not in Safari itself.
+- **The picture of yourself,** tried against the firewall rules of OWASP's Core Rule Set 4.25 at its four levels: 20 pictures passed each.
 - Old and new together on Linux: an app of 0.13.1 with the new server and page, and the new app with the published server 0.13.1. Both go on over WebRTC as before.
 - The core, which the app and the service share: real WebRTC sessions between it and a test program that controls, at about 30 pictures a second, direct and relayed, with the
   first-time code, input, view only, clipboard, files, sound, a device with a changed key being refused, and

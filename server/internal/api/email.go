@@ -66,6 +66,10 @@ func (s *Server) checkEmail(in emailInput, was emailSettings, fields map[string]
 	e := emailSettings{Host: strings.ToLower(strings.TrimSpace(in.Host)), Port: in.Port, Security: in.Security, Username: strings.TrimSpace(in.Username),
 		From: strings.TrimSpace(in.From), Address: strings.TrimRight(strings.TrimSpace(in.Address), "/")}
 	if e.Host == "" {
+		// Somebody fills it in and forgot the most important field: what they typed must not be lost without a word.
+		if was.Host == "" && (e.Username != "" || e.From != "" || in.Password != nil && *in.Password != "") {
+			fields["host"] = "Type the name of your mail server too."
+		}
 		// Turned off: nothing of it is kept.
 		return emailSettings{Port: 587, Security: "starttls"}
 	}

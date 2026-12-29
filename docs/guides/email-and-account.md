@@ -4,7 +4,7 @@
 
 On the web page choose your name at the bottom left. **Account** has your first and last name, your email address and a picture. The page
 shows the two names together, and the first letters until you add a picture. Any PNG, JPEG or WebP works: the middle of it is cut out and made small in your
-browser, before it goes to your server. Everyone who is signed in to your server can see it.
+browser, before it goes to your server. When the page says that something in front of your server refused it, look at the firewall of your reverse proxy. Everyone who is signed in to your server can see it.
 
 You can sign in with your email address instead of the username. Changing the address asks you to confirm that it is you, because a link for a new password
 goes there.
@@ -18,10 +18,11 @@ Open **Settings**, **Email**:
 
 | Field | What to type |
 |---|---|
-| Mail server (SMTP) | The name your mail service gives, such as `smtp.example.com`. Empty turns email off and forgets the rest |
+| Mail server (SMTP) | The name your mail service gives, such as `smtp.example.com`. Saving it empty turns email off and forgets the rest |
 | Encryption and port | STARTTLS on port 587 is usual. Some services want TLS from the start, on port 465 |
 | Username and password | Often your whole address, and an app password that you make in your mail service's settings |
-| Sender | An address your mail service lets you send from, or a name and an address: `Remvanta <remvanta@example.com>` |
+| Sender's name | What people see as the sender, such as `Remvanta`. It can stay empty |
+| Sender's address | An address your mail service lets you send from |
 | Address of this server | What you type in a browser to open Remvanta. Links in emails begin with it |
 
 Save, then choose **Send a test**. It goes to the address on your Account page. When it fails, the page says what the mail server answered.

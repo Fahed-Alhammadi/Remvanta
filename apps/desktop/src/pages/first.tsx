@@ -70,32 +70,34 @@ export function First({ desk, standing }: { desk: Desk; standing: Standing }) {
         <h1 tabIndex={-1}>Add {thisComputer} to Remvanta</h1>
         <p className="muted">Type the address of your server. Then accept {thisComputer} on the server's web page.</p>
       </div>
-      <label className="field">
-        <span className="label">Your server's address</span>
-        <input className="input mono" autoFocus spellCheck={false} autoComplete="off" autoCapitalize="off" placeholder="https://remote.example.com"
-          readOnly={waits} value={text} onChange={(e) => typed({ address: e.target.value })} />
-      </label>
-      <div className="stack-sm">
-        <label className={`check ${waits ? "disabled" : ""}`}>
-          <input type="checkbox" checked={unattended} aria-disabled={waits || undefined} onChange={(e) => { if (!waits) typed({ unattended: e.target.checked }); }} />
-          <span>It can be reached when nobody is here</span>
+      <div className="panel first-card">
+        <label className="field">
+          <span className="label">Your server's address</span>
+          <input className="input mono" autoFocus spellCheck={false} autoComplete="off" autoCapitalize="off" placeholder="https://remote.example.com"
+            readOnly={waits} value={text} onChange={(e) => typed({ address: e.target.value })} />
         </label>
-        {standing.by_service ? <p className="muted small">The service on {thisComputer} asks the server. {administratorAsks(onWindows)}</p>
-          : standing.can_have_service && (
-            <div className={`check ${unattended && !waits ? "" : "disabled"}`}>
-              <input id="with-service" type="checkbox" checked={service} disabled={!unattended} aria-disabled={waits || undefined} aria-describedby="with-service-hint"
-                onChange={(e) => { if (!waits) typed({ service: e.target.checked }); }} />
-              <span className="check-text"><label htmlFor="with-service">Also after a restart and when locked</label>
-                <span className="muted small" id="with-service-hint">{administratorAsks(onWindows)}</span></span>
-            </div>
-          )}
-      </div>
-      {standing.not_told && !said && !waits && <p className="banner warning" role="status">{thisComputer.charAt(0).toUpperCase() + thisComputer.slice(1)} was removed here, but its server could not be told. Remove its entry on the server's web page too.</p>}
-      {said && !waits && <p className="banner danger" role="alert">{said}</p>}
-      <div className="row end kept" ref={place} tabIndex={-1}>
-        <span role="status">{sentence(desk)}</span>
-        {!waits && removed && <button className="button secondary" type="button" onClick={() => addAgain(false)}>Cancel</button>}
-        {!waits && <button className="button primary" type="submit" disabled={!text.trim()}>Connect</button>}
+        <div className="stack-sm">
+          <label className={`check ${waits ? "disabled" : ""}`}>
+            <input type="checkbox" checked={unattended} aria-disabled={waits || undefined} onChange={(e) => { if (!waits) typed({ unattended: e.target.checked }); }} />
+            <span>It can be reached when nobody is here</span>
+          </label>
+          {standing.by_service ? <p className="muted small">The service on {thisComputer} asks the server. {administratorAsks(onWindows)}</p>
+            : standing.can_have_service && (
+              <div className={`check ${unattended && !waits ? "" : "disabled"}`}>
+                <input id="with-service" type="checkbox" checked={service} disabled={!unattended} aria-disabled={waits || undefined} aria-describedby="with-service-hint"
+                  onChange={(e) => { if (!waits) typed({ service: e.target.checked }); }} />
+                <span className="check-text"><label htmlFor="with-service">Also after a restart and when locked</label>
+                  <span className="muted small" id="with-service-hint">{administratorAsks(onWindows)}</span></span>
+              </div>
+            )}
+        </div>
+        {standing.not_told && !said && !waits && <p className="banner warning" role="status">{thisComputer.charAt(0).toUpperCase() + thisComputer.slice(1)} was removed here, but its server could not be told. Remove its entry on the server's web page too.</p>}
+        {said && !waits && <p className="banner danger" role="alert">{said}</p>}
+        <div className="row end kept" ref={place} tabIndex={-1}>
+          <span role="status" className="muted small grow">{sentence(desk)}</span>
+          {!waits && removed && <button className="button secondary" type="button" onClick={() => addAgain(false)}>Cancel</button>}
+          {!waits && <button className="button primary" type="submit" disabled={!text.trim()}>Connect</button>}
+        </div>
       </div>
     </form>
   );

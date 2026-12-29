@@ -193,6 +193,7 @@ func (s *Server) Handler() http.Handler {
 	route("PUT /settings/{section}", signedIn, s.updateSettings, "owner", "admin")
 	route("GET /backups", signedIn, s.listBackups, "owner", "admin")
 	route("POST /backups", signedIn, s.createBackup, "owner")
+	route("DELETE /backups/{name}", signedIn, s.deleteBackup, "owner", "admin")
 
 	route("GET /users", signedIn, s.listUsers, "owner", "admin")
 	route("POST /users", signedIn, s.inviteUser, "owner", "admin")
@@ -261,7 +262,7 @@ func Routes() []string {
 		"POST /auth/step-up", "POST /auth/step-up/passkey/options", "POST /auth/step-up/passkey", "POST /auth/passkey/options", "POST /auth/passkey",
 		"GET /account/passkeys", "POST /account/passkeys/options", "POST /account/passkeys", "DELETE /account/passkeys/{id}",
 		"GET /account/apps", "DELETE /account/apps/{id}", "POST /apps/authorize", "POST /apps/token",
-		"GET /settings", "PUT /settings/{section}", "GET /backups", "POST /backups",
+		"GET /settings", "PUT /settings/{section}", "GET /backups", "POST /backups", "DELETE /backups/{name}",
 		"GET /users", "POST /users", "PATCH /users/{id}",
 		"GET /policies", "POST /policies", "PATCH /policies/{id}",
 		"GET /groups", "POST /groups", "PATCH /groups/{id}", "DELETE /groups/{id}",

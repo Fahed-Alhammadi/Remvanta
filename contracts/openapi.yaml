@@ -134,6 +134,13 @@ paths:
         content:
           image/png: { schema: { type: string, format: binary } }
           image/jpeg: { schema: { type: string, format: binary } }
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [picture_hex]
+              properties:
+                picture_hex: { type: string, pattern: "^[0-9a-fA-F]*$", description: "The bytes of the picture as hexadecimal digits. The page sends this: a firewall in front of the server may refuse the bytes themselves." }
       responses:
         "204": { description: Stored }
         default: { $ref: "#/components/responses/Error" }
@@ -434,6 +441,15 @@ paths:
       parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
       responses:
         "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Backup" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /backups/{name}:
+    delete:
+      tags: [settings]
+      operationId: deleteBackup
+      summary: Delete one backup file for good. Owner and admin. Needs a recent step-up.
+      parameters: [{ name: name, in: path, required: true, schema: { type: string } }]
+      responses:
+        "204": { description: Deleted }
         default: { $ref: "#/components/responses/Error" }
 
   /users:

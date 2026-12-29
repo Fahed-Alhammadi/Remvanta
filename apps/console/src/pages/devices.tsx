@@ -49,8 +49,10 @@ export function Devices() {
       <StaleNote show={list.stale || readiness.stale} retry={() => { list.reload(); readiness.reload(); }} />
       {cannotReach && user.role !== "auditor" && <div className="banner warning" role="note">{cannotReach}</div>}
       {joins.data?.items.map((r) => <JoinCard key={r.id} request={r} groups={groups.data ?? []} onDone={() => { joins.reload(); list.reload(); readiness.reload(); }} />)}
-      {isAdmin && <ReadyLine readiness={readiness} />}
-      <AllowFullControl policies={lackingPolicies(readiness.data ?? [])} reload={readiness.reload} />
+      <div className="advisories">
+        {isAdmin && <ReadyLine readiness={readiness} />}
+        <AllowFullControl policies={lackingPolicies(readiness.data ?? [])} reload={readiness.reload} />
+      </div>
       <div className="panel">
         <div className="filters">
           <SearchField value={search} onChange={setSearch} label="Search device name" />
@@ -78,7 +80,10 @@ export function Devices() {
                   <tr key={d.id}>
                     <td>
                       <div className="cell-main">
-                        <span className="tile"><Icon name={d.platform === "macos" ? "laptop" : "monitor"} /></span>
+                        <span className={`tile os-${d.platform}`}>
+                          <Icon name={d.platform === "macos" ? "apple" : d.platform === "windows" ? "windows" : d.platform === "linux" ? "linux" : "monitor"} />
+                          <span className={`tile-dot${d.status === "ONLINE" ? " online" : d.status !== "OFFLINE" ? " busy" : ""}`} aria-hidden="true" />
+                        </span>
                         <div className="grow">
                           <Link to={`/devices/${d.id}`} className="link plain primary-text">{d.name}</Link>
                           <div className="muted small">{platformNames[d.platform]}{d.os_version ? ` ${d.os_version}` : ""}</div>

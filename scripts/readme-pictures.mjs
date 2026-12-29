@@ -77,7 +77,7 @@ const cut = (path, file, left, top, width, height, wide = CONSOLE) => draw(`<div
   overflow: hidden; border-radius: 14px"><img src="${shot(path, wide)}" style="position: absolute; width: ${wide / 2}px; left: ${-left}px; top: ${-top}px"></div>`, file)
 await cut('screenshots/web/14-control.png', 'docs/assets/reach.png', 0, 0, 1238, 640, SESSION)
 await cut('screenshots/web/21-files.png', 'docs/assets/files.png', 0, 0, 1238, 600, SESSION)
-await cut('screenshots/web/08-audit.png', 'docs/assets/know.png', 248, 90, 1176, 440)
+await cut('screenshots/web/08-audit.png', 'docs/assets/know.png', 286, 66, 1140, 470)
 
 // Two pictures next to each other, each in a half of 555 pixels, from its own top down.
 // A window keeps its size and stands in the middle; a card of the web page fills its half.

@@ -107,10 +107,7 @@ export async function request<T>(method: string, path: string, body?: unknown, h
   const init: RequestInit = { method, credentials: "same-origin", headers: { Accept: "application/json", ...headers } };
   if (method !== "GET") {
     (init.headers as Record<string, string>)["X-CSRF-Token"] = csrfToken;
-    if (body instanceof Blob) {
-      (init.headers as Record<string, string>)["Content-Type"] = body.type;
-      init.body = body;
-    } else if (body !== undefined) {
+    if (body !== undefined) {
       (init.headers as Record<string, string>)["Content-Type"] = "application/json";
       init.body = JSON.stringify(body);
     }
@@ -126,7 +123,10 @@ export async function request<T>(method: string, path: string, body?: unknown, h
   try {
     data = await res.json();
   } catch {
-    throw new ApiError(res.status, "BAD_RESPONSE", "The server sent an answer the console could not read.");
+    // This server always answers in JSON, so somebody else did.
+    throw new ApiError(res.status, "BAD_RESPONSE", res.status >= 400 && res.status < 500 && res.status !== 404 // which some proxies say while a server is away
+      ? `Something in front of your server refused this (answer ${res.status}). Look at your reverse proxy or its firewall.`
+      : "Something in front of your server answered instead of it. Check that the server is running, then try again.");
   }
   if (!res.ok) {
     const e = (data as { error?: { code?: string; message?: string; fields?: Record<string, string> } }).error ?? {};

@@ -113,7 +113,7 @@ export function quitText(name: string, here: string, now: Stands | null, starts:
   if (now?.kind === "not_added") return `Nobody can connect to ${here} until it is added to a server. Quitting ${name} does not change that.`;
   if (now?.kind === "no_screen") return `The service cannot share this screen, so nobody can connect. Quitting ${name} does not change that.`;
   if (now?.kind === "asking" && now.by_service) return `The service goes on asking the server. Nobody can connect until ${here} is accepted.`;
-  if (now?.by_service) return `The service goes on sharing ${here}. Only this window and ${name} itself stop.`;
+  if (now?.by_service) return `People can still connect to ${here} after that: the Remvanta service goes on sharing it, also after a restart. To stop that, turn off "Allow access to this computer" in ${name}.`;
   const until = `Until ${name} is started again, nobody can connect to ${here}.`;
   return starts ? `${until} It starts by itself the next time you sign in.` : until;
 }

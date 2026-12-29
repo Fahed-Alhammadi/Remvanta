@@ -59,9 +59,11 @@ export function MainPage({ desk, standing }: { desk: Desk; standing: Standing })
   const banner = failed && !waits && <p className="banner danger" role="alert">{failed}</p>;
   return (
     <div className="stack">
-      <div className={`page-top standing ${page.tone}`} role="status">
-        <h1 tabIndex={-1}>{page.title}</h1>
-        {page.lead && <p className="muted">{page.lead}</p>}
+      <div className="panel standing-card">
+        <div className={`page-top standing ${page.tone}`} role="status">
+          <h1 tabIndex={-1}>{page.title}</h1>
+          {page.lead && <p className="muted">{page.lead}</p>}
+        </div>
       </div>
       {problem && <p className="banner danger" role="alert">{problem}</p>}
       {!bySwitch && banner}
