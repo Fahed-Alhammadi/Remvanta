@@ -252,6 +252,9 @@ test("the console, from first sign-in to a live session", async ({ page, browser
   await expect(lena.getByText("Needs a new link")).toBeVisible(); // the old link went to the wrong address
   await expect(lena.getByText("Viewer")).toBeVisible();
   await lena.getByRole("button", { name: "Actions for Lena" }).click();
+  // It ends where its button ends, also beside a scroll bar.
+  const [button, list] = [(await lena.getByRole("button", { name: "Actions for Lena" }).boundingBox())!, (await page.getByRole("menu").boundingBox())!];
+  expect(Math.abs(button.x + button.width - list.x - list.width)).toBeLessThan(1);
   await shot(page, "30-users");
   await page.keyboard.press("Escape");
   const full = page.viewportSize()!;

@@ -268,9 +268,10 @@ export function Menu({ label, items }: { label: string; items: MenuItem[] }) {
     const place = () => {
       const [button, menu] = [ref.current?.getBoundingClientRect(), list.current];
       if (!button || !menu) return;
-      // On a phone the button may stand at the left: the menu then stays inside the page.
-      const page = document.documentElement.clientWidth;
-      menu.style.right = `${Math.max(8, Math.min(page - button.right, page - menu.offsetWidth - 8))}px`;
+      // It ends where the button ends, and stays inside the page: on a phone the button may stand at the left. Counted
+      // from the left edge, as from the right one the scroll bar would count on some systems.
+      const most = document.documentElement.clientWidth - menu.offsetWidth - 8;
+      menu.style.left = `${Math.max(8, Math.min(button.right - menu.offsetWidth, most))}px`;
       const top = button.bottom + 6;
       menu.style.top = `${top + menu.offsetHeight > window.innerHeight - 8 ? Math.max(8, button.top - 6 - menu.offsetHeight) : top}px`;
     };
