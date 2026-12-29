@@ -8,6 +8,9 @@ RELEASE="$(cd "$(dirname "$0")" && pwd)/release.sh"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 failed=0
+# Also for what release.sh makes with mktemp: it runs once on a computer of GitHub and leaves that behind.
+export TMPDIR="$WORK/tmp"
+mkdir "$TMPDIR"
 export WORK TAG=v1.10.0 GITHUB_REPOSITORY=Owner/App REMVANTA_RELEASE_PAUSE=0 PATH="$WORK/bin:$PATH"
 IMAGE=ghcr.io/owner/app
 A="sha256:$(printf 'a%.0s' {1..64})"

@@ -2,6 +2,10 @@
 
 Newest first.
 
+## Unreleased
+
+- The Linux package is made with fixed tools whose sums are checked. The first part of the AppImage was fetched anew for each build from an address whose file can change.
+
 ## 0.14.0 (2026-12-29)
 
 **Port 443 is enough. When the browser and the computer cannot reach each other, the session goes through your server, which cannot read it.**
