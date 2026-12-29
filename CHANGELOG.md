@@ -2,7 +2,7 @@
 
 Newest first.
 
-## 0.16.0 (2026-12-29)
+## 0.16.0 (2026-12-30)
 
 **Managing the people on your server, and deleting several backups at once.**
 
@@ -11,6 +11,12 @@ New:
 - **Every person on the Users page has Edit and a menu.** Owners and admins change the name, email address and role, and can **delete** somebody. Past sessions and the audit log keep the username, which is free again.
 - **A new invitation link** for somebody whose link got lost or ran out, and **a new password link** for somebody who forgot the password, also without a mail server. The page says when somebody needs a new link. A new address or role, or disabling the account, ends the open links.
 - **Several backups can be selected and deleted at once** under Settings, Backups.
+
+Fixed:
+
+- **The app and the service can no longer end by themselves while they start** because the encryption library was not content with the random numbers it took from the processor's timing. They come from the operating system now. The library's makers
+  know of this fault, above all on Windows in virtual machines and in services while Windows starts. We saw it in another program with the same library, not in Remvanta.
+- The menu of a row stood 10 pixels too far to the left where a scroll bar takes room, and left the page on a phone.
 
 Changed:
 

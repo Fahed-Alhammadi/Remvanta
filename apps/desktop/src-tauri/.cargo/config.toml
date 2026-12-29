@@ -10,3 +10,9 @@ rustflags = ["-C", "target-feature=+crt-static"]
 # Rust part are built for the same system, or the linker warns about every object.
 [env]
 MACOSX_DEPLOYMENT_TARGET = "14.6"
+# aws-lc (the encryption of TLS) takes its random numbers from the operating system, not from the CPU's timing. With
+# the default a program can end by itself at its start or first connection when that timing is uneven, seen on Windows
+# in virtual machines and in a service while Windows starts: https://github.com/aws/aws-lc-rs/issues/1072. This is the
+# maker's own switch. core/check-nasm.sh and a test look after it. Remove it once aws-lc falls back by itself
+# (https://github.com/aws/aws-lc/issues/3865).
+AWS_LC_SYS_NO_JITTER_ENTROPY = "1"
