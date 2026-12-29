@@ -81,7 +81,12 @@ export function Users() {
         )}
       </div>
       {inviting && <Invite onClose={() => { setInviting(false); users.reload(); recheck(); }} />}
-      {open?.what === "edit" && <EditUser user={open.user} onClose={close} onSaved={() => toast("Changes saved")} />}
+      {open?.what === "edit" && <EditUser user={open.user} onClose={close} onSaved={(saved) => {
+        toast("Changes saved");
+        if (saved.role === "owner" && open.user.role !== "owner" && saved.status === "invited") setOpen({ what: "link", user: saved });
+        else close();
+        users.reload();
+      }} />}
       {open?.what === "link" && <NewLink user={open.user} onClose={close} />}
       {open?.what === "toggle" && (open.user.status === "disabled" ? (
         <Confirm title="Enable account" action="Enable account" onClose={close}
@@ -218,23 +223,21 @@ function NewLink({ user, onClose }: { user: User; onClose: () => void }) {
   );
 }
 
-function EditUser({ user, onClose, onSaved }: { user: User; onClose: () => void; onSaved: () => void }) {
+function EditUser({ user, onClose, onSaved }: { user: User; onClose: () => void; onSaved: (saved: User) => void }) {
   const [first, setFirst] = useState(user.first_name ?? "");
   const [last, setLast] = useState(user.last_name ?? "");
   const [email, setEmail] = useState(user.email ?? "");
   const [role, setRole] = useState<Role>(user.role);
   const { busy, error, run } = useAction();
   const moved = email.trim() !== (user.email ?? "");
+  const promoted = role === "owner" && user.role !== "owner";
   // Only what changed: a new role signs the person out, and a new address ends the open links.
   const change = {
     ...(first.trim() !== (user.first_name ?? "") ? { first_name: first } : {}), ...(last.trim() !== (user.last_name ?? "") ? { last_name: last } : {}),
-    ...(moved ? { email: email.trim() } : {}), ...(role !== user.role ? { role } : {}),
+    ...(moved || promoted ? { email: email.trim() } : {}), ...(role !== user.role ? { role } : {}),
   };
   const save = async () => {
-    if (await run(async () => { await api.patch(`/users/${user.id}`, change); })) {
-      onSaved();
-      onClose();
-    }
+    await run(async () => onSaved(await api.patch<User>(`/users/${user.id}`, change)));
   };
   return (
     <Dialog title={`Edit ${displayName(user)}`} onClose={onClose} onSubmit={() => void save()} footer={
@@ -249,9 +252,10 @@ function EditUser({ user, onClose, onSaved }: { user: User; onClose: () => void;
       <Field label="Email" hint="They can also sign in with it." error={error?.fields.email}>
         <input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} maxLength={254} />
       </Field>
-      {(moved || role !== user.role) && user.status === "invited" && <div className="banner warning"><span>With this change the invitation link from before stops working. Make a new one afterwards.</span></div>}
+      {(moved || role !== user.role) && !promoted && user.status === "invited" && <div className="banner warning"><span>With this change the invitation link from before stops working. Make a new one afterwards.</span></div>}
       <RoleSelect value={role} onChange={setRole} />
-      {role !== user.role && user.status === "active" && <div className="banner warning"><span>Changing the role signs them out and ends their active sessions.</span></div>}
+      {promoted && <div className="banner warning"><span>An owner can do everything here, so they start fresh: their password, passkeys and second step are removed, and you give them a new invitation link next. Check that the email address above is really theirs.</span></div>}
+      {role !== user.role && !promoted && user.status === "active" && <div className="banner warning"><span>Changing the role signs them out and ends their active sessions.</span></div>}
     </Dialog>
   );
 }

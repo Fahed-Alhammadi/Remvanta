@@ -1,6 +1,6 @@
 # Screenshots
 
-All pictures show version 0.15.0. First the real web page, running in the built image. The devices are simulated by a test tool.
+The pictures show version 0.16.0. Those of the app on a Mac and on Windows, and of the Linux sign-in screen, were taken with 0.15.0; the app has not changed since. First the real web page, running in the built image. The devices are simulated by a test tool.
 
 | | |
 |---|---|
@@ -13,6 +13,15 @@ All pictures show version 0.15.0. First the real web page, running in the built 
 For a server that several people use, Settings has **Show groups and users**. Then there are policies too:
 
 ![Creating a policy: what a session may do](../screenshots/web/07-policy.png)
+
+| | |
+|---|---|
+| ![The Users page: three people with their role and state, and the menu of one with New invitation link and Delete user](../screenshots/web/30-users.png) | ![Editing a person: name, email address and role](../screenshots/web/29-edit-user.png) |
+| ![Inviting somebody, with a line that says how the person gets in](../screenshots/web/26-invite.png) | ![The private invitation link, shown once](../screenshots/web/27-invitation-link.png) |
+
+Several backups can be deleted at once:
+
+![Settings, Backups: two of four backups are selected](../screenshots/web/28-backups.png)
 
 Using a computer from the browser. The picture is a drawn test pattern sent by a test program, not a real screen.
 

@@ -484,6 +484,7 @@ paths:
     patch:
       tags: [users]
       operationId: updateUser
+      description: Somebody who becomes an owner starts fresh. The password, passkeys and second step go, the address too unless it is in the same request, and the status is `invited` until they use a new link.
       requestBody:
         required: true
         content: { application/json: { schema: { $ref: "#/components/schemas/UserPatch" } } }

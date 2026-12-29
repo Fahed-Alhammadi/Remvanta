@@ -96,6 +96,14 @@ func (q *request) decode(v any) error {
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return errInvalid("The request body is not valid.", nil)
 	}
+	// Who asks was looked up before the body came, and a body can be held back for half a minute.
+	if q.sess != nil {
+		if live, err := q.signedInNow(q.s.db); err != nil {
+			return err
+		} else if !live {
+			return errUnauthenticated
+		}
+	}
 	return nil
 }
 

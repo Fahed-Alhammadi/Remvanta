@@ -23,6 +23,8 @@ Said plainly, because remote control software has to be trusted.
   and in WebKit, the engine of Safari.
 - **A computer that connects to itself,** on the Windows 11 test machine with Edge: the page said so after about 1.4 seconds, directly and through the server, and before the next connection. Not tried on a Mac or on Linux.
 - **The new look of 0.15.0:** the web page in Chromium, Firefox and WebKit; the app on Windows, on one Mac and on Linux. Not in Safari itself.
+- **Managing people** (0.16.0): inviting with a link, editing, a new invitation link, a new password link, and deleting, in Chromium from the first click to the person's own sign-in, also at the width of a phone. Emails with these links went to a test
+  mail server, not through a real mail service.
 - **The picture of yourself,** tried against the firewall rules of OWASP's Core Rule Set 4.25 at its four levels: 20 pictures passed each.
 - Old and new together on Linux: an app of 0.13.1 with the new server and page, and the new app with the published server 0.13.1. Both go on over WebRTC as before.
 - The core, which the app and the service share: real WebRTC sessions between it and a test program that controls, at about 30 pictures a second, direct and relayed, with the

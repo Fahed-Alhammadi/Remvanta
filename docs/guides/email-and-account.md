@@ -32,7 +32,7 @@ The link works once, for 24 hours, and is shown only once. Add a technician or v
 
 Every open link of a person ends when their address or role changes, or when the account is disabled. Make a new one afterwards.
 
-Somebody lost the second step? Delete the account, invite them again, and add them to their groups again. Only an owner can change another owner, and the last owner cannot be deleted. You change your
+Somebody lost the second step? Delete the account, invite them again, and add them to their groups again. Making somebody an owner removes their password, passkeys and second step, and you give them a new invitation link. Only an owner can change another owner, and the last owner cannot be deleted. You change your
 own name, address and password on the Account page.
 
 ## Email

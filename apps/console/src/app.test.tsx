@@ -39,6 +39,8 @@ let backups: Backup[] = [];
 let mails = false;
 /** What the server answers when somebody is invited. */
 let made: unknown;
+/** What it answers when somebody is changed. */
+let changed: unknown = {};
 
 function answer(method: string, path: string): [number, unknown] {
   if (method !== "GET") {
@@ -48,6 +50,7 @@ function answer(method: string, path: string): [number, unknown] {
       return [status, { error: { code, message, request_id: "r" } }];
     }
     if (path === "/users") return [201, made];
+    if (method === "PATCH" && path.startsWith("/users/")) return [200, changed];
     return path === "/owner-reset" ? [204, null] : [200, {}];
   }
   const [name] = path.split("?");
@@ -99,6 +102,7 @@ beforeEach(() => {
   refusal = undefined;
   backups = [];
   mails = false;
+  changed = {};
   vi.stubGlobal("BroadcastChannel", class { constructor(readonly name: string) {} postMessage(word: unknown) { told.push([this.name, word]); } close() {} });
   localStorage.clear();
   host = document.body.appendChild(document.createElement("div"));
@@ -139,6 +143,19 @@ describe("the people of a server", () => {
     await press("Save changes");
     expect(changes).toMatchObject([{ method: "PATCH", path: "/users/u2", body: { role: "viewer" } }]);
     expect(Object.keys(changes[0]!.body as object)).toEqual(["role"]); // nothing else is sent
+  });
+
+  it("says that a new owner starts fresh, and goes on to the new link", async () => {
+    server.users = [owner, aisha];
+    await show("/users");
+    await inRow("aisha", "Edit");
+    const role = host.querySelector<HTMLSelectElement>("dialog select")!;
+    await act(async () => { role.value = "owner"; role.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(host.textContent).toContain("they start fresh");
+    changed = { ...aisha, role: "owner", status: "invited" };
+    await press("Save changes");
+    expect(changes).toMatchObject([{ method: "PATCH", path: "/users/u2", body: { role: "owner", email: "" } }]);
+    expect(host.querySelector("dialog h2")!.textContent).toBe("New invitation link");
   });
 
   it("keeps an admin away from owners", async () => {

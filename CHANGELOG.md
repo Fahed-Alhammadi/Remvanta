@@ -2,7 +2,7 @@
 
 Newest first.
 
-## Unreleased
+## 0.16.0 (2026-12-29)
 
 **Managing the people on your server, and deleting several backups at once.**
 
@@ -15,6 +15,7 @@ New:
 Changed:
 
 - **Inviting says how the person gets in:** you send the private link yourself, or the server sends it by email. With a mail server you choose. The person sees their username when they choose a password.
+- **Making somebody an owner starts their account fresh:** password, passkeys and second step are removed, and the page gives you a new invitation link for them. An admin may have had a hand in the account before.
 - Only an owner can change the name of another owner. Before, an admin could.
 - An invitation goes out by email as before. A program that does not want that says `send_email: false`.
 

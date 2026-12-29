@@ -259,7 +259,6 @@ test("the console, from first sign-in to a live session", async ({ page, browser
   await lena.getByRole("button", { name: "Actions for Lena" }).click();
   await expect(page.getByRole("menuitem", { name: "Delete user" })).toBeInViewport({ ratio: 1 });
   expect((await page.getByRole("menu").boundingBox())!.x).toBeGreaterThanOrEqual(8);
-  await shot(page, "tmp-users-phone");
   await page.keyboard.press("Escape");
   await page.setViewportSize(full);
   await lena.getByRole("button", { name: "Actions for Lena" }).click();
@@ -528,7 +527,6 @@ test("the console, from first sign-in to a live session", async ({ page, browser
   await page.setViewportSize({ width: 390, height: 844 });
   await backups.getByRole("button", { name: /^Delete remvanta-manual-/ }).first().click({ trial: true });
   await expect(page.getByRole("navigation", { name: "Main" })).not.toBeInViewport();
-  await shot(page, "tmp-backups-phone");
   await page.setViewportSize(wide);
   await backups.getByRole("button", { name: "Delete selected" }).click();
   dialog = page.getByRole("dialog", { name: "Delete 2 backups?" });

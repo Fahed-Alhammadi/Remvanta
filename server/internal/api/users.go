@@ -198,6 +198,7 @@ func (s *Server) updateUser(q *request) error {
 		}
 	}
 	var updated user
+	var browsers []uuid.UUID
 	err = s.inTx(q.ctx(), func(tx pgx.Tx, out *outbox) error {
 		current, err := q.lockUser(tx, id)
 		if err != nil {
@@ -217,6 +218,17 @@ func (s *Server) updateUser(q *request) error {
 		if newRole == "owner" && q.sess.User.Role != "owner" {
 			return errForbidden
 		}
+		// Somebody becomes an owner with nothing but the name: an admin may have set the password or the address, or
+		// signed in as them and added a passkey. The owner gives them a new invitation.
+		promoted := newRole == "owner" && current.Role != "owner"
+		var password bool
+		if err := tx.QueryRow(q.ctx(), `SELECT password_hash IS NOT NULL FROM users WHERE id=$1`, id).Scan(&password); err != nil {
+			return err
+		}
+		// An account without a password waits for its invitation, also one that was disabled before that.
+		if newStatus == "active" && (promoted || !password) {
+			newStatus = "invited"
+		}
 		// There must always be one active owner left. Lock the owners so two requests
 		// cannot each remove "the other one".
 		if current.Role == "owner" && current.Status == "active" && (newRole != "owner" || newStatus != "active") {
@@ -234,6 +246,8 @@ func (s *Server) updateUser(q *request) error {
 		newEmail := current.Email
 		if body.Email != nil {
 			newEmail = email
+		} else if promoted {
+			newEmail = nil
 		}
 		moved := !sameText(current.Email, newEmail)
 		// The open links end with every such change: one that went to the old address, one that somebody kept from
@@ -252,12 +266,31 @@ func (s *Server) updateUser(q *request) error {
 				return err
 			}
 		}
+		if promoted {
+			for _, sql := range []string{
+				`UPDATE users SET password_hash=NULL, totp_secret=NULL, totp_pending_secret=NULL, totp_last_step=0 WHERE id=$1`,
+				`DELETE FROM passkeys WHERE user_id=$1`,
+				`DELETE FROM recovery_codes WHERE user_id=$1`,
+				`DELETE FROM webauthn_ceremonies WHERE user_id=$1`,
+			} {
+				if _, err := tx.Exec(q.ctx(), sql, id); err != nil {
+					return err
+				}
+			}
+			updated.MFAEnabled = false
+			if browsers, err = s.revokeBrowsers(q.ctx(), tx, id); err != nil {
+				return err
+			}
+		}
 		// A changed role or a disabled account ends that user's sessions at once.
 		if newRole != current.Role || newStatus != current.Status {
 			if _, err := tx.Exec(q.ctx(), `UPDATE web_sessions SET revoked_at=$2 WHERE user_id=$1 AND revoked_at IS NULL AND id<>$3`, id, s.now(), q.sess.ID); err != nil {
 				return err
 			}
 			if err := s.revokeAppTokens(q.ctx(), tx, id); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(q.ctx(), `DELETE FROM enrollment_tokens WHERE issued_by=$1 AND used_at IS NULL`, id); err != nil {
 				return err
 			}
 			if err := s.revokeSessions(q.ctx(), tx, out, "user_changed", `s.user_id=$2`, id); err != nil {
@@ -272,6 +305,9 @@ func (s *Server) updateUser(q *request) error {
 	})
 	if err != nil {
 		return err
+	}
+	for _, browser := range browsers {
+		s.hub.drop(browser)
 	}
 	return q.json(http.StatusOK, updated)
 }
@@ -408,6 +444,10 @@ func (s *Server) deleteUser(q *request) error {
 		if err := s.revokeAppTokens(q.ctx(), tx, id); err != nil {
 			return err
 		}
+		// Before the sessions, as when the members of a group are changed.
+		if _, err := tx.Exec(q.ctx(), `DELETE FROM group_members WHERE user_id=$1`, id); err != nil {
+			return err
+		}
 		if browsers, err = s.revokeBrowsers(q.ctx(), tx, id); err != nil {
 			return err
 		}
@@ -423,7 +463,6 @@ func (s *Server) deleteUser(q *request) error {
 			`DELETE FROM password_resets WHERE user_id=$1`,
 			`DELETE FROM owner_resets WHERE user_id=$1`,
 			`DELETE FROM idempotency_keys WHERE user_id=$1`,
-			`DELETE FROM group_members WHERE user_id=$1`,
 			`DELETE FROM user_pictures WHERE user_id=$1`,
 			`DELETE FROM enrollment_tokens WHERE issued_by=$1 AND used_at IS NULL`,
 		} {

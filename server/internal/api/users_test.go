@@ -2,12 +2,16 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 func (hn *harness) admin(owner *client, name string) (*client, string) {
@@ -319,5 +323,76 @@ func TestManagingPeopleAtTheSameTime(t *testing.T) {
 		if got := names(owner); strings.Contains(got, "tech") {
 			t.Fatalf("not deleted: %s", got)
 		}
+	}
+}
+
+// An admin prepares an account: a password, an address and a passkey of his own. When an owner makes that person an
+// owner, nothing of it is left.
+func TestAnOwnerStartsFresh(t *testing.T) {
+	hn := newHarness(t)
+	owner, _, _ := hn.owner()
+	adm, _ := hn.admin(owner, "adm")
+	tech, techID := hn.member(owner, "tech", "technician")
+	path := "/users/" + techID
+	adm.do("PATCH", path, map[string]any{"email": "adm@example.com"}, 200)
+	hn.passkeyRow(techID)
+	promoted := owner.do("PATCH", path, map[string]any{"role": "owner"}, 200)
+	if promoted.body["status"] != "invited" || promoted.body["email"] != nil || promoted.body["mfa_enabled"] != false {
+		t.Fatalf("promoted %s", promoted.raw)
+	}
+	tech.do("GET", "/me", nil, 401)
+	hn.client().do("POST", "/auth/login", map[string]any{"identifier": "tech", "password": "tech-password-123"}, 401)
+	if n := hn.count(`SELECT count(*) FROM passkeys WHERE user_id=$1`, techID); n != 0 {
+		t.Fatalf("%d passkeys are left", n)
+	}
+	adm.do("POST", path+"/link", map[string]any{}, 403)
+	owner.do("PATCH", path, map[string]any{"status": "active"}, 409) // only the invitation makes it active
+
+	// An owner who names the address keeps it, and a disabled person stays disabled.
+	accept(hn, owner.do("POST", path+"/link", map[string]any{}, 201).body["token"], 204)
+	_, monaID := hn.member(owner, "mona", "viewer")
+	owner.do("PATCH", "/users/"+monaID, map[string]any{"status": "disabled"}, 200)
+	mona := owner.do("PATCH", "/users/"+monaID, map[string]any{"role": "owner", "email": "mona@example.com"}, 200)
+	if mona.body["status"] != "disabled" || mona.body["email"] != "mona@example.com" {
+		t.Fatalf("promoted %s", mona.raw)
+	}
+	if mona = owner.do("PATCH", "/users/"+monaID, map[string]any{"status": "active"}, 200); mona.body["status"] != "invited" {
+		t.Fatalf("enabled without a password: %s", mona.raw)
+	}
+}
+
+func (hn *harness) passkeyRow(userID string) {
+	hn.t.Helper()
+	if _, err := hn.s.db.Exec(context.Background(), `INSERT INTO passkeys (id, user_id, credential_id, credential, name, created_at) VALUES ($1,$2,$3,'{}','planted',now())`,
+		uuid.NewString(), userID, []byte("planted-"+userID)); err != nil {
+		hn.t.Fatal(err)
+	}
+	if n := hn.count(`SELECT count(*) FROM passkeys WHERE user_id=$1`, userID); n != 1 {
+		hn.t.Fatal("no passkey to remove")
+	}
+}
+
+// A request whose body comes late: the person was disabled while it was held back.
+func TestABodyThatComesLateIsRefused(t *testing.T) {
+	hn := newHarness(t)
+	owner, _, _ := hn.owner()
+	adm, admID := hn.admin(owner, "adm")
+	body, hold := io.Pipe()
+	req := httptest.NewRequest("POST", "/api/v1/groups", body)
+	req.RemoteAddr = adm.ip + ":40000"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-CSRF-Token", adm.csrf)
+	req.AddCookie(&http.Cookie{Name: cookieName, Value: adm.cookie})
+	rec, done := httptest.NewRecorder(), make(chan struct{})
+	go func() { defer close(done); hn.h.ServeHTTP(rec, req) }()
+	if _, err := hold.Write([]byte("{")); err != nil { // the handler reads: who asks is known by now
+		t.Fatal(err)
+	}
+	owner.do("PATCH", "/users/"+admID, map[string]any{"status": "disabled"}, 200)
+	hold.Write([]byte(`"name":"Late","policy_id":"` + uuid.NewString() + `"}`)) //nolint:errcheck
+	hold.Close()
+	<-done
+	if rec.Code != 401 {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
 	}
 }
