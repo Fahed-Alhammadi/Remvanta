@@ -484,11 +484,31 @@ paths:
     patch:
       tags: [users]
       operationId: updateUser
+      description: Somebody who becomes an owner starts fresh. The password, passkeys and second step go, the address too unless it is in the same request, and the status is `invited` until they use a new link.
       requestBody:
         required: true
         content: { application/json: { schema: { $ref: "#/components/schemas/UserPatch" } } }
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/User" } } } }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [users]
+      operationId: deleteUser
+      summary: Delete a person for good. Needs a recent step-up. Past sessions and the audit log keep the username, which is free again.
+      responses:
+        "204": { description: Deleted }
+        default: { $ref: "#/components/responses/Error" }
+  /users/{id}/link:
+    parameters: [{ $ref: "#/components/parameters/Id" }]
+    post:
+      tags: [users]
+      operationId: linkForUser
+      summary: Make a new link, an invitation or one for a new password. The links before it stop working. Needs a recent step-up.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/UserLinkRequest" } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/UserLink" } } } }
         default: { $ref: "#/components/responses/Error" }
 
   /policies:
@@ -1532,6 +1552,7 @@ components:
         mfa_enabled: { type: boolean }
         created_at: { $ref: "#/components/schemas/Timestamp" }
         last_active_at: { $ref: "#/components/schemas/Timestamp" }
+        invitation_expires_at: { type: string, format: date-time, description: "Until when the open invitation works. Left out: there is none." }
     UserList:
       type: object
       additionalProperties: false
@@ -1549,6 +1570,7 @@ components:
         first_name: { type: string }
         last_name: { type: string }
         role: { $ref: "#/components/schemas/Role" }
+        send_email: { type: boolean, description: "False: do not send the invitation by email. Left out: it is sent when there is an address and a mail server." }
     UserInvited:
       type: object
       additionalProperties: false
@@ -1559,10 +1581,27 @@ components:
         emailed: { type: boolean, description: "The link was sent to the person's address." }
         email_problem: { type: string, description: "Why it could not be sent." }
         expires_at: { $ref: "#/components/schemas/Timestamp" }
+    UserLinkRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        send_email: { type: boolean }
+    UserLink:
+      type: object
+      additionalProperties: false
+      required: [user, kind, token, expires_at, emailed]
+      properties:
+        user: { $ref: "#/components/schemas/User" }
+        kind: { type: string, enum: [invitation, password] }
+        token: { type: string, description: "Shown once. Valid 24 hours." }
+        emailed: { type: boolean, description: "The link was sent to the person's address." }
+        email_problem: { type: string, description: "Why it could not be sent." }
+        expires_at: { $ref: "#/components/schemas/Timestamp" }
     UserPatch:
       type: object
       additionalProperties: false
       properties:
+        email: { type: string, maxLength: 254, description: "Empty takes it away. A change ends the open links. Not for oneself: see PATCH /account." }
         first_name: { type: string }
         last_name: { type: string }
         role: { $ref: "#/components/schemas/Role" }

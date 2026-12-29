@@ -721,4 +721,10 @@ mod tests {
         assert_eq!(given["PATH"], "/usr/bin:/bin");
         assert_eq!(environment(own(), None).len(), 6);
     }
+
+    /// Set in `.cargo/config.toml`, which says why. Without it the program can end by itself when it starts.
+    #[test]
+    fn random_numbers_come_from_the_operating_system() {
+        assert_eq!(option_env!("AWS_LC_SYS_NO_JITTER_ENTROPY"), Some("1"));
+    }
 }

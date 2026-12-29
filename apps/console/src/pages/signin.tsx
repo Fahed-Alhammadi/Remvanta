@@ -48,7 +48,7 @@ function WayBackIn() {
   return (
     <details className="auth-help">
       <summary>Lost your password or your second step?</summary>
-      <p>Ask an owner of this server to invite you again. If you are the owner, run "<span className="mono">docker exec remvanta remvanta reset-owner</span>" on the server.</p>
+      <p>Lost your password? Ask an owner or admin of this server for a new password link: they make one on the Users page. Lost your second step? They can delete your account there and invite you again. If you are the owner, run "<span className="mono">docker exec remvanta remvanta reset-owner</span>" on the server.</p>
     </details>
   );
 }
@@ -258,7 +258,20 @@ export function FirstTotpSetup({ info, onDone, onCancel }: { info: ServerInfo; o
 
 /** Opened from an invitation link. The token is after the # so it is never sent in a request line or logged. */
 export function AcceptInvitation({ info }: { info?: ServerInfo }) {
-  const token = window.location.hash.slice(1);
+  // The name behind the token is only for reading. Links from before 0.16.0 have none.
+  // Anybody can write one into a link, so nothing but a username is shown.
+  const read = () => {
+    const [token = "", username = ""] = window.location.hash.slice(1).split("/");
+    return { token, name: /^[a-z0-9][a-z0-9._-]{1,62}$/.test(username) ? username : "" };
+  };
+  const [{ token, name }, setLink] = useState(read);
+  useEffect(() => {
+    // Another link opened in the same tab changes only what is after the #, which loads nothing.
+    const renewed = () => setLink(read());
+    window.addEventListener("hashchange", renewed);
+    return () => window.removeEventListener("hashchange", renewed);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [password, setPassword] = useState("");
   const [again, setAgain] = useState("");
   const [done, setDone] = useState(false);
@@ -275,7 +288,7 @@ export function AcceptInvitation({ info }: { info?: ServerInfo }) {
   if (done) {
     return (
       <AuthCard info={info} title="Your account is ready">
-        <p>Sign in with your username and the password you just chose.</p>
+        <p>Sign in with the username {name ? <strong>{name}</strong> : "you were given"} and the password you just chose.</p>
         <Button variant="primary" onClick={() => navigate("/")}>Go to sign in</Button>
       </AuthCard>
     );
@@ -291,6 +304,8 @@ export function AcceptInvitation({ info }: { info?: ServerInfo }) {
   return (
     <AuthCard info={info} title="Choose a password">
       <form onSubmit={submit}>
+        {name && <p>You sign in here with the username <strong>{name}</strong>.</p>}
+        {name && <input type="text" name="username" value={name} autoComplete="username" readOnly hidden />}
         <FormError error={error} />
         <Field label="New password" hint="At least 12 characters." error={error?.fields.password}>
           <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" minLength={12} autoFocus />
@@ -348,7 +363,7 @@ export function ResetOwner({ info, byEmail }: { info?: ServerInfo; byEmail?: boo
   if (token.length < 20) {
     return (
       <AuthCard info={info} title="This link is not complete">
-        <p>{byEmail ? "Open the full link from the email. For a new one, choose \"Forgot your password?\" on the sign-in page." : "Open the full link that the server printed. For a new one, run the command again."}</p>
+        <p>{byEmail ? "Open the full link you were sent. For a new one, choose \"Forgot your password?\" on the sign-in page if it is there, or ask an owner or admin of this server." : "Open the full link that the server printed. For a new one, run the command again."}</p>
         <Button onClick={() => window.location.assign("/")}>Go to sign in</Button>
       </AuthCard>
     );

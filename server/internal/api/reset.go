@@ -39,7 +39,7 @@ func OwnerResetLink(ctx context.Context, dbURL, username string, now time.Time) 
 		id, tenant   uuid.UUID
 		name, status string
 	}
-	rows, err := tx.Query(ctx, `SELECT id, tenant_id, username, status FROM users WHERE role='owner' ORDER BY username`)
+	rows, err := tx.Query(ctx, `SELECT id, tenant_id, username, status FROM users WHERE role='owner' AND deleted_at IS NULL ORDER BY username`)
 	if err != nil {
 		return "", "", expires, err
 	}
@@ -124,6 +124,10 @@ func (s *Server) ownerReset(q *request) error {
 	var owner user
 	var browsers []uuid.UUID
 	err := s.inTx(q.ctx(), func(tx pgx.Tx, out *outbox) error {
+		// The person first, then the link: the same order as everywhere else.
+		if _, err := tx.Exec(q.ctx(), `SELECT 1 FROM users WHERE id=(SELECT user_id FROM owner_resets WHERE token_hash=$1) FOR UPDATE`, token); err != nil {
+			return err
+		}
 		// Deleting the row is what makes the link work once.
 		var id uuid.UUID
 		err := tx.QueryRow(q.ctx(), `DELETE FROM owner_resets WHERE token_hash=$1 AND expires_at > $2 RETURNING user_id`, token, now).Scan(&id)
@@ -134,7 +138,7 @@ func (s *Server) ownerReset(q *request) error {
 		}
 		// This lock also waits for whatever is just being stored for this person, a new app
 		// token for example, so that what follows reaches it.
-		owner, err = scanUser(tx.QueryRow(q.ctx(), `SELECT `+userColumns+` FROM users u WHERE u.id=$1 AND u.tenant_id=$2 AND u.role='owner' FOR UPDATE`, id, s.tenantID))
+		owner, err = scanUser(tx.QueryRow(q.ctx(), `SELECT `+userColumns+` FROM users u WHERE u.id=$1 AND u.tenant_id=$2 AND u.role='owner' AND u.deleted_at IS NULL FOR UPDATE`, id, s.tenantID))
 		if isNoRows(err) {
 			return errResetInvalid // no longer an owner
 		} else if err != nil {
@@ -163,14 +167,7 @@ func (s *Server) ownerReset(q *request) error {
 			return err
 		}
 		// Their browsers hold a key of their own. The computers stay added.
-		rows, err := tx.Query(q.ctx(), `UPDATE devices SET revoked_at=$2 WHERE viewer_user_id=$1 AND revoked_at IS NULL RETURNING id`, id, now)
-		if err != nil {
-			return err
-		}
-		if browsers, err = pgx.CollectRows(rows, pgx.RowTo[uuid.UUID]); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(q.ctx(), `DELETE FROM device_tokens WHERE device_id = ANY($1)`, browsers); err != nil {
+		if browsers, err = s.revokeBrowsers(q.ctx(), tx, id); err != nil {
 			return err
 		}
 		if err := s.revokeSessions(q.ctx(), tx, out, "user_changed", `s.user_id=$2`, id); err != nil {

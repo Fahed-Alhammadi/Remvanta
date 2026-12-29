@@ -284,6 +284,10 @@ func savePasskeyUse(ctx context.Context, tx pgx.Tx, userID uuid.UUID, credential
 	if err != nil {
 		return false, err
 	}
+	// The person first, then the passkey: the same order as everywhere else.
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id=$1 FOR UPDATE`, userID); err != nil {
+		return false, err
+	}
 	tag, err := tx.Exec(ctx, `UPDATE passkeys SET credential=$3, last_used_at=$4 WHERE credential_id=$1 AND user_id=$2`, credential.ID, userID, raw, now)
 	return err == nil && tag.RowsAffected() == 1, err
 }

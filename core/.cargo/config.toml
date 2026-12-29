@@ -5,3 +5,11 @@ rustflags = ["-C", "target-feature=+crt-static"]
 
 [target.aarch64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# aws-lc (the encryption of TLS) takes its random numbers from the operating system, not from the CPU's timing. With
+# the default a program can end by itself at its start or first connection when that timing is uneven, seen on Windows
+# in virtual machines and in a service while Windows starts: https://github.com/aws/aws-lc-rs/issues/1072. This is the
+# maker's own switch. check-nasm.sh and a test look after it. Remove it once aws-lc falls back by itself
+# (https://github.com/aws/aws-lc/issues/3865).
+[env]
+AWS_LC_SYS_NO_JITTER_ENTROPY = "1"

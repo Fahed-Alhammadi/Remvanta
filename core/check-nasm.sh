@@ -6,14 +6,26 @@
 #
 #   core/check-nasm.sh <folder of the build, like target/release>
 #
-# Run after a build, on Linux and in Git's sh on Windows. Other processors need no nasm.
+# And it stops when aws-lc was built to take its random numbers from the CPU's timing, which can end the program
+# (.cargo/config.toml says more).
+#
+# Run after a build, on Linux, on a Mac and in Git's sh on Windows. Other processors need no nasm.
 set -eu
-[ "$(uname -m)" = x86_64 ] || exit 0
 wrong() {
     echo "error: $1" >&2
-    echo "Run the build again after: cargo clean -p openh264-sys2 -p opusic-sys -p remvanta-engine" >&2
+    echo "Run the build again after: cargo clean -p aws-lc-sys -p openh264-sys2 -p opusic-sys -p remvanta-engine" >&2
     exit 1
 }
+libraries=$(find "$1" -name 'libaws_lc_sys-*.rlib')
+[ -n "$libraries" ] || wrong "there is no aws-lc in $1"
+while IFS= read -r library; do
+    if LC_ALL=C grep -a -q jent_ "$library"; then wrong "$library takes its random numbers from the CPU's timing: AWS_LC_SYS_NO_JITTER_ENTROPY was not set"; fi
+done <<EOF
+$libraries
+EOF
+echo "aws-lc in $1 takes its random numbers from the operating system"
+
+[ "$(uname -m)" = x86_64 ] || exit 0
 # Each library is assembled on its own, all of its parts or none. So one part of each is looked
 # for by its name; what the C++ compiler made has a number and a "-" before the name.
 for pair in common:cpuid processing:downsample_bilinear decoder:intra_pred encoder:sample_sc; do

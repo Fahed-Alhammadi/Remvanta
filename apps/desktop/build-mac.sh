@@ -50,6 +50,7 @@ if [ -n "$check" ]; then
 fi
 # shellcheck disable=SC2086
 (cd src-tauri && cargo build --locked $flag --features custom-protocol)
+sh ../../core/check-nasm.sh "src-tauri/target/$profile"
 
 # The bundle, made by Tauri's packager from the program that was just built.
 name=Remvanta

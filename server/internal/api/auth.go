@@ -26,14 +26,16 @@ type user struct {
 	MFAEnabled   bool       `json:"mfa_enabled"`
 	CreatedAt    time.Time  `json:"created_at"`
 	LastActiveAt *time.Time `json:"last_active_at,omitempty"`
+	// Until when the open invitation works. Left out: there is none, as for everybody who accepted theirs.
+	InvitedUntil *time.Time `json:"invitation_expires_at,omitempty"`
 }
 
 const userColumns = `u.id, u.username, u.email, u.first_name, u.last_name, u.display_name, u.role, u.status, u.totp_secret IS NOT NULL, u.created_at, u.last_active_at,
-	(SELECT floor(extract(epoch FROM p.changed_at) * 1000)::bigint FROM user_pictures p WHERE p.user_id = u.id)`
+	(SELECT floor(extract(epoch FROM p.changed_at) * 1000)::bigint FROM user_pictures p WHERE p.user_id = u.id), u.invite_expires_at`
 
 func scanUser(row pgx.Row, extra ...any) (user, error) {
 	var u user
-	dest := append([]any{&u.ID, &u.Username, &u.Email, &u.FirstName, &u.LastName, &u.DisplayName, &u.Role, &u.Status, &u.MFAEnabled, &u.CreatedAt, &u.LastActiveAt, &u.Picture}, extra...)
+	dest := append([]any{&u.ID, &u.Username, &u.Email, &u.FirstName, &u.LastName, &u.DisplayName, &u.Role, &u.Status, &u.MFAEnabled, &u.CreatedAt, &u.LastActiveAt, &u.Picture, &u.InvitedUntil}, extra...)
 	return u, row.Scan(dest...)
 }
 

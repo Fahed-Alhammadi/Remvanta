@@ -466,7 +466,7 @@ test("app computers are controlled from the browser, with nobody there", async (
   await dialog.getByLabel("First name (optional)").fill("Aisha");
   await dialog.getByLabel("Last name (optional)").fill("Rahman");
   await dialog.getByLabel("Role").selectOption({ label: "Technician" });
-  await dialog.getByRole("button", { name: "Invite user" }).click();
+  await dialog.getByRole("button", { name: "Create invitation link" }).click();
   const link = (await page.getByTestId("invitation-link").textContent())!;
   await page.getByRole("button", { name: "Done" }).click();
 

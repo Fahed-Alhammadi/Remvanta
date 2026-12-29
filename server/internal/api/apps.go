@@ -195,6 +195,10 @@ func (s *Server) appToken(q *request) error {
 			var app string
 			var used, revoked *time.Time
 			var refreshExpires, familyExpires, familyCreated time.Time
+			// The person first, then the token: the same order as everywhere else.
+			if _, err := tx.Exec(q.ctx(), `SELECT 1 FROM users WHERE id=(SELECT user_id FROM app_tokens WHERE refresh_hash=$1) FOR SHARE`, secure.HashToken(body.RefreshToken)); err != nil {
+				return err
+			}
 			err := tx.QueryRow(q.ctx(), `SELECT t.id, t.family_id, t.user_id, t.app_name, t.used_at, t.revoked_at, t.refresh_expires_at, t.family_expires_at, t.family_created_at
 				FROM app_tokens t JOIN users u ON u.id = t.user_id WHERE t.refresh_hash=$1 AND u.status='active' FOR UPDATE OF t`,
 				secure.HashToken(body.RefreshToken)).Scan(&id, &family, &userID, &app, &used, &revoked, &refreshExpires, &familyExpires, &familyCreated)

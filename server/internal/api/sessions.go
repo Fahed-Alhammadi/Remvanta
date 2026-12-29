@@ -424,6 +424,10 @@ func (s *Server) requestSession(q *request) error {
 
 	var created *session
 	err = s.inTx(q.ctx(), func(tx pgx.Tx, out *outbox) error {
+		// Nobody who is just being disabled or deleted starts a session after theirs were ended.
+		if err := q.stillSignedIn(tx); err != nil {
+			return err
+		}
 		// The host, as this user may see it. A device in a group the user does not belong
 		// to gives the same answer as one that does not exist.
 		var hostName, groupName, hostVersion string

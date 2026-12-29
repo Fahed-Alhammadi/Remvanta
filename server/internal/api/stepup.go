@@ -41,18 +41,22 @@ func (q *request) stillSignedIn(tx pgx.Tx) error {
 		return err
 	}
 	// A statement of its own, so that it sees what was committed while the lock was awaited.
+	if live, err := q.signedInNow(tx); err != nil {
+		return err
+	} else if !live {
+		return errUnauthenticated
+	}
+	return nil
+}
+
+// signedInNow looks again whether this sign-in is still good.
+func (q *request) signedInNow(db querier) (ok bool, err error) {
 	live := `SELECT EXISTS (SELECT 1 FROM web_sessions WHERE id=$1 AND revoked_at IS NULL)`
 	if q.sess.Native {
 		live = `SELECT EXISTS (SELECT 1 FROM app_tokens WHERE family_id=$1 AND revoked_at IS NULL)`
 	}
-	var ok bool
-	if err := tx.QueryRow(q.ctx(), live, q.sess.ID).Scan(&ok); err != nil {
-		return err
-	}
-	if !ok {
-		return errUnauthenticated
-	}
-	return nil
+	err = db.QueryRow(q.ctx(), live, q.sess.ID).Scan(&ok)
+	return ok, err
 }
 
 // checkSecondFactor verifies a TOTP code or spends a recovery code. It must run in a

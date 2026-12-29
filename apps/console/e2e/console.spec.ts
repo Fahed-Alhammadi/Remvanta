@@ -224,15 +224,94 @@ test("the console, from first sign-in to a live session", async ({ page, browser
   await dialog.getByLabel("First name (optional)").fill("Aisha");
   await dialog.getByLabel("Last name (optional)").fill("Rahman");
   await dialog.getByLabel("Role").selectOption({ label: "Technician" });
-  await dialog.getByRole("button", { name: "Invite user" }).click();
+  await expect(dialog.getByText("You get a private link in the next step.")).toBeVisible();
+  await shot(page, "26-invite");
+  await dialog.getByRole("button", { name: "Create invitation link" }).click();
   const link = (await page.getByTestId("invitation-link").textContent())!;
-  expect(link).toContain("/invite#");
+  expect(link).toMatch(/\/invite#[\w-]+\/aisha$/);
+  await shot(page, "27-invitation-link");
   await page.getByRole("button", { name: "Done" }).click();
   await expect(page.getByRole("row").filter({ hasText: "Aisha Rahman" }).getByText("Invited")).toBeVisible();
+
+  // ---- somebody typed wrong: corrected, given a new link, and deleted
+  await page.getByRole("button", { name: "Invite user" }).click();
+  dialog = page.getByRole("dialog", { name: "Invite user" });
+  await dialog.getByLabel("Username").fill("lena");
+  await dialog.getByLabel("Email (optional)").fill("lena@example.con");
+  await dialog.getByRole("button", { name: "Create invitation link" }).click();
+  const gone = (await page.getByTestId("invitation-link").textContent())!;
+  await page.getByRole("button", { name: "Done" }).click();
+  await page.getByRole("button", { name: "Edit lena" }).click();
+  dialog = page.getByRole("dialog", { name: "Edit lena" });
+  await dialog.getByLabel("First name").fill("Lena");
+  await dialog.getByLabel("Email").fill("lena@example.com");
+  await dialog.getByLabel("Role").selectOption({ label: "Viewer" });
+  await shot(page, "29-edit-user");
+  await dialog.getByRole("button", { name: "Save changes" }).click();
+  const lena = page.getByRole("row").filter({ hasText: "lena@example.com" });
+  await expect(lena.getByText("Needs a new link")).toBeVisible(); // the old link went to the wrong address
+  await expect(lena.getByText("Viewer")).toBeVisible();
+  await lena.getByRole("button", { name: "Actions for Lena" }).click();
+  // It ends where its button ends, also beside a scroll bar.
+  const [button, list] = [(await lena.getByRole("button", { name: "Actions for Lena" }).boundingBox())!, (await page.getByRole("menu").boundingBox())!];
+  expect(Math.abs(button.x + button.width - list.x - list.width)).toBeLessThan(1);
+  await shot(page, "30-users");
+  await page.keyboard.press("Escape");
+  const full = page.viewportSize()!;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await lena.getByRole("button", { name: "Actions for Lena" }).click();
+  await expect(page.getByRole("menuitem", { name: "Delete user" })).toBeInViewport({ ratio: 1 });
+  expect((await page.getByRole("menu").boundingBox())!.x).toBeGreaterThanOrEqual(8);
+  await page.keyboard.press("Escape");
+  await page.setViewportSize(full);
+  await lena.getByRole("button", { name: "Actions for Lena" }).click();
+  await page.getByRole("menuitem", { name: "New invitation link" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Create link" }).click();
+  const fresh = (await page.getByTestId("invitation-link").textContent())!;
+  expect(fresh).not.toBe(gone);
+  await page.getByRole("button", { name: "Done" }).click();
+  await expect(lena.getByText("Invited")).toBeVisible();
+  const lenaContext = await browser.newContext({ baseURL });
+  const hers = await lenaContext.newPage();
+  const choose = async (password: string) => {
+    await hers.getByLabel("New password", { exact: true }).fill(password);
+    await hers.getByLabel("New password again").fill(password);
+    await hers.getByRole("button", { name: "Set password" }).click();
+  };
+  await hers.goto(gone);
+  await choose("a-long-first-password");
+  await expect(hers.getByText("This invitation is not valid or has expired.")).toBeVisible();
+  await hers.goto("about:blank");
+  await hers.goto(fresh);
+  await choose("a-long-first-password");
+  await expect(hers.getByText("Sign in with the username lena")).toBeVisible();
+  // She forgets it: a link for a new one.
+  await page.reload();
+  await lena.getByRole("button", { name: "Actions for Lena" }).click();
+  await page.getByRole("menuitem", { name: "New password link" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Create link" }).click();
+  await hers.goto((await page.getByTestId("password-link").textContent())!);
+  await page.getByRole("button", { name: "Done" }).click();
+  await choose("a-long-second-password");
+  await expect(hers.getByRole("heading", { name: "Your password is set" })).toBeVisible();
+  await hers.getByRole("button", { name: "Go to sign in" }).click();
+  await hers.getByLabel("Username").fill("lena");
+  await hers.getByLabel("Password", { exact: true }).fill("a-long-second-password");
+  await hers.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(hers.getByRole("navigation", { name: "Main" })).toBeVisible();
+  await lena.getByRole("button", { name: "Actions for Lena" }).click();
+  await page.getByRole("menuitem", { name: "Delete user" }).click();
+  await page.getByRole("dialog", { name: "Delete this user?" }).getByRole("button", { name: "Delete user" }).click();
+  await expect(page.getByRole("status").getByText("User deleted")).toBeVisible();
+  await expect(lena).toHaveCount(0);
+  await hers.reload();
+  await expect(hers.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
+  await lenaContext.close();
 
   const techContext = await browser.newContext({ baseURL });
   const tech = await techContext.newPage();
   await tech.goto(link);
+  await expect(tech.getByText("You sign in here with the username aisha.")).toBeVisible();
   await tech.getByLabel("New password", { exact: true }).fill("a-long-technician-password");
   await tech.getByLabel("New password again").fill("a-long-technician-password");
   await tech.getByRole("button", { name: "Set password" }).click();
@@ -427,13 +506,43 @@ test("the console, from first sign-in to a live session", async ({ page, browser
   await expect(email.getByText("Off", { exact: true })).toBeVisible();
 
   // ---- a backup made by hand appears in the list
+  // The first daily one is made a minute after the server's start. Wait for it, so that it does not come in between.
+  const kinds = async () => ((await (await page.request.get("/api/v1/backups")).json()) as { items: { kind: string }[] }).items.map((b) => b.kind).join();
+  await expect.poll(kinds, { timeout: 90_000 }).toBe("auto");
   const backups = page.getByRole("region", { name: "Backups" });
   await backups.getByRole("button", { name: "Back up now" }).click();
   await expect(backups.getByRole("row").filter({ hasText: "By hand" })).toHaveCount(1);
   await expect(backups.getByRole("row").filter({ hasText: /remvanta-manual-\d{8}-\d{6}\.tar/ })).toBeVisible();
   await shot(page, "11-settings");
-  // ---- and can be deleted
+  // ---- several can be deleted at once
+  for (const count of [2, 3]) {
+    await page.waitForTimeout(1100); // the name of the file has the second in it
+    await backups.getByRole("button", { name: "Back up now" }).click();
+    await expect(backups.getByRole("row").filter({ hasText: "By hand" })).toHaveCount(count);
+  }
+  await backups.getByRole("checkbox", { name: /^Select remvanta-manual-/ }).first().check();
+  await backups.getByRole("checkbox", { name: /^Select remvanta-manual-/ }).nth(1).check();
+  await expect(backups.getByText("2 of 4 selected")).toBeVisible();
+  await backups.scrollIntoViewIfNeeded();
+  await shot(page, "28-backups");
+  // On a phone each one is a card, and every button is on the screen.
+  const wide = page.viewportSize()!;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await backups.getByRole("button", { name: /^Delete remvanta-manual-/ }).first().click({ trial: true });
+  await expect(page.getByRole("navigation", { name: "Main" })).not.toBeInViewport();
+  await page.setViewportSize(wide);
+  await backups.getByRole("button", { name: "Delete selected" }).click();
+  dialog = page.getByRole("dialog", { name: "Delete 2 backups?" });
+  await dialog.getByRole("button", { name: "Delete 2 backups" }).click();
+  await expect(page.getByRole("status").getByText("2 backups deleted")).toBeVisible();
+  await expect(backups.getByRole("row").filter({ hasText: "By hand" })).toHaveCount(1);
+  await expect(backups.getByText("selected")).toHaveCount(0);
+  // ---- and one alone
   await backups.getByRole("button", { name: /^Delete remvanta-manual-/ }).click();
+  await page.getByRole("dialog", { name: "Delete this backup?" }).getByRole("button", { name: "Delete backup" }).click();
+  await expect(backups.getByRole("row").filter({ hasText: "By hand" })).toHaveCount(0);
+  await backups.getByRole("checkbox", { name: "Select all backups" }).check();
+  await backups.getByRole("button", { name: "Delete selected" }).click();
   dialog = page.getByRole("dialog", { name: "Delete this backup?" });
   await expect(dialog).toContainText("It is the only backup on this server.");
   await dialog.getByRole("button", { name: "Delete backup" }).click();
