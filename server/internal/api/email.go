@@ -269,10 +269,25 @@ func (s *Server) mailInvitation(ctx context.Context, invited user, token string,
 	if !st.Email.on() || invited.Email == nil {
 		return false, ""
 	}
-	text := fmt.Sprintf("Hello %s,\n\nyou are invited to %s on Remvanta. Open this link and choose a password:\n\n%s/invite#%s\n\nYour username is %s. The link works once, until %s.\n",
-		greeting(invited), st.Organization, st.Email.Address, token, invited.Username, expires.UTC().Format("2 January 2006, 15:04 UTC"))
+	text := fmt.Sprintf("Hello %s,\n\nyou are invited to %s on Remvanta. Open this link and choose a password:\n\n%s/invite#%s/%s\n\nYour username is %s. The link works once, until %s.\n",
+		greeting(invited), st.Organization, st.Email.Address, token, invited.Username, invited.Username, expires.UTC().Format("2 January 2006, 15:04 UTC"))
 	if err := s.sendMail(ctx, st.Email, *invited.Email, "Your invitation to "+st.Organization, text); err != nil {
 		s.log.Warn("an invitation was not sent by email", "error", err.Error())
+		return false, whyNoMail(err)
+	}
+	return true, ""
+}
+
+// mailPasswordLink sends the link an owner or admin made for somebody who cannot sign in any more.
+func (s *Server) mailPasswordLink(ctx context.Context, u user, token string, expires time.Time) (bool, string) {
+	st := s.set()
+	if !st.Email.on() || u.Email == nil {
+		return false, ""
+	}
+	text := fmt.Sprintf("Hello %s,\n\nhere is a link to choose a new password for your account %s at %s on Remvanta:\n\n%s/new-password#%s\n\nIt works once, until %s. Your second step stays as it is.\n",
+		greeting(u), u.Username, st.Organization, st.Email.Address, token, expires.UTC().Format("2 January 2006, 15:04 UTC"))
+	if err := s.sendMail(ctx, st.Email, *u.Email, "A new password for Remvanta", text); err != nil {
+		s.log.Warn("a link for a new password was not sent by email", "error", err.Error())
 		return false, whyNoMail(err)
 	}
 	return true, ""
@@ -387,6 +402,10 @@ func (s *Server) resetPassword(q *request) error {
 	hash := secure.HashPassword(body.Password, s.cfg.PasswordParams)
 	var u user
 	if err := s.inTx(q.ctx(), func(tx pgx.Tx, out *outbox) error {
+		// The person first, then the link: the same order as everywhere else.
+		if _, err := tx.Exec(q.ctx(), `SELECT 1 FROM users WHERE id=(SELECT user_id FROM password_resets WHERE token_hash=$1) FOR UPDATE`, token); err != nil {
+			return err
+		}
 		var id uuid.UUID
 		err := tx.QueryRow(q.ctx(), `DELETE FROM password_resets WHERE token_hash=$1 AND expires_at > $2 RETURNING user_id`, token, now).Scan(&id)
 		if isNoRows(err) {

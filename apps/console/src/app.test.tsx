@@ -4,7 +4,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AuditEvent, Device, Group, Policy, Session as SessionRow, User } from "./api";
+import type { AuditEvent, Backup, Device, Group, Policy, Session as SessionRow, User } from "./api";
 import { App } from "./app";
 import { ways } from "./pages/overview";
 import { RouteBadge } from "./ui";
@@ -35,6 +35,10 @@ let changes: { method: string; path: string; body: unknown; ifMatch?: string }[]
 /** What the next change is answered with, when it is refused. */
 let refusal: [number, string, string] | undefined;
 let audit: AuditEvent[] = [];
+let backups: Backup[] = [];
+let mails = false;
+/** What the server answers when somebody is invited. */
+let made: unknown;
 
 function answer(method: string, path: string): [number, unknown] {
   if (method !== "GET") {
@@ -43,12 +47,13 @@ function answer(method: string, path: string): [number, unknown] {
       refusal = undefined;
       return [status, { error: { code, message, request_id: "r" } }];
     }
+    if (path === "/users") return [201, made];
     return path === "/owner-reset" ? [204, null] : [200, {}];
   }
   const [name] = path.split("?");
   const page = (items: unknown[]): [number, unknown] => [200, { items }];
   switch (name) {
-    case "/server/info": return [200, { name: "Remvanta", version: "0.11.0", organization: "Home Lab", protocol: 1, min_supported_protocol: 1, setup_complete: true }];
+    case "/server/info": return [200, { name: "Remvanta", version: "0.11.0", organization: "Home Lab", protocol: 1, min_supported_protocol: 1, setup_complete: true, sends_email: mails }];
     case "/me": return me;
     case "/users": return server.users ? page(server.users) : [500, { error: { code: "INTERNAL", message: "Something went wrong.", request_id: "r" } }];
     case "/groups": return page(server.groups);
@@ -60,7 +65,7 @@ function answer(method: string, path: string): [number, unknown] {
       security: { session_idle_minutes: 60, session_max_days: 30, sign_in_attempts: 10, sign_in_window_minutes: 15, step_up_minutes: 10, revision: 1 },
       backup: { automatic: true, keep: 7, revision: 1 }, devices: { allow_requests: true, revision: 1 }, email: { host: "", port: 587, security: "starttls", username: "", from: "", address: "", password_set: false, revision: 1 },
     }];
-    case "/backups": return [200, { items: [], available: true, folder: "backups" }];
+    case "/backups": return [200, { items: backups, available: true, folder: "backups" }];
     case "/audit": return page(audit);
     case "/join-requests": return [200, { items: [], allowed: true, address: "" }];
     default: return page([]);
@@ -92,6 +97,8 @@ beforeEach(() => {
   told = [];
   me = [200, { status: "authenticated", csrf_token: "t", user: owner }];
   refusal = undefined;
+  backups = [];
+  mails = false;
   vi.stubGlobal("BroadcastChannel", class { constructor(readonly name: string) {} postMessage(word: unknown) { told.push([this.name, word]); } close() {} });
   localStorage.clear();
   host = document.body.appendChild(document.createElement("div"));
@@ -101,7 +108,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
     const path = url.replace("/api/v1", "");
     const method = init.method!;
-    if (method !== "GET") changes.push({ method, path, body: JSON.parse(init.body as string), ifMatch: (init.headers as Record<string, string>)["If-Match"] });
+    if (method !== "GET") changes.push({ method, path, body: init.body ? JSON.parse(init.body as string) : undefined, ifMatch: (init.headers as Record<string, string>)["If-Match"] });
     const [status, body] = answer(method, path);
     return new Response(status === 204 ? null : JSON.stringify(body), { status });
   });
@@ -110,6 +117,106 @@ afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
   vi.unstubAllGlobals();
+});
+
+describe("the people of a server", () => {
+  const aisha = { ...owner, id: "u2", username: "aisha", role: "technician", mfa_enabled: false } as User;
+  const row = (name: string) => [...host.querySelectorAll("tbody tr")].find((r) => r.textContent!.includes(name))!;
+  const inRow = async (name: string, label: string) => {
+    await act(async () => row(name).querySelector<HTMLButtonElement>(`button[aria-label^="${label}"]`)!.click());
+  };
+  const menu = async (name: string, item: string) => { await inRow(name, "Actions for"); await press(item); };
+
+  it("has something to do for everybody, and leads to the own account", async () => {
+    server.users = [owner, aisha];
+    await show("/users");
+    expect(row(owner.username).querySelector("a")!.getAttribute("href")).toBe("/account");
+    expect(row(owner.username).querySelector("button")).toBeNull();
+    await inRow("aisha", "Edit");
+    const role = host.querySelector<HTMLSelectElement>("dialog select")!;
+    await act(async () => { role.value = "viewer"; role.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(host.textContent).toContain("signs them out");
+    await press("Save changes");
+    expect(changes).toMatchObject([{ method: "PATCH", path: "/users/u2", body: { role: "viewer" } }]);
+    expect(Object.keys(changes[0]!.body as object)).toEqual(["role"]); // nothing else is sent
+  });
+
+  it("keeps an admin away from owners", async () => {
+    const admin = { ...owner, id: "u3", username: "adm", role: "admin" } as User;
+    me = [200, { status: "authenticated", csrf_token: "t", user: admin }];
+    server.users = [owner, admin, aisha];
+    await show("/users");
+    expect(row(owner.username).querySelector("button, a")).toBeNull();
+    expect(row("aisha").querySelectorAll("button")).toHaveLength(2);
+  });
+
+  it("deletes a person after asking", async () => {
+    server.users = [owner, aisha];
+    await show("/users");
+    await menu("aisha", "Delete user");
+    expect(changes).toEqual([]);
+    await press("Delete user");
+    expect(changes).toMatchObject([{ method: "DELETE", path: "/users/u2" }]);
+  });
+
+  it("sends the invitation by email when the server can, or gives the link when that is chosen", async () => {
+    mails = true;
+    await show("/users");
+    await press("Invite user");
+    const field = async (label: string, value: string) => {
+      const id = [...host.querySelectorAll("dialog label")].find((l) => l.textContent!.startsWith(label))!.getAttribute("for")!;
+      await type([...host.querySelectorAll("input")].findIndex((i) => i.id === id), value);
+    };
+    await field("Username", "lena");
+    expect(buttons("Send invitation")[0]!.disabled).toBe(true); // no address yet
+    await field("Email", "lena@example.com");
+    expect(host.textContent).toContain("The server sends a link to lena@example.com.");
+    await act(async () => host.querySelectorAll<HTMLInputElement>('dialog input[type="radio"]')[1]!.click());
+    expect(buttons("Create invitation link")).toHaveLength(1);
+    await act(async () => host.querySelectorAll<HTMLInputElement>('dialog input[type="radio"]')[0]!.click());
+    made = { user: { ...aisha, username: "lena", email: "lena@example.com" }, invitation_token: "t".repeat(43), expires_at: "2026-12-30T09:00:00Z", emailed: true };
+    await act(async () => host.querySelector("dialog form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    await settle();
+    expect(changes).toMatchObject([{ method: "POST", path: "/users", body: { username: "lena", email: "lena@example.com", role: "technician", send_email: true } }]);
+    expect(host.textContent).toContain("The link went to lena@example.com.");
+    expect(host.querySelector("[data-testid=invitation-link]")!.textContent).toMatch(/\/invite#t{43}\/lena$/);
+  });
+
+  it("says when an invitation ran out", async () => {
+    const soon = new Date(Date.now() + 3600_000).toISOString();
+    server.users = [owner, { ...aisha, status: "invited" }, { ...aisha, id: "u4", username: "lena", status: "invited", invitation_expires_at: soon }];
+    await show("/users");
+    expect(row("aisha").textContent).toContain("Needs a new link");
+    expect(row("lena").textContent).toContain("Invited");
+    await inRow("lena", "Actions for");
+    expect(buttons("New invitation link")).toHaveLength(1);
+    expect(buttons("Disable account")).toHaveLength(0);
+  });
+});
+
+describe("deleting several backups", () => {
+  it("goes on with what is left after an error, and takes a missing file for deleted", async () => {
+    backups = ["a", "b", "c", "d"].map((name) => ({ name, kind: "manual", size_bytes: 1, created_at: "2026-12-29T09:00:00Z" }) as Backup);
+    await show("/settings");
+    await act(async () => host.querySelector<HTMLInputElement>('input[aria-label="Select all backups"]')!.click());
+    await act(async () => host.querySelector<HTMLInputElement>('input[aria-label="Select d"]')!.click());
+    expect(host.textContent).toContain("3 of 4 selected");
+    await press("Delete selected");
+    // The first is gone already. The second goes. The third cannot be reached.
+    const answers: Record<string, [number, string][]> = { "/backups/a": [[404, "NOT_FOUND"]], "/backups/c": [[500, "INTERNAL"]] };
+    const before = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const next = answers[url.replace("/api/v1", "")]?.shift();
+      return next ? new Response(JSON.stringify({ error: { code: next[1], message: "It did not work.", request_id: "r" } }), { status: next[0] }) : before(url, init);
+    });
+    await press("Delete 3 backups");
+    expect(host.textContent).toContain("2 of 3 were deleted, then it stopped. It did not work.");
+    expect(host.querySelector("dialog h2")!.textContent).toBe("Delete this backup?"); // the one that is left
+    expect(changes.map((c) => c.path)).toEqual(["/backups/b"]);
+    await press("Delete backup");
+    expect(changes.map((c) => c.path)).toEqual(["/backups/b", "/backups/c"]);
+    expect(host.querySelector("dialog")).toBeNull();
+  });
 });
 
 describe("the page for one person", () => {

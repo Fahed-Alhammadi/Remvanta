@@ -2,6 +2,22 @@
 
 Newest first.
 
+## Unreleased
+
+**Managing the people on your server, and deleting several backups at once.**
+
+New:
+
+- **Every person on the Users page has Edit and a menu.** Owners and admins change the name, email address and role, and can **delete** somebody. Past sessions and the audit log keep the username, which is free again.
+- **A new invitation link** for somebody whose link got lost or ran out, and **a new password link** for somebody who forgot the password, also without a mail server. The page says when somebody needs a new link. A new address or role, or disabling the account, ends the open links.
+- **Several backups can be selected and deleted at once** under Settings, Backups.
+
+Changed:
+
+- **Inviting says how the person gets in:** you send the private link yourself, or the server sends it by email. With a mail server you choose. The person sees their username when they choose a password.
+- Only an owner can change the name of another owner. Before, an admin could.
+- An invitation goes out by email as before. A program that does not want that says `send_email: false`.
+
 ## 0.15.0 (2026-12-29)
 
 **A new look in light and dark, and three things that did not work: the picture of yourself behind a firewall, the email settings, and deleting backups.**

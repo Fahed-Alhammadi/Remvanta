@@ -79,6 +79,9 @@ func (s *Server) registerViewer(q *request) error {
 	id, now := uuid.Must(uuid.NewV7()), s.now()
 	retired := []uuid.UUID{}
 	err = s.inTx(q.ctx(), func(tx pgx.Tx, out *outbox) error {
+		if err := q.stillSignedIn(tx); err != nil {
+			return err
+		}
 		_, err := tx.Exec(q.ctx(), `INSERT INTO devices (id, tenant_id, name, platform, os_version, agent_version, public_key, key_protection, viewer_user_id)
 			VALUES ($1,$2,$3,'browser','',$4,$5,'software',$6)`, id, s.tenantID, body.Name, Version, raw, me)
 		if isUnique(err) {

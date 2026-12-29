@@ -463,6 +463,8 @@ h3 { font-size: 14px; line-height: 20px; font-weight: 600; }
 }
 .check input[type="checkbox"]:checked { background: var(--action); border-color: var(--action); }
 .check input[type="checkbox"]:checked::before { opacity: 1; }
+.check input[type="checkbox"]:indeterminate { background: var(--action); border-color: var(--action); }
+.check input[type="checkbox"]:indeterminate::before { opacity: 1; height: 2px; mask: none; -webkit-mask: none; }
 /* High contrast: the system's own box, as its colours replace those above. */
 @media (forced-colors: active) {
   .check input[type="checkbox"] { appearance: auto; -webkit-appearance: auto; }
@@ -908,6 +910,7 @@ dialog[open] { display: flex; flex-direction: column; animation: dialog-in 200ms
   table.cards td { height: auto; padding: 0; border: 0; display: flex; gap: 12px; align-items: center; text-align: left; }
   table.cards td[data-label]::before { content: attr(data-label); color: var(--muted); width: 96px; flex: none; font-size: 12px; }
   table.cards td.actions { justify-content: flex-start; padding-top: 4px; }
+  table.cards td.file { overflow-wrap: anywhere; }
   .facts { grid-template-columns: minmax(0, 1fr); }
   .facts dt { padding: 10px 20px 0; }
   .facts dd { padding: 2px 20px 10px; border-top: 0; }
@@ -985,7 +988,12 @@ dialog[open] { display: flex; flex-direction: column; animation: dialog-in 200ms
 .keep legend { padding: 0; margin-bottom: 8px; }
 .panel-part { border-top: 1px solid var(--line); padding: 20px; display: grid; gap: 16px; }
 .panel-part h3 { font-size: 15px; line-height: 22px; }
-.panel-part .table-wrap { border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+.steps { list-style: decimal; padding-left: 20px; }
+.selected { white-space: nowrap; }
+.pick { width: 1%; }
+.pick .check input { margin: 0; }
+.picked { max-height: 200px; overflow-y: auto; }
+.panel-part .table-wrap { border: 1px solid var(--line); border-radius: 14px; overflow-x: auto; overflow-y: hidden; }
 .rows { list-style: none; margin: 0; padding: 0; }
 .rows li { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-top: 1px solid var(--line); }
 .rows li .grow { display: grid; gap: 2px; }

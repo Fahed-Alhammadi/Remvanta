@@ -478,12 +478,20 @@ func (s *Server) replaceGroupMembers(q *request) error {
 		if err != nil {
 			return err
 		}
+		// First the people, as in deleteUser. Somebody who is just being deleted is gone when this lock is there.
+		people := make([]uuid.UUID, len(body.Items))
+		for i, m := range body.Items {
+			people[i] = m.UserID
+		}
+		if _, err := tx.Exec(q.ctx(), `SELECT 1 FROM users WHERE id = ANY($1) ORDER BY id FOR KEY SHARE`, people); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(q.ctx(), `DELETE FROM group_members WHERE group_id=$1`, id); err != nil {
 			return err
 		}
 		for _, m := range body.Items {
 			tag, err := tx.Exec(q.ctx(), `INSERT INTO group_members (group_id, user_id, capabilities)
-				SELECT $1, u.id, $3 FROM users u WHERE u.id=$2 AND u.tenant_id=$4`, id, m.UserID, m.Capabilities, s.tenantID)
+				SELECT $1, u.id, $3 FROM users u WHERE u.id=$2 AND u.tenant_id=$4 AND u.deleted_at IS NULL`, id, m.UserID, m.Capabilities, s.tenantID)
 			if err != nil {
 				return err
 			}

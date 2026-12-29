@@ -198,6 +198,8 @@ func (s *Server) Handler() http.Handler {
 	route("GET /users", signedIn, s.listUsers, "owner", "admin")
 	route("POST /users", signedIn, s.inviteUser, "owner", "admin")
 	route("PATCH /users/{id}", signedIn, s.updateUser, "owner", "admin")
+	route("DELETE /users/{id}", signedIn, s.deleteUser, "owner", "admin")
+	route("POST /users/{id}/link", signedIn, s.linkForUser, "owner", "admin")
 
 	route("GET /policies", signedIn, s.listPolicies, "owner", "admin")
 	route("POST /policies", signedIn, s.createPolicy, "owner", "admin")
@@ -263,7 +265,7 @@ func Routes() []string {
 		"GET /account/passkeys", "POST /account/passkeys/options", "POST /account/passkeys", "DELETE /account/passkeys/{id}",
 		"GET /account/apps", "DELETE /account/apps/{id}", "POST /apps/authorize", "POST /apps/token",
 		"GET /settings", "PUT /settings/{section}", "GET /backups", "POST /backups", "DELETE /backups/{name}",
-		"GET /users", "POST /users", "PATCH /users/{id}",
+		"GET /users", "POST /users", "PATCH /users/{id}", "DELETE /users/{id}", "POST /users/{id}/link",
 		"GET /policies", "POST /policies", "PATCH /policies/{id}",
 		"GET /groups", "POST /groups", "PATCH /groups/{id}", "DELETE /groups/{id}",
 		"GET /groups/{id}/members", "PUT /groups/{id}/members",

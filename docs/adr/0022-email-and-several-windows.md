@@ -14,6 +14,10 @@ The server can send invitations and links for a new password, through a mail ser
 - **The password of the mail server** is sealed with the server's key, never given back, and typed again when the server, port, encryption or username changes. It is sent
   only over TLS with a valid certificate.
 - Emails say nothing about computers or sessions.
+- **Since 0.16.0 an owner or admin can make a link for somebody else** (`POST /users/{id}/link`): an invitation, or one for a new password. It needs a fresh proof of who they are, works once for 24 hours,
+  ends the links before it, and leaves the second step alone. Nobody but an owner reaches an owner: not the links, not the address, not the name. A new address, a new role and disabling the account end every open link. So an admin who kept a link from before somebody
+  became an owner has nothing. What an admin did to an account before that stays: whoever makes somebody an owner should know who managed the account.
+- **A deleted person's row stays,** without the address, password and second step, because past sessions name it. The username is free again.
 
 People choose their own name now, so the question at a computer shows the username beside it.
 

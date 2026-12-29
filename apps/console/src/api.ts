@@ -10,6 +10,8 @@ export type SessionState =
 export interface User {
   id: string; username: string; email?: string; first_name?: string; last_name?: string; display_name?: string; picture?: number; role: Role;
   status: "active" | "invited" | "disabled"; mfa_enabled: boolean; created_at: string; last_active_at?: string;
+  /** Until when the open invitation works. */
+  invitation_expires_at?: string;
 }
 export interface AuthState { status: "authenticated" | "mfa_required" | "mfa_setup_required"; csrf_token?: string; verified_at?: string; user?: User }
 export interface ServerInfo { name: string; version: string; organization: string; protocol: number; min_supported_protocol: number; setup_complete: boolean; sends_email?: boolean }

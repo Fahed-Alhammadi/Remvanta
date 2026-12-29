@@ -1,4 +1,4 @@
-# Your name, your picture and email
+# Your account, other people and email
 
 ## Your name and picture
 
@@ -8,6 +8,32 @@ browser, before it goes to your server. When the page says that something in fro
 
 You can sign in with your email address instead of the username. Changing the address asks you to confirm that it is you, because a link for a new password
 goes there.
+
+## Other people
+
+Owners and admins open **Users**. It is hidden while you are the only one: **Show groups and users** in Settings brings it back.
+
+**Invite somebody.** Choose **Invite user** and type a username. How the person gets in:
+
+1. The server gives you a private link. Copy it and send it yourself, for example in a chat. With a [mail server](#email) and the person's address the server can send it for you.
+2. The person opens the link, sees their username and chooses a password.
+3. They sign in with that username, or their email address, and the password. Owners and admins then set up a second step.
+
+The link works once, for 24 hours, and is shown only once. Add a technician or viewer to a group, or they see no computers.
+
+**Change somebody.** Each person has **Edit** (name, email address, role) and a menu:
+
+| In the menu | What it does |
+|---|---|
+| New invitation link | For somebody who has not accepted yet. The link before it stops working |
+| New password link | For somebody who forgot the password. The old one works until they use the link. Their second step stays |
+| Disable account | They are signed out and cannot sign in until you enable it again |
+| Delete user | For good. Computers stay added. Past sessions and the audit log keep the username, which you can give to somebody else |
+
+Every open link of a person ends when their address or role changes, or when the account is disabled. Make a new one afterwards.
+
+Somebody lost the second step? Delete the account, invite them again, and add them to their groups again. Only an owner can change another owner, and the last owner cannot be deleted. You change your
+own name, address and password on the Account page.
 
 ## Email
 
@@ -36,7 +62,7 @@ Save, then choose **Send a test**. It goes to the address on your Account page. 
 With email on, the sign-in page has **Forgot your password?** Type your username or email address and open the link in the email. It works once, for 30
 minutes. Setting the new password signs you out everywhere and ends your open sessions.
 
-Your second step stays as it is, so nobody gets into your account with the email alone. Lost that as well, and you are the owner? Then use the server itself: see
+Your second step stays as it is, so nobody gets into your account with the email alone. Without email, an owner or admin can give you a [new password link](#other-people). Lost the second step as well, and you are the owner? Then use the server itself: see
 [If you lost the password](updating-and-backup.md#if-you-lost-the-password).
 
 The page gives the same answer for every name, so it does not tell who has an account.

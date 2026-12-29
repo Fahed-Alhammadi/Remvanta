@@ -6,7 +6,7 @@ import { dateTime, fileSize, joinSender, splitSender } from "../format";
 import type { Sender } from "../format";
 import { useLoad } from "../hooks";
 import { useSession } from "../session";
-import { Badge, Button, Check, Confirm, Empty, Field, FormError, IconButton, Link, LoadError, PageHead, useAction, useToast } from "../ui";
+import { Badge, Button, Check, Confirm, Empty, Field, FormError, IconButton, Link, LoadError, PageHead, Tick, useAction, useToast } from "../ui";
 
 type Section = keyof AllSettings;
 
@@ -256,7 +256,8 @@ const backupKinds: Record<Backup["kind"], string> = { auto: "Daily", manual: "By
 function Backups() {
   const { user, isAdmin } = useSession();
   const toast = useToast();
-  const [removing, setRemoving] = useState<Backup>();
+  const [removing, setRemoving] = useState<Backup[]>();
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
   const list = useLoad(() => api.get<BackupList>("/backups"), []);
   const { busy, error, run } = useAction();
   const create = async () => {
@@ -266,6 +267,36 @@ function Backups() {
     }
   };
   const data = list.data;
+  const chosen = data?.items.filter((b) => picked.has(b.name)) ?? []; // a daily backup may have gone by itself since
+  const all = !!data && chosen.length === data.items.length;
+  const pick = (name: string, on: boolean) => setPicked((was) => {
+    const now = new Set(was);
+    if (on) now.add(name); else now.delete(name);
+    return now;
+  });
+  /** One after the other. When one fails, the dialog goes on with what is left. */
+  const remove = async (backups: Backup[]) => {
+    let left = backups;
+    try {
+      for (const b of backups) {
+        try {
+          await api.delete(`/backups/${b.name}`);
+        } catch (e) {
+          if (!(e instanceof ApiError && e.status === 404)) throw e; // gone already, by the daily cleaning or in another tab
+        }
+        left = left.slice(1);
+        pick(b.name, false);
+      }
+    } catch (e) {
+      const done = backups.length - left.length;
+      if (done > 0 && e instanceof ApiError) throw new ApiError(e.status, e.code, `${done} of ${backups.length} were deleted, then it stopped. ${e.message}`);
+      throw e;
+    } finally {
+      if (left.length > 0) setRemoving(left);
+      list.reload();
+    }
+    toast(backups.length === 1 ? "Backup deleted" : `${backups.length} backups deleted`);
+  };
   return (
     <div className="panel-part">
       <div className="row">
@@ -276,18 +307,27 @@ function Backups() {
       {list.error && !data && <LoadError error={list.error as ApiError} retry={list.reload} />}
       {data && !data.available && <div className="banner warning" role="status"><span>This server was started without the database tools, so it cannot make backups. The published image has them.</span></div>}
       {data && data.items.length === 0 && data.available && <Empty icon="download" title="No backups yet">The first daily backup is made within a day of turning it on.</Empty>}
+      {chosen.length > 0 && (
+        <div className="row-wrap" role="group" aria-label="Selected backups">
+          <span className="grow selected">{chosen.length} of {data!.items.length} selected</span>
+          {!all && <Button compact variant="tertiary" onClick={() => setPicked(new Set(data!.items.map((b) => b.name)))}>Select all</Button>}
+          <Button compact variant="tertiary" onClick={() => setPicked(new Set())}>Clear selection</Button>
+          <Button compact variant="danger" icon="trash" onClick={() => setRemoving(chosen)}>Delete selected</Button>
+        </div>
+      )}
       {data && data.items.length > 0 && (
         <div className="table-wrap">
-          <table className="table">
-            <thead><tr><th scope="col">File</th><th scope="col">Made</th><th scope="col">Kind</th><th scope="col" className="num">Size</th>{isAdmin && <th scope="col" className="actions"><span className="sr-only">Actions</span></th>}</tr></thead>
+          <table className="cards">
+            <thead><tr>{isAdmin && <th scope="col" className="pick"><Tick label="Select all backups" checked={all} some={chosen.length > 0 && !all} onChange={(on) => setPicked(new Set(on ? data.items.map((b) => b.name) : []))} /></th>}<th scope="col">File</th><th scope="col">Made</th><th scope="col">Kind</th><th scope="col" className="num">Size</th>{isAdmin && <th scope="col" className="actions"><span className="sr-only">Actions</span></th>}</tr></thead>
             <tbody>
               {data.items.map((b) => (
                 <tr key={b.name}>
-                  <td className="mono">{b.name}</td>
-                  <td className="num">{dateTime(b.created_at)}</td>
-                  <td>{backupKinds[b.kind]}</td>
-                  <td className="num">{fileSize(b.size_bytes)}</td>
-                  {isAdmin && <td className="actions"><IconButton icon="trash" label={`Delete ${b.name}`} onClick={() => setRemoving(b)} /></td>}
+                  {isAdmin && <td className="pick"><Tick label={`Select ${b.name}`} checked={picked.has(b.name)} onChange={(on) => pick(b.name, on)} /></td>}
+                  <td className="mono file">{b.name}</td>
+                  <td data-label="Made" className="num">{dateTime(b.created_at)}</td>
+                  <td data-label="Kind">{backupKinds[b.kind]}</td>
+                  <td data-label="Size" className="num">{fileSize(b.size_bytes)}</td>
+                  {isAdmin && <td className="actions"><IconButton icon="trash" label={`Delete ${b.name}`} onClick={() => setRemoving([b])} /></td>}
                 </tr>
               ))}
             </tbody>
@@ -295,11 +335,13 @@ function Backups() {
         </div>
       )}
       {removing && (
-        <Confirm title="Delete this backup?" action="Delete backup" danger onClose={() => setRemoving(undefined)}
-          onConfirm={async () => { await api.delete(`/backups/${removing.name}`); toast("Backup deleted"); list.reload(); }}>
-          <p><span className="mono">{removing.name}</span>, made {dateTime(removing.created_at)}. The file is deleted from the server for good and cannot be brought back.</p>
-          {removing.kind === "update" && <p>It was made before an update. Without it you cannot go back to the version before that update.</p>}
-          {data?.items.length === 1 && <p><strong>It is the only backup on this server.</strong></p>}
+        <Confirm title={removing.length === 1 ? "Delete this backup?" : `Delete ${removing.length} backups?`} action={removing.length === 1 ? "Delete backup" : `Delete ${removing.length} backups`} danger onClose={() => setRemoving(undefined)}
+          onConfirm={() => remove(removing)}>
+          {removing.length === 1
+            ? <p><span className="mono">{removing[0]!.name}</span>, made {dateTime(removing[0]!.created_at)}. The file is deleted from the server for good and cannot be brought back.</p>
+            : <><p>These files are deleted from the server for good and cannot be brought back:</p><ul className="picked small">{removing.map((b) => <li key={b.name}>{backupKinds[b.kind]}, {dateTime(b.created_at)}</li>)}</ul></>}
+          {removing.some((b) => b.kind === "update") && <p>{removing.length === 1 ? "It was made before an update." : "At least one was made before an update."} Without it you cannot go back to the version before that update.</p>}
+          {data?.items.every((b) => removing.some((r) => r.name === b.name)) && <p><strong>{removing.length === 1 ? "It is the only backup on this server." : "These are all the backups on this server."}</strong></p>}
         </Confirm>
       )}
       <p className="muted small">

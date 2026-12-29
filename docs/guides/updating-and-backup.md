@@ -51,7 +51,7 @@ stored two-step secrets, so they travel together. **Keep the file as safe as a p
 
 The server makes one every day and keeps the newest seven, in the `backups` folder of the data volume. Both
 numbers are in Settings, where an owner can also make one at any time. Before an update of the database it makes one more, `remvanta-update-DATE-TIME.tar`, and keeps the newest three of
-that kind. Owners and admins can delete a backup in the same place, for good. The files sit on the same disk as the
+that kind. Owners and admins can delete backups in the same place, one or several at once, for good. The files sit on the same disk as the
 data, so they do not protect against losing the disk. Copy one out regularly:
 
 ```bash
@@ -130,4 +130,4 @@ It prints a link that works once, within 15 minutes. With several owners, write 
 Then you choose a new password. That signs you out everywhere, ends your sessions, and removes your passkeys, authenticator and recovery codes. You
 set up a new second step next. Your computers stay added.
 
-An owner or admin can also invite another person again who lost their password.
+Somebody else lost the password? An owner or admin makes a [new password link](email-and-account.md#other-people) for them.

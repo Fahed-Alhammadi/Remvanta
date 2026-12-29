@@ -359,6 +359,9 @@ func (s *Server) createEnrollment(q *request) error {
 		if err != nil {
 			return errField("group_id", "No such group.")
 		}
+		if err := q.stillSignedIn(tx); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(q.ctx(), `INSERT INTO enrollment_tokens (id, tenant_id, group_id, label, token_hash, issued_by, expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
 			id, s.tenantID, body.GroupID, body.Label, secure.HashToken(secure.NormalizeCode(code)), q.sess.User.ID, expires); err != nil {
 			return err

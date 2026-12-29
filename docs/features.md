@@ -18,6 +18,8 @@ Everything Remvanta does today, and what it does not do or has not proved yet.
 - **A computer asks, you accept.** Type the server's address in the app on that computer. It shows up on the web page; accept it when
   both screens show the same code, and it is ready to be used with nobody there.
 - **With nobody there.** The computer's own switch must be on, and you need two-step sign-in. The server cannot turn that switch on.
+- **People:** owners and admins invite them with a private link or by email, change their name, address and role, make a new link when one is lost or a password is
+  forgotten, and disable or delete them.
 - **For one person first.** Groups, users and policies stay hidden while you are the only user and nothing is held back. Settings shows them. Then
   being in a computer's group is the permission, and the group's policy says what a session may do.
 - **Ready to be reached.** A page for owners and admins that says for each computer whether it can be used with nobody there, and what is missing. It
@@ -143,7 +145,7 @@ from test programs with a drawn picture, in Chrome and Firefox, on a line that a
 - A passkey is an extra way to sign in. Owners and admins still set up an authenticator app first.
 - Backups are not encrypted. Protect the file yourself.
 - Restore replaces everything. There is no way to restore a single user or device.
-- Email needs a mail server of your own. Without one an invitation is a link that you pass on yourself, and a lost password needs an owner. Only the
+- Email needs a mail server of your own. Without one an invitation is a link that you pass on yourself, and so is one for a lost password, which an owner or admin makes. A username cannot be changed later. Only the
   sign-in, STARTTLS and TLS of a test mail server were tried, no real mail service.
 - The relay in the image is coturn 4.6.1 from Debian, with Debian's security fixes, not the newest upstream.
 - Sign-in attempts are limited in memory, so a restart clears the counters.

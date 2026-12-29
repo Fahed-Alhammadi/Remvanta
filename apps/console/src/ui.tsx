@@ -145,6 +145,13 @@ export function Check({ label, hint, checked, onChange, disabled }:
   );
 }
 
+/** A checkbox without words beside it, for a row of a table. `some`: a part of what it stands for is chosen. */
+export function Tick({ label, checked, some = false, onChange }: { label: string; checked: boolean; some?: boolean; onChange: (v: boolean) => void }) {
+  const box = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (box.current) box.current.indeterminate = some; }, [some]);
+  return <span className="check"><input ref={box} type="checkbox" aria-label={label} title={label} checked={checked} onChange={(e) => onChange(e.target.checked)} /></span>;
+}
+
 export function Segmented<T extends string>({ label, value, options, onChange }:
   { label: string; value: T; options: [T, string][]; onChange: (v: T) => void }) {
   const name = useId();
@@ -261,7 +268,9 @@ export function Menu({ label, items }: { label: string; items: MenuItem[] }) {
     const place = () => {
       const [button, menu] = [ref.current?.getBoundingClientRect(), list.current];
       if (!button || !menu) return;
-      menu.style.right = `${document.documentElement.clientWidth - button.right}px`;
+      // On a phone the button may stand at the left: the menu then stays inside the page.
+      const page = document.documentElement.clientWidth;
+      menu.style.right = `${Math.max(8, Math.min(page - button.right, page - menu.offsetWidth - 8))}px`;
       const top = button.bottom + 6;
       menu.style.top = `${top + menu.offsetHeight > window.innerHeight - 8 ? Math.max(8, button.top - 6 - menu.offsetHeight) : top}px`;
     };

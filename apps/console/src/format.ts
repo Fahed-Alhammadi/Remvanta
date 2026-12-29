@@ -42,6 +42,8 @@ const eventNames: Record<string, string> = {
   "auth.step_up": "Identity confirmed again",
   "owner.reset_link": "Reset link made for an owner",
   "owner.reset": "Owner reset",
+  "user.invitation_link": "New invitation link made",
+  "user.password_link": "New password link made",
   "device.join_left": "Computer took its request back",
   "device.join_accepted": "Computer accepted",
   "device.join_rejected": "Computer rejected",

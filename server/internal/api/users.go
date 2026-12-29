@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -16,7 +17,7 @@ func (s *Server) listUsers(q *request) error {
 	if err != nil {
 		return err
 	}
-	rows, err := s.db.Query(q.ctx(), `SELECT `+userColumns+` FROM users u WHERE u.tenant_id=$1 AND u.id > $2 ORDER BY u.id LIMIT $3`,
+	rows, err := s.db.Query(q.ctx(), `SELECT `+userColumns+` FROM users u WHERE u.tenant_id=$1 AND u.deleted_at IS NULL AND u.id > $2 ORDER BY u.id LIMIT $3`,
 		s.tenantID, after, limit+1)
 	if err != nil {
 		return err
@@ -55,6 +56,7 @@ func (s *Server) inviteUser(q *request) error {
 		FirstName string  `json:"first_name"`
 		LastName  string  `json:"last_name"`
 		Role      string  `json:"role"`
+		SendEmail *bool   `json:"send_email"` // left out: yes
 	}
 	if err := q.decode(&body); err != nil {
 		return err
@@ -89,6 +91,9 @@ func (s *Server) inviteUser(q *request) error {
 	token, expires := secure.NewToken(), s.now().Add(invitationTTL)
 	var created user
 	err := s.tx(q.ctx(), func(tx pgx.Tx) error {
+		if err := q.stillSignedIn(tx); err != nil {
+			return err
+		}
 		var err error
 		created, err = scanUser(tx.QueryRow(q.ctx(), `INSERT INTO users AS u (id, tenant_id, username, email, display_name, role, status, invite_token_hash, invite_expires_at, first_name, last_name)
 			VALUES ($1,$2,$3,$4,$5,$6,'invited',$7,$8,$9,$10) RETURNING `+userColumns,
@@ -103,7 +108,10 @@ func (s *Server) inviteUser(q *request) error {
 	if err != nil {
 		return err
 	}
-	emailed, problem := s.mailInvitation(q.ctx(), created, token, expires)
+	emailed, problem := false, ""
+	if body.SendEmail == nil || *body.SendEmail {
+		emailed, problem = s.mailInvitation(q.ctx(), created, token, expires)
+	}
 	out := map[string]any{"user": created, "invitation_token": token, "expires_at": expires, "emailed": emailed}
 	if problem != "" {
 		out["email_problem"] = problem
@@ -158,6 +166,7 @@ func (s *Server) updateUser(q *request) error {
 		LastName  *string `json:"last_name"`
 		Role      *string `json:"role"`
 		Status    *string `json:"status"`
+		Email     *string `json:"email"` // empty takes it away
 	}
 	if err := q.decode(&body); err != nil {
 		return err
@@ -170,20 +179,28 @@ func (s *Server) updateUser(q *request) error {
 	}
 	fields := map[string]string{}
 	namesInto(fields, body.FirstName, body.LastName)
+	var email *string
+	if body.Email != nil {
+		var ok bool
+		if email, ok = cleanEmail(*body.Email); !ok {
+			fields["email"] = "Not a valid email address."
+		} else if id == q.sess.User.ID {
+			fields["email"] = "Change your own address on your Account page."
+		}
+	}
 	if len(fields) > 0 {
 		return errInvalid("Some values are not valid.", fields)
 	}
-	if body.Role != nil || body.Status != nil {
+	// Links go to the address, so it counts as much as a role.
+	if body.Role != nil || body.Status != nil || body.Email != nil {
 		if err := q.requireRecent(); err != nil {
 			return err
 		}
 	}
 	var updated user
 	err = s.inTx(q.ctx(), func(tx pgx.Tx, out *outbox) error {
-		current, err := scanUser(tx.QueryRow(q.ctx(), `SELECT `+userColumns+` FROM users u WHERE u.id=$1 AND u.tenant_id=$2 FOR UPDATE`, id, s.tenantID))
-		if isNoRows(err) {
-			return errNotFound
-		} else if err != nil {
+		current, err := q.lockUser(tx, id)
+		if err != nil {
 			return err
 		}
 		newRole, newStatus := current.Role, current.Status
@@ -196,23 +213,15 @@ func (s *Server) updateUser(q *request) error {
 			}
 			newStatus = *body.Status
 		}
-		// Only an owner may give, take away or disable the owner role.
-		if (current.Role == "owner" || newRole == "owner") && q.sess.User.Role != "owner" && (newRole != current.Role || newStatus != current.Status) {
+		// Only an owner may give the owner role. lockUser keeps everybody else away from owners.
+		if newRole == "owner" && q.sess.User.Role != "owner" {
 			return errForbidden
 		}
 		// There must always be one active owner left. Lock the owners so two requests
 		// cannot each remove "the other one".
 		if current.Role == "owner" && current.Status == "active" && (newRole != "owner" || newStatus != "active") {
-			rows, err := tx.Query(q.ctx(), `SELECT id FROM users WHERE tenant_id=$1 AND role='owner' AND status='active' FOR UPDATE`, s.tenantID)
-			if err != nil {
+			if err := s.anotherOwner(q, tx); err != nil {
 				return err
-			}
-			owners, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
-			if err != nil {
-				return err
-			}
-			if len(owners) <= 1 {
-				return errConflict("LAST_OWNER", "The last owner cannot be removed or disabled.")
 			}
 		}
 		first, last := current.FirstName, current.LastName
@@ -222,10 +231,26 @@ func (s *Server) updateUser(q *request) error {
 		if body.LastName != nil {
 			last = *body.LastName
 		}
-		updated, err = scanUser(tx.QueryRow(q.ctx(), `UPDATE users AS u SET first_name=$2, last_name=$3, display_name=$4, role=$5, status=$6, updated_at=$7
-			WHERE u.id=$1 RETURNING `+userColumns, id, first, last, fullName(first, last), newRole, newStatus, s.now()))
-		if err != nil {
+		newEmail := current.Email
+		if body.Email != nil {
+			newEmail = email
+		}
+		moved := !sameText(current.Email, newEmail)
+		// The open links end with every such change: one that went to the old address, one that somebody kept from
+		// before the account was disabled, and above all one an admin made before this person became an owner.
+		ends := moved || newRole != current.Role || newStatus != current.Status
+		updated, err = scanUser(tx.QueryRow(q.ctx(), `UPDATE users AS u SET first_name=$2, last_name=$3, display_name=$4, role=$5, status=$6, updated_at=$7, email=$8,
+			invite_token_hash=CASE WHEN $9 THEN NULL ELSE invite_token_hash END, invite_expires_at=CASE WHEN $9 THEN NULL ELSE invite_expires_at END
+			WHERE u.id=$1 RETURNING `+userColumns, id, first, last, fullName(first, last), newRole, newStatus, s.now(), newEmail, ends))
+		if isUnique(err) {
+			return errField("email", "Another user has this address.")
+		} else if err != nil {
 			return err
+		}
+		if ends {
+			if _, err := tx.Exec(q.ctx(), `DELETE FROM password_resets WHERE user_id=$1`, id); err != nil {
+				return err
+			}
 		}
 		// A changed role or a disabled account ends that user's sessions at once.
 		if newRole != current.Role || newStatus != current.Status {
@@ -239,11 +264,197 @@ func (s *Server) updateUser(q *request) error {
 				return err
 			}
 		}
-		return s.audit(q.ctx(), tx, q.auditAs(auditEntry{Event: "user.updated",
-			Metadata: map[string]string{"user": updated.Username, "role": updated.Role, "status": updated.Status}}))
+		meta := map[string]string{"user": updated.Username, "role": updated.Role, "status": updated.Status}
+		if moved {
+			meta["email"] = "changed"
+		}
+		return s.audit(q.ctx(), tx, q.auditAs(auditEntry{Event: "user.updated", Metadata: meta}))
 	})
 	if err != nil {
 		return err
 	}
 	return q.json(http.StatusOK, updated)
+}
+
+func sameText(a, b *string) bool { return a == b || a != nil && b != nil && *a == *b }
+
+// lockUser locks somebody a person manages, and gives them as they are now. Only an owner reaches an owner.
+// The rows are locked in one order, and the owners with them for anotherOwner, so that people who change each other
+// do not wait for each other for ever.
+func (q *request) lockUser(tx pgx.Tx, id uuid.UUID) (user, error) {
+	if _, err := tx.Exec(q.ctx(), `SELECT 1 FROM users WHERE id = ANY($1) OR (tenant_id=$2 AND role='owner' AND status='active') ORDER BY id FOR UPDATE`,
+		[]uuid.UUID{id, q.sess.User.ID}, q.s.tenantID); err != nil {
+		return user{}, err
+	}
+	if err := q.stillSignedIn(tx); err != nil {
+		return user{}, err
+	}
+	found, err := scanUser(tx.QueryRow(q.ctx(), `SELECT `+userColumns+` FROM users u WHERE u.id=$1 AND u.tenant_id=$2 AND u.deleted_at IS NULL`, id, q.s.tenantID))
+	if isNoRows(err) {
+		return user{}, errNotFound
+	} else if err != nil {
+		return user{}, err
+	}
+	if found.Role == "owner" && q.sess.User.Role != "owner" {
+		return user{}, errForbidden
+	}
+	return found, nil
+}
+
+// anotherOwner refuses when there is only one active owner. The owners are locked (lockUser), so two requests cannot
+// each remove "the other one".
+func (s *Server) anotherOwner(q *request, tx pgx.Tx) error {
+	rows, err := tx.Query(q.ctx(), `SELECT id FROM users WHERE tenant_id=$1 AND role='owner' AND status='active'`, s.tenantID)
+	if err != nil {
+		return err
+	}
+	owners, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return err
+	}
+	if len(owners) <= 1 {
+		return errConflict("LAST_OWNER", "The last owner cannot be removed or disabled.")
+	}
+	return nil
+}
+
+// linkForUser makes a new link for somebody: an invitation for a person who has not accepted theirs, else one for a
+// new password. The links before it stop working. It is on the page once, and goes out by email when asked.
+func (s *Server) linkForUser(q *request) error {
+	id, err := q.pathID()
+	if err != nil {
+		return err
+	}
+	var body struct {
+		SendEmail bool `json:"send_email"`
+	}
+	if err := q.decode(&body); err != nil {
+		return err
+	}
+	if id == q.sess.User.ID {
+		return errConflict("OWN_ACCOUNT", "Change your own password on your Account page.")
+	}
+	// Whoever holds the link can sign in as that person when they have no second step.
+	if err := q.requireRecent(); err != nil {
+		return err
+	}
+	now := s.now()
+	token, expires, kind := secure.NewToken(), now.Add(invitationTTL), "password"
+	var u user
+	if err := s.tx(q.ctx(), func(tx pgx.Tx) error {
+		var err error
+		if u, err = q.lockUser(tx, id); err != nil {
+			return err
+		}
+		event := "user.password_link"
+		switch u.Status {
+		case "invited":
+			kind, event = "invitation", "user.invitation_link"
+			if _, err := tx.Exec(q.ctx(), `UPDATE users SET invite_token_hash=$2, invite_expires_at=$3, updated_at=$4 WHERE id=$1`, id, secure.HashToken(token), expires, now); err != nil {
+				return err
+			}
+			u.InvitedUntil = &expires
+		case "active":
+			if _, err := tx.Exec(q.ctx(), `DELETE FROM password_resets WHERE user_id=$1`, id); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(q.ctx(), `INSERT INTO password_resets (user_id, token_hash, created_at, expires_at) VALUES ($1,$2,$3,$4)`, id, secure.HashToken(token), now, expires); err != nil {
+				return err
+			}
+		default:
+			return errConflict("USER_DISABLED", "This account is disabled. Enable it first.")
+		}
+		return s.audit(q.ctx(), tx, q.auditAs(auditEntry{Event: event, Metadata: map[string]string{"user": u.Username}}))
+	}); err != nil {
+		return err
+	}
+	emailed, problem := false, ""
+	if body.SendEmail && kind == "invitation" {
+		emailed, problem = s.mailInvitation(q.ctx(), u, token, expires)
+	} else if body.SendEmail {
+		emailed, problem = s.mailPasswordLink(q.ctx(), u, token, expires)
+	}
+	out := map[string]any{"user": u, "kind": kind, "token": token, "expires_at": expires, "emailed": emailed}
+	if problem != "" {
+		out["email_problem"] = problem
+	}
+	return q.json(http.StatusCreated, out)
+}
+
+// deleteUser takes a person off this server for good. The row stays, without what is personal and what signs in,
+// because past sessions name it. The username is free again.
+func (s *Server) deleteUser(q *request) error {
+	id, err := q.pathID()
+	if err != nil {
+		return err
+	}
+	if id == q.sess.User.ID {
+		return errConflict("OWN_ACCOUNT", "You cannot delete your own account.")
+	}
+	if err := q.requireRecent(); err != nil {
+		return err
+	}
+	var browsers []uuid.UUID
+	if err := s.inTx(q.ctx(), func(tx pgx.Tx, out *outbox) error {
+		u, err := q.lockUser(tx, id)
+		if err != nil {
+			return err
+		}
+		if u.Role == "owner" && u.Status == "active" {
+			if err := s.anotherOwner(q, tx); err != nil {
+				return err
+			}
+		}
+		if err := s.revokeAppTokens(q.ctx(), tx, id); err != nil {
+			return err
+		}
+		if browsers, err = s.revokeBrowsers(q.ctx(), tx, id); err != nil {
+			return err
+		}
+		if err := s.revokeSessions(q.ctx(), tx, out, "user_changed", `s.user_id=$2`, id); err != nil {
+			return err
+		}
+		for _, sql := range []string{
+			`DELETE FROM web_sessions WHERE user_id=$1`,
+			`DELETE FROM app_tokens WHERE user_id=$1`,
+			`DELETE FROM recovery_codes WHERE user_id=$1`,
+			`DELETE FROM passkeys WHERE user_id=$1`,
+			`DELETE FROM webauthn_ceremonies WHERE user_id=$1`,
+			`DELETE FROM password_resets WHERE user_id=$1`,
+			`DELETE FROM owner_resets WHERE user_id=$1`,
+			`DELETE FROM idempotency_keys WHERE user_id=$1`,
+			`DELETE FROM group_members WHERE user_id=$1`,
+			`DELETE FROM user_pictures WHERE user_id=$1`,
+			`DELETE FROM enrollment_tokens WHERE issued_by=$1 AND used_at IS NULL`,
+		} {
+			if _, err := tx.Exec(q.ctx(), sql, id); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(q.ctx(), `UPDATE users SET status='disabled', deleted_at=$2, updated_at=$2, email=NULL, first_name='', last_name='', display_name='',
+			password_hash=NULL, totp_secret=NULL, totp_pending_secret=NULL, totp_last_step=0, invite_token_hash=NULL, invite_expires_at=NULL WHERE id=$1`, id, s.now()); err != nil {
+			return err
+		}
+		return s.audit(q.ctx(), tx, q.auditAs(auditEntry{Event: "user.deleted", Metadata: map[string]string{"user": u.Username, "role": u.Role}}))
+	}); err != nil {
+		return err
+	}
+	for _, browser := range browsers {
+		s.hub.drop(browser)
+	}
+	return q.noContent()
+}
+
+// revokeBrowsers takes the keys of a person's browsers away. The caller drops them from the hub after the commit.
+func (s *Server) revokeBrowsers(ctx context.Context, tx pgx.Tx, userID uuid.UUID) ([]uuid.UUID, error) {
+	rows, err := tx.Query(ctx, `UPDATE devices SET revoked_at=$2 WHERE viewer_user_id=$1 AND revoked_at IS NULL RETURNING id`, userID, s.now())
+	if err != nil {
+		return nil, err
+	}
+	browsers, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return nil, err
+	}
+	_, err = tx.Exec(ctx, `DELETE FROM device_tokens WHERE device_id = ANY($1)`, browsers)
+	return browsers, err
 }
