@@ -35,6 +35,7 @@ jobs:
       core_linux: ${{ steps.plan.outputs.core_linux }}
       desktop: ${{ steps.plan.outputs.desktop }}
       desktop_linux: ${{ steps.plan.outputs.desktop_linux }}
+      tunnel: ${{ steps.plan.outputs.tunnel }}
       audit: ${{ steps.plan.outputs.audit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -195,6 +196,8 @@ jobs:
           persist-credentials: false
       - name: Rust toolchain
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+      - name: CMake (for the sound encoder)
+        run: command -v cmake || brew install cmake
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - name: Tests (signed messages against the shared vectors)
@@ -218,6 +221,7 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
           brew install shellcheck
+          command -v cmake || brew install cmake # for the sound encoder
           cargo install cargo-about --version 0.9.3 --locked --features cli
           npm install -g "pnpm@$(sed -n 's/.*"packageManager": *"pnpm@\([^"]*\)".*/\1/p' apps/desktop/package.json)"
       - run: shellcheck apps/desktop/build-mac.sh
@@ -276,9 +280,12 @@ jobs:
       - name: Tools
         shell: pwsh
         run: |
-          rustup toolchain install stable --profile minimal; rustup default stable
+          rustup toolchain install stable --profile minimal --component clippy; rustup default stable
           cargo install cargo-about --version 0.9.3 --locked --features cli
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) { choco install nsis -y --no-progress; Add-Content $env:GITHUB_PATH 'C:\Program Files (x86)\NSIS' }
+      - name: nasm (for the video encoder)
+        shell: pwsh
+        run: ./scripts/ci-nasm.ps1
       - name: Build the app and its installer
         shell: pwsh
         run: ./apps/desktop/build.ps1 -Configuration Release -Installer
@@ -289,10 +296,13 @@ jobs:
           $done = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
           if ($done.ExitCode -ne 0) { throw "the installer ended with $($done.ExitCode)" }
           ./apps/desktop/windows/start-check.ps1 -Exe "$env:LOCALAPPDATA/Programs/Remvanta/Remvanta.exe"
-      - name: The Rust tests, on Windows
+      - name: Clippy and the Rust tests, on Windows
         shell: pwsh
         working-directory: apps/desktop/src-tauri
-        run: cargo test --locked
+        run: |
+          cargo clippy --locked --all-targets --features custom-protocol -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked
 
   core-linux:
     name: Core on Linux (the test agent, a browser controlling it, the core's updater)
@@ -308,7 +318,7 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
-      - run: shellcheck -x core/build.sh scripts/lib/go.sh scripts/e2e-linux.sh scripts/e2e-update.sh scripts/e2e-browser-control.sh scripts/test-core-in-docker.sh
+      - run: shellcheck -x core/build.sh core/check-nasm.sh scripts/lib/go.sh scripts/e2e-linux.sh scripts/e2e-update.sh scripts/e2e-browser-control.sh scripts/test-core-in-docker.sh
       - name: Build the core and the test agent in the build image
         run: REMVANTA_BUILD_JOBS=4 core/build.sh
       - name: Build the server image
@@ -327,6 +337,31 @@ jobs:
       - name: The core's updater against a local feed, signed with a key made for this run
         run: sh scripts/e2e-update.sh
 
+  tunnel:
+    name: Sessions through port 443 alone (nginx with Chrome, Caddy with Firefox)
+    needs: changes
+    if: needs.changes.outputs.tunnel == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - run: shellcheck -x scripts/e2e-tunnel.sh scripts/lib/cut.sh
+      - name: Build the test agent, and beside it the server image
+        run: |
+          docker build -t remvanta:ci . >image.log 2>&1 &
+          image=$!
+          REMVANTA_BUILD_JOBS=4 core/build.sh
+          wait "$image" || { cat image.log; exit 1; }
+      - name: Everything a session has, a cut line, a slow line, and moves between WebRTC and the server
+        # The short form. Before a release REMVANTA_E2E_LONG=1 is run by hand.
+        run: sh scripts/e2e-tunnel.sh remvanta:ci
+
   core-windows:
     name: Core on Windows (tests)
     needs: changes
@@ -344,9 +379,16 @@ jobs:
       - name: Rust toolchain
         shell: pwsh
         run: rustup toolchain install stable --profile minimal; rustup default stable
+      - name: nasm (for the video encoder)
+        shell: pwsh
+        working-directory: .
+        run: ./scripts/ci-nasm.ps1
       - name: Tests
         shell: pwsh
         run: cargo test --locked
+      - name: The video encoder was built with nasm
+        shell: bash
+        run: sh check-nasm.sh target/debug
 
   audit:
     name: Dependency audit

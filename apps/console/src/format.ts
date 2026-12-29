@@ -96,6 +96,12 @@ export function fileSize(bytes: number): string {
   return `${value >= 100 ? Math.round(value) : value.toFixed(1)} ${units[unit]}`;
 }
 
+/** What a line of the audit log stands for when it is a sum of many files: "12 files, 3.4 MB". Nothing for any other. */
+export function filesNote(metadata: Record<string, string> | undefined): string {
+  const [files, bytes] = [Number(metadata?.files), Number(metadata?.bytes)];
+  return files > 1 && bytes >= 0 ? `${files.toLocaleString("en")} files, ${fileSize(bytes)}` : "";
+}
+
 export type DesktopSystem = "windows" | "macos" | "linux";
 export interface Download { system: DesktopSystem; label: string; href: string }
 
@@ -120,11 +126,14 @@ export function downloads(serverVersion: string): Download[] {
  * Why this browser cannot connect to a computer that runs the app, or nothing when it can.
  * The browser's own key needs WebCrypto, which browsers give only to https pages and localhost.
  */
-export function browserReach(secure: boolean, webrtc: boolean): string {
-  if (!webrtc) return "This browser cannot show another computer's screen. Use a current Chrome, Edge, Firefox or Safari.";
+export function browserReach(secure: boolean, shows: boolean): string {
+  if (!shows) return "This browser cannot show another computer's screen. Use a current Chrome, Edge, Firefox or Safari.";
   if (!secure) return "Connecting from a browser needs an https address (or localhost): the browser keeps its key only there. Open the console by its https address.";
   return "";
 }
+
+/** Whether this browser has a way to show a screen: WebRTC, or the decoder for pictures through the server. */
+export const showsScreens = () => typeof RTCPeerConnection !== "undefined" || typeof VideoDecoder !== "undefined";
 
 /**
  * What to say about a device on a PC that the system service shares: the app's own entry

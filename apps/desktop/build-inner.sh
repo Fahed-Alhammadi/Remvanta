@@ -45,7 +45,7 @@ cd src-tauri
 touch src/main.rs
 if [ -n "$check" ]; then
     cargo fmt --check
-    cargo clippy --locked --features custom-protocol -- -D warnings
+    cargo clippy --locked --all-targets --features custom-protocol -- -D warnings
     cargo test --locked
 fi
 # The pages are built into the program in every build, so a development copy needs no
@@ -55,6 +55,7 @@ if [ "$profile" = release ]; then
 else
     cargo build --locked --features custom-protocol
 fi
+sh /work/core/check-nasm.sh "/target/$profile"
 echo "built /target/$profile/remvanta"
 [ -n "$package" ] || exit 0
 

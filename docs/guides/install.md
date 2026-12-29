@@ -49,9 +49,9 @@ rest. Everything else has a default.
 | `REMVANTA_ORGANIZATION` | Optional. The name people see. Read on first start only; change it later in Settings. |
 | `REMVANTA_PUBLIC_URL` | Optional. The https address people use, when behind a reverse proxy. |
 | `REMVANTA_TRUSTED_PROXIES` | Optional. Your proxy's address ranges, so the real client address is used. |
-| `REMVANTA_EXTERNAL_IP` | Optional. The server's public address for the relay, when it is behind NAT. |
-| `REMVANTA_RELAY_HOST` | Optional. The name computers and browsers use for the relay, when it differs from the server's. Used until a relay address is saved in Settings. |
-| `REMVANTA_RELAY_TLS_CERT`, `REMVANTA_RELAY_TLS_KEY` | Optional. Where the relay's certificate and key are, when not at `/certs/fullchain.pem` and `/certs/privkey.pem`. |
+| `REMVANTA_EXTERNAL_IP` | Optional, only with port 3478 open. The server's public address for the relay, when it is behind NAT. |
+| `REMVANTA_RELAY_HOST` | Optional, only with port 3478 open. The name computers and browsers use for the relay, when it differs from the server's. Used until a relay address is saved in Settings. |
+| `REMVANTA_RELAY_TLS_CERT`, `REMVANTA_RELAY_TLS_KEY` | Optional, only for the relay over TLS. Where the relay's certificate and key are, when not at `/certs/fullchain.pem` and `/certs/privkey.pem`. |
 
 The container creates its own keys on first start, in the data volume. You never supply them.
 
@@ -89,30 +89,50 @@ secrets:
 
 ## Ports
 
-For the single container:
+**From outside you need one port: 443, at your [reverse proxy](https.md).** It passes everything on to port 8080 of the container. A server at home, used from outside, needs only port 443
+forwarded in the router. Your computers need no open port. They only call out to the server.
 
 | Port | Protocol | Purpose | Needed |
 |---|---|---|---|
-| 8080 | TCP | Web page, API and signaling. Plain http: put your HTTPS reverse proxy in front | Always |
-| 3478 | UDP and TCP | Helps the browser and the computer find each other, and relay | Always, also at home |
-| 5349 | TCP | Relay over TLS, for networks that let nothing out but TLS | Optional |
-| 49160 to 49179 | UDP | Relayed sessions | When a session finds no other way |
+| 8080 | TCP | Web page, API, and sessions that go through the server. Plain http: put your HTTPS reverse proxy in front | Always |
+| 3478 | UDP and TCP | Helps the browser and the computer to find each other, and is the relay | Only for the cases below |
+| 49160 to 49179 | UDP | Traffic of the relay | Only when some sessions still find no way with 3478 |
+| 5349 | TCP | Relay over TLS | Rarely, see [below](#relay-over-tls) |
 
-Port 3478 is needed at home too: a browser hides the address of its computer, so on one home network about 1 of 18 connections found no way
-without it. With it all of 50 did.
+Every session begins through the server. When the browser and the computer can reach each other, it moves to a direct connection by itself. When they cannot, it stays with
+the server, which passes on what it cannot read. The bar above the screen says which way is used: **Direct**, **Through the relay** or **Through the server (443)**.
 
-**A server at home, used from outside:** in your router, forward port 3478 (UDP and TCP) to the server. Without it, a browser
-and a computer that cannot reach each other directly find no way, and the web page says "The connection could not be made" (under Sessions: "Negotiation timeout"). The name in
-`REMVANTA_PUBLIC_URL` (or the relay address in Settings) must lead to your home itself: a service in front of it that passes on
-only web pages, such as a CDN, does not carry the relay. In the one home where this was tried, 3478 alone was enough to reach a computer
-in that home. When a session still finds no way, publish and forward 49160 to 49179 (UDP) as well, and set `REMVANTA_EXTERNAL_IP`.
+### When port 3478 helps
 
-Your computers need no open port. They only call out to the server.
+- **A computer whose app is older than 0.14.0.** It cannot go through the server, so it needs 3478, at home too. On one home network about 1 of 18 connections found no way without it. With
+  it all of 50 did.
+- **A browser that cannot show a picture that comes through the server.** See [the limits](../features.md#when-a-session-goes-through-the-server).
+- **A slow line, or much movement on the screen.** More sessions connect directly with it. That is faster, and the picture does not use your server's line.
+
+To open it, the two lines for 3478 in `docker-compose.yaml` must have no `#` in front. Then run `docker compose up -d`. To use it from outside, forward 3478 (UDP and TCP) in your router too. The name in
+`REMVANTA_PUBLIC_URL` (or the relay address in Settings) must then lead to your home itself: a service in front of it that passes on only web pages, such as a CDN, does not carry the
+relay. In the one home where this was tried, 3478 alone was enough to reach a computer in that home. When a session still finds no way, open and forward 49160 to 49179 (UDP) as well, and set
+`REMVANTA_EXTERNAL_IP`.
+
+### Closing port 3478
+
+Your `docker-compose.yaml` from an earlier version goes on working as it is, with these ports open. You do not have to change it. If you want to close them, do it only when both of these are true:
+
+1. **Every computer has 0.14.0 or newer.** **Details** shows the app version of each one. An older one may not be reached any more.
+2. **In every browser you use, you saw a session go through the server,** also on the tablet or phone you take with you. On the web page open **Details** of a computer and turn on **Always through the server**
+   under Connection. The switch counts only in the browser you set it in, so turn it on in each one. Then connect. The bar must say **Through the server (443)**, and picture, mouse, keys and sound must work.
+   If it says something else, read the line below the bar, and look at [what the proxy must do](https.md). A browser that cannot do it
+   [still needs port 3478](../features.md#when-a-session-goes-through-the-server) when it finds no direct way.
+
+Then put a `#` in front of the lines for 3478 and for 49160 to 49179, run `docker compose up -d`, and take the forwarding out of your router. Turn the switch off again if you want: then the
+browser and the computer connect directly where they can.
+
+If you ever go back to a version before 0.14.0, [open the port again first](updating-and-backup.md#going-back).
 
 ### Relay over TLS
 
-Some networks (offices, hotels) block everything except TLS. A session from such a place can only be relayed
-over TLS. To turn it on:
+Some networks (offices, hotels) block everything except TLS. Since 0.14.0 a session from there goes through the server on port 443, so you do not need this. It is only for computers and browsers
+that cannot do that. The relay also needs port 3478 open. To turn it on:
 
 1. Get a certificate for the name computers and browsers use to reach the relay (the same name as the server, or
    `REMVANTA_RELAY_HOST`). It must be a name, not an address, and a certificate they trust, such as one from

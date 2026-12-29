@@ -6,26 +6,33 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Device, User } from "../api";
 import { Session } from "../session";
 import type { SessionContext } from "../session";
-import type { SessionState } from "../viewer/session";
+import type { SessionState, Through } from "../viewer/session";
 import { ControlDevice } from "./control";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 /** Stands in for a session with a computer: the test says what happens to it. */
-interface Fake { tell(change: Partial<SessionState>): void; ended: string; again: boolean }
+interface Fake { tell(change: Partial<SessionState>): void; ended: string; closing: boolean; again: boolean; sent: string[]; moves: boolean[]; silenced: number; through: Through }
 const made = vi.hoisted(() => [] as Fake[]);
 vi.mock("../viewer/session", async (original) => {
   const real = await original<typeof import("../viewer/session")>();
   class FakeSession implements Fake {
     ended = "";
+    closing = false;
     private state = real.idle;
-    constructor(_user: string, _host: string, _want: string[], private readonly change: (s: SessionState) => void, _save: unknown, readonly again: boolean) { made.push(this); }
+    sent: string[] = [];
+    /** For each of them, whether it was sent as a move that may be left out. */
+    moves: boolean[] = [];
+    silenced = 0;
+    constructor(_user: string, _host: string, _want: string[], private readonly change: (s: SessionState) => void, _save: unknown, readonly again: boolean, readonly through: Through) { made.push(this); }
     async start() {}
     tell(change: Partial<SessionState>) { this.state = { ...this.state, ...change }; this.change(this.state); }
-    end(reason = "ended_by_controller") { if (this.state.phase === "ended") return; this.ended = reason; this.tell({ phase: "ended", reason, stream: undefined }); }
+    end(reason = "ended_by_controller", closing = false) { if (this.state.phase === "ended") return; this.ended = reason; this.closing = closing; this.tell({ phase: "ended", reason, stream: undefined }); }
     silentFor() { return 0; }
-    input() {}
-    release() {}
+    input(message: string | null, move = false) { if (message) { this.sent.push(message); this.moves.push(move); } }
+    release() { this.sent.push('{"t":"release"}'); this.moves.push(false); }
+    selectDisplay(id: string) { this.sent.push(JSON.stringify({ t: "display", id })); this.moves.push(false); }
+    noSound() { this.silenced++; }
   }
   return { ...real, Session: FakeSession };
 });
@@ -38,14 +45,14 @@ const device = { id: "d", name: "Den PC", platform: "windows", connection: "app"
 const context = { user: { id: "u", role: "owner" } as User } as SessionContext;
 const button = (name: string) => [...box.querySelectorAll("button")].find((b) => b.textContent === name);
 const show = (element: Element | null) => { shown = element; document.dispatchEvent(new Event("fullscreenchange")); };
-const connect = () => act(async () => made.at(-1)!.tell({ id: "s", phase: "connected", unattended: true, control: true, clipboard: true, files: true, trust: "verified", route: "direct", stream: {} as MediaStream }));
+const connect = () => act(async () => made.at(-1)!.tell({ id: "s", phase: "connected", unattended: true, control: true, clipboard: true, files: true, trust: "verified", route: "direct", picture: "stream", stream: {} as MediaStream }));
 
 beforeEach(async () => {
   made.length = 0; shown = null; keyboard.lock.mockClear(); keyboard.unlock.mockClear();
   vi.stubGlobal("fetch", async () => new Response("{}"));
   vi.stubGlobal("BroadcastChannel", class { postMessage() {} close() {} });
   const kept = new Map<string, string>();
-  vi.stubGlobal("localStorage", { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => kept.set(k, v) });
+  vi.stubGlobal("localStorage", { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => kept.set(k, v), removeItem: (k: string) => kept.delete(k) });
   Object.defineProperty(navigator, "keyboard", { value: keyboard, configurable: true });
   Object.defineProperty(document, "fullscreenElement", { get: () => shown, configurable: true });
   Object.assign(document, { exitFullscreen: async () => show(null) });
@@ -185,7 +192,7 @@ it("Disconnect in full screen ends it and shows the page", async () => {
 it("closing the tab and leaving the page end it, also while it connects again", async () => {
   await connect();
   await act(async () => { window.dispatchEvent(new Event("pagehide")); });
-  expect(made[0]!.ended).toBe("ended_by_controller");
+  expect([made[0]!.ended, made[0]!.closing]).toEqual(["ended_by_controller", true]);
 
   await act(async () => button("Connect again")!.click());
   await connect();
@@ -245,4 +252,174 @@ it("a file that is dropped where none can be sent does not replace the page", as
     expect(event.defaultPrevented, type).toBe(true);
   }
   expect(box.textContent).not.toContain("Drop to send");
+});
+
+/** Gives an element a place on the page and a picture of this size, which jsdom does not. */
+const placed = (element: Element, sizes: object) => {
+  Object.assign(element, { getBoundingClientRect: () => ({ left: 0, top: 0, width: 1600, height: 1000 }) });
+  for (const [name, value] of Object.entries(sizes)) Object.defineProperty(element, name, { value, configurable: true });
+};
+const click = async (element: Element, x: number, y: number) => {
+  made.at(-1)!.sent.length = 0;
+  await act(async () => { element.dispatchEvent(Object.assign(new Event("pointerdown", { bubbles: true }), { button: 0, clientX: x, clientY: y, pointerId: 1 })); });
+  const { x: left, y: top } = JSON.parse(made.at(-1)!.sent[0]!) as { x: number; y: number };
+  return [left, top];
+};
+
+it("a click lands in the same place on the canvas and on the video, whatever the picture's size", async () => {
+  await connect();
+  const [video, canvas] = [box.querySelector("video")!, box.querySelector("canvas")!];
+  // 16:9 in 16:10 leaves a bar of 50 above and below.
+  placed(video, { videoWidth: 1920, videoHeight: 1080 });
+  placed(canvas, {});
+  expect(await click(video, 400, 275)).toEqual([0.25, 0.25]);
+  Object.assign(canvas, { width: 1920, height: 1080 });
+  await act(async () => made[0]!.tell({ route: "server", picture: "canvas" }));
+  expect(await click(canvas, 400, 275)).toEqual([0.25, 0.25]);
+  Object.assign(canvas, { width: 1280, height: 720 });
+  expect(await click(canvas, 400, 275)).toEqual([0.25, 0.25]);
+  // Another screen of another shape: upright, so the bars are at its sides.
+  Object.assign(canvas, { width: 800, height: 1000 });
+  expect(await click(canvas, 600, 250)).toEqual([0.25, 0.25]);
+});
+
+it("sends the last move of the mouse before what follows it", async () => {
+  await connect();
+  const video = box.querySelector("video")!;
+  placed(video, { videoWidth: 1920, videoHeight: 1080 });
+  const stage = box.querySelector<HTMLElement>(".stage")!;
+  const at = (type: string, clientX: number) => video.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), { button: 0, clientX, clientY: 275, pointerId: 1 }));
+  const choose = (label: string, value: string) => {
+    const list = box.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+    list.value = value;
+    list.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  await act(async () => made[0]!.tell({ displays: [{ id: "1", name: "A" }, { id: "2", name: "B" }] as SessionState["displays"], currentDisplay: "1" }));
+  const follow: [string, () => void][] = [
+    ["button", () => at("pointerdown", 400)],
+    ["button", () => at("pointerup", 400)],
+    ["release", () => at("pointercancel", 0)],
+    ["scroll", () => video.dispatchEvent(new WheelEvent("wheel", { deltaY: 10, bubbles: true, cancelable: true }))],
+    ["key", () => stage.dispatchEvent(new KeyboardEvent("keydown", { key: "a", code: "KeyA", bubbles: true }))],
+    ["display", () => choose("Screen", "2")],
+    ["key", () => choose("Send keys", box.querySelector<HTMLOptionElement>("select[aria-label='Send keys'] option:nth-child(2)")!.value)],
+    ["release", () => stage.dispatchEvent(new FocusEvent("blur"))],
+  ];
+  for (const [what, next] of follow) {
+    made[0]!.sent.length = made[0]!.moves.length = 0;
+    at("pointermove", 200);
+    at("pointermove", 300);
+    await act(async () => next());
+    const sent = made[0]!.sent.map((m) => JSON.parse(m) as { t: string; x?: number });
+    expect(sent.slice(0, 2).map((m) => m.t), what).toEqual(["move", what]);
+    // It must not be left out, as a move that something newer replaces.
+    expect(made[0]!.moves[0], what).toBe(false);
+    await act(async () => { await new Promise((r) => setTimeout(r, 40)); });
+    // It is not sent once more with the browser's next picture.
+    expect(made[0]!.sent.filter((m) => m.includes('"move"')), what).toHaveLength(1);
+  }
+  made[0]!.sent.length = made[0]!.moves.length = 0;
+  at("pointermove", 200);
+  await act(async () => { await new Promise((r) => setTimeout(r, 40)); });
+  expect(made[0]!.moves).toEqual([true]);
+});
+
+it("shows the canvas in place of the video while the picture comes through the server, with the same name", async () => {
+  await act(async () => made[0]!.tell({ id: "s", phase: "connected", unattended: true, control: true, trust: "verified", route: "server" }));
+  const [video, canvas] = [box.querySelector("video")!, box.querySelector("canvas")!];
+  expect(box.textContent).toContain("Through the server (443)");
+  expect(box.textContent).toContain("Waiting for the first picture");
+  expect(canvas.className).toBe("hidden");
+  expect(made[0]!.through.canvas()).toBe(canvas);
+  await act(async () => made[0]!.tell({ picture: "canvas" }));
+  expect(box.textContent).not.toContain("Waiting for the first picture");
+  expect([canvas.className, canvas.getAttribute("role"), canvas.getAttribute("aria-label"), video.className]).toEqual(["", "img", "Screen of Den PC", "hidden"]);
+  // WebRTC is there: its video runs under the canvas until the path changes.
+  await act(async () => made[0]!.tell({ stream: {} as MediaStream }));
+  expect([video.className, video.getAttribute("aria-hidden")]).toEqual(["", "true"]);
+  await act(async () => made[0]!.tell({ route: "relay", picture: "stream" }));
+  expect([canvas.className, video.getAttribute("aria-hidden"), video.getAttribute("aria-label")]).toEqual(["hidden", "false", "Screen of Den PC"]);
+  expect(box.textContent).toContain("Through the relay");
+});
+
+it("goes always through the server when this browser was told so, and says when it cannot", async () => {
+  expect(made[0]!.through.always).toBe(false);
+  await act(async () => { made[0]!.tell({ phase: "ended", reason: "ended_by_host" }); });
+  localStorage.setItem("remvanta.always-server.d", "on");
+  await act(async () => button("Connect again")!.click());
+  expect(made[1]!.through.always).toBe(true);
+  await connect();
+  await act(async () => made[1]!.tell({ noTunnel: "computer" }));
+  expect(box.textContent).toContain("Remvanta on that computer is too old for it");
+  expect(box.textContent).not.toContain("Through the server");
+  await act(async () => made[1]!.tell({ noTunnel: "browser" }));
+  expect(box.textContent).toContain("this browser cannot show a picture that comes that way");
+});
+
+it("says when the sound cannot be heard on this way, and when it waits for a click", async () => {
+  localStorage.setItem("remvanta.sound", "on");
+  await act(async () => root.unmount());
+  root = createRoot(box);
+  const hears = { ...device, capabilities: ["view", "control", "audio"] } as unknown as Device;
+  await act(async () => root.render(<Session.Provider value={context}><ControlDevice id="d" device={hears} /></Session.Provider>));
+  const tell = (change: Partial<SessionState>) => act(async () => made.at(-1)!.tell(change));
+  await tell({ id: "s", phase: "connected", control: true, trust: "verified", route: "server", picture: "canvas", sound: true });
+  const says = "This browser cannot play the sound that comes through the server.";
+  expect(button("Sound")!.getAttribute("aria-pressed")).toBe("true");
+  expect(box.textContent).not.toContain(says);
+  await tell({ hushed: true });
+  expect(box.textContent).toContain("Click anywhere to hear it");
+  await tell({ hushed: false, sound: false, soundless: true });
+  expect(box.textContent).not.toContain("Click anywhere");
+  expect(box.textContent).toContain(says);
+  // It is on, and a direct connection has it. The button turns it off, and starts no new session.
+  expect([button("Sound")!.getAttribute("aria-pressed"), button("Sound")!.title]).toEqual(["true", "Turn its sound off"]);
+  const sessions = made.length;
+  await act(async () => button("Sound")!.click());
+  expect([made.at(-1)!.silenced, made.length, localStorage.getItem("remvanta.sound")]).toEqual([1, sessions, "off"]);
+  expect([button("Sound")!.getAttribute("aria-pressed"), button("Sound")!.title]).toEqual(["false", "Hear what it plays"]);
+
+  // On again, and the way in use has none, without a word why: the button does what it says.
+  await act(async () => button("Sound")!.click());
+  await tell({ id: "s2", phase: "connected", control: true, trust: "verified", route: "direct", picture: "stream" });
+  expect(button("Sound")!.title).toBe("Hear what it plays");
+  await act(async () => button("Sound")!.click());
+  expect([made.length, localStorage.getItem("remvanta.sound")]).toEqual([sessions + 2, "on"]);
+});
+
+it("one click turns the sound on for both ways, and a move between them asks for no other", async () => {
+  localStorage.setItem("remvanta.sound", "on");
+  await act(async () => root.unmount());
+  // A browser that plays no sound before somebody clicked.
+  let touched = false;
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockImplementation(async function (this: HTMLMediaElement) {
+    if (!this.muted && !touched) throw new DOMException("no", "NotAllowedError");
+  });
+  root = createRoot(box);
+  await act(async () => root.render(<Session.Provider value={context}><ControlDevice id="d" device={device} /></Session.Provider>));
+  const tell = (change: Partial<SessionState>) => act(async () => made.at(-1)!.tell(change));
+  const video = box.querySelector("video")!;
+  const waits = () => box.textContent!.includes("Click anywhere to hear it");
+  const server = { route: "server", picture: "canvas" } as const;
+  const direct = { route: "direct", picture: "stream", hushed: false } as const;
+
+  await tell({ id: "s", phase: "connected", control: true, trust: "verified", sound: true, stream: {} as MediaStream, ...server, hushed: true });
+  expect([waits(), video.muted]).toEqual([true, true]);
+  // Nobody clicked yet: each way says the same, and the picture is not started again.
+  const plays = play.mock.calls.length;
+  await tell(direct);
+  expect([waits(), video.muted]).toEqual([true, true]);
+  await tell(server);
+  expect([waits(), video.muted]).toEqual([true, true]);
+  expect(play.mock.calls.length).toBe(plays);
+
+  touched = true;
+  await act(async () => { window.dispatchEvent(new Event("pointerup")); });
+  expect([waits(), video.muted]).toEqual([false, false]);
+  for (const way of [direct, server, direct]) {
+    await tell(way);
+    expect([waits(), video.muted]).toEqual([false, false]);
+  }
+  expect(play.mock.calls.length).toBe(plays + 1);
+  play.mockRestore();
 });

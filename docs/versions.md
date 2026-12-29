@@ -1,12 +1,17 @@
 # Versions
 
-The versions in use, as the lock files have them on 2026-12-27. Check again before pinning anything new; do not rely on this table.
+The versions in use, as the lock files have them on 2026-12-29. Check again before pinning anything new; do not rely on this table.
 
 | Item | Version | Used for |
 |---|---|---|
 | Go | 1.27.5 | Server |
 | Rust | 1.100.1 stable (the development Mac has 1.99.1) | Core |
 | `libwebrtc` crate | 0.5.2 (`webrtc-sys` 0.4.2) | Core, see decision record 0004 |
+| `openh264` crate | 0.9.10 (with `openh264-sys2` 0.9.10) | Core: its own H.264 encoder, built from source |
+| nasm | 3.02 on the Windows test machine and in CI (its own site or the Internet Archive), Debian 13's package in the Linux build images | Building `openh264` for x86_64 |
+| `opus` crate | 0.4.0 (with `opusic-sys` 0.7.9, libopus 1.6.1) | Core: the sound encoder for the tunnel, built from source |
+| CMake | 4.x on the Macs and the Windows test machine, Debian 13's package in the Linux build images | Building `opus` |
+| Ninja (Windows) | 1.x, from Visual Studio or on the PATH (GitHub has it) | Building `opus`: without it the sound encoder is not optimised |
 | tokio | 1.55.0 | Core |
 | tokio-tungstenite | 0.30.0 | Core signaling, proof |
 | p256 / ed25519-dalek / sha2 | 0.14.0 / 3.0.0 / 0.11.3 | Core: device key, grant check, hashes |
@@ -16,7 +21,7 @@ The versions in use, as the lock files have them on 2026-12-27. Check again befo
 | serde / serde_json / uuid | 1.0.230 / 1.0.157 / 1.30.0 | Core |
 | maxim-lobanov/setup-xcode | 1.7.0 | CI |
 | PostgreSQL | 17.12 | Server image |
-| pgx | 5.13.0 | Server |
+| pgx | 5.14.1 | Server |
 | coturn | 4.6.1 (Debian 13 package; upstream is 4.19.2) | Server image. Debian's package is used for its security updates. To revisit in Phase 1 part B. |
 | Debian | 13 (trixie) slim | Server image base |
 | tini | 0.19.0 | Server image |
@@ -34,8 +39,9 @@ The versions in use, as the lock files have them on 2026-12-27. Check again befo
 | TypeScript | 7.1.2 | Console |
 | Vitest | 5.1.2 | Console unit tests |
 | Playwright | 1.66.1 | Console end-to-end test |
-| Caddy, nginx (test images only) | 2.11.9, 1.30.9 | `scripts/e2e-browser-control.sh` with `REMVANTA_E2E_PROXY`: the reverse proxy in front of the server |
-| Inter (`@fontsource-variable/inter`) | 5.3.2 | Console typeface, served by the server itself |
+| Caddy, nginx (test images only) | 2.11.9, 1.30.9 | `scripts/e2e-browser-control.sh` with `REMVANTA_E2E_PROXY`, `scripts/e2e-tunnel.sh`: the reverse proxy in front of the server |
+| Alpine (test image only) | 3.25.1 | `scripts/e2e-tunnel.sh`: makes a line slow, or cuts it |
+| Inter (`@fontsource-variable/inter`) | 6.0.1 | Console typeface, served by the server itself |
 | `@noble/hashes` | 2.5.1 | Console: the check of a file that comes from a computer |
 | qrcode-generator | 2.0.4 | Console, the two-step setup code |
 | Xcode | 27.2 on the development Mac, `^27.0` in CI | Desktop app on a Mac (its Swift part) |

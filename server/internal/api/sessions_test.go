@@ -28,6 +28,7 @@ var signalSchemas = map[string]string{
 	"session.state": "SignalSessionState", "session.ended": "SignalSessionEnded", "session.revoked": "SignalSessionEnded",
 	"lease.renewed": "SignalLeaseRenewed", "relay.credentials": "SignalRelayCredentials", "error": "SignalError",
 	"rtc.hello": "SignalRtcHello", "rtc.offer": "SignalRtcDescription", "rtc.answer": "SignalRtcDescription", "rtc.ice": "SignalRtcIce",
+	"tunnel.offer": "SignalTunnelKey", "tunnel.answer": "SignalTunnelKey",
 }
 
 type signalMessage struct {
@@ -730,11 +731,21 @@ func TestActivityIsAudited(t *testing.T) {
 	id = connect("view", "files")
 	w.host.send("session.activity", id, map[string]any{"kind": "file_to_host", "bytes": 4096})
 	w.host.send("session.activity", id, map[string]any{"kind": "file_from_host", "bytes": 7})
+	// Many small files at once come as a sum that says how many they are.
+	w.host.send("session.activity", id, map[string]any{"kind": "file_to_host", "bytes": 3400000, "files": 12})
+	for _, wrong := range []any{0, -1, 1.5, "12"} {
+		w.host.refused("INVALID", "session.activity", id, map[string]any{"kind": "file_to_host", "bytes": 1, "files": wrong})
+	}
 	w.host.send("session.end", id, map[string]any{})
 	w.ended(id, "ENDED", "ended_by_host")
 	items = w.owner.do("GET", "/audit?event=session.file", nil, 200).body["items"].([]any)
-	if len(items) != 2 || items[1].(map[string]any)["metadata"].(map[string]any)["bytes"] != "4096" {
+	if len(items) != 3 {
 		t.Fatalf("file transfers in the audit log: %v", items)
+	}
+	sum := items[0].(map[string]any)["metadata"].(map[string]any)
+	single := items[2].(map[string]any)["metadata"].(map[string]any)
+	if _, counted := single["files"]; counted || single["bytes"] != "4096" || sum["files"] != "12" || sum["bytes"] != "3400000" {
+		t.Fatalf("one file: %v, twelve files: %v", single, sum)
 	}
 
 	// A session that was not allowed the clipboard cannot be reported as using it.
@@ -1041,7 +1052,7 @@ func TestOverviewAndStatusFilter(t *testing.T) {
 	if fmt.Sprint(o["devices"]) != "map[busy:1 needs_permission:1 offline:1 online:1]" {
 		t.Fatalf("devices: %v", o["devices"])
 	}
-	if fmt.Sprint(o["sessions"]) != "map[active:1 direct:1 relay:0 waiting:0]" || fmt.Sprint(o["health"]) != "map[database:ok relay:ok]" {
+	if fmt.Sprint(o["sessions"]) != "map[active:1 direct:1 relay:0 server:0 waiting:0]" || fmt.Sprint(o["health"]) != "map[database:ok relay:ok]" {
 		t.Fatalf("overview: %v", o)
 	}
 	// The filter and the status each device reports are worked out in two places. They must agree.
@@ -1061,7 +1072,7 @@ func TestOverviewAndStatusFilter(t *testing.T) {
 	}
 	other, _ := w.hn.member(w.owner, "nobody", "viewer")
 	o = other.do("GET", "/overview", nil, 200).body
-	if fmt.Sprint(o["devices"]) != "map[busy:0 needs_permission:0 offline:0 online:0]" || fmt.Sprint(o["sessions"]) != "map[active:0 direct:0 relay:0 waiting:0]" {
+	if fmt.Sprint(o["devices"]) != "map[busy:0 needs_permission:0 offline:0 online:0]" || fmt.Sprint(o["sessions"]) != "map[active:0 direct:0 relay:0 server:0 waiting:0]" {
 		t.Fatalf("a user with no group sees %v", o)
 	}
 	auditor, _ := w.hn.member(w.owner, "books", "auditor")
@@ -1420,4 +1431,35 @@ func TestNothingWaitsForARemovedDeviceWhateverItsConnectionsDo(t *testing.T) {
 	if got := heldTexts(h, id); got != "" {
 		t.Fatalf("waiting: %q", got)
 	}
+}
+
+// The PC a browser connects to shows its name on the screen, to a person who cannot check it.
+func TestABrowserHasANameThatCanBeRead(t *testing.T) {
+	w := newWorld(t)
+	register := func(name string, want int) response {
+		t.Helper()
+		_, pub := newKey(t)
+		return w.owner.do("POST", "/viewer/devices", map[string]any{"name": name, "public_key": secure.Encode(pub)}, want)
+	}
+	for _, name := range []string{"", " \t ", "a\u202eb", "a\u061cb", "a\u2066b", "a\u200bb", "a\x01b", strings.Repeat("W", 65)} {
+		register(name, 400)
+	}
+	if got := register("  Chrome \n on   Linux ", 201).body["name"]; got != "Chrome on Linux" {
+		t.Fatalf("the name is %q", got)
+	}
+	register(strings.Repeat("ü", 64), 201)
+
+	// A browser that was registered with such a name before goes on working.
+	old := w.registerBrowser(w.owner, "Chrome on a laptop")
+	name := strings.Repeat("W", 100) + "\u202eb\u061c"
+	if _, err := w.hn.s.db.Exec(t.Context(), `UPDATE devices SET name=$2 WHERE id=$1`, old.dev.id, name); err != nil {
+		t.Fatal(err)
+	}
+	old.token = w.hn.deviceToken(old.dev)
+	w.owner.bearer = old.token
+	w.owner.do("POST", "/sessions", map[string]any{"device_id": w.host.dev.id, "capabilities": []string{"view"}}, 201)
+	if asked := w.host.expect("session.requested").Payload["controller"].(map[string]any); asked["name"] != name {
+		t.Fatalf("the host was shown %v", asked)
+	}
+	w.owner.do("DELETE", "/viewer/devices/"+old.dev.id, nil, 204)
 }

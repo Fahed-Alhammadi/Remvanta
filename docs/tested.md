@@ -11,6 +11,17 @@ Said plainly, because remote control software has to be trusted.
   backup ([`scripts/smoke.sh`](../scripts/smoke.sh)).
 - The web page, driven by a headless Chromium through the whole journey
   ([`scripts/e2e-console.sh`](../scripts/e2e-console.sh)).
+- **Sessions through port 443 alone** ([`scripts/e2e-tunnel.sh`](../scripts/e2e-tunnel.sh)). The browser and the computers reached one port, 443 of a reverse proxy, and nothing else, not even each other. With nginx and
+  with Caddy, set up as [the guide](guides/https.md) says, in Chrome and in Firefox:
+  picture, mouse, keys, clipboard, sound (a test tone), files of 50 MB both ways, a cut line with a key held down, a slow line, and sessions of 30 minutes, in which the memory did not grow. Then the direct way was opened and cut 20 times
+  in a row: the session went there and back each time, with no black picture and no double sound.
+  Once the page stood still in Firefox at the start of a film, and the session ended. Very probably our test caused it: Firefox 162 on Linux can block itself when it is asked how late its sound is played while the sound starts.
+  It does so on an empty page too. Only the test asked that, never Remvanta's page; without the question 200 starts of the film passed.
+  Once the sound of a film stayed about a second late. Likely the browser's sound output had stood still, which was not proved. We then stopped that output by hand for 0.4 to 1.5 seconds, 4 times in each browser: the sound was as early as before within 1.5 seconds.
+- The same way on real systems, by hand, with "Always through the server" on: a Windows 11 PC with the service (real screen, clicks, typing, clipboard, files, Ctrl+Alt+Del and its protected screen, a question for an administrator answered with
+  No, a cut line); a sign-in screen on the virtual Linux PC, where a browser typed the name and the password and had the desktop in the same session; and the Mac app as the computer, with a drawn picture and a test tone, in Chromium
+  and in WebKit, the engine of Safari.
+- Old and new together on Linux: an app of 0.13.1 with the new server and page, and the new app with the published server 0.13.1. Both go on over WebRTC as before.
 - The core, which the app and the service share: real WebRTC sessions between it and a test program that controls, at about 30 pictures a second, direct and relayed, with the
   first-time code, input, view only, clipboard, files, sound, a device with a changed key being refused, and
   a server that lies about a grant ([`scripts/e2e-core.sh`](../scripts/e2e-core.sh)).
@@ -34,6 +45,7 @@ Said plainly, because remote control software has to be trusted.
   ([`scripts/e2e-server-upgrade.sh`](../scripts/e2e-server-upgrade.sh)). Development builds of 0.10.0 took this version by themselves on Windows (the service and the app beside
   it) and on one Mac, and of 0.8.0 and 0.10.0 on Linux ([`scripts/e2e-upgrade.sh`](../scripts/e2e-upgrade.sh)); each was reached afterwards, on the Mac the app only
   said that it is connected. Computers that only direct connections reached kept their old version.
+- **Updating from the released 0.13.1:** the published server image and back, and on Linux a development build of the app and the service on the virtual PC, which took this version by themselves. The app was reached afterwards.
 - **Updating from the released 0.12.0:** the published server image and back, and development builds of the app on one Mac, of the app and the service on Windows, and of the app on
   Linux. The Linux service of 0.12.0 was replaced by hand with `service-setup` on the virtual PC. Each was reached afterwards.
 - The desktop app on one Mac, as a development build: it asked, was accepted, with a key made in the Secure Enclave, and the test program received a drawn
@@ -47,8 +59,10 @@ Said plainly, because remote control software has to be trusted.
   program on another machine of the same network then saw its screen and moved its mouse with nobody
   answering.
 - The Windows service on that test machine ([`scripts/e2e-windows-service.sh`](../scripts/e2e-windows-service.sh), by hand
-  before a release): set up by the installer, a session with nobody asked, Ctrl+Alt+Del, the banner, clipboard text, a
+  before a release): set up by the installer, a session with nobody asked, Ctrl+Alt+Del, the banner, a desktop on which no banner can stand (it ends the session, and at once a new one), clipboard text, a
   file, the question answered with Yes, and removal.
+- Windows+L from the page on that test machine, by hand, with a development build and the service: the PC locks, the same session goes on and shows the lock screen with the banner, and a new
+  session starts there. The password field was empty, and the letters typed into it from far arrived once each. The password itself was not typed, so nobody saw the desktop after such a lock.
 - New versions that are broken on purpose are tried and not installed, and the computer goes on as before: one that ends at
   once, one that never says anything, one that does not reach its server and, for the service, one whose helper ends. Then
   a good one goes in. The AppImage, the app and the Linux service by script (the service on the virtual PC, where the power
@@ -74,6 +88,12 @@ Said plainly, because remote control software has to be trusted.
 
 **Not tested:**
 
+- **Real Safari.** Only WebKit, its engine, was driven by a script.
+- **Real sound from a Windows PC.** The test PC has no sound device. A test tone was used.
+- **Real sound from a Mac.** It may stop after about 10 seconds: that could not be ruled out without a Mac that plays something. A test tone was used.
+- **A real Mac screen through port 443.** The Mac app sent a drawn picture.
+- **Sessions through port 443 over the internet,** a home router, a phone, or a public certificate. The slow line was made by a script.
+- Unlocking a Windows PC with its password during a session, and a question for an administrator answered with Yes through port 443. The lock screen itself was seen with "Always through the server" on, with no reverse proxy between.
 - Email through a real mail service, and dragging from a real desktop with a mouse: the test makes the drop inside the page.
 - Several windows by a person, with real computers. A phone or a browser that blocks new windows: only the way around it is written.
 - The box "Create a desktop icon" ticked by a person in the installer.
@@ -108,8 +128,8 @@ Said plainly, because remote control software has to be trusted.
 - Starting with the computer after a real restart. On Linux only the entry file was checked.
 - A browser reaching a computer through the relay. In the browser test both sides were on one machine and
   connected directly.
-- Safari and Firefox, a screen reader, a passkey on a real device, an Intel Mac.
-- Behind a reverse proxy: only the browser control test was run, behind Caddy and behind nginx on the same
+- Firefox beyond the sessions through port 443, a screen reader, a passkey on a real device, an Intel Mac.
+- Behind a reverse proxy: the browser control test and the test of port 443 alone were run, behind Caddy and behind nginx on the same
   machine, with a certificate from an authority made for the test. Not tried: a proxy on another machine,
   Nginx Proxy Manager, Traefik, a public certificate, the relay behind it,
   and a real Windows PC or Mac trusting a home-made authority.

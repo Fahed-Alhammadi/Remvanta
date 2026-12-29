@@ -29,7 +29,11 @@ caution cost the main use of the product.
    ends its session at once.
 6. **Keys are always let go.** When the page loses the keyboard (another window, another field, Ctrl+Alt+Shift)
    it sends `release` and the host lets go of every key and button it holds. When the tab is closed or the
-   session ends, the page closes the connection and the host lets go by itself.
+   session ends, the page closes the connection and the host lets go by itself. A browser does not always send what
+   a page says while it is closed. The browser's own word that the page goes away (WebSocket code 1001) does come, but a
+   reverse proxy says the same when it reads its configuration again. So after that word alone the server waits ten
+   seconds for the page to go on with its session, and then ends it as an interruption: a page that is there after
+   all connects again by itself where nobody has to be asked.
 7. **The clipboard moves only when asked.** "Send text" puts text on that computer's clipboard. "Get its
    clipboard" fetches it and shows a Copy button. Nothing is synchronised by itself.
 8. **The keyboard can always be taken back.** Control, Alt and Shift together return the keyboard to the

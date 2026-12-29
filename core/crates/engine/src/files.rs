@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -48,7 +48,7 @@ const TEMP_PREFIX: &str = ".remvanta-part-";
 const MAX_LOOKS: usize = 3;
 const LOOK_AT_MOST: Duration = Duration::from_secs(20);
 
-/// What carries the messages. The real one is a WebRTC data channel.
+/// What carries the messages: a WebRTC data channel, or the session's tunnel.
 pub trait Wire: Send + Sync {
     fn send(&self, data: &[u8], binary: bool) -> bool;
     /// Bytes handed over but not yet sent.
@@ -155,6 +155,51 @@ pub fn no_answer(data: &[u8], code: &str) -> Option<String> {
 
 pub fn gone(code: &str) -> String {
     serde_json::to_string(&Control::Gone { code: code.to_owned() }).unwrap_or_default()
+}
+
+/// What a session has passed already. It is kept with the session, because one worker after the other can
+/// do the work: each begins from it. It only ever grows, and it counts what passes, not what a worker says.
+#[derive(Default)]
+pub struct Counts {
+    received: AtomicU64,
+    /// Files that were offered to this side and folders that were asked for, taken or not.
+    files: AtomicU64,
+    sent: AtomicU64,
+}
+
+impl Counts {
+    /// A message on its way to the worker.
+    pub fn comes(&self, data: &[u8], binary: bool) {
+        if binary {
+            self.received.fetch_add(data.len().saturating_sub(8) as u64, Ordering::SeqCst);
+        } else if matches!(serde_json::from_slice::<Control>(data), Ok(Control::Offer { .. } | Control::Make { .. })) {
+            self.files.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    /// A message on its way to the other computer.
+    pub fn goes(&self, data: &[u8], binary: bool) {
+        if binary {
+            self.sent.fetch_add(data.len().saturating_sub(8) as u64, Ordering::SeqCst);
+        }
+    }
+
+    /// For a new worker: three numbers of 8 bytes, big-endian.
+    pub fn now(&self) -> Vec<u8> {
+        [&self.received, &self.files, &self.sent].iter().flat_map(|count| count.load(Ordering::SeqCst).to_be_bytes()).collect()
+    }
+
+    #[cfg(test)]
+    pub fn all(&self) -> (u64, u64, u64) {
+        (self.received.load(Ordering::SeqCst), self.files.load(Ordering::SeqCst), self.sent.load(Ordering::SeqCst))
+    }
+
+    #[cfg(test)]
+    pub fn raise(&self, received: u64, files: u64, sent: u64) {
+        self.received.fetch_add(received, Ordering::SeqCst);
+        self.files.fetch_add(files, Ordering::SeqCst);
+        self.sent.fetch_add(sent, Ordering::SeqCst);
+    }
 }
 
 /// One change of one transfer, for the app. Never carries file contents.
@@ -319,6 +364,43 @@ impl Transfers {
             completed: None,
             sent: 0,
         }
+    }
+
+    /// The channel is cut, but the session goes on: every file that is under way fails. What was sent
+    /// and received so far still counts towards the session's limits.
+    pub fn cut(&mut self) -> Vec<Update> {
+        let (going, coming): (Vec<u32>, Vec<u32>) = (self.outgoing.keys().copied().collect(), self.incoming.keys().copied().collect());
+        let mut updates: Vec<Update> = going.into_iter().filter_map(|id| self.end_sending(id, "failed", "connection")).collect();
+        for id in coming {
+            // The file is closed and what came of it removed before the app hears of it.
+            let done = self.incoming.get(&id).and_then(|i| i.writing.as_ref()).map_or(0, |w| w.got);
+            if let Some(i) = self.drop_incoming(id) {
+                updates.push(Update { done, ..Self::in_update(id, &i, "failed", "connection", "") });
+            }
+        }
+        updates
+    }
+
+    /// A worker begins with what the session has passed before it (`Counts::now`).
+    pub fn begin_from(&mut self, counts: &[u8]) {
+        let [received, files, sent] = std::array::from_fn(|at| {
+            counts.get(at * 8..at * 8 + 8).and_then(|bytes| bytes.try_into().ok()).map_or(u64::MAX, u64::from_be_bytes)
+        });
+        // Far below what could overflow with a file on top, and far above every limit.
+        self.received = self.received.max(received.min(1 << 60));
+        self.received_files = self.received_files.max(u32::try_from(files).unwrap_or(u32::MAX / 2).min(u32::MAX / 2));
+        self.sent = self.sent.max(sent.min(1 << 60));
+    }
+
+    /// Bytes and files that count towards the session's limits.
+    #[cfg(test)]
+    pub fn counted(&self) -> (u64, u32) {
+        (self.received, self.received_files)
+    }
+
+    /// Goes on over another channel, after `cut`.
+    pub fn go_on(&mut self, wire: Arc<dyn Wire>) {
+        self.wire = wire;
     }
 
     fn say(&self, message: &Control) -> bool {

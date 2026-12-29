@@ -40,9 +40,9 @@ export interface JoinRequest {
   ip: string; through_proxy?: boolean; created_at: string; expires_at: string;
 }
 export interface Session {
-  /** route "gateway": a session from before 0.11, when the server also connected to computers by RDP and VNC. */
+  /** route "server": through the tunnel, a WebSocket to the server. "gateway": a session from before 0.11, when the server also connected to computers by RDP and VNC. */
   id: string; state: SessionState; device_id: string; device_name: string; controller_device_id?: string; controller_device_name: string; controller_platform?: string;
-  user_id: string; user_name: string; user_display_name?: string; requested_capabilities: Capability[]; granted_capabilities: Capability[]; route?: "direct" | "relay" | "gateway";
+  user_id: string; user_name: string; user_display_name?: string; requested_capabilities: Capability[]; granted_capabilities: Capability[]; route?: "direct" | "relay" | "server" | "gateway";
   end_reason?: string; end_detail?: string; created_at: string; authorized_at?: string; connected_at?: string; ended_at?: string; unattended?: boolean;
 }
 export interface AuditEvent {
@@ -51,7 +51,7 @@ export interface AuditEvent {
 }
 export interface Overview {
   devices: { online: number; busy: number; needs_permission: number; offline: number };
-  sessions: { active: number; waiting: number; direct: number; relay: number };
+  sessions: { active: number; waiting: number; direct: number; relay: number; server: number };
   health?: { database: "ok"; relay: "ok" | "unavailable" };
 }
 export interface Passkey { id: string; name: string; created_at: string; last_used_at?: string }

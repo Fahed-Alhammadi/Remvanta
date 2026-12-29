@@ -2,6 +2,50 @@
 
 Newest first.
 
+## 0.14.0 (2026-12-29)
+
+**Port 443 is enough. When the browser and the computer cannot reach each other, the session goes through your server, which cannot read it.**
+
+**Before you update:**
+
+- **Update the server first, then the apps.** An older app stays connected and goes on as before.
+- **Leave your `docker-compose.yaml` as it is.** It goes on working unchanged. The example for new servers leaves out port 3478 and the ports 49160 to 49179 from soon after this version on. Do not take that over yet.
+- **You may close port 3478 (and 49160 to 49179), but only when two things are true:** every computer has the new version, and in every browser you use you saw a session say **Through the server (443)**. To see it, open **Details** of a
+  computer, turn on **Always through the server**, and connect. The switch counts only in that browser. Before that, a computer with an older app, or a browser that cannot do it, may find no way any more.
+  [Closing port 3478](docs/guides/install.md#closing-port-3478) has the steps. Open the port again before you ever go back to an older version.
+- **A reverse proxy must pass WebSockets on for the whole address,** without a limit on their size or speed. The examples for nginx and Caddy in the guide need no change.
+  For Caddy, [keep the browser's token out of its log](docs/guides/https.md#keep-the-browsers-token-out-of-the-proxys-log).
+
+New:
+
+- **Sessions through the server.** Picture, sound, mouse, keys, clipboard and files, on the same address as the web page. Every session begins there, moves to a direct connection when there is one, and comes back when that breaks.
+  It is sealed between the browser and the computer. On a slow line text stays sharp, the mouse and keys come first, and films suffer: [what to expect](docs/features.md#when-a-session-goes-through-the-server).
+- **Always through the server,** a switch for each computer, under Details. It counts for the browser you set it in.
+- The page, the list of sessions and the overview say which way a session goes: "Direct", "Through the relay" or "Through the server (443)".
+
+Changed:
+
+- In the history, sessions from before 0.11.0 that went by RDP or VNC say "RDP or VNC".
+- When many files come at once, one line of the audit log can stand for several, and says how many.
+
+Fixed:
+
+- The sound of a Linux computer came about two seconds late. Now it is about half a second.
+- When a computer changes its sound output, for example to headphones, its sound goes on after a moment. This was tried on Linux only.
+- A quick click could arrive before the last movement of the mouse.
+- Windows+L from the page did nothing. It now locks a Windows PC that runs the service, and the session goes on at the lock screen. With only the app it still does nothing, on purpose:
+  nobody far away could unlock that PC again.
+- On a touch screen a button could stay pressed on the computer when the browser's system took the touch over.
+- On a Windows PC with the service the banner did not come back after somebody had clicked it once, until the service started again.
+- On such a PC the banner was hidden behind Windows' own pages over the whole screen, for example an offer after a restart.
+- On such a PC a program could keep the banner away by showing a desktop of its own. The banner now stands there too, and where Windows lets none stand, the session ends after about three seconds, and a new one at once.
+- The banner begins with the words that matter, "Connected with Remvanta, click here to end it", on Linux too. The name of the far computer comes last and cannot push them away. The banner also comes back above
+  Windows' on-screen keyboard.
+- A browser is registered only with a name of at most 64 letters, without characters that cannot be seen.
+- After loading the page again in Firefox it could say that someone is already connected, when that was you.
+- Closing the tab in Firefox did not always end the session at once, and the computer stayed busy for half a minute. It now ends within about ten seconds also when Firefox does not send
+  what the page says.
+
 ## 0.13.1 (2026-12-27)
 
 The programs are the same as in 0.13.0. This version was published to check on real computers that the service of 0.13.0 finds and installs a new version by itself.

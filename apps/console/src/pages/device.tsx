@@ -2,14 +2,15 @@ import { ConnectLink } from "../sessionwindow";
 import { Fragment, useState } from "react";
 import { api } from "../api";
 import type { Device, Group, Page, Policy, Session } from "../api";
-import { browserReach, capabilityNames, capabilityOrder, dateTime, duration, platformNames, relativeTime, serviceNote } from "../format";
+import { browserReach, capabilityNames, capabilityOrder, dateTime, duration, platformNames, relativeTime, showsScreens, serviceNote } from "../format";
 import { useLoad } from "../hooks";
 import { navigate, useTitle } from "../router";
 import { useSession } from "../session";
-import { Badge, Button, Confirm, CopyButton, DeviceStatusBadge, Dialog, Empty, Field, FormError, Link, LoadError, Menu, PageHead, RouteBadge, SessionStateBadge, StaleNote, useAction, useToast } from "../ui";
+import { Badge, Button, Check, Confirm, CopyButton, DeviceStatusBadge, Dialog, Empty, Field, FormError, Link, LoadError, Menu, PageHead, RouteBadge, SessionStateBadge, StaleNote, useAction, useToast } from "../ui";
 import { AllowFullControl, lackingPolicies } from "./fullcontrol";
 import { MissingList, ReadyBadge, check } from "./readiness";
 import { hasService } from "../readiness";
+import { always } from "../viewer/tunnel";
 
 const permission: Record<string, ["success" | "warning" | "neutral", string, string]> = {
   granted: ["success", "check", "Allowed"],
@@ -21,7 +22,7 @@ const permission: Record<string, ["success" | "warning" | "neutral", string, str
 export function DeviceDetail({ id }: { id: string }) {
   const { isAdmin, simple, user, info } = useSession();
   // An auditor reads the records and never connects. Whether anyone else may is decided by the server.
-  const cannotReach = browserReach(window.isSecureContext, typeof RTCPeerConnection !== "undefined");
+  const cannotReach = browserReach(window.isSecureContext, showsScreens());
   const canReach = user.role !== "auditor" && !cannotReach;
   const toast = useToast();
   const device = useLoad(() => api.get<Device>(`/devices/${id}`), [id], 10000);
@@ -101,6 +102,7 @@ export function DeviceDetail({ id }: { id: string }) {
             ) : <div className="panel-body muted">The device has not reported its permissions yet.</div>}
             {ready?.screen === "denied" && <div className="panel-body"><div className="banner warning"><span>Nobody can connect until screen recording is allowed in this computer's system settings.</span></div></div>}
           </section>
+          {!d.app_only && canReach && <ConnectionChoice key={id} id={id} />}
           <section className="panel" aria-labelledby="supports">
             <div className="panel-head"><h2 id="supports">What it supports</h2></div>
             <div className="panel-body stack-sm">
@@ -143,6 +145,20 @@ export function DeviceDetail({ id }: { id: string }) {
         </Confirm>
       )}
     </>
+  );
+}
+
+/** How this browser connects to that computer. */
+function ConnectionChoice({ id }: { id: string }) {
+  const [on, setOn] = useState(() => always.get(id));
+  return (
+    <section className="panel" aria-labelledby="connection">
+      <div className="panel-head"><h2 id="connection">Connection</h2></div>
+      <div className="panel-body">
+        <Check label="Always through the server" checked={on} onChange={(v) => { always.set(id, v); setOn(v); }}
+          hint="Normally the two computers connect directly when they can, which is faster. Turn this on to use only your server's web address (port 443). It counts for this browser, from the next connection on." />
+      </div>
+    </section>
   );
 }
 

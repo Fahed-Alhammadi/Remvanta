@@ -1,15 +1,14 @@
-// Files between this page and a computer, on the `files` channel. The messages are in
+// Files between this page and a computer, on the `files` channel or the tunnel. The messages are in
 // contracts/control.md. Nothing is shown to the server: not a name, not a byte.
 
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
+import { every } from "./clock";
 
 export const CHUNK = 32 * 1024;
 export const MAX_FILE = 2 ** 30;
 /** The computer takes two at once in each direction. The others wait here. */
 const AT_ONCE = 2;
-const HIGH_WATER = 1 << 20;
-const LOW_WATER = 256 * 1024;
 /** How far a file for a chosen folder may run ahead of what the computer has on its disk. */
 const AHEAD = 4 * 1024 * 1024;
 /** So many files get a line each. */
@@ -42,11 +41,14 @@ export function count(tree: Tree): { things: number; files: number; bytes: numbe
   return all;
 }
 
-/** The part of a data channel that is used here. */
-export interface Channel {
-  readyState: string; bufferedAmount: number; bufferedAmountLowThreshold: number;
+/** What the messages travel on: a data channel, or the tunnel through the server. */
+export interface Line {
   send(data: string | ArrayBuffer): void;
-  addEventListener(type: "bufferedamountlow", listener: () => void, options?: { once: boolean }): void;
+  readonly bufferedAmount: number;
+  /** A file waits while more than this is on its way out. It goes on at a quarter of it. */
+  readonly most: number;
+  /** Calls back when little waits any more, on a line that can tell. */
+  low?(then: () => void): void;
 }
 
 interface Job extends Transfer {
@@ -110,16 +112,14 @@ export class Files {
   private shown = 0;
 
   constructor(
-    private readonly channel: Channel,
+    private readonly line: Line,
     private readonly changed: (transfers: Transfer[]) => void,
     /** A whole file, checked, to be saved here. */
     private readonly save: (name: string, data: Blob) => void,
-  ) {
-    channel.bufferedAmountLowThreshold = LOW_WATER;
-  }
+  ) {}
 
   private say(message: Text) {
-    if (!this.closed && this.channel.readyState === "open") this.channel.send(JSON.stringify(message));
+    if (!this.closed) this.line.send(JSON.stringify(message));
   }
 
   private tell(now = true) {
@@ -150,7 +150,7 @@ export class Files {
 
   /** What is in a folder. An empty path is where to begin. */
   list(path: string): Promise<Folder | { error: string }> {
-    if (this.closed || this.channel.readyState !== "open") return Promise.resolve({ error: "closed" });
+    if (this.closed) return Promise.resolve({ error: "closed" });
     const id = this.next++;
     return new Promise((resolve) => {
       const done = (answer: Folder | { error: string }) => {
@@ -250,7 +250,7 @@ export class Files {
 
   /** Makes a folder there. */
   private make(path: string, name: string): Promise<{ path: string } | { error: string }> {
-    if (this.closed || this.channel.readyState !== "open") return Promise.resolve({ error: "closed" });
+    if (this.closed) return Promise.resolve({ error: "closed" });
     const id = this.next++;
     return new Promise((resolve) => {
       // Longer than a question of Windows can hold the files there, which is a minute.
@@ -299,6 +299,11 @@ export class Files {
     this.gone("closed");
   }
 
+  /** The line was cut. What is on its way is lost, and what is asked next goes over a new one. */
+  cut() {
+    if (!this.closed) this.gone("cut");
+  }
+
   /** Starts what waits, as far as the computer takes more. */
   private go() {
     if (this.closed) return;
@@ -336,9 +341,10 @@ export class Files {
         const piece = new Uint8Array(await file.slice(at, at + PIECE).arrayBuffer());
         for (let from = 0; from < piece.length && !over(); from += CHUNK) {
           const bytes = piece.subarray(from, from + CHUNK);
-          if (this.channel.bufferedAmount > HIGH_WATER) await this.drained();
           // Only a computer that says how far it is, is waited for.
           while (job.to && !over() && job.done - (job.there ?? 0) >= AHEAD) await new Promise<void>((resolve) => { job.more = resolve; });
+          // Looked at last, and again after each wait: other files use the line too.
+          while (!over() && this.line.bufferedAmount > this.line.most) await this.drained();
           if (over()) return;
           hash.update(bytes);
           const message = new Uint8Array(8 + bytes.length);
@@ -346,7 +352,7 @@ export class Files {
           head.setUint32(0, id);
           head.setUint32(4, seq++);
           message.set(bytes, 8);
-          this.channel.send(message.buffer);
+          this.line.send(message.buffer);
           job.done += bytes.length;
           this.tell(false);
         }
@@ -362,11 +368,11 @@ export class Files {
 
   private drained(): Promise<void> {
     return new Promise((resolve) => {
-      this.channel.addEventListener("bufferedamountlow", () => resolve(), { once: true });
-      // The channel can close or drain just before the listener is there.
-      const look = setInterval(() => {
-        if (this.closed || this.channel.readyState !== "open" || this.channel.bufferedAmount <= LOW_WATER) { clearInterval(look); resolve(); }
-      }, 250);
+      this.line.low?.(resolve);
+      // Not every line can tell, and one can close or drain just before it is asked.
+      const stop = every(20, () => {
+        if (this.closed || this.line.bufferedAmount <= this.line.most / 4) { stop(); resolve(); }
+      });
     });
   }
 

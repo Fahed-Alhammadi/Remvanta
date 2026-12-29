@@ -47,6 +47,8 @@ In scope:
 - Sign-in, MFA, enrollment, device identity and peer verification.
 - Access to devices, sessions or audit data outside a user's role or group.
 - The relay being used to reach addresses it should not reach.
+- The tunnel, which carries a session through the server when the two ends do not reach each other: the server or anyone else reading or changing what is in it,
+  old or repeated frames that count, or a session doing more there than over WebRTC (see `docs/security/peer-binding.md`).
 - Files: reaching more than the person signed in at the computer may open, a path or link that leads the service there, files while the
   screen is locked, or a file's name in a log.
 - The link of `remvanta reset-owner`: used twice, too late, or guessed.

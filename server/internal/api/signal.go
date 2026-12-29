@@ -12,6 +12,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // Signaling: every enrolled app keeps one WebSocket open to /ws/v1. The server uses it to
@@ -32,13 +33,16 @@ const (
 	heldFor   = 30 * time.Second
 	heldMost  = 128
 	heldBytes = 256 * 1024
+	// pageBack is how long a page has to go on with its session after its connection was closed because one
+	// end goes away. On a slow way, and with a proxy that starts again, a page needs several seconds.
+	pageBack = 10 * time.Second
 )
 
 // kept says which messages wait for a device that is away. Requests, grants and states do
 // not: resync tells it what holds now. The rest would be lost for good.
 func kept(typ string) bool {
 	switch typ {
-	case "rtc.hello", "rtc.offer", "rtc.answer", "rtc.ice", "session.ended", "session.revoked":
+	case "rtc.hello", "rtc.offer", "rtc.answer", "rtc.ice", "tunnel.offer", "tunnel.answer", "session.ended", "session.revoked":
 		return true
 	}
 	return false
@@ -82,6 +86,14 @@ type hub struct {
 	// left holds the windows of each browser: zero while one is connected, else when it went
 	// away. It counts until what was held for it is too old.
 	left map[uuid.UUID]map[string]time.Time
+	// closing holds the sessions of pages that may be closed, until the page goes on with them or its time is over.
+	closing map[uuid.UUID]pageGone
+}
+
+// pageGone is a session whose page went away at a time of the server's clock.
+type pageGone struct {
+	browser deviceAuth
+	at      time.Time
 }
 
 // place is one end of a connection. The window is the computer a browser controls in it, and
@@ -115,7 +127,8 @@ type signalConn struct {
 func (c *signalConn) place() place { return place{c.device.ID, c.window} }
 
 func newHub() *hub {
-	return &hub{conns: map[place]*signalConn{}, held: map[place][]queued{}, left: map[uuid.UUID]map[string]time.Time{}}
+	return &hub{conns: map[place]*signalConn{}, held: map[place][]queued{}, left: map[uuid.UUID]map[string]time.Time{},
+		closing: map[uuid.UUID]pageGone{}}
 }
 
 // maxWindows is how many computers one browser controls at once.
@@ -231,6 +244,50 @@ func (h *hub) tidy(now time.Time) {
 			}
 		}
 	}
+}
+
+// current says whether this is still the device's connection. A page that is loaded again may have a new one already.
+func (h *hub) current(c *signalConn) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.conns[c.place()] == c
+}
+
+// close notes that the page of these sessions may be closed.
+func (h *hub) close(browser deviceAuth, at time.Time, sessions []uuid.UUID) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, id := range sessions {
+		h.closing[id] = pageGone{browser, at}
+	}
+}
+
+// goesOn forgets that a session's page may be closed.
+func (h *hub) goesOn(session uuid.UUID) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.closing, session)
+}
+
+// isClosed says whether a session's page had its time to come back and did not.
+func (h *hub) isClosed(session uuid.UUID, now time.Time) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c, known := h.closing[session]
+	return known && now.Sub(c.at) >= pageBack
+}
+
+// closed gives the sessions whose page did not come back, with the browser of each.
+func (h *hub) closed(now time.Time) map[uuid.UUID]deviceAuth {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	over := map[uuid.UUID]deviceAuth{}
+	for id, c := range h.closing {
+		if now.Sub(c.at) >= pageBack {
+			over[id] = c.browser
+		}
+	}
+	return over
 }
 
 func (h *hub) waiting(device uuid.UUID) int {
@@ -479,6 +536,9 @@ func (s *Server) signaling(q *request) error {
 			if errors.Is(err, context.Canceled) {
 				status = websocket.StatusPolicyViolation
 			}
+			if window != "" && websocket.CloseStatus(err) == websocket.StatusGoingAway {
+				s.pageClosed(context.WithoutCancel(ctx), conn)
+			}
 			ws.Close(status, "") //nolint:errcheck
 			return nil
 		}
@@ -491,6 +551,45 @@ func (s *Server) signaling(q *request) error {
 		}
 		tokens--
 		s.handleSignal(ctx, conn, data)
+	}
+}
+
+// pageClosed notes which sessions a browser had in a window whose connection was closed because one end goes away. A
+// page that is closed says so itself, but a browser does not always send that; what it says for the page does come. A
+// proxy that reads its configuration again says the same to both ends, so this is only a hint: endClosed ends a session
+// when its page does not go on with it in time. What the page asks for later, loaded again, is not touched.
+func (s *Server) pageClosed(ctx context.Context, conn *signalConn) {
+	if !s.hub.current(conn) {
+		return
+	}
+	rows, err := s.db.Query(ctx, `SELECT id FROM sessions WHERE tenant_id=$1 AND active AND controller_device_id=$2 AND host_device_id=$3`,
+		s.tenantID, conn.device.ID, conn.window)
+	if err != nil {
+		s.log.Error("a closed page was not looked after", "error", err.Error())
+		return
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		s.log.Error("a closed page was not looked after", "error", err.Error())
+		return
+	}
+	s.hub.close(conn.device, s.now(), ids)
+}
+
+// endClosed ends the sessions whose page did not come back. The word it gives is that of an interruption: if the page is
+// there after all, it connects again by itself where nobody has to be asked.
+func (s *Server) endClosed(ctx context.Context) {
+	now := s.now()
+	for id, browser := range s.hub.closed(now) {
+		// A page that comes back in this moment is first or too late: both hold the session's row.
+		still := func() bool { return s.hub.isClosed(id, now) }
+		if err := s.endIf(ctx, browser, id, "connection_lost", still); err != nil {
+			s.log.Error("the session of a closed page was not ended", "session_id", id, "error", err.Error())
+		}
+		// Not tried again: without its page the lease ends it soon. A page that came back and went away once more has its time.
+		if still() {
+			s.hub.goesOn(id)
+		}
 	}
 }
 
@@ -536,7 +635,7 @@ func (s *Server) handleSignal(ctx context.Context, conn *signalConn, data []byte
 			break
 		}
 		err = s.decide(ctx, conn.device, id, *p.Approve, p.Capabilities)
-	case "rtc.hello", "rtc.offer", "rtc.answer", "rtc.ice":
+	case "rtc.hello", "rtc.offer", "rtc.answer", "rtc.ice", "tunnel.offer", "tunnel.answer":
 		if !object {
 			err = errInvalid("The payload must be an object.", nil)
 			break
@@ -548,8 +647,8 @@ func (s *Server) handleSignal(ctx context.Context, conn *signalConn, data []byte
 			Route string `json:"route"`
 		}
 		if json.Unmarshal(in.Payload, &p) != nil || (p.State != "connected" && p.State != "reconnecting") ||
-			(p.State == "connected" && p.Route != "direct" && p.Route != "relay") {
-			err = errInvalid("state must be connected (with route direct or relay) or reconnecting.", nil)
+			(p.State == "connected" && p.Route != "direct" && p.Route != "relay" && p.Route != "server") {
+			err = errInvalid("state must be connected (with route direct, relay or server) or reconnecting.", nil)
 			break
 		}
 		err = s.reportTransport(ctx, conn.device, id, p.State, p.Route)
@@ -557,12 +656,13 @@ func (s *Server) handleSignal(ctx context.Context, conn *signalConn, data []byte
 		var p struct {
 			Kind  string `json:"kind"`
 			Bytes int64  `json:"bytes"`
+			Files *int64 `json:"files"`
 		}
-		if json.Unmarshal(in.Payload, &p) != nil || p.Bytes < 0 {
-			err = errInvalid("An activity needs a kind and a size.", nil)
+		if json.Unmarshal(in.Payload, &p) != nil || p.Bytes < 0 || (p.Files != nil && *p.Files < 1) {
+			err = errInvalid("An activity needs a kind and a size, and files is a number from 1.", nil)
 			break
 		}
-		err = s.reportActivity(ctx, conn.device, id, p.Kind, p.Bytes)
+		err = s.reportActivity(ctx, conn.device, id, p.Kind, p.Bytes, p.Files)
 	case "lease.renew":
 		err = s.renewLease(ctx, conn.device, id)
 	case "relay.refresh":
@@ -577,17 +677,26 @@ func (s *Server) handleSignal(ctx context.Context, conn *signalConn, data []byte
 	}
 }
 
-// refreshRelay gives an endpoint new relay credentials before the old ones run out.
-func (s *Server) refreshRelay(ctx context.Context, device deviceAuth, id uuid.UUID) error {
+// grantedSession reads a session for one of its ends, which may only use it while it has a grant.
+func (s *Server) grantedSession(ctx context.Context, device, id uuid.UUID) (*session, error) {
 	sess, err := scanSession(s.db.QueryRow(ctx, `SELECT `+sessionColumns+sessionFrom+`WHERE s.id=$1 AND s.tenant_id=$2`, id, s.tenantID))
 	if err != nil && !isNoRows(err) {
-		return err
+		return nil, err
 	}
-	if err != nil || sess.roleOf(device.ID) == "" {
-		return errNotYourSession
+	if err != nil || sess.roleOf(device) == "" {
+		return nil, errNotYourSession
 	}
 	if !granted(sess.State) {
-		return errConflict("INVALID_STATE", "This session has ended.")
+		return nil, errConflict("INVALID_STATE", "This session is not authorized.")
+	}
+	return sess, nil
+}
+
+// refreshRelay gives an endpoint new relay credentials before the old ones run out.
+func (s *Server) refreshRelay(ctx context.Context, device deviceAuth, id uuid.UUID) error {
+	sess, err := s.grantedSession(ctx, device.ID, id)
+	if err != nil {
+		return err
 	}
 	s.hub.tell(device.ID, sess.DeviceID, s.envelope("relay.credentials", sess.ID, sess.version, map[string]any{"ice_servers": s.iceServers(sess, device.ID)}), false)
 	return nil

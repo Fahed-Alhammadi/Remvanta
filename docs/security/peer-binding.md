@@ -153,6 +153,96 @@ libwebrtc then refuses a DTLS handshake whose certificate does not match that fi
 The host starts capture only when all checks have passed and the transport is connected. Any failure ends the
 session with `PEER_UNVERIFIED`, and no frame is sent. There is no fallback to an unverified native session.
 
+## The tunnel
+
+Status: built on both sides, the core and the web page. Not independently reviewed.
+
+A session can also run through the server, for a network where only port 443 is open. The browser and the computer
+each open a WebSocket to the server, and the server passes frames between them. WebRTC's own encryption is not there
+on this path, so the two ends seal every frame themselves.
+
+### Its keys
+
+Each end makes a fresh P-256 key pair for each tunnel, uses the private half once, and signs the public half with its
+device key. The host sends `tunnel.offer`, the controller answers with `tunnel.answer`:
+
+```json
+{ "n": 1, "key": "…65-byte public point, base64url…", "binding": { "v": 1, "device_id": "…", "nonce": "…", "signature": "…" } }
+```
+
+`n` counts the tunnels of a session from 1. The nonces are those of `rtc.hello`. The signed bytes use the same
+length-prefixed layout:
+
+| No. | Field | Bytes |
+|---|---|---|
+| 1 | Label | ASCII `remvanta/tunnel-binding/v1` |
+| 2 | Role | ASCII `offer` or `answer` |
+| 3 | Session id | 16 bytes |
+| 4 | Signer's device id | 16 bytes |
+| 5 | Peer's device id | 16 bytes |
+| 6 | Capability hash | 32 bytes, as in the binding |
+| 7 | Policy revision | 8 bytes, big-endian |
+| 8 | Grant expiry | Unix seconds, 8 bytes, big-endian |
+| 9 | `n` | 4 bytes, big-endian |
+| 10 | Signer's tunnel key | 65 bytes, the uncompressed point |
+| 11 | Peer's tunnel key | 65 bytes in the answer, empty in the offer |
+| 12 | Signer's nonce | 32 bytes |
+| 13 | Peer's nonce | 32 bytes |
+
+Each side, on receiving the other's message, checks all of this before it uses the shared secret:
+
+1. The binding's version is 1, and the grant has not expired.
+2. The grant names the host as the sender of an offer and the controller as the sender of an answer, and
+   `binding.device_id` is that device.
+3. `n` is higher than that of the last tunnel of the session.
+4. The nonce is the one the peer sent in `rtc.hello`.
+5. The key is exactly 65 bytes, uncompressed, and a point on the curve.
+6. The signature verifies with the key pinned for that device, over the bytes this side builds from its own grant and
+   nonce, and for an answer from the key in its own offer.
+
+Then both ends derive the same two keys of 32 bytes:
+
+```
+secret = the x coordinate of the ECDH result, 32 bytes
+salt   = SHA-256(the offer's signed bytes || the answer's signed bytes)
+key    = HKDF-SHA256(secret, salt, info)
+info   = "remvanta/tunnel/v1 host"         for what the host sends
+         "remvanta/tunnel/v1 controller"   for what the controller sends
+```
+
+A tunnel that breaks is replaced by a new one with new keys. Because the private halves are not kept, a device key that
+is stolen later does not open what was recorded before.
+
+### Its frames
+
+One frame is one binary WebSocket message, sealed with AES-256-GCM:
+
+| Bytes | What |
+|---|---|
+| 1 | Kind, 1 to 6: control, clipboard, files (text), files (binary), picture, sound |
+| 8 | Counter, big-endian. Each direction counts from 0 |
+| up to 32,768 | The content, encrypted |
+| 16 | The GCM tag |
+
+The IV is 4 zero bytes and the counter. The first 9 bytes are the additional data, so they can be read but not changed.
+The receiver takes only exactly the next counter. A frame that is changed, cut, repeated, left out, out of order or
+from the other direction is refused, and after one refusal that end opens nothing more. A counter is never used twice:
+after 2^53 - 1 nothing more is sealed.
+
+### What the server can and cannot do here
+
+- It cannot read or change the content, put in a frame of its own, or leave one out unnoticed when another follows.
+- It sees the kind, the size and the time of every frame, and so when there is movement on the screen, when somebody
+  types, or that a file is sent and about how large it is.
+- It can delay frames, or cut the tunnel. If it holds back the last frames, the other end only sees that nothing comes. A
+  key that is held down then is let go after 4 seconds. A server can stretch that by passing on slowly the real frames it
+  has, but it cannot make any.
+- It can keep a session off the tunnel. The page says that it knows the tunnel with `"tunnel": 1` in `rtc.hello`, and that message is not signed. Without
+  the word the computer offers none and the session uses WebRTC, which is encrypted from end to end just as well. A page that was told "Always
+  through the server" then says that it does not go through the server.
+- The limits above hold here too. The browser runs code the server sends, so a server that was taken over could send
+  code that skips the checks or gives the keys away.
+
 ## Enrollment proof
 
 When a device enrolls, it must show it holds the private key for the public key it submits:
@@ -179,6 +269,8 @@ never a credential.
 - Test vectors: fixed keys, fixed inputs, expected bytes-to-sign and signatures, checked by two independent
   implementations. The file is `contracts/vectors/signed-messages.json`. The Go side checks it today
   (`server/internal/secure/vectors_test.go`); the Rust side comes with the core in Phase 2.
+- The same for the tunnel's keys and frames, in `contracts/vectors/tunnel.json`: checked by the core (Rust), the page
+  (TypeScript) and the server's tests (Go).
 - Replay tests: old offer, old nonce, wrong session, swapped role, wrong peer. Done for the Go code against the
   vectors; to be repeated in the apps, where the checks actually run.
 - Acceptance scenario CON-07 (substituted key or fingerprint fails closed).

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Fahed-Alhammadi/Remvanta/server/internal/secure"
+	"github.com/coder/websocket"
 	"github.com/google/uuid"
 )
 
@@ -455,6 +456,165 @@ func TestABrowserControlsSeveralComputersInWindowsOfTheirOwn(t *testing.T) {
 	if n := w.hn.s.hub.waiting(browser); n != 0 {
 		t.Fatalf("%d messages wait for a removed browser", n)
 	}
+}
+
+// ask starts a session with the host as the owner, where a person must accept it.
+func (w *browserWorld) ask() string {
+	w.hn.t.Helper()
+	id := w.owner.do("POST", "/sessions", map[string]any{"device_id": w.host.dev.id, "capabilities": []string{"view"}}, 201).body["id"].(string)
+	if m := w.host.expect("session.requested"); m.SessionID != id {
+		w.hn.t.Fatalf("the host was asked about %s", m.SessionID)
+	}
+	return id
+}
+
+func (w *browserWorld) accept(id string, page *endpoint) {
+	w.hn.t.Helper()
+	w.host.send("session.decision", id, map[string]any{"approve": true, "capabilities": []string{"view"}})
+	w.host.expect("session.authorized")
+	page.expect("session.authorized")
+	page.send("rtc.hello", id, map[string]any{"nonce": secure.Encode(secure.RandomBytes(32))})
+	w.host.expect("rtc.hello")
+	for _, e := range []*endpoint{w.host, page} {
+		e.send("rtc.state", id, map[string]any{"state": "connected", "route": "direct"})
+	}
+	page.expectState("CONNECTED")
+}
+
+// later moves the time, and the computer renews its lease as it always does.
+func (w *browserWorld) later(id string, d time.Duration) {
+	w.hn.t.Helper()
+	w.host.send("lease.renew", id, map[string]any{})
+	w.host.expect("lease.renewed")
+	w.hn.advance(d)
+}
+
+// goAway closes a page's connection as a browser does when the page goes away, and as Caddy does when its
+// configuration is read again. It returns when the server has heard it.
+func (e *endpoint) goAway() {
+	e.hn.t.Helper()
+	e.ws.Close(websocket.StatusGoingAway, "") //nolint:errcheck
+	<-e.closed
+	at := place{uuid.MustParse(e.dev.id), e.window}
+	for range 500 {
+		e.hn.s.hub.mu.Lock()
+		gone := e.hn.s.hub.conns[at] == nil
+		e.hn.s.hub.mu.Unlock()
+		if gone {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	e.hn.t.Fatal("the server did not hear that the page went away")
+}
+
+func (w *browserWorld) isNow(id, state string) {
+	w.hn.t.Helper()
+	w.sweep()
+	if got := w.state(id); got["state"] != state {
+		w.hn.t.Fatalf("the session is %v (%v, %v), expected %s", got["state"], got["end_reason"], got["end_detail"], state)
+	}
+}
+
+func TestAPageThatIsClosedEndsItsSession(t *testing.T) {
+	w := newBrowserWorld(t, "0.12.0")
+	page := w.openWindow(w.host.dev.id)
+	id := w.ask()
+	w.accept(id, page)
+
+	// A line that breaks says nothing about the page.
+	page.ws.CloseNow() //nolint:errcheck
+	<-page.closed
+	w.later(id, pageBack+time.Second)
+	w.isNow(id, "CONNECTED")
+
+	// Nor does a proxy that goes away. On a long way a page needs some seconds to come back.
+	page = w.openWindow(w.host.dev.id)
+	page.expect("session.authorized")
+	page.goAway()
+	w.later(id, 6*time.Second)
+	w.isNow(id, "CONNECTED")
+	page = w.openWindow(w.host.dev.id)
+	page.expect("session.authorized")
+	page.send("lease.renew", id, map[string]any{})
+	page.expect("lease.renewed")
+	w.later(id, pageBack+time.Second)
+	w.isNow(id, "CONNECTED")
+
+	// The tab is closed, and what the page said was lost.
+	page.goAway()
+	w.later(id, pageBack-time.Second)
+	w.isNow(id, "CONNECTED")
+	w.later(id, time.Second)
+	w.isNow(id, "ENDED")
+	// Was it a proxy after all, the page sees an interruption and connects again.
+	for _, e := range []*endpoint{w.host, w.openWindow(w.host.dev.id)} {
+		if m := e.expect("session.ended"); m.SessionID != id || m.Payload["reason"] != "ended_by_controller" || m.Payload["detail"] != "connection_lost" {
+			t.Fatalf("one end heard %v", m.Payload)
+		}
+	}
+	// The computer is free for the next one.
+	w.ask()
+}
+
+func TestAPageThatSaysThatItIsClosedEndsItsSessionAtOnce(t *testing.T) {
+	w := newBrowserWorld(t, "0.12.0")
+	for _, how := range []string{"WebSocket", "POST"} {
+		page := w.openWindow(w.host.dev.id)
+		id := w.ask()
+		w.accept(id, page)
+		if how == "POST" {
+			page.goAway()
+			w.owner.do("POST", "/sessions/"+id+"/end", map[string]any{}, 200)
+		} else {
+			page.send("session.end", id, map[string]any{})
+			page.expect("session.ended")
+		}
+		if m := w.host.expect("session.ended"); m.SessionID != id || m.Payload["reason"] != "ended_by_controller" || m.Payload["detail"] != nil {
+			t.Fatalf("%s: the host heard %v", how, m.Payload)
+		}
+		if how == "POST" {
+			w.openWindow(w.host.dev.id).expect("session.ended")
+		}
+	}
+}
+
+// The page is loaded again and asks once more. The one before it must not take that away.
+func TestAPageThatIsLoadedAgainKeepsItsNewRequest(t *testing.T) {
+	for _, before := range []string{"waiting", "accepted"} {
+		w := newBrowserWorld(t, "0.12.0")
+		page := w.openWindow(w.host.dev.id)
+		old := w.ask()
+		if before == "accepted" {
+			w.accept(old, page)
+		}
+		page.goAway()
+		w.owner.do("POST", "/sessions/"+old+"/end", map[string]any{}, 200)
+		w.host.expect("session.ended")
+
+		page = w.openWindow(w.host.dev.id)
+		page.expect("session.ended")
+		id := w.ask()
+		w.hn.advance(pageBack + time.Second)
+		w.isNow(id, "AWAITING_APPROVAL")
+		w.accept(id, page)
+		w.later(id, pageBack+time.Second)
+		w.isNow(id, "CONNECTED")
+	}
+}
+
+// Nobody waits any more when the person at the computer accepts: that grant is not a word of the page.
+func TestAClosedPageDoesNotGetWhatIsAcceptedAfterwards(t *testing.T) {
+	w := newBrowserWorld(t, "0.12.0")
+	page := w.openWindow(w.host.dev.id)
+	id := w.ask()
+	page.goAway()
+	w.hn.advance(5 * time.Second)
+	w.host.send("session.decision", id, map[string]any{"approve": true, "capabilities": []string{"view"}})
+	w.host.expect("session.authorized")
+	w.isNow(id, "AUTHORIZED")
+	w.hn.advance(5 * time.Second)
+	w.isNow(id, "ENDED")
 }
 
 func TestABrowserHasRoomForSoManyWindows(t *testing.T) {

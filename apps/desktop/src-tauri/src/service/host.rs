@@ -19,6 +19,10 @@ pub trait Seat {
     fn banner(&self, text: Option<String>);
     /// True once after a person at the PC clicked the banner.
     fn banner_clicked(&self) -> bool;
+    /// True for as long as the banner can be shown nowhere, after some seconds of that. No session may go on then.
+    fn banner_unseen(&self) -> bool {
+        false
+    }
     /// Whether a signed-in person's own desktop is in front, where they can be asked.
     fn own_desk(&self) -> bool;
     /// Puts the question to the person at the PC and sends the answer. No answer is a no.
@@ -432,6 +436,8 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
     let mut before = Before::default();
     // Who is connected now, in the order they came: the banner names them.
     let mut connected: Vec<(Uuid, String)> = Vec::new();
+    // Those of them that were told to end.
+    let mut shut: Vec<Uuid> = Vec::new();
     // What the app on this PC is told, and the answers of the person who was asked.
     // Without a version until the core has said how it stands: whoever reads it knows then
     // that nothing is known yet.
@@ -462,11 +468,19 @@ pub fn run(config: Config, places: Places, seat: &dyn Seat) -> i32 {
                 });
             }
         }
-        // A click on the banner is a person at this PC ending it.
-        if seat.banner_clicked() {
-            remvanta_engine::note("helper: the banner was clicked, the sessions are ended");
-            for (session_id, _) in &connected {
-                engine.send(Command::End { session_id: *session_id });
+        // A click on the banner is a person at this PC ending it. Without a banner nobody there could see or end it.
+        // That ends a new session as soon as it is there, and each is told once.
+        let clicked = seat.banner_clicked();
+        let why = if clicked { "the banner was clicked" } else { "the banner cannot be shown on the desktop that is on screen" };
+        shut.retain(|id| connected.iter().any(|(there, _)| there == id));
+        if clicked || seat.banner_unseen() {
+            let ends: Vec<Uuid> = connected.iter().map(|(id, _)| *id).filter(|id| clicked || !shut.contains(id)).collect();
+            if !ends.is_empty() {
+                remvanta_engine::note(&format!("helper: {why}, the sessions are ended"));
+            }
+            for session_id in ends {
+                engine.send(Command::End { session_id });
+                shut.push(session_id);
             }
         }
         let heard = received.recv_timeout(Duration::from_millis(200));

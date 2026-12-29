@@ -15,4 +15,4 @@ docker volume create remvanta-linux-target >/dev/null
 docker volume create remvanta-linux-cargo >/dev/null
 exec docker run --rm -v "$ROOT":/src:ro -v remvanta-linux-target:/target -v remvanta-linux-cargo:/opt/cargo/registry \
     -e CARGO_TARGET_DIR=/target -e CARGO_BUILD_JOBS="${REMVANTA_BUILD_JOBS:-1}" -w /src/core remvanta-linux-build sh -c '
-        cargo fmt --all --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked "$@"' sh "$@"
+        cargo fmt --all --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked "$@" && sh check-nasm.sh /target/debug' sh "$@"

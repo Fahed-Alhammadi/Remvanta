@@ -42,7 +42,22 @@ Rules:
    put to the person signed in, in Windows' own message with Yes and No, and only while their own desktop
    is shown. At the lock screen and the sign-in screen it is refused: nobody there can be asked.
 4. **A banner is always on screen while someone is connected**, on whichever desktop is shown, also the
-   sign-in screen. A click on it ends every session.
+   sign-in screen. A click on it ends every session. Windows' own pages over the whole screen (offers after a
+   restart, all windows side by side) stand above every ordinary window. So the service starts the helper with
+   Windows' mark for accessibility programs (UIAccess). A program cannot give itself that mark: the system
+   can give it, and Windows gives it to a program that asks for it, carries a signature this PC trusts and
+   lies in a protected folder (Program Files, System32), such as Windows' own on-screen keyboard. Such a window
+   can lie over the banner, so the banner lifts itself to the top again once a second.
+   A program of the signed-in person can show a desktop that is closed to the system. No banner can stand there, and the
+   helper has no right to get past that. So when the banner was wanted and stood nowhere for three seconds, every session is
+   ended, and the log says why. A program that lets the banner up for a moment in between does not get around it.
+   From then on a new session is ended as soon as it is there, until a banner could stand again: while nobody is connected the
+   helper tries that with a window that it does not show. The three seconds are counted over all sessions, and time in which a banner
+   could stand pays back a quarter. So connecting again gives no new time, and an ordinary PC lets people in at once
+   when its own desktop is back.
+   On Windows' own desktops the banner stands: tried with Ctrl+Alt+Del, an administrator's question and the screen saver.
+   The words of the banner begin with what is always the same, "Connected with Remvanta, click here to end it",
+   and the far computer's name comes last: whoever connects chooses that name.
 5. **Where the service is set up, the app does not host.** The PC would otherwise be two devices. The app
    then only connects to other computers and says so on its first page.
 6. **The service updates itself** from the same signed feed, with nobody asked (as 0015): it downloads the
@@ -124,6 +139,26 @@ no critical point. Fixed, each with a test:
 - **Received files** go to the shared Downloads folder only when it is Windows' own (not a link, owned by
   the system or administrators). Otherwise the service takes no files.
 
+### Added with the banner's third review (2026-12-29)
+
+A review of the UIAccess mark and the banner's threads found no critical point. Fixed:
+
+- **The banner is on the desktop that was looked at.** The desktop was opened twice, once for its name and once for
+  the window. A program that switches fast between two desktops could get the banner onto the one that is not
+  shown, and it stayed there. Now one handle serves both.
+- **A desktop with a long name has the banner too.** Any program of a person can make a desktop with a name of its choice.
+- **The far computer's name cannot push the banner's words away or turn them around**, and a browser is not
+  registered any more with a name that hides something.
+
+- **A desktop that is closed to the system ends the sessions** (rule 4). Before, the banner went away there and the session went on.
+
+Known and not repaired, each the owner's to decide:
+
+- **Windows' magnifier can move the banner out of the picture.** It shows a part of the screen, enlarged over all of it. Whoever
+  connects can start it with the keyboard, and with the pointer far down the person sees no banner until it goes up. Tried on
+  Windows 11 with a strip in the banner's place: so it is. The banner cannot follow: Windows' calls for the visible part (`MagGetFullscreenTransform`) gave another
+  program "not enlarged" at 300 %. The magnifier is plainly seen on the screen, and Ctrl+Alt+Del or Windows and Escape end it.
+
 Accepted for now: a device token that is stolen from a Windows PC within its ten minutes can be used to
 hand that PC's place to another Windows machine. The audit log shows `device.handover` and
 `device.replaced`; the console does not point at it yet.
@@ -139,10 +174,25 @@ question shown on the desktop, Yes pressed, and the session let in; the service 
 newer version from a signed test feed and coming back connected; removal; a folder owned by an ordinary
 account being refused. All but the update is `scripts/e2e-windows-service.sh`, run by hand.
 
-Not seen: a real lock screen and sign-in screen (the Ctrl+Alt+Del screen is the same protected desktop, but
-it is not the same test), a restart with nobody signed in, typing a password, switching users, Windows'
+Seen on 2026-12-29, by hand: Windows+L from the page, the lock screen in the same session and in a new one, and letters typed into its password field.
+
+Not seen: a real sign-in screen (the Ctrl+Alt+Del screen is the same protected desktop, but
+it is not the same test), a restart with nobody signed in, unlocking with the password, switching users, Windows'
 administrator question (so also the app's two buttons that lead to it: the switch and "Set up the
 service"), No pressed in the question, Remote Desktop sessions, the installer's box ticked by a person.
+
+### Added with Windows+L (2026-12-29)
+
+Windows does not lock when a program types Windows+L. The helper sees the two keys, lets go of everything that is held and calls
+`LockWorkStation` in the session it runs in. That call needs no special right: any program of the person signed in can make it. So
+nothing new goes to the service, and its roles, pipes and rights stay as they are.
+
+- Only the helper does it. The app without the service does not lock, on purpose: the lock screen takes no input from it, and
+  nobody far away could unlock the PC again.
+- Only a person's own desktop is locked. At the lock and sign-in screens, the Ctrl+Alt+Del screen and an administrator's question nothing happens.
+- With the switch of rule 3 off, a new request is refused while the PC is locked. The running session goes on, but once it has ended
+  nobody can connect until somebody unlocks the PC there. That was so before with a lock from the Ctrl+Alt+Del screen; now one key press is enough.
+- It is one more thing that whoever may use the mouse and the keyboard can do. They could lock the PC before too, from the Ctrl+Alt+Del screen.
 
 ## Still open
 

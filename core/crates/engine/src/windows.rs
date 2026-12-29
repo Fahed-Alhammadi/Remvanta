@@ -6,7 +6,8 @@
 //! lock screen, the question before a program gets administrator rights). The app in a
 //! person's session stops there. The helper of the system service runs as the system and
 //! goes on: when its input is refused it moves to the desktop that is on screen and tries
-//! once more. Ctrl+Alt+Delete is never typed: the service asks Windows for it.
+//! once more. Ctrl+Alt+Delete is never typed: the service asks Windows for it. Windows+L does nothing
+//! when a program types it: the helper asks Windows to lock.
 
 use std::collections::HashSet;
 
@@ -19,13 +20,14 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN};
 
 use crate::input::{Button, InputEvent, InputSink};
+use crate::keys::{Key, Place, Press};
 
 /// One notch of a mouse wheel.
 const WHEEL_DELTA: f64 = 120.0;
 
 #[derive(Default)]
 pub struct SystemInput {
-    keys: HashSet<(u16, bool)>,
+    keys: crate::keys::Held,
     buttons: HashSet<u8>,
 }
 
@@ -89,6 +91,16 @@ fn secure_attention() {
     }
 }
 
+/// What to do when Windows+L arrives. Only the helper of the system service sets it. In the app of a person's
+/// session it must stay unset: the lock screen takes no input from such an app, so nobody far away could
+/// unlock the computer again.
+static LOCK: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+
+/// Sets what Windows+L does on this computer, once. It runs on the thread that types, on the desktop on screen.
+pub fn on_lock(action: impl Fn() + Send + Sync + 'static) {
+    let _ = LOCK.set(Box::new(action));
+}
+
 /// A mouse event. With a position, x and y run from 0 to 65535 across the primary screen,
 /// which is the screen that is shared until another one is chosen.
 fn mouse(flags: u32, position: Option<(f64, f64)>, data: i32) {
@@ -145,6 +157,29 @@ fn button_flags(button: u8, down: bool) -> u32 {
     }
 }
 
+impl SystemInput {
+    fn let_go(&mut self, keys: &[Place]) {
+        for (scan, extended) in keys {
+            key(*scan, *extended, false);
+        }
+        for button in std::mem::take(&mut self.buttons) {
+            mouse(button_flags(button, false), None, 0);
+        }
+    }
+
+    /// Everything is let go of before, or it would stay held on the lock screen and after it.
+    fn lock(&mut self, pressed: &Key) {
+        // The Windows key let go of with nothing pressed in between opens the Start menu.
+        key(29, false, true);
+        key(29, false, false);
+        let keys = self.keys.quiet(pressed);
+        self.let_go(&keys);
+        if let Some(action) = LOCK.get() {
+            action();
+        }
+    }
+}
+
 impl InputSink for SystemInput {
     fn apply(&mut self, event: &InputEvent) {
         match event {
@@ -177,30 +212,28 @@ impl InputSink for SystemInput {
                 if found.windows == 0 {
                     return;
                 }
-                // Scan codes 29 and 56 are Ctrl and Alt, on either side of the keyboard.
-                let holds = |scan: u16| self.keys.iter().any(|(held, _)| *held == scan);
-                if crate::keys::secure_attention(holds(29), holds(56), code, *down) {
-                    secure_attention();
-                    return;
+                let press = match self.keys.event(found, *down) {
+                    Press::Lock if LOCK.get().is_none() => {
+                        log!(
+                            "input: Windows+L was typed, which locks nothing: without the system service nobody far away could unlock again"
+                        );
+                        self.keys.send(found, *down)
+                    }
+                    press => press,
+                };
+                match press {
+                    Press::Send => key(found.windows, found.extended, *down),
+                    Press::Nothing => {}
+                    Press::SecureAttention => secure_attention(),
+                    Press::Lock => self.lock(found),
                 }
-                let held = (found.windows, found.extended);
-                if *down {
-                    self.keys.insert(held);
-                } else if !self.keys.remove(&held) {
-                    return;
-                }
-                key(found.windows, found.extended, *down);
             }
             InputEvent::Release => self.release_all(),
         }
     }
 
     fn release_all(&mut self) {
-        for (scan, extended) in std::mem::take(&mut self.keys) {
-            key(scan, extended, false);
-        }
-        for button in std::mem::take(&mut self.buttons) {
-            mouse(button_flags(button, false), None, 0);
-        }
+        let keys = self.keys.release();
+        self.let_go(&keys);
     }
 }

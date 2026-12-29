@@ -12,7 +12,7 @@ Remvanta is made by one person. A question with the right details gets a good an
 | The app says that the server is too old | Update the server first. A new app needs a server from 0.11.0 to be added |
 | Nobody answers at the other computer | Open **Ready to be reached** above the list of devices: it says what that computer lacks. [More about it](docs/guides/computers.md#ready-to-be-reached) |
 | No files, or no sound, on any computer | Choose **Allow full control of your computers** on the page Ready to be reached. Servers from before 0.11.0 need it once |
-| "The connection could not be made" (under Sessions: "Negotiation timeout") | Port 3478 (UDP and TCP) must reach your server, also at home. [Ports](docs/guides/install.md#ports) |
+| "The connection could not be made" (under Sessions: "Negotiation timeout") | Update the app on that computer to 0.14.0 or newer, and check that your proxy passes WebSockets on, also for `/ws/v1/tunnel`. [When a session fails](docs/guides/when-a-session-fails.md) |
 | You lost the owner's password | [Make a link for a new one](docs/guides/updating-and-backup.md#if-you-lost-the-password) |
 | You are asked for two-step sign-in, or refused without it | It is needed to connect with nobody there. Set it up under Account |
 | The session opens and ends at once | Look at the reason on the web page under Sessions, then at the log of the computer you wanted to reach. [When a session fails](docs/guides/when-a-session-fails.md) |

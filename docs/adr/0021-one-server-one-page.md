@@ -35,7 +35,7 @@ way in, that always works the same, serves that person better than four.
    it ends, it ends when the link is used, so that running it by mistake locks nobody out.
 9. **It ships as an ordinary update,** with the same project, key and feed. Old releases stay.
 10. **The server makes a backup before it changes its database,** and does not start when that fails.
-11. **Port 3478 stays.** On one home network without it about 1 of 18 connections found no path, because a browser hides its address there.
+11. **Port 3478 stays** (replaced by [0024](0024-sessions-through-the-server.md) on 2026-12-29: sessions have a path over 443 now). On one home network without it about 1 of 18 connections found no path, because a browser hides its address there.
     With it all of 50 did. It can go only when sessions have a path over 443.
 
 ## What the new version still says to old ones

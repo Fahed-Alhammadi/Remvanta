@@ -23,6 +23,8 @@ const password = env("REMVANTA_E2E_PASSWORD");
 const ownerSecret = env("REMVANTA_E2E_TOTP");
 const work = env("REMVANTA_E2E_WORK");
 const shots = process.env.REMVANTA_E2E_SHOTS ?? "";
+/** The computers run an app from before 0.14, which knows no way through the server. */
+const older = Boolean(process.env.REMVANTA_E2E_OLD);
 
 /** RFC 6238 code for a base32 secret, for the 30 seconds that hold `at`. */
 function totp(secret: string, at: number): string {
@@ -68,7 +70,30 @@ const clipboardOf = (host: string) => {
   return existsSync(file) ? readFileSync(file, "utf8") : "";
 };
 
-/** The remote screen once a real picture arrives and keeps arriving. */
+interface Ways { pictures: string[]; labels: string[] }
+/** Runs in each page first: writes down where the picture was, and what the page said about its way, each time that changed. */
+function watchWays() {
+  const ways: Ways = { pictures: [], labels: [] };
+  (globalThis as unknown as { ways: Ways }).ways = ways;
+  const add = (to: string[], what: string | undefined) => { if (what && to.at(-1) !== what) to.push(what); };
+  new MutationObserver(() => {
+    const picture = document.querySelector("canvas[role=img]") ? "canvas" : document.querySelector(".stage-note") ? undefined : document.querySelector("video:not(.hidden)") ? "video" : undefined;
+    add(ways.pictures, picture);
+    const says = document.querySelector(".session-says")?.textContent ?? "";
+    add(ways.labels, ["Through the server (443)", "Through the relay", "Direct"].find((way) => says.includes(way)));
+  }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+}
+const waysOf = (page: Page) => page.evaluate(() => (globalThis as unknown as { ways: Ways }).ways);
+/** A session starts through the server, so that there is a picture at once, and moves to WebRTC. With an older app it is WebRTC from the start. */
+async function wentOver(page: Page) {
+  const ways = await waysOf(page);
+  expect(ways.pictures).toEqual(older ? ["video"] : ["canvas", "video"]);
+  expect(ways.labels.length).toBe(older ? 1 : 2);
+  expect(ways.labels[0] === "Through the server (443)").toBe(!older);
+  expect(ways.labels.at(-1)).toMatch(/^(Direct|Through the relay)$/);
+}
+
+/** The remote screen over WebRTC, once a real picture arrives and keeps arriving. */
 async function picture(page: Page, name: string): Promise<Locator> {
   const screen = page.locator("video");
   await expect(screen).toBeVisible({ timeout: 60_000 });
@@ -91,7 +116,7 @@ async function picture(page: Page, name: string): Promise<Locator> {
   return screen;
 }
 
-interface Live { controller_platform: string; granted_capabilities: string[]; unattended: boolean; host_device_name?: string }
+interface Live { route: string; controller_platform: string; granted_capabilities: string[]; unattended: boolean; host_device_name?: string }
 /** Drops a file from this computer on the remote screen, as a person drags it there. */
 const drop = (page: Page, name: string, text: string) => page.locator(".stage").evaluate((stage, [name, text]) => {
   const data = new DataTransfer();
@@ -111,6 +136,7 @@ test("app computers are controlled from the browser, with nobody there", async (
     p.on("pageerror", (e) => problems.push(String(e)));
   };
   watch(page);
+  await page.context().addInitScript(watchWays);
   /** Presses Connect, which opens the computer in a window of its own. */
   const openScreen = async (from: Page, link: Locator) => {
     const [opened] = await Promise.all([from.waitForEvent("popup"), link.click()]);
@@ -155,7 +181,9 @@ test("app computers are controlled from the browser, with nobody there", async (
   await expect(remote.getByText("From this browser. Someone at that computer is asked first.")).toBeVisible();
   await settle(remote, ownerSecret, remote.getByText("Encrypted · Not yet verified"));
   let screen = await picture(remote, "Front desk PC");
-  await expect(remote.getByRole("region", { name: "The computer's screen" }).getByText(/^(Direct|Relay)$/)).toBeVisible();
+  await expect(remote.getByRole("region", { name: "The computer's screen" }).getByText(/^(Direct|Through the relay)$/)).toBeVisible();
+  await wentOver(remote);
+  await expect.poll(async () => (await liveSessions(page)).map((s) => s.route)).toEqual([expect.stringMatching(/^(direct|relay)$/)]);
   await remote.getByTitle("Is this the right computer?").click();
   await expect(remote.locator(".verify-code")).toHaveText(/^[A-Z2-7]{4}(-[A-Z2-7]{4}){4}$/);
   await remote.getByRole("dialog", { name: "Is this the right computer?" }).getByRole("button", { name: "Not now" }).click();
@@ -372,6 +400,41 @@ test("app computers are controlled from the browser, with nobody there", async (
   await fresh.getByRole("button", { name: "Disconnect" }).click();
   await fresh.close();
   await page.evaluate(() => localStorage.setItem("remvanta.sound", "off"));
+  await expect.poll(async () => (await liveSessions(page)).length).toBe(0);
+
+  // ---- "Always through the server", the switch on the page of the computer: it holds, or the page says why it does not
+  const choice = async (on: boolean) => {
+    await page.goto(`/devices/${/[0-9a-f-]{36}/.exec(denAt)![0]}`);
+    await page.getByLabel("Always through the server").setChecked(on);
+  };
+  await choice(true);
+  const always = await page.context().newPage();
+  watch(always);
+  await always.goto(denAt);
+  await settle(always, ownerSecret, always.getByText(/^Encrypted · /));
+  const saysWhy = always.getByText("Remvanta on that computer is too old for it. This session goes the usual way. Update Remvanta there.");
+  const clicks = () => inputOf("den").filter((l) => l.includes('"t":"button"') && l.includes('"down":false')).length;
+  const clicksBefore = clicks();
+  if (older) {
+    screen = await picture(always, "Den PC");
+    await expect(saysWhy).toBeVisible();
+    await wentOver(always);
+  } else {
+    screen = always.locator("canvas[role=img]");
+    await expect(screen).toBeVisible({ timeout: 30_000 });
+    // Long enough for WebRTC, which has a way here.
+    await always.waitForTimeout(6000);
+    expect(await waysOf(always)).toEqual({ pictures: ["canvas"], labels: ["Through the server (443)"] });
+    await expect(saysWhy).toHaveCount(0);
+  }
+  const middle = (await screen.boundingBox())!;
+  await always.mouse.click(middle.x + middle.width / 2, middle.y + middle.height / 2);
+  await expect.poll(clicks).toBe(clicksBefore + 1);
+  expect((await liveSessions(page)).map((s) => s.route)).toEqual([older ? expect.stringMatching(/^(direct|relay)$/) : "server"]);
+  await always.getByRole("button", { name: "Disconnect" }).click();
+  await expect(always.getByRole("heading", { name: "You disconnected" })).toBeVisible();
+  await always.close();
+  await choice(false);
   await expect.poll(async () => (await liveSessions(page)).length).toBe(0);
 
   // ---- a computer with an old app can be watched, and nothing typed here reaches it

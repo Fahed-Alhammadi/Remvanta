@@ -57,8 +57,10 @@ REMVANTA_E2E_IMAGE=remvanta:test sh scripts/e2e-console.sh
 
 ### Core
 
-The core needs Rust. Its end-to-end test needs Docker, a built image, Go, and on macOS the Screen Recording
-permission for the terminal (or `REMVANTA_E2E_PATTERN=1` to send a drawn picture instead):
+The core needs Rust and, on a PC with an Intel or AMD processor, [nasm](https://www.nasm.us) on the PATH: without
+it the video encoder would be slow, so the build stops. The sound encoder needs [CMake](https://cmake.org) (on a Mac `brew install cmake`) and
+on Windows [Ninja](https://ninja-build.org) too, else it is not optimised: Visual Studio's build tools have both, put their folders on the PATH. The build images for Linux have all of them. The core's end-to-end test needs
+Docker, a built image, Go, and on macOS the Screen Recording permission for the terminal (or `REMVANTA_E2E_PATTERN=1` to send a drawn picture instead):
 
 ```bash
 cd core && cargo test
@@ -85,8 +87,8 @@ On a Mac it needs Xcode's command line tools, Rust, Node.js with pnpm and `cargo
 apps/desktop/build-mac.sh
 ```
 
-On Windows it needs Rust (MSVC), Node.js with npm, Git for Windows and `cargo-about`, in PowerShell 7. To make the
-installer too, add `-Installer`, which also needs NSIS 3:
+On Windows it needs Rust (MSVC), Node.js with npm, Git for Windows, `cargo-about` and nasm on the PATH, in PowerShell 7. CMake and Ninja are found on the PATH or in Visual Studio.
+To make the installer too, add `-Installer`, which also needs NSIS 3:
 
 ```
 apps\desktop\build.ps1 -Configuration Debug
@@ -118,6 +120,7 @@ CI runs these checks, and more, on every pull request and on every push to main.
 | the console | `sh scripts/test-console-in-docker.sh` (needs only Docker) |
 | the core | `sh scripts/test-core-in-docker.sh` (needs only Docker) |
 | the desktop app | `apps/desktop/build.sh check`, then `sh scripts/e2e-desktop.sh remvanta:test` |
+| what goes through the server in a session, or the guide for the reverse proxy | `sh scripts/e2e-tunnel.sh remvanta:test` (Linux with Docker) |
 | the image or the start scripts | `sh scripts/smoke.sh remvanta:test` |
 | a text or a guide | `python3 scripts/check-links.py` |
 
@@ -158,7 +161,8 @@ gh workflow run publish.yml -f tag=v0.14.0
 ```
 
 6. Now name the new version in README.md (the status line), in `Website/index.html` (twice) and in the
-   placeholder of `.github/ISSUE_TEMPLATE/bug_report.yml`, as a commit of only texts.
+   placeholder of `.github/ISSUE_TEMPLATE/bug_report.yml`, as a commit of only texts. What the website says about anything new in this
+   version comes in this commit too, not before.
 
 **A check failed?** When the runner was at fault, run the failed jobs again. Otherwise nothing gets published. Delete the draft
 (`gh release delete v0.14.0`), and on the [package's page](https://github.com/Fahed-Alhammadi/Remvanta/pkgs/container/remvanta) the image: the
@@ -211,7 +215,7 @@ core/        Rust core: crates/protocol, crates/engine, agent (a command-line de
              core/proof is the Phase 0 test program
 server/      Go server: cmd/remvanta, internal/api, internal/secure, internal/console (the built console)
 docker/      entrypoint and start script of the image
-scripts/     link check, README pictures, the image smoke test, and the end-to-end tests (console, core, browser, desktop app)
+scripts/     link check, README pictures, the image smoke test, and the end-to-end tests (console, core, browser, port 443 alone, desktop app)
 docs/guides/ guides for people who use Remvanta
 docs/adr/    recorded decisions
 docs/security/  security designs

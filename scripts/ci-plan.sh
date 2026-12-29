@@ -15,7 +15,7 @@
 # Tested by scripts/ci-plan-test.sh. Needs bash, git with the whole history, and gh.
 set -euo pipefail
 
-PARTS="server console image proof core core_linux desktop desktop_linux audit"
+PARTS="server console image proof core core_linux desktop desktop_linux tunnel audit"
 for part in $PARTS; do declare "$part=false"; done
 need() { for part in "$@"; do declare -g "$part=true"; done; }
 # shellcheck disable=SC2086 # one word for each part
@@ -29,6 +29,8 @@ classify() {
       "") ;;
       # The apps carry the changelog. (A "*" also matches "/", so only names without one are texts.)
       CHANGELOG.md) everything ;;
+      # scripts/e2e-tunnel.sh sets its reverse proxies up as this guide says.
+      docs/guides/https.md) need tunnel ;;
       docs/* | Website/* | screenshots/* | .github/ISSUE_TEMPLATE/* | .github/*.md | .github/dependabot.yml) ;;
       # What decides about versions and packages: everything, and with it the audit.
       */Cargo.lock | */Cargo.toml | */package.json | */pnpm-lock.yaml | server/go.mod | server/go.sum)
@@ -38,14 +40,15 @@ classify() {
       core/crates/*/tests/*) need core ;;
       apps/console/src/*.test.ts | apps/console/src/*.test.tsx) need console ;;
       apps/desktop/src/*.test.ts | apps/desktop/src/*.test.tsx) need desktop_linux ;;
+      apps/console/e2e/tunnel.* | apps/console/e2e/moves.spec.ts | apps/console/e2e/reload.spec.ts | apps/console/e2e/through.ts) need console tunnel ;;
       # Making a release: no job here uses it. scripts/release-test.sh runs with every change (job "changes").
       scripts/release.sh | scripts/release-*.sh | scripts/release-*.ps1 | scripts/lib/page.swift | .github/workflows/release-check.yml | .github/workflows/publish.yml) ;;
       # The end-to-end tests on Linux run against the server's image.
-      server/*) need server image core_linux desktop_linux ;;
+      server/*) need server image core_linux desktop_linux tunnel ;;
       # The console is in the image, a browser controls the core with it, and the app uses its styles.
-      apps/console/*) need console image core_linux desktop desktop_linux ;;
+      apps/console/*) need console image core_linux desktop desktop_linux tunnel ;;
       core/proof/*) need proof ;;
-      core/crates/* | core/agent/*) need core core_linux desktop desktop_linux ;;
+      core/crates/* | core/agent/*) need core core_linux desktop desktop_linux tunnel ;;
       apps/desktop/*) need desktop desktop_linux ;;
       */*) everything ;; # contracts, docker, scripts, workflows and every folder nobody thought of
       *.md) ;;

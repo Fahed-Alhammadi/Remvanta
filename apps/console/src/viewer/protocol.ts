@@ -45,13 +45,13 @@ export function uuidBytes(id: string): Bytes {
   return fromHex(hex);
 }
 
-function u32(value: number): Bytes {
+export function u32(value: number): Bytes {
   const out = new Uint8Array(4);
   new DataView(out.buffer).setUint32(0, value);
   return out;
 }
 
-function u64(value: number): Bytes {
+export function u64(value: number): Bytes {
   const out = new Uint8Array(8);
   new DataView(out.buffer).setBigUint64(0, BigInt(value));
   return out;

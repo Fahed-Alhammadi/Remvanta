@@ -1,0 +1,235 @@
+{
+  "about": "How much of the files may be on the way through the tunnel (contracts/control.md, \"Files\"). All times are in ms. Each step happens at a time of the sender (now): so many bytes were sent, or the word came that the other end has read so many since the beginning, the newest of them at a time of its own clock (at). window: its size after the step. room: whether a frame of so many bytes may go then.",
+  "examples": [
+    {
+      "name": "at the start eight full pieces fit, and one alone always does",
+      "steps": [
+        {"now": 0, "sent": 65535, "window": 65536, "room": {"1": true, "2": false}},
+        {"now": 40, "read": 65535, "at": 1000020, "window": 131071, "room": {"200000": true}}
+      ]
+    },
+    {
+      "name": "it grows by what was read, up to 4 MB",
+      "steps": [
+        {"now": 0, "sent": 65536, "window": 65536},
+        {"now": 20, "read": 65536, "at": 1000010, "window": 131072},
+        {"now": 50, "sent": 131072, "window": 131072},
+        {"now": 70, "read": 196608, "at": 1000060, "window": 262144},
+        {"now": 100, "sent": 262144, "window": 262144},
+        {"now": 120, "read": 458752, "at": 1000110, "window": 524288},
+        {"now": 150, "sent": 524288, "window": 524288},
+        {"now": 170, "read": 983040, "at": 1000160, "window": 1048576},
+        {"now": 200, "sent": 1048576, "window": 1048576},
+        {"now": 220, "read": 2031616, "at": 1000210, "window": 2097152},
+        {"now": 250, "sent": 2097152, "window": 2097152},
+        {"now": 270, "read": 4128768, "at": 1000260, "window": 4194304},
+        {"now": 300, "sent": 4194304, "window": 4194304},
+        {"now": 320, "read": 8323072, "at": 1000310, "window": 4194304},
+        {"now": 350, "sent": 4194304, "window": 4194304},
+        {"now": 370, "read": 12517376, "at": 1000360, "window": 4194304},
+        {"now": 400, "sent": 4194304, "window": 4194304},
+        {"now": 420, "read": 16711680, "at": 1000410, "window": 4194304},
+        {"now": 450, "sent": 4194304, "window": 4194304},
+        {"now": 470, "read": 20905984, "at": 1000460, "window": 4194304}
+      ]
+    },
+    {
+      "name": "small files that go one after the other do not open it",
+      "steps": [
+        {"now": 0, "sent": 5000, "window": 65536},
+        {"now": 20, "read": 5000, "at": 1000010, "window": 65536},
+        {"now": 30, "sent": 5000, "window": 65536},
+        {"now": 50, "read": 10000, "at": 1000040, "window": 65536},
+        {"now": 60, "sent": 5000, "window": 65536},
+        {"now": 80, "read": 15000, "at": 1000070, "window": 65536},
+        {"now": 90, "sent": 5000, "window": 65536},
+        {"now": 110, "read": 20000, "at": 1000100, "window": 65536},
+        {"now": 120, "sent": 5000, "window": 65536},
+        {"now": 140, "read": 25000, "at": 1000130, "window": 65536},
+        {"now": 150, "sent": 5000, "window": 65536},
+        {"now": 170, "read": 30000, "at": 1000160, "window": 65536},
+        {"now": 180, "sent": 5000, "window": 65536},
+        {"now": 200, "read": 35000, "at": 1000190, "window": 65536},
+        {"now": 210, "sent": 5000, "window": 65536},
+        {"now": 230, "read": 40000, "at": 1000220, "window": 65536},
+        {"now": 240, "sent": 5000, "window": 65536},
+        {"now": 260, "read": 45000, "at": 1000250, "window": 65536},
+        {"now": 270, "sent": 5000, "window": 65536},
+        {"now": 290, "read": 50000, "at": 1000280, "window": 65536},
+        {"now": 300, "sent": 5000, "window": 65536},
+        {"now": 320, "read": 55000, "at": 1000310, "window": 65536},
+        {"now": 330, "sent": 5000, "window": 65536},
+        {"now": 350, "read": 60000, "at": 1000340, "window": 65536},
+        {"now": 360, "sent": 5000, "window": 65536},
+        {"now": 380, "read": 65000, "at": 1000370, "window": 65536},
+        {"now": 390, "sent": 5000, "window": 65536},
+        {"now": 410, "read": 70000, "at": 1000400, "window": 65536},
+        {"now": 420, "sent": 5000, "window": 65536},
+        {"now": 440, "read": 75000, "at": 1000430, "window": 65536},
+        {"now": 450, "sent": 5000, "window": 65536},
+        {"now": 470, "read": 80000, "at": 1000460, "window": 65536},
+        {"now": 480, "sent": 5000, "window": 65536},
+        {"now": 500, "read": 85000, "at": 1000490, "window": 65536},
+        {"now": 510, "sent": 5000, "window": 65536},
+        {"now": 530, "read": 90000, "at": 1000520, "window": 65536},
+        {"now": 540, "sent": 5000, "window": 65536},
+        {"now": 560, "read": 95000, "at": 1000550, "window": 65536},
+        {"now": 570, "sent": 5000, "window": 65536},
+        {"now": 590, "read": 100000, "at": 1000580, "window": 65536},
+        {"now": 700, "sent": 60000, "window": 65536, "room": {"5536": true, "5537": false}},
+        {"now": 720, "read": 160000, "at": 1000710, "window": 125536}
+      ]
+    },
+    {
+      "name": "half of the window on the way is enough to grow, less is not",
+      "steps": [
+        {"now": 0, "sent": 32767, "window": 65536},
+        {"now": 20, "read": 32767, "at": 1000010, "window": 65536},
+        {"now": 100, "sent": 32768, "window": 65536},
+        {"now": 120, "read": 65535, "at": 1000110, "window": 98304},
+        {"now": 200, "sent": 8192, "window": 98304},
+        {"now": 200, "sent": 40000, "window": 98304},
+        {"now": 220, "read": 73727, "at": 1000210, "window": 98304},
+        {"now": 221, "read": 113727, "at": 1000211, "window": 98304}
+      ]
+    },
+    {
+      "name": "between 100 and 250 ms more than the way nothing changes",
+      "steps": [
+        {"now": 0, "sent": 65536, "window": 65536},
+        {"now": 20, "read": 65536, "at": 1000010, "window": 131072},
+        {"now": 100, "sent": 65536, "window": 131072},
+        {"now": 219, "read": 131072, "at": 1000209, "window": 196608},
+        {"now": 300, "sent": 65536, "window": 196608},
+        {"now": 420, "read": 196608, "at": 1000410, "window": 196608},
+        {"now": 500, "sent": 65536, "window": 196608},
+        {"now": 770, "read": 262144, "at": 1000760, "window": 196608},
+        {"now": 800, "sent": 65536, "window": 196608},
+        {"now": 1071, "read": 327680, "at": 1001061, "window": 137625}
+      ]
+    },
+    {
+      "name": "a word that comes back late says nothing about the way there",
+      "steps": [
+        {"now": 0, "sent": 65536, "window": 65536},
+        {"now": 20, "read": 65536, "at": 1000010, "window": 131072},
+        {"now": 100, "sent": 262144, "window": 131072},
+        {"now": 800, "read": 196608, "at": 1000115, "window": 262144},
+        {"now": 900, "read": 327680, "at": 1000120, "window": 393216}
+      ]
+    },
+    {
+      "name": "it shrinks once for each time of the way there and back, and never under 16 KB, however little is on the way",
+      "steps": [
+        {"now": 0, "sent": 65536, "window": 65536},
+        {"now": 40, "read": 65536, "at": 1000020, "window": 131072},
+        {"now": 100, "sent": 65536, "window": 131072},
+        {"now": 101, "sent": 65536, "window": 131072},
+        {"now": 102, "sent": 65536, "window": 131072},
+        {"now": 103, "sent": 65536, "window": 131072},
+        {"now": 104, "sent": 65536, "window": 131072},
+        {"now": 105, "sent": 65536, "window": 131072},
+        {"now": 106, "sent": 65536, "window": 131072},
+        {"now": 107, "sent": 65536, "window": 131072},
+        {"now": 108, "sent": 65536, "window": 131072},
+        {"now": 109, "sent": 65536, "window": 131072},
+        {"now": 110, "sent": 65536, "window": 131072},
+        {"now": 111, "sent": 65536, "window": 131072},
+        {"now": 500, "read": 131072, "at": 1000480, "window": 91750},
+        {"now": 510, "read": 196608, "at": 1000485, "window": 91750},
+        {"now": 539, "read": 262144, "at": 1000515, "window": 91750},
+        {"now": 540, "read": 327680, "at": 1000520, "window": 64225},
+        {"now": 600, "read": 393216, "at": 1000580, "window": 44957},
+        {"now": 700, "read": 458752, "at": 1000680, "window": 31469},
+        {"now": 800, "read": 524288, "at": 1000780, "window": 22028},
+        {"now": 900, "read": 589824, "at": 1000880, "window": 16384},
+        {"now": 1000, "read": 655360, "at": 1000980, "window": 16384},
+        {"now": 1100, "read": 851968, "at": 1001080, "window": 16384},
+        {"now": 1200, "sent": 10, "window": 16384},
+        {"now": 1600, "read": 851978, "at": 1001580, "window": 16384}
+      ]
+    },
+    {
+      "name": "a way that became longer is learnt after 30 to 60 seconds",
+      "steps": [
+        {"now": 0, "sent": 65536, "window": 65536},
+        {"now": 20, "read": 65536, "at": 1000010, "window": 131072},
+        {"now": 1000, "sent": 65536, "window": 131072},
+        {"now": 1320, "read": 131072, "at": 1001310, "window": 91750},
+        {"now": 20000, "sent": 65536, "window": 91750},
+        {"now": 20320, "read": 196608, "at": 1020310, "window": 64225},
+        {"now": 31000, "sent": 65536, "window": 64225},
+        {"now": 31320, "read": 262144, "at": 1031310, "window": 44957},
+        {"now": 40000, "sent": 65536, "window": 44957},
+        {"now": 40320, "read": 327680, "at": 1040310, "window": 31469},
+        {"now": 59000, "sent": 65536, "window": 31469},
+        {"now": 59320, "read": 393216, "at": 1059310, "window": 31469},
+        {"now": 61500, "sent": 65536, "window": 31469},
+        {"now": 61820, "read": 458752, "at": 1061810, "window": 31469},
+        {"now": 62000, "sent": 65536, "window": 31469},
+        {"now": 62320, "read": 524288, "at": 1062310, "window": 97005},
+        {"now": 63000, "sent": 65536, "window": 97005},
+        {"now": 63320, "read": 589824, "at": 1063310, "window": 162541}
+      ]
+    },
+    {
+      "name": "after a minute without files nothing old counts",
+      "steps": [
+        {"now": 0, "sent": 65536, "window": 65536},
+        {"now": 20, "read": 65536, "at": 1000010, "window": 131072},
+        {"now": 70000, "sent": 65536, "window": 131072},
+        {"now": 70320, "read": 131072, "at": 1070310, "window": 131072}
+      ]
+    },
+    {
+      "name": "a file that began behind a picture lets the line become empty after 2 seconds",
+      "steps": [
+        {"now": 0, "sent": 65536, "window": 65536},
+        {"now": 1300, "read": 65536, "at": 1001290, "window": 131072},
+        {"now": 1310, "sent": 65536, "window": 131072},
+        {"now": 2010, "read": 73728, "at": 1001990, "window": 131072, "room": {"8192": false}},
+        {"now": 2020, "sent": 8192, "window": 131072},
+        {"now": 2600, "read": 131072, "at": 1002590, "window": 91750, "room": {"8192": true, "16384": false}},
+        {"now": 2610, "sent": 8192, "window": 91750},
+        {"now": 2700, "read": 147456, "at": 1002630, "window": 91750, "room": {"16384": true}}
+      ]
+    },
+    {
+      "name": "a part of a frame counts with the time of that frame",
+      "steps": [
+        {"now": 0, "sent": 65536, "window": 65536},
+        {"now": 300, "sent": 65536, "window": 65536},
+        {"now": 320, "read": 65636, "at": 1000310, "window": 131172},
+        {"now": 330, "read": 131072, "at": 1000315, "window": 131172}
+      ]
+    },
+    {
+      "name": "what cannot be true changes nothing",
+      "steps": [
+        {"now": 0, "sent": 65536, "window": 65536},
+        {"now": 10, "read": 65537, "at": 1000005, "window": 65536},
+        {"now": 20, "read": 65536, "at": 1000010, "window": 131072},
+        {"now": 30, "read": 65536, "at": 1000020, "window": 131072},
+        {"now": 40, "read": 5, "at": 1000030, "window": 131072},
+        {"now": 50, "sent": 65536, "window": 131072},
+        {"now": 60, "read": 131072, "at": 9007199254740992, "window": 131072},
+        {"now": 61, "read": 131072, "at": 1000055, "window": 196608}
+      ]
+    },
+    {
+      "name": "a clock that goes back or says nonsense only makes these files slow",
+      "steps": [
+        {"now": 0, "sent": 65536, "window": 65536},
+        {"now": 20, "read": 65536, "at": 1000010, "window": 131072},
+        {"now": 30, "sent": 65536, "window": 131072},
+        {"now": 40, "read": 131072, "at": 0, "window": 196608},
+        {"now": 50, "sent": 65536, "window": 196608},
+        {"now": 60, "read": 196608, "at": 1000055, "window": 137625},
+        {"now": 100, "sent": 65536, "window": 137625},
+        {"now": 110, "read": 262144, "at": 9007199254740991, "window": 96337},
+        {"now": 200, "sent": 65536, "window": 96337},
+        {"now": 210, "read": 327680, "at": 1000205, "window": 67435}
+      ]
+    }
+  ]
+}

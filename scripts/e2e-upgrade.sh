@@ -12,6 +12,9 @@
 # The AppImage that was made from it before (Remvanta-Dev-0.10.0-x86_64.AppImage) does as well.
 # (A released program cannot be used: only development builds take a test's feed and key.)
 #
+# REMVANTA_E2E_BUILT=1 uses the 99.0.0 package that was built before (REMVANTA_TEST_VERSION=99.0.0 sh apps/desktop/package.sh debug)
+# and builds nothing, so that another test can use the build volume at the same time. The old versions must then be AppImages.
+#
 # Four computers for each old version before 0.11 (one, on a server, for a newer one): one that is on a server; one that others also reach by its address (the
 # old version then asks the new one to open its port, which 0.11 does not have any more, and the new one must still go in); and
 # one that is on no server and only reached by its address, and one whose server would ask somebody first: both must keep their
@@ -23,9 +26,12 @@ set -eu
 IMAGE="${1:?usage: scripts/e2e-upgrade.sh <image> <folder of an old version>...}"
 shift
 [ "$#" -gt 0 ] || { echo "give the folder of an old version" >&2; exit 64; }
+BUILT=${REMVANTA_E2E_BUILT:-0}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck source=scripts/lib/go.sh
 . "$ROOT/scripts/lib/go.sh"
+# shellcheck source=scripts/lib/screen.sh
+. "$ROOT/scripts/lib/screen.sh"
 NAME=remvanta-e2e-upgrade
 A=$NAME-a
 B=$NAME-b
@@ -74,12 +80,15 @@ for folder in "$@"; do
     version=$(version_of "$folder")
     [ -n "$version" ] || fail "$folder is no Remvanta"
     case "$folder" in *.AppImage) cp "$folder" "$WORK/old/$version.AppImage"; continue ;; esac
+    [ "$BUILT" != 1 ] || fail "REMVANTA_E2E_BUILT=1 builds nothing: give the AppImage of $version, not its folder"
     (cd "$folder" && sh apps/desktop/package.sh debug) >"$WORK/old.log" 2>&1 || { tail -20 "$WORK/old.log" >&2; fail "version $version was not built"; }
     docker run --rm -v remvanta-desktop-target:/target:ro -v "$WORK":/out remvanta-desktop-build \
         sh -c "cp /target/appimage/Remvanta-Dev-$version-$ARCH.AppImage /out/old/$version.AppImage && chown -R $(id -u):$(id -g) /out/old"
     echo "built $version"
 done
-REMVANTA_TEST_VERSION=99.0.0 sh "$ROOT/apps/desktop/package.sh" debug >"$WORK/new.log" 2>&1 || { tail -20 "$WORK/new.log" >&2; fail "the new version was not built"; }
+if [ "$BUILT" != 1 ]; then
+    REMVANTA_TEST_VERSION=99.0.0 sh "$ROOT/apps/desktop/package.sh" debug >"$WORK/new.log" 2>&1 || { tail -20 "$WORK/new.log" >&2; fail "the new version was not built"; }
+fi
 NEW="Remvanta-Dev-99.0.0-$ARCH.AppImage"
 docker run --rm -v remvanta-desktop-target:/target:ro -v "$WORK":/out remvanta-desktop-build \
     sh -c "cp /target/appimage/$NEW /out/feed/ && chown -R $(id -u):$(id -g) /out/feed"
@@ -132,8 +141,9 @@ computer() { # old version
     docker rm -fv "$A" >/dev/null 2>&1 || true
     docker run -d --name "$A" --network "$NAME" remvanta-appimage-test sh -c '
         mkdir -p /work/run /work/state /work/app /work/feed && chmod 700 /work/run
-        Xvfb :7 -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 &
+        Xvfb :7 -screen 0 1280x800x24 -nolisten tcp >/work/xvfb.log 2>&1 &
         exec python3 -m http.server '"$PORT"' --bind 127.0.0.1 --directory /work/feed' >/dev/null
+    screen_ready "$A" :7 /work/xvfb.log || fail "the virtual screen did not start"
     docker cp -q "$WORK/feed/." "$A:/work/feed/"
     docker cp -q "$WORK/old/$1.AppImage" "$A:/work/app/Remvanta.AppImage"
     a chmod -R a+rwX /work/app

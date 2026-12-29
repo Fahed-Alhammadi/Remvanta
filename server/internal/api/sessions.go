@@ -82,13 +82,15 @@ type session struct {
 	controllerLease *time.Time
 	hostConnected   bool
 	ctrlConnected   bool
+	hostRoute       *string // what this end said last; nil while it is not connected
+	ctrlRoute       *string
 	UserDisplayName string `json:"user_display_name,omitempty"`
 }
 
 const sessionColumns = `s.id, s.state, s.host_device_id, h.name, COALESCE(s.controller_device_id, '00000000-0000-0000-0000-000000000000'), COALESCE(c.name, 'Browser'), s.user_id, u.username, u.display_name,
 	s.requested_capabilities, s.granted_capabilities, s.route, s.end_reason, s.created_at, s.authorized_at, s.connected_at, s.ended_at,
 	s.offered_capabilities, s.policy_revision, s.max_session_seconds, s.event_version, s.grant_expires_at,
-	s.host_lease_expires_at, s.controller_lease_expires_at, s.host_connected, s.controller_connected, s.unattended, COALESCE(c.platform, 'browser'), COALESCE(s.end_detail, '')`
+	s.host_lease_expires_at, s.controller_lease_expires_at, s.host_connected, s.controller_connected, s.unattended, COALESCE(c.platform, 'browser'), COALESCE(s.end_detail, ''), s.host_route, s.controller_route`
 
 const sessionFrom = ` FROM sessions s JOIN devices h ON h.id = s.host_device_id LEFT JOIN devices c ON c.id = s.controller_device_id
 	JOIN users u ON u.id = s.user_id `
@@ -97,7 +99,7 @@ func scanSession(row pgx.Row) (*session, error) {
 	var s session
 	err := row.Scan(&s.ID, &s.State, &s.DeviceID, &s.DeviceName, &s.ControllerDeviceID, &s.ControllerDeviceName, &s.UserID, &s.UserName, &s.UserDisplayName,
 		&s.RequestedCapabilities, &s.GrantedCapabilities, &s.Route, &s.EndReason, &s.CreatedAt, &s.AuthorizedAt, &s.ConnectedAt, &s.EndedAt,
-		&s.offered, &s.policyRevision, &s.maxSeconds, &s.version, &s.grantExpires, &s.hostLease, &s.controllerLease, &s.hostConnected, &s.ctrlConnected, &s.Unattended, &s.ControllerPlatform, &s.EndDetail)
+		&s.offered, &s.policyRevision, &s.maxSeconds, &s.version, &s.grantExpires, &s.hostLease, &s.controllerLease, &s.hostConnected, &s.ctrlConnected, &s.Unattended, &s.ControllerPlatform, &s.EndDetail, &s.hostRoute, &s.ctrlRoute)
 	return &s, err
 }
 
@@ -202,7 +204,8 @@ func (s *session) person() string {
 	return s.UserDisplayName + " (" + s.UserName + ")"
 }
 
-// inTx runs fn in a transaction and delivers its messages after the commit.
+// inTx runs fn in a transaction and delivers its messages after the commit. With the message that
+// a session has ended goes its tunnel: finish writes that message for every way of ending.
 func (s *Server) inTx(ctx context.Context, fn func(pgx.Tx, *outbox) error) error {
 	var out outbox
 	if err := s.tx(ctx, func(tx pgx.Tx) error {
@@ -215,6 +218,9 @@ func (s *Server) inTx(ctx context.Context, fn func(pgx.Tx, *outbox) error) error
 		// A session of an older version by RDP or VNC has no controller to tell.
 		if m.to != uuid.Nil {
 			s.hub.tell(m.to, m.computer, s.envelope(m.typ, m.sessionID, m.version, m.payload), kept(m.typ))
+		}
+		if m.typ == "session.ended" || m.typ == "session.revoked" {
+			s.tunnels.end(m.sessionID)
 		}
 	}
 	return nil
@@ -627,7 +633,7 @@ var activities = map[string]struct{ capability, event, direction string }{
 // something that happened in it.
 const activityGrace = 30 * time.Second
 
-func (s *Server) reportActivity(ctx context.Context, device deviceAuth, id uuid.UUID, kind string, bytes int64) error {
+func (s *Server) reportActivity(ctx context.Context, device deviceAuth, id uuid.UUID, kind string, bytes int64, files *int64) error {
 	activity, known := activities[kind]
 	if !known {
 		return errInvalid("Unknown activity.", nil)
@@ -650,9 +656,13 @@ func (s *Server) reportActivity(ctx context.Context, device deviceAuth, id uuid.
 		if !slices.Contains(sess.GrantedCapabilities, activity.capability) {
 			return errConflict("NOT_GRANTED", "This session was not allowed to do that.")
 		}
+		metadata := map[string]string{"direction": activity.direction, "bytes": strconv.FormatInt(bytes, 10), "controller": sess.ControllerDeviceName}
+		// Many small files at once come as one report, which says how many they are.
+		if files != nil && activity.capability == "files" {
+			metadata["files"] = strconv.FormatInt(*files, 10)
+		}
 		return s.audit(ctx, tx, auditEntry{Event: activity.event, Outcome: "success", DeviceID: &sess.DeviceID, DeviceName: sess.DeviceName, SessionID: &sess.ID,
-			ActorID: &sess.UserID, ActorName: sess.UserName,
-			Metadata: map[string]string{"direction": activity.direction, "bytes": strconv.FormatInt(bytes, 10), "controller": sess.ControllerDeviceName}})
+			ActorID: &sess.UserID, ActorName: sess.UserName, Metadata: metadata})
 	})
 }
 
@@ -713,8 +723,8 @@ func (s *Server) listSessions(q *request) error {
 		add("s.state = $%d", raw)
 	}
 	if raw := query.Get("route"); raw != "" {
-		if raw != "direct" && raw != "relay" && raw != "gateway" {
-			return errField("route", "Must be direct, relay or gateway.")
+		if raw != "direct" && raw != "relay" && raw != "server" && raw != "gateway" {
+			return errField("route", "Must be direct, relay, server or gateway.")
 		}
 		add("s.route = $%d", raw)
 	}
@@ -912,7 +922,7 @@ func (s *Server) decide(ctx context.Context, device deviceAuth, id uuid.UUID, ap
 	})
 }
 
-// relay passes a WebRTC setup message from one endpoint to the other. The server checks
+// relay passes a setup message of WebRTC or the tunnel from one endpoint to the other. The server checks
 // who is talking and that the session has a grant; it does not read or store the content.
 func (s *Server) relay(ctx context.Context, device deviceAuth, id uuid.UUID, typ string, payload any) error {
 	return s.inTx(ctx, func(tx pgx.Tx, out *outbox) error {
@@ -940,7 +950,10 @@ func (s *Server) relay(ctx context.Context, device deviceAuth, id uuid.UUID, typ
 }
 
 // reportTransport records what an endpoint says about the media connection. The session is
-// CONNECTED when both ends say so; it is "relay" if either end is relayed.
+// CONNECTED when both ends say so.
+//
+// Its route is "server" when the newest report says so. Otherwise WebRTC carries it, and then it is
+// "relay" if either end says that: an app says "direct" also when it cannot tell.
 func (s *Server) reportTransport(ctx context.Context, device deviceAuth, id uuid.UUID, state, route string) error {
 	return s.inTx(ctx, func(tx pgx.Tx, out *outbox) error {
 		sess, err := s.lockSession(ctx, tx, id)
@@ -955,16 +968,26 @@ func (s *Server) reportTransport(ctx context.Context, device deviceAuth, id uuid
 			return errConflict("INVALID_STATE", "This session is not connecting.")
 		}
 		connected := state == "connected"
+		var said *string
+		if connected {
+			said = &route
+		}
+		peerSaid := sess.hostRoute
 		if role == "host" {
-			sess.hostConnected = connected
+			peerSaid = sess.ctrlRoute
+			sess.hostConnected, sess.hostRoute = connected, said
 		} else {
-			sess.ctrlConnected = connected
+			sess.ctrlConnected, sess.ctrlRoute = connected, said
 		}
-		if connected && (route == "relay" || sess.Route == nil) {
-			sess.Route = &route
+		if connected {
+			now := route
+			if route == "direct" && peerSaid != nil && *peerSaid == "relay" {
+				now = "relay"
+			}
+			sess.Route = &now
 		}
-		if _, err := tx.Exec(ctx, `UPDATE sessions SET host_connected=$2, controller_connected=$3, route=$4 WHERE id=$1`,
-			sess.ID, sess.hostConnected, sess.ctrlConnected, sess.Route); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE sessions SET host_connected=$2, controller_connected=$3, route=$4, host_route=$5, controller_route=$6 WHERE id=$1`,
+			sess.ID, sess.hostConnected, sess.ctrlConnected, sess.Route, sess.hostRoute, sess.ctrlRoute); err != nil {
 			return err
 		}
 		both := sess.hostConnected && sess.ctrlConnected
@@ -1019,6 +1042,9 @@ func (s *Server) renewLease(ctx context.Context, device deviceAuth, id uuid.UUID
 		if _, err := tx.Exec(ctx, `UPDATE sessions SET `+column+`=$2 WHERE id=$1`, sess.ID, lease); err != nil {
 			return err
 		}
+		if role == "controller" {
+			s.hub.goesOn(sess.ID) // its page is there
+		}
 		out.add(device.ID, "lease.renewed", sess, map[string]any{"lease_expires_at": lease.UTC().Format(time.RFC3339), "lease_renew_seconds": int(leaseRenewEvery.Seconds())})
 		return nil
 	})
@@ -1057,8 +1083,16 @@ func endDetail(payload json.RawMessage) string {
 
 // endByEndpoint is the Stop button on either side, and an endpoint stopping on its own.
 func (s *Server) endByEndpoint(ctx context.Context, device deviceAuth, id uuid.UUID, detail string) error {
+	return s.endIf(ctx, device, id, detail, func() bool { return true })
+}
+
+// endIf is endByEndpoint when `still` holds while the session's row is locked.
+func (s *Server) endIf(ctx context.Context, device deviceAuth, id uuid.UUID, detail string, still func() bool) error {
 	return s.inTx(ctx, func(tx pgx.Tx, out *outbox) error {
 		sess, err := s.lockSession(ctx, tx, id)
+		if err == nil && !still() {
+			return nil
+		}
 		role := ""
 		if err == nil {
 			role = sess.roleOf(device.ID)
@@ -1125,10 +1159,35 @@ func (s *Server) resync(ctx context.Context, device uuid.UUID, window string) er
 
 // ---------------------------------------------------------------- timers
 
+// cutEnded cuts the tunnels of sessions that are over. Their end does that itself, except when the
+// answer to its commit was lost: then the session has ended and the server does not know it.
+func (s *Server) cutEnded(ctx context.Context) error {
+	open := s.tunnels.sessions()
+	if len(open) == 0 {
+		return nil
+	}
+	rows, err := s.db.Query(ctx, `SELECT id FROM sessions WHERE id = ANY($1) AND NOT active`, open)
+	if err != nil {
+		return err
+	}
+	ended, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return err
+	}
+	for _, id := range ended {
+		s.tunnels.end(id)
+	}
+	return nil
+}
+
 // sweep applies every timeout that has passed. It runs once a second; each session is
 // handled in its own transaction, so one failure does not hold up the rest.
 func (s *Server) sweep(ctx context.Context) error {
 	s.hub.tidy(time.Now())
+	if err := s.cutEnded(ctx); err != nil {
+		return err
+	}
+	s.endClosed(ctx)
 	now := s.now()
 	rows, err := s.db.Query(ctx, `SELECT id FROM sessions WHERE tenant_id=$1 AND active AND (deadline_at <= $2 OR grant_expires_at <= $2
 		OR host_lease_expires_at <= $2 OR controller_lease_expires_at <= $2) ORDER BY id LIMIT 500`, s.tenantID, now)

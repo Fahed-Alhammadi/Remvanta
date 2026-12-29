@@ -3,8 +3,8 @@
 #   pwsh apps/desktop/build.ps1 [-Configuration Debug|Release] [-Installer] [-TestVersion 99.0.0]
 #
 # Needs: Rust (stable, MSVC), Node with npm, Git for Windows (its bash runs the notices
-# script), cargo-about (`cargo install cargo-about --locked --features cli`) and, for
-# -Installer, NSIS 3 (makensis on PATH).
+# script and a check), cargo-about (`cargo install cargo-about --locked --features cli`), nasm on PATH (its
+# installer does not put it there), CMake and Ninja (on PATH, or the ones of Visual Studio) and, for -Installer, NSIS 3 (makensis on PATH).
 # The result is build\app\Remvanta.exe. With -Installer it also makes
 # build\Remvanta-<version>-x64-Setup.exe, which is what people download and what the app
 # updates itself with. -Installer fetches Microsoft's WebView2 setup from Microsoft and
@@ -37,6 +37,15 @@ if ($TestVersion) {
     $env:REMVANTA_TEST_VERSION = $TestVersion
     $env:TAURI_CONFIG = (@{ version = $TestVersion } | ConvertTo-Json -Compress)
 }
+# The sound encoder is built with CMake and Ninja. Visual Studio brings both along and does not put them on PATH.
+# Without Ninja it is built as well, but not optimised (core/check-nasm.sh finds that).
+foreach ($tool in 'cmake', 'ninja') {
+    if (Get-Command $tool -ErrorAction SilentlyContinue) { continue }
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    $found = if (Test-Path $vswhere) { & $vswhere -latest -products * -find "**\$tool.exe" | Select-Object -First 1 }
+    if (-not $found) { throw "$tool is missing: https://cmake.org, https://ninja-build.org" }
+    $env:PATH += ";$(Split-Path $found)"
+}
 $pnpm = (Get-Content (Join-Path $here 'package.json') -Raw | ConvertFrom-Json).packageManager -replace '^pnpm@', ''
 $cargoArgs = @('build', '--locked', '--features', 'custom-protocol')
 if ($Configuration -eq 'Release') { $cargoArgs += '--release' }
@@ -59,6 +68,7 @@ try {
     (Get-Item (Join-Path $tauri 'src\main.rs')).LastWriteTime = Get-Date
     Push-Location $tauri
     try { Invoke-Checked { cargo @cargoArgs } } finally { Pop-Location }
+    Invoke-Checked { & $bash ../../core/check-nasm.sh "src-tauri/target/$profileFolder" }
 } finally { Pop-Location }
 
 $app = Join-Path $here 'build\app'

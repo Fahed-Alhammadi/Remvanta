@@ -15,6 +15,7 @@ import { chord, keyMessage, keysToSend, pictureBox, pointerMessage, wheelMessage
 import { lockKeyboard, unlockKeyboard } from "../viewer/keyboard";
 import { Session, idle } from "../viewer/session";
 import type { SessionState } from "../viewer/session";
+import { always } from "../viewer/tunnel";
 import { FilesPanel, TOO_MANY, Transfers, saveHere, why } from "./files";
 import { SendText } from "./sendtext";
 
@@ -27,8 +28,9 @@ const endings: Record<string, [string, string]> = {
   peer_unverified: ["That computer could not be verified", "Its identity did not pass the checks, so nothing was shown. If it was set up again, an owner can tell you. Otherwise treat this as a warning."],
   device_revoked: ["Access was removed", "This browser or that computer was removed while the session was open."],
   max_duration: ["The session reached its time limit", "Your organization limits how long one session may last."],
-  connection_failed: ["The connection could not be made", "The two sides could not reach each other, directly or through the relay."],
+  connection_failed: ["The connection could not be made", "The two sides could not reach each other, directly or through the server. The guide 'When a session fails' says where to look."],
   connection_lost: ["The connection to the server was lost", "Check the network and try again."],
+  page_error: ["Something went wrong in this page", "That was not the computer's fault. Load the page again, then connect."],
   capture_failed: ["That computer could not capture its screen", "Its screen capture failed, so there was nothing to show. The log file on that computer says more."],
   permission_missing: ["That computer may not share its screen", "It needs the permission to record the screen. Someone there can give it in the system's settings."],
   lease_expired: ["That computer lost contact with the server", "It stopped sharing by itself, as it must when the server cannot be reached."],
@@ -65,6 +67,12 @@ const clipboardErrors: Record<string, string> = {
   busy: "That computer is busy. Try again in a moment.",
 };
 
+/** Why the session does not go through the server although the person wants it to. */
+const noTunnel = {
+  computer: "You chose to always go through the server, but Remvanta on that computer is too old for it. This session goes the usual way. Update Remvanta there.",
+  browser: "You chose to always go through the server, but this browser cannot show a picture that comes that way. This session goes the usual way.",
+};
+
 const SOUND = "remvanta.sound";
 
 /** Shows and controls a computer that runs the Remvanta app. */
@@ -89,6 +97,8 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
   const connection = useRef<Connection | undefined>(undefined);
   const panel = useRef<HTMLElement>(null);
   const video = useRef<HTMLVideoElement>(null);
+  // The picture that comes through the server is drawn on the canvas, which then lies over the video.
+  const canvas = useRef<HTMLCanvasElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const stop = useRef<HTMLButtonElement>(null);
   const toast = useToast();
@@ -102,12 +112,13 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
     setState(idle);
     setRemoteText("");
     const c = new Connection(user.id, id, (onChange, again) => new Session(user.id, id,
-      ["view", ...(mayControl ? ["control", "clipboard", "files", "browse"] : []), ...(localStorage.getItem(SOUND) === "on" ? ["audio"] : [])], onChange, saveHere, again), setState);
+      ["view", ...(mayControl ? ["control", "clipboard", "files", "browse"] : []), ...(localStorage.getItem(SOUND) === "on" ? ["audio"] : [])], onChange, saveHere, again,
+      { always: always.get(id), canvas: () => canvas.current }), setState);
     connection.current = c;
     c.start();
     // Leaving the page ends the session: a screen is never left streaming to a closed page.
     // It also stops a page that waits to connect again.
-    const leave = () => c.end();
+    const leave = () => c.end(undefined, true);
     window.addEventListener("pagehide", leave);
     return () => { window.removeEventListener("pagehide", leave); c.end(); };
   }, [user.id, id, attempt, mayControl]);
@@ -121,8 +132,10 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
     if (video.current && state.stream) return play(video.current, sound && state.sound, setHushed);
     setHushed(false);
   }, [sound, state.sound, state.stream]);
+  // It stays on when this way cannot bring it: another one may.
+  const soundOn = sound && (state.sound || state.soundless);
   const switchSound = () => {
-    const on = !sound;
+    const on = !soundOn;
     localStorage.setItem(SOUND, on ? "on" : "off");
     setSound(on);
     // This session has no sound: a new one asks for it.
@@ -133,35 +146,50 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
   useEffect(() => { window.remvantaOpen = state.phase !== "ended"; return () => { window.remvantaOpen = false; }; }, [state.phase]);
 
   const live = state.phase === "connected" || state.phase === "reconnecting";
-  const controlling = live && state.control && !!state.stream;
+  const shown = live ? state.picture : "";
+  const controlling = state.control && shown !== "";
+  const onCanvas = useRef(false);
+  /** Sends the mouse move that waits for the browser's next picture. */
+  const sendMove = useRef(() => {});
+  onCanvas.current = shown === "canvas";
 
   // The mouse and the keyboard, while this session may control.
   useEffect(() => {
     const box = stage.current;
-    const picture = video.current;
+    const pictures: HTMLElement[] = [video.current, canvas.current].filter((p) => p !== null);
     const s = connection.current?.session;
-    if (!controlling || !box || !picture || !s) return;
-    const where = () => pictureBox(picture.getBoundingClientRect(), picture.videoWidth, picture.videoHeight);
+    if (!controlling || !box || !s) return;
+    // Asked each time: the path and the picture's size can change while this goes on.
+    const where = () => {
+      const [v, c] = [video.current!, canvas.current!];
+      return onCanvas.current ? pictureBox(c.getBoundingClientRect(), c.width, c.height) : pictureBox(v.getBoundingClientRect(), v.videoWidth, v.videoHeight);
+    };
     // One move for each picture the browser draws is as much as anyone can see.
     let move: PointerEvent | undefined;
     let frame = 0;
+    const moved = (inTurn: boolean) => {
+      cancelAnimationFrame(frame);
+      frame = 0;
+      if (move) s.input(pointerMessage(move, where()), !inTurn);
+      move = undefined;
+    };
+    // What follows it must find the mouse there. So it goes the same way, in its turn.
+    sendMove.current = () => moved(true);
     const pointer = (e: PointerEvent) => {
       if (e.type === "pointermove") {
         move = e;
-        frame ||= requestAnimationFrame(() => {
-          frame = 0;
-          if (move) s.input(pointerMessage(move, where()), true);
-        });
+        frame ||= requestAnimationFrame(() => moved(false));
         return;
       }
+      sendMove.current();
       if (e.type === "pointerdown") {
         box.focus({ preventScroll: true });
-        picture.setPointerCapture?.(e.pointerId);
+        (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
       }
       s.input(pointerMessage(e, where()));
       e.preventDefault();
     };
-    const wheel = (e: WheelEvent) => { s.input(wheelMessage(e)); e.preventDefault(); };
+    const wheel = (e: WheelEvent) => { sendMove.current(); s.input(wheelMessage(e)); e.preventDefault(); };
     const menu = (e: Event) => e.preventDefault();
     const held = new Set<string>();
     const key = (e: KeyboardEvent) => {
@@ -173,14 +201,20 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
         box.blur();
         return;
       }
+      sendMove.current();
       s.input(keyMessage(e.code, down));
       e.preventDefault();
     };
-    const blur = () => { held.clear(); s.release(); setTyping(false); };
+    // The system took the touch over, and no pointerup comes. Where it was is not said either, so everything is let go.
+    const cancelled = () => { sendMove.current(); s.release(); };
+    const blur = () => { held.clear(); sendMove.current(); s.release(); setTyping(false); };
     const focus = () => setTyping(true);
-    for (const type of ["pointermove", "pointerdown", "pointerup"] as const) picture.addEventListener(type, pointer);
-    picture.addEventListener("wheel", wheel, { passive: false });
-    picture.addEventListener("contextmenu", menu);
+    for (const picture of pictures) {
+      for (const type of ["pointermove", "pointerdown", "pointerup"] as const) picture.addEventListener(type, pointer);
+      picture.addEventListener("pointercancel", cancelled);
+      picture.addEventListener("wheel", wheel, { passive: false });
+      picture.addEventListener("contextmenu", menu);
+    }
     box.addEventListener("keydown", key);
     box.addEventListener("keyup", key);
     box.addEventListener("blur", blur);
@@ -188,14 +222,18 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
     // It kept the focus while the session before broke off: the person goes on typing there.
     if (document.activeElement === box && document.hasFocus()) focus();
     return () => {
-      for (const type of ["pointermove", "pointerdown", "pointerup"] as const) picture.removeEventListener(type, pointer);
-      picture.removeEventListener("wheel", wheel);
-      picture.removeEventListener("contextmenu", menu);
+      for (const picture of pictures) {
+        for (const type of ["pointermove", "pointerdown", "pointerup"] as const) picture.removeEventListener(type, pointer);
+        picture.removeEventListener("pointercancel", cancelled);
+        picture.removeEventListener("wheel", wheel);
+        picture.removeEventListener("contextmenu", menu);
+      }
       box.removeEventListener("keydown", key);
       box.removeEventListener("keyup", key);
       box.removeEventListener("blur", blur);
       box.removeEventListener("focus", focus);
-      if (frame) cancelAnimationFrame(frame);
+      cancelAnimationFrame(frame);
+      sendMove.current = () => {};
       s.release();
       setTyping(false);
     };
@@ -314,12 +352,12 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
           {live && !full && !state.control && <Badge tone="neutral" icon="info">View only</Badge>}
           {live && !full && state.route && <RouteBadge route={state.route} />}
           {full && locked && <span className="small muted">Hold Escape to leave full screen.</span>}
-          {live && hushed && <Badge tone="info" icon="info">Click anywhere to hear it</Badge>}
+          {live && (hushed || state.hushed) && <Badge tone="info" icon="info">Click anywhere to hear it</Badge>}
           {live && typing && <Badge tone="info" icon="info">Your keyboard is on that computer</Badge>}
           {live && typing && !full && <span className="small muted">Ctrl+Alt+Shift gives it back.</span>}
         </div>
         {live && state.displays.length > 1 && (
-          <select className="select auto" aria-label="Screen" value={state.currentDisplay} onChange={(e) => session?.selectDisplay(e.target.value)}>
+          <select className="select auto" aria-label="Screen" value={state.currentDisplay} onChange={(e) => { sendMove.current(); session?.selectDisplay(e.target.value); }}>
             {state.displays.map((d, i) => <option key={d.id} value={d.id}>{displayLabel(d, i + 1)}</option>)}
           </select>
         )}
@@ -332,13 +370,14 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
         {controlling && (
           <select className="select auto" aria-label="Send keys" value="" onChange={(e) => {
             const keys = sendKeys.find(([label]) => label === e.target.value)?.[1];
+            sendMove.current();
             for (const message of keys ? chord(keys) : []) session?.input(message);
           }}>
             <option value="">Keys</option>
             {sendKeys.map(([label]) => <option key={label} value={label}>{label}</option>)}
           </select>
         )}
-        {live && !full && device.capabilities.includes("audio") && <Button compact aria-pressed={sound && state.sound} title={sound && state.sound ? "Turn its sound off" : "Hear what it plays"} onClick={switchSound}>Sound</Button>}
+        {live && !full && device.capabilities.includes("audio") && <Button compact aria-pressed={soundOn} title={soundOn ? "Turn its sound off" : "Hear what it plays"} onClick={switchSound}>Sound</Button>}
         {live && !full && <Button compact onClick={() => void panel.current?.requestFullscreen?.().catch(() => {})}>Full screen</Button>}
         {state.phase === "ended"
           ? <Button compact variant="primary" icon="refresh" onClick={() => setAttempt(attempt + 1)}>Connect again</Button>
@@ -346,6 +385,8 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
         {full && <Button compact onClick={leaveFull}>Leave full screen</Button>}
       </header>
       {!mayControl && <p className="session-line small">{sub}</p>}
+      {live && state.noTunnel && <p className="session-line small">{noTunnel[state.noTunnel]}</p>}
+      {live && sound && state.soundless && <p className="session-line small">This browser cannot play the sound that comes through the server. A direct connection has it.</p>}
       {remoteText && live && (
         <div className="session-line"><span className="grow">The text from that computer's clipboard is ready.</span><CopyButton value={remoteText} label="Copy that text here" />
           <button type="button" className="link" onClick={() => setRemoteText("")}>Close</button></div>
@@ -355,7 +396,9 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
         <div ref={stage} className={`stage screen${controlling ? " control" : ""}`}
           tabIndex={controlling ? 0 : -1}
           {...(controlling ? { role: "application", "aria-label": `Screen of ${name}. Keys typed here go to that computer. Press Control, Alt and Shift together to get your keyboard back.` } : {})}>
-          <video ref={video} className={live && state.stream ? "" : "hidden"} autoPlay playsInline muted aria-label={`Screen of ${name}`} />
+          {/* The video runs under the canvas already, so that there is a picture when the path changes. */}
+          <video ref={video} className={live && state.stream ? "" : "hidden"} autoPlay playsInline muted aria-label={`Screen of ${name}`} aria-hidden={shown === "canvas"} />
+          <canvas ref={canvas} className={shown === "canvas" ? "" : "hidden"} {...(shown === "canvas" ? { role: "img", "aria-label": `Screen of ${name}` } : {})} />
           {state.phase === "ended" ? (
             <div className="stage-note" role="status">
               <h2>{ending[0]}</h2>
@@ -364,7 +407,7 @@ export function ControlDevice({ id, device }: { id: string; device: Device }) {
                 ? <Link to="/account" className="button secondary">Open your Account page</Link>
                 : inOwnWindow() ? <Button onClick={() => window.close()}>Close this window</Button> : <Button onClick={() => navigate(`/devices/${id}`)}>Back to the device</Button>}
             </div>
-          ) : !(live && state.stream) && (
+          ) : shown === "" && (
             <div className="stage-note" role="status" aria-busy="true">
               <h2>{note?.[0]}</h2>
               {note?.[1] && <p>{note[1]}</p>}

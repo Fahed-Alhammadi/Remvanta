@@ -235,7 +235,7 @@ other order would lose up to 20 seconds.) The page shows which way is used.
 
 **What has to be built**
 
-- **A video encoder of our own.** As far as was found, the WebRTC library gives no encoded pictures out. This is the largest and least certain piece, on three systems. H.264 first, VP8 where a browser lacks it.
+- **A video encoder of our own.** As far as was found, the WebRTC library gives no encoded pictures out. This is the largest and least certain piece, on three systems. H.264 first, VP8 where a browser lacks it. (VP8 was not built: [ADR 0024](../../adr/0024-sessions-through-the-server.md).)
 - Decoding in the page with WebCodecs. Published support: Chrome and Edge, Firefox on desktop, Safari fully from 26. A browser without it needs the WebRTC path.
 - A second WebSocket for the session, apart from the signaling one, which is limited to small text messages and drops slow devices.
 - When the line is slow, old pictures are dropped before sending, and mouse and keys go first. Sound and files travel on it too.

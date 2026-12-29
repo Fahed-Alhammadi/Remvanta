@@ -4,8 +4,11 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Device, Group, Policy, User } from "./api";
+import type { AuditEvent, Device, Group, Policy, Session as SessionRow, User } from "./api";
 import { App } from "./app";
+import { ways } from "./pages/overview";
+import { RouteBadge } from "./ui";
+import { always } from "./viewer/tunnel";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -31,6 +34,7 @@ let me: [number, unknown];
 let changes: { method: string; path: string; body: unknown; ifMatch?: string }[];
 /** What the next change is answered with, when it is refused. */
 let refusal: [number, string, string] | undefined;
+let audit: AuditEvent[] = [];
 
 function answer(method: string, path: string): [number, unknown] {
   if (method !== "GET") {
@@ -57,6 +61,7 @@ function answer(method: string, path: string): [number, unknown] {
       backup: { automatic: true, keep: 7, revision: 1 }, devices: { allow_requests: true, revision: 1 }, email: { host: "", port: 587, security: "starttls", username: "", from: "", address: "", password_set: false, revision: 1 },
     }];
     case "/backups": return [200, { items: [], available: true, folder: "backups" }];
+    case "/audit": return page(audit);
     case "/join-requests": return [200, { items: [], allowed: true, address: "" }];
     default: return page([]);
   }
@@ -276,5 +281,52 @@ describe("the way back in for an owner", () => {
   it("asks for the whole link when there is no token", async () => {
     await show("/reset");
     expect(host.querySelector("h1")!.textContent).toBe("This link is not complete");
+  });
+});
+
+describe("the way a session goes", () => {
+  it("has the same words everywhere", async () => {
+    const all: [NonNullable<SessionRow["route"]>, string][] = [["direct", "Direct"], ["relay", "Through the relay"], ["server", "Through the server (443)"], ["gateway", "RDP or VNC"]];
+    for (const [route, words] of all) {
+      await act(async () => root.render(<RouteBadge route={route} />));
+      expect(host.textContent).toBe(words);
+    }
+    expect(ways({ active: 6, waiting: 0, direct: 1, relay: 2, server: 3 })).toBe("1 direct, 2 through the relay, 3 through the server");
+    expect(ways({ active: 1, waiting: 0, direct: 0, relay: 0, server: 1 })).toBe("1 through the server");
+    await show("/sessions?tab=history");
+    expect([...host.querySelectorAll("[aria-label=Route] option")].map((o) => o.textContent)).toEqual(["All routes", "Direct", "Through the relay", "Through the server (443)"]);
+  });
+
+  it("needs WebRTC or a decoder for the way through the server, not both", async () => {
+    vi.stubGlobal("isSecureContext", true);
+    vi.stubGlobal("RTCPeerConnection", undefined);
+    await show("/devices/d");
+    expect(host.textContent).toContain("This browser cannot show another computer's screen.");
+    vi.stubGlobal("VideoDecoder", class {});
+    await show("/devices");
+    await show("/devices/d");
+    expect(host.textContent).not.toContain("This browser cannot show another computer's screen.");
+  });
+
+  it("can be always through the server, for one computer in this browser", async () => {
+    vi.stubGlobal("isSecureContext", true);
+    vi.stubGlobal("RTCPeerConnection", class {});
+    await show("/devices/d");
+    const box = () => [...host.querySelectorAll("label")].find((l) => l.textContent === "Always through the server")!.control as HTMLInputElement;
+    expect(box().checked).toBe(false);
+    await act(async () => box().click());
+    expect(box().checked).toBe(true);
+    expect([always.get("d"), always.get("other")]).toEqual([true, false]);
+  });
+});
+
+describe("the audit log", () => {
+  it("says how many files a line stands for, and shows a line for one file as before", async () => {
+    const line = (id: string, metadata: Record<string, string>): AuditEvent => ({ id, event: "session.file", outcome: "success", occurred_at: "2026-12-28T10:00:00Z", metadata: { direction: "to_host", ...metadata } });
+    audit = [line("many", { bytes: "3400000", files: "12" }), line("one", { bytes: "3400000" }), line("odd", { bytes: "x", files: "12" })];
+    await show("/audit");
+    const rows = [...host.querySelectorAll("tbody tr")].map((row) => row.querySelector("[data-label=Event]")!.textContent);
+    audit = [];
+    expect(rows).toEqual(["Session file 12 files, 3.4 MB", "Session file", "Session file"]);
   });
 });

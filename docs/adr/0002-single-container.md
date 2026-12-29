@@ -36,6 +36,8 @@ A user edits two short files, `docker-compose.yaml` and `.env`.
 Changed 2026-12-26 ([0021](0021-one-server-one-page.md)): a deployment used only on a LAN needs 3478 too. A browser hides its address there,
 and without 3478 some connections find no path. Until then this said that the first row was enough.
 
+Changed 2026-12-29 ([0024](0024-sessions-through-the-server.md)): the first row is enough again, for computers with 0.14.0 or newer. The others are off in the example.
+
 ## Costs accepted
 
 - The relay cannot be moved to another machine without a second deployment mode. A relay-only mode of the same

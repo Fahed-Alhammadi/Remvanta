@@ -2,7 +2,7 @@
 //! the WebRTC connections all arrive here, one at a time.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use crate::{
     api::{Api, ApiError, Auth},
-    audio::AudioMode,
+    audio::{AudioMode, Recording},
     clipboard::{self, ClipboardMode},
     devkey::Key,
     files::{self, Transfers},
@@ -38,11 +38,13 @@ use crate::{
 
 mod asking;
 mod knock;
+mod paths;
 #[cfg(test)]
 mod refused_tests;
 
 pub use asking::Asking;
 pub(crate) use asking::{Kept, needs_confirming};
+use paths::{Allowance, Paths, Way, Word};
 
 const APP_CLIENT_ID: &str = "remvanta-desktop";
 const HEARTBEAT: Duration = Duration::from_secs(15);
@@ -65,6 +67,9 @@ const DEVICE_PAGES: usize = 100;
 const APPROVAL_LIFE: Duration = Duration::from_secs(120);
 /// How much shorter the waits between two sign-ins are. Tests do not wait for minutes.
 const HASTE: u32 = if cfg!(test) { 50 } else { 1 };
+/// How many files the server is told about one by one: so many at once, and so many a second after that.
+/// It closes the connection of a computer that sends 200 messages at once and 50 a second.
+const FILE_WORDS: (f64, f64) = (20.0, 5.0);
 /// How long the server is heard out when a connection is closed.
 const GOODBYE: Duration = Duration::from_secs(2);
 const TOKEN_LIFE: Duration = Duration::from_secs(8 * 60);
@@ -505,7 +510,8 @@ enum Internal {
     /// What `app_only` in `state` is from now on.
     AppOnly(u64, Option<bool>),
     Signal(wire::Envelope),
-    Rtc(Uuid, RtcEvent),
+    /// From one of a session's paths. What came through the tunnel keeps its room until it was dealt with.
+    Path(Uuid, Way, RtcEvent, Option<crate::tunnel::Room>),
     /// News from a thread that sends a file.
     File(Uuid, files::Progress),
     /// News from a session's worker.
@@ -534,6 +540,22 @@ struct Live {
     own_nonce: [u8; 32],
     peer_nonce: Option<[u8; 32]>,
     rtc: Option<Peer>,
+    /// WebRTC is connected now, and how.
+    rtc_up: bool,
+    rtc_route: &'static str,
+    /// Host: the tunnel and what the page says about the paths, in a session with a page that knows it.
+    paths: Option<Paths>,
+    /// What the server and the app were told last, and when.
+    told: (&'static str, &'static str),
+    told_at: Option<Instant>,
+    /// Host: the keys and buttons that were pressed through the tunnel and are still down.
+    held_on_tunnel: HashSet<String>,
+    /// Host: exists from the moment the first path works.
+    capture: Option<crate::capture::Sharing>,
+    /// Host: the recording of its sound while one goes on, and where it goes.
+    sound: Option<(Way, Recording)>,
+    /// Host: no sound for the rest of the session. The page does not want it, or it cannot be recorded.
+    no_sound: bool,
     /// Candidates that arrived before the peer's description was applied.
     early_ice: Vec<wire::RtcIce>,
     /// True once the peer's offer or answer passed every check.
@@ -564,6 +586,10 @@ struct Live {
     plays: bool,
     /// File transfers, once the first one starts.
     files: Option<Transfers>,
+    /// Host, beside a tunnel: the way the page chose for them.
+    files_way: Option<Way>,
+    /// Host, with `browse`: what the session has passed, whichever worker did it.
+    counts: Arc<files::Counts>,
     /// Host, with `browse`: what passes the files channel on to the worker.
     relay: Option<crate::worker::Relay>,
     files_of: crate::worker::FirstPerson,
@@ -588,6 +614,15 @@ impl Live {
             own_nonce,
             peer_nonce: None,
             rtc: None,
+            rtc_up: false,
+            rtc_route: "",
+            paths: None,
+            told: ("connecting", ""),
+            told_at: None,
+            held_on_tunnel: HashSet::new(),
+            capture: None,
+            sound: None,
+            no_sound: false,
             early_ice: Vec::new(),
             verified: false,
             state: "connecting",
@@ -606,6 +641,8 @@ impl Live {
             heard: None,
             plays: false,
             files: None,
+            files_way: None,
+            counts: Arc::default(),
             relay: None,
             files_of: Default::default(),
             early_files: Vec::new(),
@@ -639,8 +676,10 @@ struct Core {
     refused: &'static str,
     /// The server keeps this computer only as an app, as `state` says it.
     app_only: Option<bool>,
-    /// Bytes of files that came or went while the server was away, by session and direction.
-    unreported: HashMap<(Uuid, &'static str), u64>,
+    /// Files that came or went and that the server was not told about, by session and direction: how many,
+    /// and their bytes. It is told once a second.
+    unreported: HashMap<(Uuid, &'static str), (u64, u64)>,
+    file_words: Allowance,
     internal: mpsc::UnboundedSender<Internal>,
     internal_rx: Option<mpsc::UnboundedReceiver<Internal>>,
     sessions: HashMap<Uuid, Live>,
@@ -666,8 +705,15 @@ struct Core {
 /// What this device says about itself with every heartbeat, because a person can change a
 /// permission or a switch while the app runs.
 /// Whether a signaling address is a secure one.
-fn secure_socket(address: &str) -> bool {
+pub(crate) fn secure_socket(address: &str) -> bool {
     address.get(..6).is_some_and(|start| start.eq_ignore_ascii_case("wss://"))
+}
+
+/// The address of one of the server's WebSockets, from the server's own.
+pub(crate) fn socket_address(server: &str, path: &str) -> Result<String> {
+    // "HTTPS://..." is a valid way to write it too.
+    let rest = server.get(..4).filter(|start| start.eq_ignore_ascii_case("http")).and_then(|_| server.get(4..));
+    Ok(format!("ws{}/ws/v1{path}", rest.ok_or_else(|| anyhow!("bad server address"))?))
 }
 
 /// Whether the switch "connect when nobody is here" may be set. Turning it off is always
@@ -679,7 +725,7 @@ fn may_set_unattended(can_host: bool, enrolled: bool, enabled: bool) -> bool {
 /// The signaling socket trusts the certificates the computer itself trusts, as the HTTP
 /// calls do. A server behind a proxy whose certificate comes from the owner's own authority
 /// is reached once that authority is added to the system, the same way a browser is told.
-fn system_trust() -> Result<tokio_tungstenite::Connector> {
+pub(crate) fn system_trust() -> Result<tokio_tungstenite::Connector> {
     use rustls_platform_verifier::ConfigVerifierExt as _;
     Ok(tokio_tungstenite::Connector::Rustls(Arc::new(rustls::ClientConfig::with_platform_verifier()?)))
 }
@@ -725,7 +771,7 @@ fn status_report(config: &Config, unattended: bool, files: bool, browse: bool) -
     // permission the first time, where the system has such a permission.
     let sound = match config.audio {
         AudioMode::Off => "unknown",
-        AudioMode::Tone => "granted",
+        AudioMode::Tone | AudioMode::Clock => "granted",
         AudioMode::System if config.can_host && crate::audio::available() => "granted",
         AudioMode::System => "unsupported",
     };
@@ -799,6 +845,7 @@ impl Core {
             user: Value::Null,
             device_token: None,
             unreported: HashMap::new(),
+            file_words: Allowance::new(FILE_WORDS),
             outbox: Outbox::default(),
             connector: None,
             connectors: 0,
@@ -1335,16 +1382,18 @@ impl Core {
                 }
             }
             Command::FileSend { session_id, path } => {
+                // Beside a tunnel the page chooses the way of the files, and hears nothing about them before.
+                let early = self.sessions.get(&session_id).is_some_and(|s| s.paths.is_some() && s.files_way.is_none());
                 let update = match self.transfers(session_id, false) {
-                    Some(transfers) => transfers.send_file(&path),
-                    None => files::Update {
+                    Some(transfers) if !early => transfers.send_file(&path),
+                    _ => files::Update {
                         id: String::new(),
                         direction: "sending",
                         name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
                         size: 0,
                         done: 0,
                         state: "failed",
-                        error: "not_allowed".into(),
+                        error: if early { "not_ready" } else { "not_allowed" }.into(),
                         path: String::new(),
                     },
                 };
@@ -1436,14 +1485,18 @@ impl Core {
                 }
                 self.files_on.store(enabled, std::sync::atomic::Ordering::Relaxed);
                 if !enabled {
-                    // Dropping them stops every file and removes what is not complete.
-                    for s in self.sessions.values_mut().filter(|s| s.role == "host") {
-                        s.files = None;
+                    // Every file stops, and what is not complete is removed. What was passed still counts.
+                    let mut stopped = Vec::new();
+                    for (id, s) in self.sessions.iter_mut().filter(|(_, s)| s.role == "host") {
+                        stopped.extend(s.files.as_mut().map(Transfers::cut).unwrap_or_default().into_iter().map(|update| (*id, update)));
                         if s.relay.take().is_some()
-                            && let Some(wire) = s.rtc.as_ref().and_then(|rtc| rtc.files_wire())
+                            && let Some(wire) = s.files_wire()
                         {
                             wire.send(files::gone("off").as_bytes(), false);
                         }
+                    }
+                    for (id, update) in stopped {
+                        self.file_update(id, update);
                     }
                 }
                 self.emit_state();
@@ -1693,11 +1746,6 @@ impl Core {
                     log!("{}", if was { "no longer connected to the server" } else { "connected to the server" });
                     self.emit_state();
                 }
-                if self.device_token.is_some() {
-                    for ((id, kind), bytes) in std::mem::take(&mut self.unreported) {
-                        self.send("session.activity", id, json!({"kind": kind, "bytes": bytes}));
-                    }
-                }
             }
             Internal::SignedIn(Ok(tokens)) => {
                 self.keep_tokens(&tokens);
@@ -1709,7 +1757,7 @@ impl Core {
             Internal::SignedIn(Err(error)) => self.api_error(&error, None),
             Internal::Signal(envelope) => self.signal(envelope).await,
             Internal::Asking(number, news) => self.asking_news(number, news),
-            Internal::Rtc(id, event) => self.rtc(id, event).await,
+            Internal::Path(id, way, event, room) => self.on_path(id, way, event, room).await,
             Internal::File(id, progress) => {
                 if let Some(update) = self.sessions.get_mut(&id).and_then(|s| s.files.as_mut()).and_then(|t| t.progress(progress)) {
                     self.file_update(id, update);
@@ -1765,6 +1813,11 @@ impl Core {
             // No renewal reached us in time: stop on our own, whatever the peer does.
             self.end(id, "lease_expired");
         }
+        // While the server is away one sum says it all later.
+        if self.device_token.is_some() {
+            self.report_files(None);
+        }
+        self.tick_paths();
     }
 
     async fn signal(&mut self, envelope: wire::Envelope) {
@@ -1893,10 +1946,18 @@ impl Core {
                     return self.unverified(id, "bad hello");
                 };
                 s.peer_nonce = Some(nonce);
-                if s.role == "host"
-                    && let Err(error) = self.host_offer(id).await
-                {
-                    self.fail(id, &format!("{error:#}"));
+                if s.role != "host" {
+                    return;
+                }
+                // Before the WebRTC offer: a page that gets that one alone knows that there is no tunnel.
+                let tunnel = envelope.payload["tunnel"] == 1;
+                if tunnel {
+                    self.begin_paths(id);
+                }
+                match self.host_offer(id).await {
+                    Err(error) if tunnel => log!("session {id}: no WebRTC, only the tunnel: {error:#}"),
+                    Err(error) => self.fail(id, &format!("{error:#}")),
+                    Ok(()) => {}
                 }
             }
             "rtc.offer" | "rtc.answer" => {
@@ -1907,6 +1968,7 @@ impl Core {
                     self.unverified(id, &format!("{error:#}"));
                 }
             }
+            "tunnel.answer" => self.tunnel_answer(id, envelope.payload),
             "rtc.ice" => {
                 let Ok(ice) = serde_json::from_value::<wire::RtcIce>(envelope.payload) else {
                     return;
@@ -1958,6 +2020,10 @@ impl Core {
                     });
                 }
             }
+            // The end of the session and a last word about it can cross on the way.
+            "error" if self.closed.seen(id) => {
+                log!("session {id}: the server refused a word that came after its end");
+            }
             "error" => self.error(
                 envelope.payload["code"].as_str().unwrap_or("ERROR"),
                 envelope.payload["message"].as_str().unwrap_or_default(),
@@ -2008,7 +2074,7 @@ impl Core {
     fn rtc_emit(&self, id: Uuid) -> Emit {
         let internal = self.internal.clone();
         Arc::new(move |event| {
-            let _ = internal.send(Internal::Rtc(id, event));
+            let _ = internal.send(Internal::Path(id, Way::Rtc, event, None));
         })
     }
 
@@ -2027,15 +2093,20 @@ impl Core {
         Ok(wire::Binding { v: 1, device_id: own, nonce: protocol::encode(&s.own_nonce), signature: s.own.key.sign(&message)? })
     }
 
+    /// Whether this session has the clipboard and files: only if they were granted, and this computer
+    /// passes them at all.
+    fn channels(&self, id: Uuid) -> (bool, bool) {
+        let Some(s) = self.sessions.get(&id) else { return (false, false) };
+        let clipboard = s.may("clipboard") && !matches!(self.config.clipboard, ClipboardMode::Off);
+        (clipboard, s.may("files") && self.config.files_dir.is_some() && !self.identity.no_files)
+    }
+
     async fn host_offer(&mut self, id: Uuid) -> Result<()> {
         let emit = self.rtc_emit(id);
+        let (clipboard, files) = self.channels(id);
         let Some(s) = self.sessions.get(&id) else {
             return Ok(());
         };
-        // The channel exists only if this session was granted the clipboard and this
-        // computer passes one at all.
-        let clipboard = s.grant.capabilities.iter().any(|c| c == "clipboard") && !matches!(self.config.clipboard, ClipboardMode::Off);
-        let files = s.grant.capabilities.iter().any(|c| c == "files") && self.config.files_dir.is_some() && !self.identity.no_files;
         let audio = s.grant.capabilities.iter().any(|c| c == "audio") && self.config.audio != AudioMode::Off;
         let peer = Peer::host(&self.factory, &s.ice_servers, &emit, clipboard, files, audio)?;
         let sdp = peer.offer().await?;
@@ -2095,16 +2166,10 @@ impl Core {
             return Ok(());
         };
         s.verified = true;
-        // This controller has now proved its key in a session a person here approved. Kept
-        // as a record; since 0.3.0 unattended access no longer asks for it.
-        if s.role == "host"
-            && !s.unattended
-            && let Some(pin) = self.pins.get_mut(&s.peer.device_id)
-            && !pin.hosted
-        {
-            pin.hosted = true;
-            let _ = self.store.save_pins(&self.pins);
-        }
+        self.proved(id);
+        let Some(s) = self.sessions.get_mut(&id) else {
+            return Ok(());
+        };
         let early = std::mem::take(&mut s.early_ice);
         if let Some(rtc) = &s.rtc {
             for ice in &early {
@@ -2114,12 +2179,53 @@ impl Core {
         Ok(())
     }
 
-    async fn rtc(&mut self, id: Uuid, event: RtcEvent) {
+    /// This controller has now proved its key. In a session a person here approved that is kept as a
+    /// record; since 0.3.0 unattended access no longer asks for it.
+    fn proved(&mut self, id: Uuid) {
+        if let Some(s) = self.sessions.get(&id)
+            && s.role == "host"
+            && !s.unattended
+            && let Some(pin) = self.pins.get_mut(&s.peer.device_id)
+            && !pin.hosted
+        {
+            pin.hosted = true;
+            let _ = self.store.save_pins(&self.pins);
+        }
+    }
+
+    /// Host: starts to capture the screen when the first path works. False: it cannot be shown, and the
+    /// session is about to end.
+    fn share(&mut self, id: Uuid) -> bool {
         let emit = self.rtc_emit(id);
-        let input_mode = self.config.input.clone();
+        let test_pattern = self.config.test_pattern;
+        let Some(s) = self.sessions.get_mut(&id) else { return false };
+        if s.capture.is_some() {
+            return true;
+        }
+        if !test_pattern && crate::permissions::current().screen == "denied" {
+            // Known before trying: say so at once instead of sending nothing.
+            emit(RtcEvent::Capture(false));
+            return false;
+        }
+        if cfg!(debug_assertions) && self.config.fail_capture {
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                emit(RtcEvent::Capture(false));
+            });
+            return false;
+        }
+        log!("session {id}: starting to share the {}", if test_pattern { "test picture" } else { "screen" });
+        s.capture = Some(crate::capture::Sharing::start(test_pattern, move |ok| emit(RtcEvent::Capture(ok))));
+        if s.may("control") && s.sink.is_none() {
+            s.sink = input::sink(&self.config.input);
+        }
+        true
+    }
+
+    async fn rtc(&mut self, id: Uuid, way: Way, event: RtcEvent) {
         let test_pattern = self.config.test_pattern;
         let fail_capture = cfg!(debug_assertions) && self.config.fail_capture;
-        let (audio_mode, audio_stats) = (self.config.audio, self.config.audio_stats);
+        let audio_stats = self.config.audio_stats;
         let Some(s) = self.sessions.get_mut(&id) else {
             return;
         };
@@ -2130,37 +2236,21 @@ impl Core {
                     return;
                 }
                 let Some(rtc) = s.rtc.as_mut() else { return };
-                s.route = rtc.route().await;
-                log!("session {id}: the two computers are connected (route {})", if s.route.is_empty() { "unknown" } else { s.route });
+                let route = rtc.route().await;
+                log!("session {id}: the two computers are connected (route {route})");
                 if s.role == "host" {
+                    (s.rtc_up, s.rtc_route) = (true, route);
                     // Only now, verified and connected, does the screen leave this computer.
-                    if !test_pattern && crate::permissions::current().screen == "denied" {
-                        // Known before trying: say so at once instead of sending nothing.
-                        emit(RtcEvent::Capture(false));
+                    if !self.share(id) {
                         return;
                     }
-                    if fail_capture {
-                        let emit = emit.clone();
-                        tokio::spawn(async move {
-                            tokio::time::sleep(Duration::from_secs(1)).await;
-                            emit(RtcEvent::Capture(false));
-                        });
-                        return;
-                    }
-                    log!("session {id}: starting to share the {}", if test_pattern { "test picture" } else { "screen" });
-                    rtc.start_capture(&emit, test_pattern, audio_mode);
-                    if s.grant.capabilities.iter().any(|c| c == "control") && s.sink.is_none() {
-                        s.sink = input::sink(&input_mode);
-                    }
-                    s.state = "connected";
-                    let route = s.route;
-                    self.send("rtc.state", id, json!({"state": "connected", "route": route}));
-                    self.emit_session(id, "");
+                    self.settle(id);
+                    self.take_held(id);
                 } else {
+                    s.route = route;
                     rtc.adopt_channels();
                     if s.state == "reconnecting" {
                         s.state = "connected";
-                        let route = s.route;
                         self.send("rtc.state", id, json!({"state": "connected", "route": route}));
                         self.emit_session(id, "");
                     }
@@ -2168,6 +2258,11 @@ impl Core {
             }
             RtcEvent::State(PeerConnectionState::Disconnected) => {
                 log!("session {id}: the connection was interrupted");
+                if s.role == "host" {
+                    s.rtc_up = false;
+                    s.broke(crate::tunnel::Path::Rtc);
+                    return self.settle(id);
+                }
                 if s.state == "connected" {
                     s.state = "reconnecting";
                     if let Some(sink) = s.sink.as_mut() {
@@ -2178,14 +2273,13 @@ impl Core {
                 }
             }
             RtcEvent::State(PeerConnectionState::Failed) => {
-                // "connected" or "reconnecting" means the two sides did reach each other.
-                if matches!(s.state, "connected" | "reconnecting") {
-                    self.error("CONNECTION_LOST", "The connection was lost.", Some(id));
-                    self.end(id, "connection_lost");
-                } else {
-                    self.fail(id, "the connection failed");
+                if !self.rtc_gone(id) {
+                    self.lost(id);
                 }
             }
+            // Dealt with before it comes here.
+            RtcEvent::TunnelGone(_) => {}
+            RtcEvent::ClipboardLate(number) => self.clipboard_late(id, number),
             RtcEvent::State(_) => {}
             RtcEvent::FirstFrame(width, height) => {
                 log!("session {id}: the first picture arrived, {width} x {height}");
@@ -2212,10 +2306,19 @@ impl Core {
                 s.size = (width, height);
                 self.emit_session(id, "");
             }
+            // The page may have asked before the screens were known.
+            RtcEvent::Capture(true) if s.paths.is_some() => {
+                if let Some(text) = screens(test_pattern) {
+                    s.say(&text);
+                }
+            }
             RtcEvent::Capture(true) | RtcEvent::AudioCapture(true) => {}
             RtcEvent::AudioCapture(false) => {
                 // The session goes on without sound.
-                self.error("AUDIO_UNAVAILABLE", "This computer's sound could not be recorded.", Some(id));
+                s.sound = None;
+                if !std::mem::replace(&mut s.no_sound, true) {
+                    self.error("AUDIO_UNAVAILABLE", "This computer's sound could not be recorded.", Some(id));
+                }
             }
             RtcEvent::Heard(heard) => {
                 if audio_stats || s.heard != Some(heard.playing) {
@@ -2233,7 +2336,7 @@ impl Core {
                 }
                 self.end(id, detail);
             }
-            RtcEvent::Clipboard(data) => self.clipboard_message(id, &data),
+            RtcEvent::Clipboard(data) => self.clipboard_arrived(id, way, data),
             RtcEvent::Files(data, binary) => {
                 if s.role == "controller" && s.verified && s.state == "connecting" {
                     if !binary && data.len() <= 2048 && s.early_files.len() < 8 {
@@ -2241,16 +2344,24 @@ impl Core {
                     }
                     return;
                 }
-                self.files_message(id, &data, binary);
+                if self.choose_files_way(id, way) {
+                    self.files_message(id, &data, binary);
+                }
             }
             RtcEvent::Message(data) => {
-                if s.state != "connected" {
+                // A move counts in every state: it can come before the news that the connection is back.
+                if s.paths.is_some()
+                    && data.len() <= 512
+                    && let Ok(word) = serde_json::from_slice::<Word>(&data)
+                {
+                    return self.word(id, way, word);
+                }
+                // In every state too: it must not begin again after a break.
+                if s.role == "host" && data == NO_SOUND {
+                    (s.sound, s.no_sound) = (None, true);
                     return;
                 }
-                if s.role == "host" && data == NO_SOUND {
-                    if let Some(rtc) = &s.rtc {
-                        rtc.stop_sound();
-                    }
+                if s.state != "connected" {
                     return;
                 }
                 if s.role != "host" {
@@ -2269,8 +2380,9 @@ impl Core {
                     return;
                 }
                 // Looking at another screen needs no more than permission to watch.
+                let applies = s.applies(way);
                 if let Ok(request) = serde_json::from_slice::<input::ScreenRequest>(&data) {
-                    if s.display_count >= MAX_DISPLAY_REQUESTS {
+                    if s.display_count >= MAX_DISPLAY_REQUESTS || (!applies && request != input::ScreenRequest::Displays) {
                         return;
                     }
                     s.display_count += 1;
@@ -2282,21 +2394,14 @@ impl Core {
                         // Nothing stays held down on the screen that is left behind.
                         sink.release_all();
                     }
-                    let (mut displays, current) = if test_pattern { Default::default() } else { crate::capture::displays() };
-                    if displays.len() > input::MAX_DISPLAYS {
-                        displays.clear();
-                    }
-                    for display in &mut displays {
-                        display.name = display.name.chars().filter(|c| !c.is_control()).take(input::MAX_DISPLAY_NAME).collect();
-                    }
-                    let current = if displays.is_empty() { String::new() } else { current };
-                    if let (Some(rtc), Ok(text)) = (&s.rtc, serde_json::to_string(&input::ScreenNotice::Displays { displays, current })) {
-                        rtc.send(false, &text);
+                    if let Some(text) = screens(test_pattern) {
+                        s.say(&text);
                     }
                     return;
                 }
-                // Input is accepted only when the person approved control for this session.
-                if !s.grant.capabilities.iter().any(|c| c == "control") {
+                // Input is accepted only when the person approved control for this session, and from the
+                // path that is used now.
+                if !s.may("control") || !applies {
                     return;
                 }
                 let Ok(input) = serde_json::from_slice::<InputEvent>(&data) else {
@@ -2307,8 +2412,13 @@ impl Core {
                 }
                 if let Some(sink) = s.sink.as_mut() {
                     match input {
-                        InputEvent::Release => sink.release_all(),
-                        other => sink.apply(&other),
+                        InputEvent::Release => s.let_go(),
+                        other => {
+                            sink.apply(&other);
+                            if way != Way::Rtc {
+                                note_held(&mut s.held_on_tunnel, other);
+                            }
+                        }
                     }
                 }
             }
@@ -2327,7 +2437,7 @@ impl Core {
             return None;
         }
         if s.files.is_none() {
-            let wire = s.rtc.as_ref()?.files_wire()?;
+            let wire = s.files_wire()?;
             let notify: files::Notify = Arc::new(move |progress| {
                 let _ = internal.send(Internal::File(id, progress));
             });
@@ -2349,7 +2459,7 @@ impl Core {
         if s.role != "host" || !may("browse") || !may("files") || !may("control") {
             return false;
         }
-        let Some(wire) = s.rtc.as_ref().and_then(|rtc| rtc.files_wire()).filter(|_| files_pass(s.state, true)) else { return true };
+        let Some(wire) = s.files_wire().filter(|_| files_pass(s.state, true)) else { return true };
         let refuse = |code: &str| {
             if let Some(answer) = files::no_answer(data, code).filter(|_| !binary) {
                 wire.send(answer.as_bytes(), false);
@@ -2370,7 +2480,7 @@ impl Core {
             return true;
         }
         let updates = move |update| drop(internal.send(Internal::Worker(id, update)));
-        let relay = crate::worker::Relay::start(worker, s.files_of.clone(), wire.clone(), updates);
+        let relay = crate::worker::Relay::start(worker, s.files_of.clone(), s.counts.clone(), wire.clone(), updates);
         relay.message(data, binary);
         s.relay = Some(relay);
         true
@@ -2390,11 +2500,13 @@ impl Core {
         // The host tells the server about each file that arrived or left: the size, not the name.
         if update.state == "done" && self.sessions.get(&id).is_some_and(|s| s.role == "host") {
             let kind = if update.direction == "receiving" { "file_to_host" } else { "file_from_host" };
-            // While the server is away a large folder would fill what waits for it: one report says it all then.
-            if self.device_token.is_some() {
+            // Each for itself, so that a small one does not hide in the sum with a big one. Many at once, and those
+            // while the server is away, are told as a sum that says how many they are.
+            if self.device_token.is_some() && self.file_words.take(Instant::now()) {
                 self.send("session.activity", id, json!({"kind": kind, "bytes": update.size}));
             } else {
-                *self.unreported.entry((id, kind)).or_default() += update.size;
+                let (files, bytes) = self.unreported.entry((id, kind)).or_default();
+                (*files, *bytes) = (*files + 1, *bytes + update.size);
             }
         }
         self.emit(Event::File {
@@ -2408,6 +2520,18 @@ impl Core {
             error: update.error,
             path: update.path,
         });
+    }
+
+    /// Tells the server what files came and went, of one session or of all.
+    fn report_files(&mut self, only: Option<Uuid>) {
+        let told: Vec<_> = self.unreported.extract_if(|(id, _), _| only.is_none_or(|only| *id == only)).collect();
+        for ((id, kind), (files, bytes)) in told {
+            let mut word = json!({"kind": kind, "bytes": bytes});
+            if files > 1 {
+                word["files"] = json!(files);
+            }
+            self.send("session.activity", id, word);
+        }
     }
 
     fn clipboard_event(&self, id: Uuid, direction: &str, bytes: usize, error: &str) {
@@ -2448,7 +2572,7 @@ impl Core {
 
     /// A message on the clipboard channel. The host serves `set` and `get`; the controller
     /// takes only the answer to what it asked, so a host cannot push text onto it.
-    fn clipboard_message(&mut self, id: Uuid, data: &[u8]) {
+    fn clipboard_message(&mut self, id: Uuid, way: Way, data: &[u8]) {
         let mode = self.config.clipboard.clone();
         let Some(s) = self.sessions.get_mut(&id) else {
             return;
@@ -2458,17 +2582,16 @@ impl Core {
         }
         let Some(message) = clipboard::decode(data) else {
             if s.role == "host"
-                && let Some(rtc) = &s.rtc
                 && let Ok(json) = clipboard::encode(&clipboard::Message::Error { code: "too_large".into() })
             {
-                rtc.send_clipboard(&json);
+                s.say_clipboard(way, &json);
             }
             return;
         };
         if s.role == "host" {
             let reply = |s: &Live, message: clipboard::Message| {
-                if let (Some(rtc), Ok(json)) = (&s.rtc, clipboard::encode(&message)) {
-                    rtc.send_clipboard(&json);
+                if let Ok(json) = clipboard::encode(&message) {
+                    s.say_clipboard(way, &json);
                 }
             };
             // At most two a second: a person presses a button, a program does not loop.
@@ -2494,9 +2617,7 @@ impl Core {
                 clipboard::Message::Get => match clipboard::read(&mode) {
                     Ok(Some(text)) => match clipboard::encode(&clipboard::Message::Text { text: text.clone() }) {
                         Ok(json) => {
-                            if let Some(rtc) = &s.rtc {
-                                rtc.send_clipboard(&json);
-                            }
+                            s.say_clipboard(way, &json);
                             self.send("session.activity", id, json!({"kind": "clipboard_from_host", "bytes": text.len()}));
                             self.clipboard_event(id, "read", text.len(), "");
                         }
@@ -2533,6 +2654,17 @@ impl Core {
         self.end(id, "peer_unverified");
     }
 
+    /// The only path of a session, or the last one, failed.
+    fn lost(&mut self, id: Uuid) {
+        // "connected" or "reconnecting" means the two sides did reach each other.
+        if self.sessions.get(&id).is_some_and(|s| matches!(s.state, "connected" | "reconnecting")) {
+            self.error("CONNECTION_LOST", "The connection was lost.", Some(id));
+            self.end(id, "connection_lost");
+        } else {
+            self.fail(id, "the connection failed");
+        }
+    }
+
     fn fail(&mut self, id: Uuid, why: &str) {
         log!("session {id} failed: {why}");
         self.error("RELAY_UNAVAILABLE", "Could not establish a secure connection.", Some(id));
@@ -2542,18 +2674,21 @@ impl Core {
     /// Stops a session from this side and tells the server why. No detail means a person
     /// pressed Stop.
     fn end(&mut self, id: Uuid, detail: &str) {
+        self.report_files(Some(id));
         let payload = if detail.is_empty() { json!({}) } else { json!({"detail": detail}) };
         self.send("session.end", id, payload);
         self.close(id, "ended", if detail.is_empty() { "ended_here" } else { detail });
     }
 
-    /// Stops everything a session holds on this computer: capture, input, the connection.
+    /// Stops everything a session holds on this computer: capture, input, both connections.
     fn close(&mut self, id: Uuid, state: &'static str, reason: &str) {
+        // Ended by the server or the page: it takes this for a short while more.
+        self.report_files(Some(id));
         if let Some(s) = self.sessions.get_mut(&id) {
-            if let Some(sink) = s.sink.as_mut() {
-                sink.release_all();
-            }
+            s.let_go();
             s.sink = None;
+            // Nothing more leaves by either path.
+            (s.capture, s.sound, s.paths) = (None, None, None);
             if let Some(mut rtc) = s.rtc.take() {
                 rtc.close();
             }
@@ -2572,6 +2707,34 @@ impl Core {
             self.closed.note(id, if state == "ended" && reason != "ended_here" { reason } else { "" });
         }
     }
+}
+
+/// Keeps which keys and buttons are down. There is an end to it, whatever names a page makes up: one that
+/// is down is enough to let go of everything.
+fn note_held(held: &mut HashSet<String>, input: InputEvent) {
+    let (name, down) = match input {
+        InputEvent::Key { code, down } => (code, down),
+        InputEvent::Button { button, down, .. } => (format!("{button:?}"), down),
+        _ => return,
+    };
+    if !down {
+        held.remove(&name);
+    } else if held.len() < 256 {
+        held.insert(name);
+    }
+}
+
+/// The message that says which screens there are, and which one is shared.
+fn screens(test_pattern: bool) -> Option<String> {
+    let (mut displays, current) = if test_pattern { Default::default() } else { crate::capture::displays() };
+    if displays.len() > input::MAX_DISPLAYS {
+        displays.clear();
+    }
+    for display in &mut displays {
+        display.name = display.name.chars().filter(|c| !c.is_control()).take(input::MAX_DISPLAY_NAME).collect();
+    }
+    let current = if displays.is_empty() { String::new() } else { current };
+    serde_json::to_string(&input::ScreenNotice::Displays { displays, current }).ok()
 }
 
 /// Who this computer is from now on could not be written.
@@ -2632,9 +2795,7 @@ async fn connect_once(
     let mut said = switch();
     heartbeat(api, config, said, &plain, &auth).await?;
 
-    // "HTTPS://..." is a valid way to write it too.
-    let rest = server.get(..4).filter(|start| start.eq_ignore_ascii_case("http")).and_then(|_| server.get(4..));
-    let address = format!("ws{}/ws/v1", rest.ok_or_else(|| anyhow!("bad server address"))?);
+    let address = socket_address(server, "")?;
     let mut request = address.as_str().into_client_request()?;
     request.headers_mut().insert("Authorization", format!("Bearer {token}").parse()?);
     // Only a secure address needs certificates. A plain one on the owner's own network must

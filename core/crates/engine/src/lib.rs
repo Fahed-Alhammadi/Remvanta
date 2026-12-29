@@ -14,6 +14,7 @@ pub mod capture;
 pub mod clipboard;
 mod devkey;
 mod disk;
+pub mod encode;
 mod ending;
 pub mod files;
 mod grant;
@@ -25,15 +26,21 @@ mod look;
 #[cfg(target_os = "macos")]
 mod macos;
 mod outbox;
+pub mod pace;
 pub mod permissions;
 mod rtc;
 mod runtime;
+mod sound_out;
 mod store;
 #[cfg(test)]
 mod testfolder;
 #[cfg(test)]
 mod testserver;
+#[cfg(test)]
+mod testtunnel;
+mod tunnel;
 pub mod update;
+mod window;
 #[cfg(windows)]
 mod windows;
 mod worker;
@@ -62,8 +69,8 @@ pub fn log_to(folder: &std::path::Path) {
     log::init(folder);
 }
 
-/// Windows: what Ctrl+Alt+Delete from a controller does. See `windows.rs`.
 /// The kind of a session's id, for programs that keep track of sessions.
 pub use uuid::Uuid;
+/// What Ctrl+Alt+Delete and Windows+L from a controller do. See `windows.rs`.
 #[cfg(windows)]
-pub use windows::on_secure_attention;
+pub use windows::{on_lock, on_secure_attention};

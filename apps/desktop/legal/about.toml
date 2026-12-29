@@ -20,3 +20,18 @@ accepted = [
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
 targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-darwin"]
+
+# Only its license file: without this, every source file with the license at its top is
+# shown whole.
+[openh264-sys2.clarify]
+license = "BSD-2-Clause"
+[[openh264-sys2.clarify.files]]
+path = "upstream/LICENSE"
+checksum = "dd5c1c9668512530fa5a96e4c29ac4033d70a7eeb0eed7a42fddb6dd794ebdbb"
+
+# The same for Opus.
+[opusic-sys.clarify]
+license = "BSD-3-Clause"
+[[opusic-sys.clarify.files]]
+path = "LICENSE"
+checksum = "01e1167d54a096d123cf6dfbbeb19587278845c6481d2d66d545669846079551"

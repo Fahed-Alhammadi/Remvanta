@@ -2,7 +2,6 @@ package api
 
 import (
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -62,11 +61,13 @@ func (s *Server) registerViewer(q *request) error {
 	if err := q.decode(&body); err != nil {
 		return err
 	}
-	body.Name = strings.TrimSpace(body.Name)
 	fields := map[string]string{}
-	if body.Name == "" || len(body.Name) > 128 {
-		fields["name"] = "Use 1 to 128 characters."
+	// The computer it connects to shows this name on its screen. Browsers that are registered keep the name they have.
+	name, ok := cleanName(body.Name)
+	if !ok || name == "" {
+		fields["name"] = "Use 1 to 64 letters, without characters that cannot be seen."
 	}
+	body.Name = name
 	_, raw, err := secure.ParsePublicKey(body.PublicKey)
 	if err != nil {
 		fields["public_key"] = "Not a valid P-256 public key."

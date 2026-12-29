@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aboutSections, canRemove, changelog, quitText, removeText, updateView, updateHint } from "./settings-logic";
+import { aboutSections, canRemove, changelog, pieces, quitText, removeText, updateView, updateHint } from "./settings-logic";
 
 describe("what Settings says about updates", () => {
   it("offers to look when nothing is known", () => {
@@ -44,6 +44,18 @@ describe("What's new", () => {
       { kind: "heading", text: "0.2.0 (2026-12-20)" },
       { kind: "points", items: ["Old"] },
     ]);
+  });
+});
+
+describe("a line of What's new", () => {
+  it("shows bold words and links, never their signs", () => {
+    expect(pieces("**Port 443:** see [the steps](docs/guides/install.md#closing-port-3478) first.")).toEqual([
+      { text: "Port 443:", bold: true }, { text: " see " }, { text: "the steps", guide: "docs/guides/install.md#closing-port-3478" }, { text: " first." },
+    ]);
+    expect(pieces("Plain (as it is) [too]")).toEqual([{ text: "Plain (as it is) [too]" }]);
+  });
+  it("opens nothing but the project's docs", () => {
+    expect(pieces("[Report it](https://example.com/issues)")).toEqual([{ text: "Report it" }]);
   });
 });
 

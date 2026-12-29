@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, query } from "../api";
 import type { Device, Group, Page } from "../api";
-import { browserReach, downloads, platformNames, relativeTime, suggestedDownload } from "../format";
+import { browserReach, downloads, platformNames, relativeTime, showsScreens, suggestedDownload } from "../format";
 import { ConnectLink } from "../sessionwindow";
 import { useDebounced, useLoad, usePaged } from "../hooks";
 import type { Loaded } from "../hooks";
@@ -23,7 +23,7 @@ export function Devices() {
   const status = deviceStatusNames.find(([v]) => v === params.get("status"))?.[0] ?? "";
   const group = params.get("group") ?? "";
   const [adding, setAdding] = useState(false);
-  const cannotReach = browserReach(window.isSecureContext, typeof RTCPeerConnection !== "undefined");
+  const cannotReach = browserReach(window.isSecureContext, showsScreens());
   useEffect(() => {
     if (q !== (params.get("q") ?? "")) setParams({ q });
   // eslint-disable-next-line react-hooks/exhaustive-deps

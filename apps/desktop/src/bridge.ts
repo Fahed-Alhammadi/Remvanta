@@ -199,7 +199,7 @@ export function appSet(name: "automatic_updates" | "start_with_computer" | "inst
   return invoke("app_set", { name, on });
 }
 
-/** Opens one of the app's known pages (by name) in the person's browser. */
+/** Opens one of the app's known pages (by name), or a page of the project's docs (`docs/...`), in the person's browser. */
 export function openLink(name: string): void {
   void invoke("open_link", { name });
 }

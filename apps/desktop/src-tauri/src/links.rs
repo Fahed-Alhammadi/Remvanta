@@ -13,6 +13,15 @@ pub fn address(name: &str) -> Option<&'static str> {
     })
 }
 
+/// A page of the project's docs as this version has it, from a link in the changelog such as `docs/features.md#sound`.
+/// None for anything else: nothing leads out of that folder.
+pub fn guide(link: &str, version: &str) -> Option<String> {
+    let (file, part) = link.split_once('#').unwrap_or((link, ""));
+    let plain = |text: &str, more: &str| text.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || more.contains(c));
+    let known = file.starts_with("docs/") && file.ends_with(".md") && !file.contains("..") && plain(file, "/._") && plain(part, "_");
+    known.then(|| format!("https://github.com/Fahed-Alhammadi/Remvanta/blob/v{version}/{link}"))
+}
+
 /// The web page of the server this computer is on, or None for anything that is not a plain web address.
 pub fn server_page(server: &str) -> Option<String> {
     let mut page = tauri::Url::parse(server.trim()).ok()?;
@@ -40,6 +49,27 @@ mod tests {
         }
         assert_eq!(address("https://example.com"), None);
         assert_eq!(address(""), None);
+    }
+
+    #[test]
+    fn a_guide_is_a_page_of_the_docs_and_nothing_else() {
+        assert_eq!(
+            guide("docs/guides/install.md#closing-port-3478", "0.14.0").as_deref(),
+            Some("https://github.com/Fahed-Alhammadi/Remvanta/blob/v0.14.0/docs/guides/install.md#closing-port-3478")
+        );
+        for bad in [
+            "",
+            "help",
+            "docs/",
+            "docs/../../x.md",
+            "/docs/a.md",
+            "docs/a.md?x=1",
+            "docs/a.md#a/b",
+            "https://a.example/docs/a.md",
+            "docs/a.exe",
+        ] {
+            assert_eq!(guide(bad, "0.14.0"), None, "{bad}");
+        }
     }
 
     #[test]

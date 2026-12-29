@@ -24,6 +24,15 @@
 # trust that authority the way a PC does: through the system's own certificates. nginx is
 # set up without a word about the Host header, so the server sees the proxy's name for it.
 # Also uses port 18443, and the browser must run in a container.
+#
+# REMVANTA_E2E_OLD=<volume> takes the agent of an older version from another volume, for a test by
+# hand before a release that an app from before 0.14, which has no way through the server, works
+# with this server and page as it did. The other way round, this agent with a published server and
+# its own page, is the older version's own copy of this script. An old agent is built with:
+#   git archive --prefix=old/ v0.13.1 | tar -x -C ..
+#   docker run --rm -v "$PWD/../old/core":/src/core:ro -v remvanta-e2e-old-target:/target \
+#       -v remvanta-linux-cargo:/opt/cargo/registry -e CARGO_TARGET_DIR=/target -w /src/core \
+#       remvanta-linux-build cargo build --locked -p remvanta-agent
 set -eu
 
 IMAGE=${1:?give the image to test, for example remvanta:test}
@@ -84,7 +93,7 @@ set --
 # The hosts: one container on this machine's network, running as the caller so that what
 # they write into the work folder can be read and removed from here.
 docker run -d --name "$HOSTS" --network host --user "$(id -u):$(id -g)" -e HOME=/work "$@" \
-    -v "$WORK":/work -v remvanta-linux-target:/target:ro remvanta-linux-build sleep infinity >/dev/null
+    -v "$WORK":/work -v "${REMVANTA_E2E_OLD:-remvanta-linux-target}":/target:ro remvanta-linux-build sleep infinity >/dev/null
 set --
 docker exec "$HOSTS" test -x "$AGENT" || fail "the test agent is missing: run core/build.sh"
 case $BEHIND in
@@ -224,6 +233,7 @@ REMVANTA_E2E_URL=${BEHIND:+$PUBLIC}
 REMVANTA_E2E_PASSWORD=$PASSWORD
 REMVANTA_E2E_TOTP=$SECRET
 REMVANTA_E2E_PROXY_NAME=${BEHIND:+$PUBLIC_NAME}
+REMVANTA_E2E_OLD=${REMVANTA_E2E_OLD:-}
 VARS
 [ -n "$BEHIND" ] || sed -i.bak "s|^REMVANTA_E2E_URL=.*|REMVANTA_E2E_URL=http://localhost:$PORT|" "$WORK/env"
 
@@ -263,4 +273,4 @@ else
     set +a
     REMVANTA_E2E_WORK="$WORK" REMVANTA_SCREENSHOTS=${REMVANTA_E2E_SHOTS:+1} pnpm exec playwright test e2e/control.spec.ts --trace off
 fi
-echo "controlling a computer from the browser${BEHIND:+, behind $BEHIND with HTTPS}: passed"
+echo "controlling a computer from the browser${BEHIND:+, behind $BEHIND with HTTPS}${REMVANTA_E2E_OLD:+, with an older app}: passed"

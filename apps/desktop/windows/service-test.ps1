@@ -5,6 +5,7 @@
 #   pwsh apps\desktop\windows\service-test.ps1 install <line from the console>
 #   pwsh apps\desktop\windows\service-test.ps1 device        prints this PC's device id
 #   pwsh apps\desktop\windows\service-test.ps1 session       checks what the session left in the log
+#   pwsh apps\desktop\windows\service-test.ps1 shut          a desktop that is closed to the system is shown for 12 s during a session
 #   pwsh apps\desktop\windows\service-test.ps1 name <name>   the name the PC has on the server
 #   pwsh apps\desktop\windows\service-test.ps1 transfer <text> <file name>   the clipboard and the file that were sent
 #   pwsh apps\desktop\windows\service-test.ps1 status on|off  what the service tells the app
@@ -15,6 +16,12 @@
 #   pwsh apps\desktop\windows\service-test.ps1 yes            presses Yes in the question on the desktop
 #   pwsh apps\desktop\windows\service-test.ps1 asked          checks that the yes let the session in and no second question came
 #   pwsh apps\desktop\windows\service-test.ps1 olddirect|nodirect  an older version: direct connections on, and gone after its update
+#   pwsh apps\desktop\windows\service-test.ps1 window <colour>  a window of the test on the desktop, or its next colour; "close" ends it
+#   pwsh apps\desktop\windows\service-test.ps1 typed         the click and the keys a browser sent to that desktop
+#   pwsh apps\desktop\windows\service-test.ps1 swap          the text a browser sent is on the clipboard, and another one takes its place
+#   pwsh apps\desktop\windows\service-test.ps1 protected <program>  that program has Windows' protected screen up now
+#   pwsh apps\desktop\windows\service-test.ps1 refused       the administrator's question was answered with No
+#   pwsh apps\desktop\windows\service-test.ps1 captures      how often the capture of the screen began
 #   pwsh apps\desktop\windows\service-test.ps1 over           runs the installer of this folder over an older version
 #   pwsh apps\desktop\windows\service-test.ps1 updates <key>     broken versions and a good one offered to the service
 #   pwsh apps\desktop\windows\service-test.ps1 appupdates <key>  the same for the app, and an installer that cannot go on
@@ -23,7 +30,7 @@
 # The steps that look at the desktop use the GUI helper of the test PC (C:\tools\gui-helper)
 # and hold C:\work\_gui.lock from install to remove.
 param(
-    [Parameter(Mandatory, Position = 0)][ValidateSet('install', 'device', 'session', 'name', 'shot', 'known', 'transfer', 'browsed', 'status', 'switch', 'question', 'again', 'yes', 'asked', 'olddirect', 'nodirect', 'over', 'updates', 'appupdates', 'leave', 'remove')][string]$Step,
+    [Parameter(Mandatory, Position = 0)][ValidateSet('install', 'device', 'session', 'shut', 'name', 'shot', 'known', 'transfer', 'browsed', 'window', 'typed', 'swap', 'protected', 'refused', 'captures', 'status', 'switch', 'question', 'again', 'yes', 'asked', 'olddirect', 'nodirect', 'over', 'updates', 'appupdates', 'leave', 'remove')][string]$Step,
     [Parameter(Position = 1)][string]$Line = '',
     [Parameter(Position = 2)][string]$Name = ''
 )
@@ -140,6 +147,44 @@ switch ($Step) {
         Ok 'a click on the banner ended the session'
         if (Test-Path (Join-Path $state 'busy')) { Fail 'the note that holds updates back is still there' }
     }
+    'shut' {
+        $connected = { @((Get-Content $statusFile -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json).connected | Where-Object { $_ }).Count -gt 0 }
+        if (-not (Wait-For 30 $connected)) { Fail 'no session has begun' }
+        # A little longer than the banner needs to come up, and it must not be ended by that.
+        Start-Sleep 4
+        if (-not (& $connected)) { Fail 'the session ended before the other desktop was shown' }
+        # As a program of the person signed in does it. The list names nobody but the people signed in at the PC.
+        $said = Gui @'
+Add-Type -Namespace Remvanta -Name Desk -MemberDefinition @"
+[StructLayout(LayoutKind.Sequential)] public struct Attributes { public int Length; public IntPtr Descriptor; public int Inherit; }
+[DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW(string text, uint revision, out IntPtr descriptor, IntPtr size);
+[DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern IntPtr CreateDesktopW(string name, IntPtr a, IntPtr b, uint flags, uint access, ref Attributes attributes);
+[DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern IntPtr OpenDesktopW(string name, uint flags, bool inherit, uint access);
+[DllImport("user32.dll", SetLastError = true)] public static extern bool SwitchDesktop(IntPtr desktop);
+[DllImport("user32.dll")] public static extern bool CloseDesktop(IntPtr desktop);
+"@
+$list = [IntPtr]::Zero
+if (-not [Remvanta.Desk]::ConvertStringSecurityDescriptorToSecurityDescriptorW('D:(A;;GA;;;IU)', 1, [ref]$list, [IntPtr]::Zero)) { throw 'the list' }
+$attributes = [Remvanta.Desk+Attributes]::new()
+$attributes.Length = [Runtime.InteropServices.Marshal]::SizeOf($attributes)
+$attributes.Descriptor = $list
+$own = [Remvanta.Desk]::OpenDesktopW('Default', 0, $false, 0x100) # DESKTOP_SWITCHDESKTOP
+$other = [Remvanta.Desk]::CreateDesktopW('remvanta-test-shut', 0, 0, 0, 0x10000000, [ref]$attributes)
+if ($own -eq 0 -or $other -eq 0) { throw "the desktops: $own $other" }
+try {
+    if ([Remvanta.Desk]::SwitchDesktop($other)) { 'switched' }
+    Start-Sleep 12
+} finally {
+    if ([Remvanta.Desk]::SwitchDesktop($own)) { 'back' }
+    [void][Remvanta.Desk]::CloseDesktop($other)
+    [void][Remvanta.Desk]::CloseDesktop($own)
+}
+'@
+        if ("$said" -notmatch 'switched' -or "$said" -notmatch 'back') { Fail "the other desktop was not shown: $said" }
+        if ((Get-Content $log -Raw) -notmatch 'the banner cannot be shown on the desktop that is on screen, the sessions are ended') { Fail 'a desktop that is closed to the system was shown without a banner, and the session went on' }
+        if (-not (Wait-For 5 { -not (& $connected) })) { Fail 'the session is not ended' }
+        Ok 'a desktop on which no banner can stand ends the session'
+    }
     'known' {
         # For a picture only: this PC knows the test server by a name, so the picture shows
         # a name and not an address of the test network. One marked line in the hosts file;
@@ -206,6 +251,54 @@ switch ($Step) {
         if ($left) { Fail 'a worker for files stays after the session' }
         Ok 'a browser used the files as the person signed in here, and got nowhere that person may not go'
     }
+    'window' {
+        # 600 x 400 from 300, 200 on. It turns yellow when it is clicked and writes down where. It ends by itself after 10 minutes.
+        $colour = Join-Path (Resolve-Path $notes) 'window.txt'
+        if ($Line -eq 'close') { Remove-Item $colour, "$colour.clicked", "$colour.ps1" -ErrorAction SilentlyContinue; break }
+        $new = -not (Test-Path $colour)
+        Set-Content $colour $Line -NoNewline
+        if (-not $new) { break }
+        Set-Content "$colour.ps1" @'
+param([string]$file)
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+$form = [Windows.Forms.Form]@{ Text = 'Remvanta test window'; FormBorderStyle = 'None'; StartPosition = 'Manual'; Left = 300; Top = 200; Width = 600; Height = 400; TopMost = $true; ShowInTaskbar = $false }
+$script:was = ''
+$end = (Get-Date).AddMinutes(10)
+$timer = [Windows.Forms.Timer]@{ Interval = 100 }
+$timer.Add_Tick({
+    $now = Get-Content $file -Raw -ErrorAction SilentlyContinue
+    if (-not (Test-Path $file) -or (Get-Date) -gt $end) { $form.Close() }
+    elseif ($now -and $now -ne $script:was) { $script:was = $now; $form.BackColor = [Drawing.Color]::FromName($now) }
+})
+$form.Add_MouseClick({ param($from, $at) Set-Content "$file.clicked" "$($at.Button) $($at.X) $($at.Y)"; $form.BackColor = [Drawing.Color]::Yellow })
+$timer.Start()
+[Windows.Forms.Application]::Run($form)
+'@
+        Gui "Start-Process pwsh -WindowStyle Hidden -ArgumentList '-NoProfile', '-STA', '-File', '$colour.ps1', '$colour'" | Out-Null
+        Start-Sleep 3
+    }
+    'typed' {
+        $clicked = "$(Get-Content (Join-Path $notes 'window.txt.clicked') -ErrorAction SilentlyContinue)".Split(' ')
+        if ($clicked[0] -ne 'Left' -or [Math]::Abs($clicked[1] - 200) -gt 2 -or [Math]::Abs($clicked[2] - 250) -gt 2) { Fail "the click was not where it was made: $clicked" }
+        $typed = 'C:\Users\Public\remvanta-typed'
+        if (-not (Wait-For 10 { Test-Path $typed })) { Fail 'what was typed into the Run box did not run' }
+        Remove-Item $typed
+        Ok 'a click in the browser lands in the right place, and the Windows key and a typed line work there'
+    }
+    'swap' {
+        # Compared in the desktop itself: the way out of the GUI helper is not made for such letters.
+        $same = Gui '(Get-Clipboard -Raw) -ceq "through 443, $([char]0xfc)n$([char]0xef)code too"; Set-Clipboard "from that PC, $([char]0xfc) too"'
+        if ($same -ne 'True') { Fail 'the text the browser sent is not on the clipboard' }
+    }
+    'protected' {
+        if (-not (Get-Process $Line -ErrorAction SilentlyContinue)) { Fail "$Line does not run: this is not Windows' protected screen" }
+    }
+    'refused' {
+        if (Get-Process consent -ErrorAction SilentlyContinue) { Fail "the administrator's question is still up" }
+        if (Get-Process notepad -ErrorAction SilentlyContinue) { Fail 'a No to the question started the program' }
+        Ok "the administrator's question is seen in the browser, and its No arrives"
+    }
+    'captures' { @(Select-String -Path $log -Pattern 'screen capture: first picture').Count }
     'status' {
         $want = $Line -eq 'on'
         for ($i = 0; $i -lt 20; $i++) {
@@ -246,12 +339,15 @@ for ($i = 0; $i -lt 40; $i++) {
     }
     'yes' {
         # The question is Windows' own message on the desktop of the person signed in.
+        # It belongs to a part of Windows (csrss) whose buttons UI Automation does not always know how to press, so the
+        # button itself is told that it was pressed.
         $pressed = Gui @'
+Add-Type -Namespace Remvanta -Name Press -MemberDefinition '[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);'
 for ($i = 0; $i -lt 40; $i++) {
     $window = Get-GuiWindow -Title 'Remvanta' -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($window) {
         $yes = Find-GuiElement -Window $window -Name 'Yes' -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($yes) { Invoke-GuiElement $yes; 'pressed'; break }
+        if ($yes -and [Remvanta.Press]::PostMessage([IntPtr]$yes.Current.NativeWindowHandle, 0x00F5, 0, 0)) { 'pressed'; break } # BM_CLICK
     }
     Start-Sleep -Milliseconds 500
 }
@@ -410,6 +506,7 @@ if ("$window" -eq 'none') { 'none' } else { 'second' }
         Ok 'the PC is on no server any more, and its server was told'
     }
     'remove' {
+        Remove-Item (Join-Path $notes 'window.txt*') -ErrorAction SilentlyContinue # ends the test's window
         Stop-TestApp
         Remove-Item -Recurse -Force (Join-Path $notes 'feed') -ErrorAction SilentlyContinue
         $keys = @('device.hwkey' | ForEach-Object { Join-Path $state $_ } | Where-Object { Test-Path $_ } | ForEach-Object { (Get-Content $_ -Raw).Trim() })

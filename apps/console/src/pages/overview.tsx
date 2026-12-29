@@ -9,6 +9,10 @@ import { useState } from "react";
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
+/** How the sessions of now go. Only what there is. */
+export const ways = (s: Overview["sessions"]) => ([[s.direct, "direct"], [s.relay, "through the relay"], [s.server, "through the server"]] as const)
+  .filter(([n]) => n > 0).map(([n, how]) => `${n} ${how}`).join(", ");
+
 export function OverviewPage() {
   const { user, info, isAdmin } = useSession();
   const [adding, setAdding] = useState(false);
@@ -21,7 +25,7 @@ export function OverviewPage() {
     { label: "Online", value: o.devices.online, sub: o.devices.busy ? `${plural(o.devices.busy, "more is", "more are")} in a session` : "Ready for a session", to: seesDevices ? "/devices?status=ONLINE" : undefined },
     { label: "Offline", value: o.devices.offline, sub: "Not connected to this server", to: seesDevices ? "/devices?status=OFFLINE" : undefined },
     { label: "Active sessions", value: o.sessions.active, sub: o.sessions.waiting ? `${plural(o.sessions.waiting, "request", "requests")} waiting for approval`
-      : o.sessions.direct + o.sessions.relay ? `${o.sessions.direct} direct, ${o.sessions.relay} relayed` : "Nobody is connected", to: "/sessions" },
+      : ways(o.sessions) || "Nobody is connected", to: "/sessions" },
     { label: "Needs attention", value: o.devices.needs_permission, sub: o.devices.needs_permission ? "Screen permission is missing" : "No permission problems", to: seesDevices ? "/devices?status=NEEDS_PERMISSION" : undefined },
   ] : [];
 

@@ -1,14 +1,14 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { CHUNK, Files, MAX_FILE, join, localName, sorted } from "./files";
-import type { Channel, Folder, Transfer } from "./files";
+import type { Folder, Line, Transfer } from "./files";
 
 /** A channel that keeps what was sent. `full`: it has more waiting than it wants. */
 function setup() {
   const said: Record<string, unknown>[] = [];
   const bytes: ArrayBuffer[] = [];
-  const channel: Channel = {
-    readyState: "open", bufferedAmount: 0, bufferedAmountLowThreshold: 0, addEventListener: () => {},
+  const channel: Line & { bufferedAmount: number } = {
+    bufferedAmount: 0, most: 1 << 20,
     send: (data) => { if (typeof data === "string") said.push(JSON.parse(data) as Record<string, unknown>); else bytes.push(data); },
   };
   let list: Transfer[] = [];
@@ -27,6 +27,53 @@ const chunk = (id: number, seq: number, text: string) => {
 };
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 const settle = () => new Promise((r) => setTimeout(r, 20));
+
+it("a line that is cut fails what is on its way, and the next file goes again", async () => {
+  const { files, said, hear, now } = setup();
+  files.fetch("/a", "a", 5);
+  const look = files.list("/");
+  files.send(new File(["hello"], "b"));
+  files.cut();
+  expect(await look).toEqual({ error: "cut" });
+  expect(now().map((t) => [t.state, t.error])).toEqual([["failed", "cut"], ["failed", "cut"]]);
+  said.length = 0;
+  files.fetch("/c", "c", 1);
+  expect(said).toMatchObject([{ t: "fetch", path: "/c" }]);
+  hear({ t: "refused", id: said[0]!.id, code: "not_found" });
+  expect(now().at(-1)).toMatchObject({ name: "c", state: "failed", error: "not_found" });
+});
+
+it("a file waits while enough is on its way out, and goes on when it has left", async () => {
+  const { files, channel, said, bytes, hear } = setup();
+  files.send(new File([new Uint8Array(3 * CHUNK)], "big"));
+  channel.bufferedAmount = channel.most + 1;
+  hear({ t: "accept", id: said[0]!.id });
+  await settle();
+  expect(bytes).toHaveLength(0);
+  channel.bufferedAmount = channel.most / 4;
+  await settle();
+  await settle();
+  expect(bytes).toHaveLength(3);
+});
+
+it("looks at the line again after it waited for the computer's disk", async () => {
+  const { files, channel, said, bytes, hear } = setup();
+  const ahead = (4 * 1024 * 1024) / CHUNK;
+  files.send(new File([new Uint8Array((ahead + 2) * CHUNK)], "big"), "/tmp");
+  const { id } = said[0]!;
+  hear({ t: "accept", id });
+  await settle();
+  expect(bytes).toHaveLength(ahead);
+  // Something else filled the line while the file waited.
+  channel.bufferedAmount = channel.most + 1;
+  hear({ t: "got", id, bytes: 4 * 1024 * 1024 });
+  await settle();
+  expect(bytes).toHaveLength(ahead);
+  channel.bufferedAmount = 0;
+  await settle();
+  await settle();
+  expect(bytes).toHaveLength(ahead + 2);
+});
 
 describe("files from the computer", () => {
   it("puts a folder together from its messages", async () => {

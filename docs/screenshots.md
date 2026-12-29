@@ -1,13 +1,13 @@
 # Screenshots
 
-All pictures show version 0.13.0. First the real web page, running in the built image. The devices are simulated by a test tool.
+All pictures show version 0.14.0. First the real web page, running in the built image. The devices are simulated by a test tool.
 
 | | |
 |---|---|
 | ![The Devices page with five computers, their status and a Connect button each](../screenshots/web/03-devices.png) | ![Add device: the downloads, the address to type, and a computer that asks, with its code](../screenshots/web/04-add-device.png) |
-| ![Ready to be reached: what each computer still lacks](../screenshots/web/19-ready.png) | ![One device: its identity, permissions and recent sessions](../screenshots/web/05-device.png) |
+| ![Ready to be reached: what each computer still lacks](../screenshots/web/19-ready.png) | ![One device: its version and keys, what it still lacks to be used with nobody there, and its permissions](../screenshots/web/05-device.png) |
 | ![The Overview page: computers online and offline, open sessions and the server's health](../screenshots/web/02-overview.png) | ![The Sessions page with one connected session](../screenshots/web/06-sessions.png) |
-| ![The audit log](../screenshots/web/08-audit.png) | ![The Account page with passkeys and browsers](../screenshots/web/13-account.png) |
+| ![The audit log](../screenshots/web/08-audit.png) | ![The Account page: browsers, the password and the apps that are signed in](../screenshots/web/13-account.png) |
 | ![Settings: daily backups and the list of backup files](../screenshots/web/11-settings.png) | ![The Devices page in dark appearance](../screenshots/web/09-devices-dark.png) |
 
 For a server that several people use, Settings has **Show groups and users**. Then there are policies too:

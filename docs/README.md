@@ -4,6 +4,7 @@
 | --- | --- |
 | install the server | [Installing the server](guides/install.md) |
 | connect to a computer from a browser, or over the internet | [HTTPS with a reverse proxy](guides/https.md) |
+| know which ports to open, and which I can close | [Ports](guides/install.md#ports) |
 | add a computer | [Adding and using your computers](guides/computers.md) |
 | find out which computers can be reached, and what the others lack | [Ready to be reached](guides/computers.md#ready-to-be-reached) |
 | set my name and picture, or let the server send email | [Your name, your picture and email](guides/email-and-account.md) |

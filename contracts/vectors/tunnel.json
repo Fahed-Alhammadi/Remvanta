@@ -1,0 +1,64 @@
+{
+  "note": "Test keys only. Never use them for anything real. The keys and frames of a session's tunnel; see docs/security/peer-binding.md. The host signs the offer, the controller the answer. key_hex seals what that end sends. ECDSA signatures differ every time they are made, so check them by verifying, not by comparing.",
+  "session_id_hex": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+  "capabilities": [
+    "view",
+    "control",
+    "clipboard"
+  ],
+  "policy_revision": 7,
+  "grant_expiry_unix": 1800000000,
+  "n": 258,
+  "host": {
+    "device_id_hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+    "device_private_key_hex": "1112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f30",
+    "device_public_key_base64url": "BExjNuO4s953G2E6HHoXNINM1pwaT1_-yyQMY7wN2xV09olsXRTKROADd5HCMAMzJZpxuQHlJYV10QfluKxItCQ",
+    "nonce_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+    "tunnel_private_key_hex": "5152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f70",
+    "tunnel_public_key_base64url": "BL5Xe1szuMPc-oGFhZPYSTggPni6EPh_t1N27qk31Vkq9SvcZBxDreqeNC_8b9v-XIY8n27TBHGZmh0B7PVAZb4",
+    "message_hex": "0000001a72656d76616e74612f74756e6e656c2d62696e64696e672f7631000000056f6666657200000010c0c1c2c3c4c5c6c7c8c9cacbcccdcecf00000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf00000010b0b1b2b3b4b5b6b7b8b9babbbcbdbebf00000020b622dae0985745b2cd6dd17721565100fb689ee522db8740134b15141ab31bfb00000008000000000000000700000008000000006b49d20000000004000001020000004104be577b5b33b8c3dcfa81858593d84938203e78ba10f87fb75376eea937d5592af52bdc641c43adea9e342ffc6fdbfe5c863c9f6ed30471999a1d01ecf54065be00000000000000200102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2000000020d0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeef",
+    "signature_base64url": "Rm7pFyQwuZYKRnnKGbw8NjhLXPioesqB2dw8I13gJn4LAAydYthoGxvCIenIVZ4YpCaKvuylCd0aq_dkKpnc5g",
+    "key_hex": "29ee6c5eb40724b6ac21b12e66738453c6488d460ada6816093052a881bf6ae2",
+    "frames": [
+      {
+        "kind": 2,
+        "counter": 0,
+        "data_hex": "017b2274223a226f6b222c226279746573223a357d",
+        "frame_hex": "020000000000000000a07c3416725ffd6c65c92c21a086e41f5fecd842062e1a9531e7708653a90b299fd46d1e4d"
+      },
+      {
+        "kind": 5,
+        "counter": 1,
+        "data_hex": "03000000010000000165666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c",
+        "frame_hex": "0500000000000000015b279917d2ae4c3d3ed010abfd8772425cc0cb4dd0e010e71a79b63b5dfec2467b600b7811085aa2b8718560ec91e837552e4a72af624cb1df09522e51fddb3f23"
+      }
+    ]
+  },
+  "controller": {
+    "device_id_hex": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+    "device_private_key_hex": "3132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f50",
+    "device_public_key_base64url": "BAx_zDIcdxGSA9vnmGSQfk8KAZF3id6i1HMVMaUqIuK6wXZtIeRhfXL7vvh9bt8tj4C1JpVuPCwXAfFrfzEVAMY",
+    "nonce_hex": "d0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeef",
+    "tunnel_private_key_hex": "7172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f90",
+    "tunnel_public_key_base64url": "BIq1R8YOMcADIRXIld3u1tgxm12mLkqS3tHfA6h5sZDNxQGq-hDD0s9FZsbFNme5Ym0S6X7SKc6QuMopoGQn3Vg",
+    "message_hex": "0000001a72656d76616e74612f74756e6e656c2d62696e64696e672f763100000006616e7377657200000010c0c1c2c3c4c5c6c7c8c9cacbcccdcecf00000010b0b1b2b3b4b5b6b7b8b9babbbcbdbebf00000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf00000020b622dae0985745b2cd6dd17721565100fb689ee522db8740134b15141ab31bfb00000008000000000000000700000008000000006b49d200000000040000010200000041048ab547c60e31c0032115c895ddeed6d8319b5da62e4a92ded1df03a879b190cdc501aafa10c3d2cf4566c6c53667b9626d12e97ed229ce90b8ca29a06427dd580000004104be577b5b33b8c3dcfa81858593d84938203e78ba10f87fb75376eea937d5592af52bdc641c43adea9e342ffc6fdbfe5c863c9f6ed30471999a1d01ecf54065be00000020d0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeef000000200102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+    "signature_base64url": "qnzksm43BWRv09nx5l6Jr59tzN8xNRgFn5BVIgioYK1xZQVtX2CNDm_V2ZaA3Ewk_5NCRYhIvI5v3mv_uPeANQ",
+    "key_hex": "39d562937ece2abf4402f204523dbca8e58991c714c166808feb53cf5f2ec15a",
+    "frames": [
+      {
+        "kind": 1,
+        "counter": 0,
+        "data_hex": "7b2274223a2270617468222c22746f223a2274756e6e656c227d",
+        "frame_hex": "01000000000000000015c48a4970bcc67da368355f68497714111a8e1a23e7767d6d24dd0ae367ade5f2ebd8ddc8d280679c20"
+      },
+      {
+        "kind": 1,
+        "counter": 1,
+        "data_hex": "7b2274223a226b6579227d",
+        "frame_hex": "01000000000000000153d69b4ad0840bcd18c1281e50c2bcdf738da848e6a8d93518f414"
+      }
+    ]
+  },
+  "shared_secret_hex": "a6e988cac07bb892aeb8e8382a49f2e3198e22b458808ce5c03f6c3928170e8c",
+  "salt_hex": "4fb6f4c0c8b570e51003549e452a2179c2c854f24b39b023c5c7d1b514e03764"
+}

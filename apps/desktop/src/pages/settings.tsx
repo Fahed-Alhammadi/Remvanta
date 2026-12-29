@@ -5,7 +5,7 @@ import type { AppInfo } from "../bridge";
 import { busy, sentence } from "../desk";
 import { hasNotices, license, news, notices } from "../legal";
 import { Confirm, mainPage, Switch, thisComputer } from "../ui";
-import { aboutSections, canRemove, changelog, quitText, removeText, updateView, updateHint } from "./settings-logic";
+import { aboutSections, canRemove, changelog, pieces, quitText, removeText, updateView, updateHint } from "./settings-logic";
 
 type Page = "" | "about" | "news" | "license" | "notices";
 
@@ -30,9 +30,10 @@ function Notices({ onBack }: { onBack: () => void }) {
   return <Text title="Third-party licenses" text={text} onBack={onBack} />;
 }
 
-/** Bold between two pairs of stars; everything else as it is. */
 function Line({ text }: { text: string }) {
-  return <>{text.split("**").map((part, index) => (index % 2 ? <strong key={index}>{part}</strong> : part))}</>;
+  return <>{pieces(text).map((piece, index) => (piece.bold ? <strong key={index}>{piece.text}</strong>
+    : piece.guide ? <button key={index} className="link" onClick={() => openLink(piece.guide!)}>{piece.text}<span className="sr-only">, opens in your browser</span></button>
+    : piece.text))}</>;
 }
 
 function News({ onBack }: { onBack: () => void }) {

@@ -164,6 +164,9 @@ jobs:
           rustup toolchain install stable --profile minimal; rustup default stable
           cargo install cargo-about --version 0.9.3 --locked --features cli
           if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) { choco install nsis -y --no-progress; Add-Content $env:GITHUB_PATH 'C:\Program Files (x86)\NSIS' }
+      - name: nasm (for the video encoder)
+        shell: pwsh
+        run: ./scripts/ci-nasm.ps1
       - name: Build the app and its installer
         shell: pwsh
         run: ./apps/desktop/build.ps1 -Configuration Release -Installer
@@ -198,6 +201,7 @@ jobs:
       - name: Tools
         run: |
           rustup toolchain install stable --profile minimal && rustup default stable
+          command -v cmake || brew install cmake # for the sound encoder
           cargo install cargo-about --version 0.9.3 --locked --features cli
           npm install -g "pnpm@$(sed -n 's/.*"packageManager": *"pnpm@\([^"]*\)".*/\1/p' apps/desktop/package.json)"
       - name: Signing certificate, in a keychain made for this job
