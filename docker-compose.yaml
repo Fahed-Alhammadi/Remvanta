@@ -5,10 +5,12 @@ services:
     restart: unless-stopped
     ports:
       - "8080:8080"                      # behind a reverse proxy on this host: "127.0.0.1:8080:8080"
-      - "3478:3478/udp"                  # helps the browser and a computer find each other, and relays
-      - "3478:3478/tcp"
-      - "49160-49179:49160-49179/udp"    # relay traffic: one port per relayed connection
-      # - "5349:5349/tcp"                # relay over TLS, for networks that only let TLS out (needs the /certs line below)
+      # No other port is needed. Those below help the browser and a computer to connect without the server
+      # in between, which is better on a slow line. Apps older than 0.14.0 and a few browsers need 3478.
+      # - "3478:3478/udp"                # helps the two find each other, and relays
+      # - "3478:3478/tcp"
+      # - "49160-49179:49160-49179/udp"  # relay traffic, only if some sessions still find no way with 3478
+      # - "5349:5349/tcp"                # relay over TLS, beside 3478 (needs the /certs line below)
     env_file: .env
     volumes:
       - remvanta-data:/data              # database and generated keys: back this up
