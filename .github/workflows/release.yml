@@ -30,12 +30,12 @@ concurrency:
 
 jobs:
   check:
-    name: The tag, the version and the changelog agree, and CI passed
+    name: The tag, the version and the changelog agree, and the full test passed
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
-      actions: read # whether CI passed
+      actions: read # whether the full test passed
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -48,10 +48,11 @@ jobs:
           TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}
         run: scripts/release.sh open
-      - name: CI passed with these files, and skipped nothing
+      - name: The full test passed for this commit
         env:
+          TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}
-        run: scripts/ci-plan.sh --release
+        run: scripts/release.sh tested "$GITHUB_SHA"
       - id: version
         run: |
           version="${GITHUB_REF_NAME#v}"

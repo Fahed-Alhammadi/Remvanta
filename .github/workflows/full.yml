@@ -1,0 +1,29 @@
+name: Full test
+
+# Everything, on all systems. Once before a release, by hand: gh workflow run full.yml --ref main
+# release.yml refuses to build a commit without it.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: full-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    uses: ./.github/workflows/checks.yml
+  server:
+    uses: ./.github/workflows/server.yml
+  apps:
+    uses: ./.github/workflows/apps.yml
+  sessions:
+    uses: ./.github/workflows/sessions.yml
+  audit:
+    permissions:
+      contents: read
+      issues: write # asked for by its weekly run, not used here
+    uses: ./.github/workflows/audit.yml

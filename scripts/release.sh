@@ -5,6 +5,7 @@
 #   scripts/release.sh sums <folder>                   prints the SHA-256 of each file; refuses when one is missing or too many
 #   scripts/release.sh same <folder> <checked>         the folder holds exactly the files named in <checked>/sums.txt
 #   scripts/release.sh apps <folder> <checked>         the same for the apps alone: the folder has no latest.json
+#   scripts/release.sh tested <commit>                 refuses unless the full test (full.yml) passed for it, with every job
 #   scripts/release.sh open                            refuses when TAG is published, or its image has the version's name already
 #   scripts/release.sh draft <folder> <notes>          makes the draft of TAG, in the place of an older draft of it
 #   scripts/release.sh fetch <folder>                  downloads the files of TAG, from the draft or the published release
@@ -95,6 +96,24 @@ still_open() {
   named="$(digest_of "$IMAGE:$VERSION")" || exit 1
   [ "$named" = none ] || refuse "publishing $TAG has begun: its image has the name $VERSION. Start publish.yml again, not this run."
   echo "Nothing of $VERSION is published."
+}
+
+tested() { # COMMIT
+  local runs run jobs
+  [[ "$1" =~ ^[0-9a-f]{40}$ ]] || refuse "this is no commit: $1"
+  runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/full.yml/runs?head_sha=$1&status=success&per_page=100" --jq '.workflow_runs[].id')" \
+    || refuse "GitHub does not say whether the full test passed"
+  while read -r run; do
+    [[ "$run" =~ ^[0-9]+$ ]] || continue
+    # A run can be green with a job that was skipped. A skipped test is no test.
+    jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" \
+      --jq '"\(.total_count) \([.jobs[] | select(.conclusion == "success")] | length)"')" || refuse "GitHub does not say which jobs of run $run passed"
+    if [[ "$jobs" =~ ^[1-9][0-9]*\ [0-9]+$ ]] && [ "${jobs% *}" = "${jobs#* }" ]; then
+      echo "The full test passed: run $run."
+      return
+    fi
+  done <<<"$runs"
+  refuse "the full test has not passed for $1. Start it (gh workflow run full.yml --ref main), wait for green, then run this again"
 }
 
 draft() { # FOLDER NOTES
@@ -267,7 +286,7 @@ look() { # CHECKED
 
 step="${1:-}"
 case "$step $#" in
-  "sums 2" | "same 3" | "passed 1" | "draft 3" | "fetch 2" | "before 2" | "published 2" | "publish 2" | "look 2") "$@" ;;
+  "sums 2" | "same 3" | "tested 2" | "passed 1" | "draft 3" | "fetch 2" | "before 2" | "published 2" | "publish 2" | "look 2") "$@" ;;
   "apps 3") same "$2" "$3" apps ;;
   "open 1") still_open ;;
   "image 2") checked_image "$2" ;;
