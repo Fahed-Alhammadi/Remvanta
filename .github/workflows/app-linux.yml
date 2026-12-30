@@ -44,10 +44,30 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # A pull request takes the libraries that the last full test built, and builds only our own code. The full test
+      # and a release never do: they build everything from nothing.
+      - name: Built libraries
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: /home/runner/built
+          key: core-${{ hashFiles('core/Cargo.lock', 'core/build.Dockerfile') }}-none
+          restore-keys: |
+            core-${{ hashFiles('core/Cargo.lock', 'core/build.Dockerfile') }}-
+            core-
+      - run: mkdir -p /home/runner/built && docker volume create -o type=none -o o=bind -o device=/home/runner/built remvanta-linux-target
       - run: REMVANTA_BUILD_JOBS=4 sh scripts/test-core-in-docker.sh
+      - name: Leave the built libraries for the next pull requests
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: docker run --rm -v remvanta-linux-target:/target alpine sh -c "rm -rf /target/debug/incremental && chown -R $(id -u):$(id -g) /target" && du -sh /home/runner/built
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        with:
+          path: /home/runner/built
+          key: core-${{ hashFiles('core/Cargo.lock', 'core/build.Dockerfile') }}-${{ github.run_id }}
 
   desktop-app:
-    name: Desktop app on Linux (build and tests; before a release also end to end)
+    name: Desktop app on Linux (build and tests; in the full test also end to end)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -58,24 +78,44 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
+      # A pull request takes the libraries that the last full test built, and builds only our own code. The full test
+      # and a release never do: they build everything from nothing.
+      - name: Built libraries
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: /home/runner/built
+          key: app-${{ hashFiles('apps/desktop/src-tauri/Cargo.lock', 'apps/desktop/build.Dockerfile') }}-none
+          restore-keys: |
+            app-${{ hashFiles('apps/desktop/src-tauri/Cargo.lock', 'apps/desktop/build.Dockerfile') }}-
+            app-
+      - run: mkdir -p /home/runner/built && docker volume create -o type=none -o o=bind -o device=/home/runner/built remvanta-desktop-target
       - name: Formatter, clippy, Rust and page tests, and a build, in the build image
         run: REMVANTA_BUILD_JOBS=4 apps/desktop/build.sh check
-      # From here on only in the full run before a release.
+      - name: Leave the built libraries for the next pull requests
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: docker run --rm -v remvanta-desktop-target:/target alpine sh -c "rm -rf /target/debug/incremental && chown -R $(id -u):$(id -g) /target" && du -sh /home/runner/built
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        with:
+          path: /home/runner/built
+          key: app-${{ hashFiles('apps/desktop/src-tauri/Cargo.lock', 'apps/desktop/build.Dockerfile') }}-${{ github.run_id }}
+      # From here on only in the full test.
       - name: Build the server image
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name != 'pull_request'
         run: docker build -t remvanta:ci .
       - name: Build the test agent (the other computer in the test)
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name != 'pull_request'
         run: REMVANTA_BUILD_JOBS=4 core/build.sh
       - name: The app on a virtual screen, against the server and another computer
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name != 'pull_request'
         run: sh scripts/e2e-desktop.sh remvanta:ci
       - name: The icon and its panel, with a stand-in for the tray of KDE and GNOME
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name != 'pull_request'
         run: sh scripts/e2e-tray.sh
       - name: The Linux system service on a screen started as a display manager starts one
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name != 'pull_request'
         run: sh scripts/e2e-linux-service.sh remvanta:ci
       - name: The AppImage on a machine without WebKitGTK, and a whole update, with a key made for this run
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name != 'pull_request'
         run: REMVANTA_BUILD_JOBS=4 sh scripts/e2e-appimage.sh
