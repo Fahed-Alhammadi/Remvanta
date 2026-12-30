@@ -5,137 +5,148 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Remvanta: self-hosted remote desktop for your own computers</title>
 <meta name="description" content="Remvanta is a self-hosted remote desktop system. You run the server, add your computers once, and use them from any browser. A preview for testing.">
-<meta name="color-scheme" content="light dark">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#EAF1FC">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#090E1C">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<style>
-  :root {
-    --canvas: #F5F6F8; --surface: #FFFFFF; --alt: #EFF1F4; --line: #DCE0E5;
-    --text: #171B22; --muted: #4B5563; --action: #171B22; --action-text: #FFFFFF;
-    --focus: #2563EB; --warning: #92400E; --warning-bg: #FFF4D9;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --canvas: #14171C; --surface: #1B1F26; --alt: #222831; --line: #353C45;
-      --text: #F3F4F6; --muted: #B4BDC9; --action: #F3F4F6; --action-text: #171B22;
-      --focus: #82B1FF; --warning: #FCD34D; --warning-bg: #42321B;
-    }
-  }
-  * { box-sizing: border-box; }
-  html { scroll-behavior: smooth; }
-  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
-  body {
-    margin: 0; background: var(--canvas); color: var(--text);
-    font: 16px/1.6 Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
-    -webkit-font-smoothing: antialiased;
-  }
-  a { color: inherit; }
-  a:focus-visible, .button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
-  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
-  header.top { border-bottom: 1px solid var(--line); background: var(--surface); }
-  header.top .wrap { display: flex; align-items: center; gap: 24px; height: 64px; }
-  .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 18px; text-decoration: none; }
-  .brand img { width: 28px; height: 28px; border-radius: 7px; }
-  nav { margin-left: auto; display: flex; gap: 20px; font-size: 14px; }
-  nav a { text-decoration: none; color: var(--muted); }
-  nav a:hover { color: var(--text); }
-  .hero { padding-top: 72px; padding-bottom: 40px; }
-  .status {
-    display: inline-block; padding: 4px 12px; border-radius: 999px; font-size: 13px; font-weight: 500;
-    background: var(--warning-bg); color: var(--warning);
-  }
-  h1 { font-size: clamp(34px, 6vw, 56px); line-height: 1.08; letter-spacing: -0.02em; margin: 20px 0 16px; max-width: 15ch; }
-  .lead { font-size: 19px; color: var(--muted); max-width: 58ch; margin: 0 0 28px; }
-  .actions { display: flex; flex-wrap: wrap; gap: 12px; }
-  .button {
-    display: inline-flex; align-items: center; height: 44px; padding: 0 18px; border-radius: 8px;
-    font-weight: 500; font-size: 15px; text-decoration: none; border: 1px solid var(--line);
-  }
-  .button.primary { background: var(--action); color: var(--action-text); border-color: var(--action); }
-  figure { margin: 48px 0 0; }
-  figure img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 12px; }
-  figcaption { font-size: 13px; color: var(--muted); margin-top: 10px; }
-  section { padding: 64px 0; border-top: 1px solid var(--line); }
-  h2 { font-size: 28px; line-height: 1.25; letter-spacing: -0.01em; margin: 0 0 8px; }
-  .sub { color: var(--muted); margin: 0 0 32px; max-width: 62ch; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
-  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
-  .card h3 { font-size: 17px; margin: 0 0 6px; }
-  .card p { margin: 0; color: var(--muted); font-size: 15px; }
-  ol.steps { counter-reset: step; list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
-  ol.steps li { counter-increment: step; display: grid; grid-template-columns: 36px 1fr; gap: 12px; align-items: start; }
-  ol.steps li::before {
-    content: counter(step); width: 28px; height: 28px; border-radius: 999px; background: var(--alt);
-    display: grid; place-items: center; font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums;
-  }
-  .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 24px; align-items: start; }
-  table { width: 100%; border-collapse: collapse; font-size: 15px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
-  th, td { text-align: left; padding: 12px 16px; border-bottom: 1px solid var(--line); vertical-align: top; }
-  th { font-size: 13px; font-weight: 500; color: var(--muted); background: var(--alt); }
-  tr:last-child td { border-bottom: 0; }
-  .table-scroll { overflow-x: auto; }
-  footer { border-top: 1px solid var(--line); padding: 32px 0; color: var(--muted); font-size: 14px; }
-  footer .wrap { display: flex; flex-wrap: wrap; gap: 16px; justify-content: space-between; }
-  @media (max-width: 600px) { nav a.hide-small { display: none; } .hero { padding-top: 48px; } }
-</style>
+<link rel="stylesheet" href="style.css?v=1">
+<script src="theme.js?v=1"></script>
+<link rel="canonical" href="https://fahed-alhammadi.github.io/Remvanta/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Remvanta: your devices, anywhere">
+<meta property="og:description" content="Remote desktop you host yourself. Your own computers, from any browser, through a server you run.">
+<meta property="og:url" content="https://fahed-alhammadi.github.io/Remvanta/">
+<meta property="og:image" content="https://fahed-alhammadi.github.io/Remvanta/preview.jpg">
+<meta name="twitter:card" content="summary_large_image">
 </head>
 <body>
-<header class="top">
-  <div class="wrap">
-    <a class="brand" href="./"><img src="favicon.svg" alt=""> Remvanta</a>
-    <nav aria-label="Main">
-      <a href="#how" class="hide-small">How it works</a>
-      <a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/docs/README.md" class="hide-small">Guides</a>
-      <a href="#status">Status</a>
-      <a href="privacy.html" class="hide-small">Privacy</a>
-      <a href="https://github.com/Fahed-Alhammadi/Remvanta">GitHub</a>
-    </nav>
-  </div>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+  <symbol id="i-browser" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M6.5 6.5h.01M9.5 6.5h.01"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/><path d="M8 7.5h.01M8 16.5h.01"/></symbol>
+  <symbol id="i-screen" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12.5" rx="2.5"/><path d="M9 20.5h6M12 16.5v4"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2Z"/></symbol>
+  <symbol id="i-people" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 19.5c.6-3.6 3-5.5 6.5-5.5s5.9 1.9 6.5 5.5M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.3c2 .8 3.2 2.5 3.5 5.2"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="4.5"/><path d="M12 8.5v7M8.5 12h7"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><rect x="5" y="4.5" width="14" height="16" rx="2.5"/><path d="M9.5 3h5v3h-5zM9 11h6M9 15h4"/></symbol>
+  <symbol id="i-door" viewBox="0 0 24 24"><path d="M12 3.5 5 6v5.5c0 4.3 2.8 7.5 7 9 4.2-1.5 7-4.7 7-9V6Z"/><path d="m9 12 2.2 2.2L15.2 10"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.8"/></symbol>
+  <symbol id="i-port" viewBox="0 0 24 24"><path d="M4 12h16M14 6l6 6-6 6"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></symbol>
+  <symbol id="i-tag" viewBox="0 0 24 24"><path d="M4 4h7.5L20 12.5 12.5 20 4 11.5Z"/><path d="M8 8h.01"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="i-cross" viewBox="0 0 24 24"><path d="M7 7l10 10M17 7 7 17"/></symbol>
+  <symbol id="i-windows" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/></symbol>
+  <symbol id="i-laptop" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="10" rx="2"/><path d="M2.5 19h19"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="m7.5 9.5 3 2.5-3 2.5M13 15h3.5"/></symbol>
+</svg>
+<a class="skip" href="#main">To the text</a>
+<header class="top wrap">
+  <a class="brand" href="./"><img src="favicon.svg" width="32" height="32" alt=""> Remvanta</a>
+  <nav aria-label="Main">
+    <a href="#how">How it works</a>
+    <a href="#features">Features</a>
+    <a href="#guides">Guides</a>
+    <a href="#status">Status</a>
+    <a class="keep" href="https://github.com/Fahed-Alhammadi/Remvanta">GitHub</a>
+  </nav>
+  <button class="round theme" type="button" aria-label="Change to dark"><svg class="icon moon" aria-hidden="true"><use href="#i-moon"/></svg><svg class="icon sun" aria-hidden="true"><use href="#i-sun"/></svg></button>
 </header>
 
-<main>
+<main id="main">
   <div class="wrap hero">
-    <span class="status">0.16.0. A preview for testing.</span>
-    <h1>Your devices. Anywhere.</h1>
+    <a class="preview" href="#status">0.16.0. A preview for testing.</a>
+    <h1>Your devices.<br>Anywhere.</h1>
     <p class="lead">Remvanta is remote desktop you host yourself. Run one small server, install a small app on each computer once, and use your computers from any browser, with nobody sitting there.</p>
     <div class="actions">
-      <a class="button primary" href="https://github.com/Fahed-Alhammadi/Remvanta/releases/latest">Download the app</a>
-      <a class="button" href="https://github.com/Fahed-Alhammadi/Remvanta#quick-start">Install the server</a>
+      <a class="btn main" href="https://github.com/Fahed-Alhammadi/Remvanta#quick-start">Install the server</a>
+      <a class="btn" href="https://github.com/Fahed-Alhammadi/Remvanta/releases/latest">Download the app</a>
     </div>
     <figure>
-      <img src="screenshots/console-overview.png" width="1728" height="1080" alt="The window of a computer called Den PC in the browser, with a bar for files, clipboard, keys, sound and full screen. The screen is a drawn test picture">
-      <figcaption>The real web page, running in the server image. The computers shown are simulated.</figcaption>
+      <div class="stage">
+        <img class="list light-only" src="screenshots/devices-light.jpg" width="1728" height="1080" alt="The Devices page: five computers with their system, group and status, and a Connect button beside each one that can be reached">
+        <img class="list dark-only" src="screenshots/devices-dark.jpg" width="1728" height="1080" alt="The Devices page in dark colours: four computers with their system, group and status, and a Connect button beside each">
+        <img class="window" src="screenshots/session.jpg" width="1728" height="1080" alt="The window of a computer called Den PC, with a bar for files, clipboard, keys, sound and full screen. The screen is a drawn test picture">
+      </div>
+      <figcaption>The real web page. The computers shown are simulated, and the screen is a drawn test picture.</figcaption>
     </figure>
   </div>
 
-  <section>
+  <section id="how">
     <div class="wrap">
-      <h2>Yours, and never quiet</h2>
-      <p class="sub">Remote control is powerful. You decide who gets in, and the computer always shows that someone is there.</p>
-      <div class="grid">
-        <div class="card"><h3>You run it</h3><p>One Docker container on your own server. Invite other people with a link, and take their access away again. Nothing reports to a vendor.</p></div>
-        <div class="card"><h3>From any browser</h3><p>Screen, mouse, keyboard, clipboard text, files and sound, each computer in a window of its own. Nothing to install where you sit.</p></div>
-        <div class="card"><h3>Add a computer once</h3><p>Type your server's address in the app. The computer asks, both screens show the same code, and you accept it, also from your phone.</p></div>
-        <div class="card"><h3>Nobody has to be there</h3><p>After that the computer lets you in with nobody to click "Yes". A switch on the computer itself decides, and with it off the person there is asked first.</p></div>
-        <div class="card"><h3>Always visible</h3><p>A banner stays on the computer's screen for the whole session. One click there ends it.</p></div>
-        <div class="card"><h3>No open port on your computers</h3><p>They only call out to your server, and there is no password on them that lets somebody in from far.</p></div>
-        <div class="card"><h3>One port is enough</h3><p>Port 443 at your reverse proxy. When the browser and the computer cannot reach each other, the whole session goes that way.</p></div>
-        <div class="card"><h3>Encrypted between the two sides</h3><p>Your server never sees the screen, also when the session goes through it. With nobody there, the computer trusts your server about who is asking.</p></div>
-        <div class="card"><h3>Honest labels</h3><p>Each session says which way it goes: direct, through the relay, or through the server. A computer whose code nobody compared says "Not yet verified".</p></div>
+      <h2>Your server brings the two together</h2>
+      <p class="sub">When the browser and the computer can reach each other, the screen goes straight between them. When they cannot, your server passes on what it cannot read.</p>
+      <div class="how">
+        <div class="panel ways" data-way="direct">
+          <div class="switch" role="group" aria-label="The way a session goes">
+            <button type="button" data-way="direct" aria-pressed="true">Direct</button>
+            <button type="button" data-way="server" aria-pressed="false">Through the server</button>
+          </div>
+          <div class="map">
+            <svg class="lines" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+              <line class="through" x1="17" y1="78" x2="50" y2="20"/><line class="through" x1="50" y1="20" x2="83" y2="78"/><line class="direct" x1="17" y1="78" x2="83" y2="78"/>
+              <line class="run through" x1="17" y1="78" x2="50" y2="20"/><line class="run through" x1="50" y1="20" x2="83" y2="78"/><line class="run direct" x1="17" y1="78" x2="83" y2="78"/>
+            </svg>
+            <div class="node" style="left:50%;top:20%"><span class="tile blue"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg></span><b>Your server</b><small>port 443</small></div>
+            <div class="node" style="left:17%;top:78%"><span class="tile indigo"><svg class="icon" aria-hidden="true"><use href="#i-browser"/></svg></span><b>You</b><small>any browser</small></div>
+            <div class="node" style="left:83%;top:78%"><span class="tile slate"><svg class="icon" aria-hidden="true"><use href="#i-screen"/></svg></span><b>Your computer</b><small>with the app</small></div>
+          </div>
+          <div class="says" aria-live="polite">
+            <p data-says="direct">The screen, mouse, keys and files go straight between the two, encrypted. Your server brought them together.</p>
+            <p data-says="server">Everything goes through port 443 of your server, sealed between the browser and the computer.</p>
+          </div>
+        </div>
+        <ol class="panel steps">
+          <li>Your computers connect outward to your server and stay connected.</li>
+          <li>You open your server's web page, sign in with a second step and choose a computer. Nobody there is asked, as long as the computer's own switch allows that.</li>
+          <li>The session begins through your server at once, sealed between the browser and the computer.</li>
+          <li>When the two can reach each other, it moves to a direct connection. When not, it stays with the server.</li>
+        </ol>
       </div>
     </div>
   </section>
 
-  <section id="how">
+  <section id="features">
     <div class="wrap">
-      <div>
-        <h2>How it works</h2>
-        <p class="sub">The server brings the two together. When it has to carry a session, it cannot read it.</p>
-        <ol class="steps">
-          <li><span>Your computers connect outward to your server and stay connected.</span></li>
-          <li><span>You open your server's web page, sign in with a second step and choose a computer. Nobody there is asked, as long as the computer's own switch allows that.</span></li>
-          <li><span>The session begins through your server at once, sealed between the browser and the computer.</span></li>
-          <li><span>When the two can reach each other, it moves to a direct connection. When not, it stays with the server, on port 443.</span></li>
-        </ol>
+      <h2>You decide who gets in, and it always shows</h2>
+      <p class="sub">One Docker container on your own machine, and one small app on each computer. Nothing reports to a vendor.</p>
+      <div class="shows">
+        <article class="panel show wide">
+          <div class="words"><span class="tile cyan"><svg class="icon" aria-hidden="true"><use href="#i-people"/></svg></span><h3>Invite people, and take their access away again</h3>
+            <p>Send a private link yourself, or let your server email it. Change a role, make a new link when one is lost, or delete the account. Groups say which computers each person can use, and for what.</p></div>
+          <div class="frame"><img src="screenshots/users.jpg" width="1710" height="705" loading="lazy" alt="The Users page: three people with their role and status, and a menu with New invitation link and Delete user"></div>
+        </article>
+        <article class="panel show">
+          <div class="words"><span class="tile blue"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></span><h3>Add a computer once</h3>
+            <p>Type your server's address in the app. Both screens show the same code, and you accept it, also from your phone.</p></div>
+          <div class="frame"><img class="end" src="screenshots/accept.jpg" width="900" height="600" loading="lazy" alt="The app waits to be accepted and shows a code. The web page shows the computer that asks with the same code, and the buttons Reject and Accept"></div>
+        </article>
+        <article class="panel show">
+          <div class="words"><span class="tile amber"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg></span><h3>Its screen, its sound and its files</h3>
+            <p>Mouse, keyboard, clipboard text and sound from any browser, each computer in a window of its own. Drop files or whole folders on its screen, or look through its disk.</p></div>
+          <div class="frame"><img src="screenshots/files.jpg" width="900" height="600" loading="lazy" alt="The files of a computer beside its screen, with a Download button for each and the buttons Send files and Send a folder"></div>
+        </article>
+      </div>
+      <div class="facts">
+        <div class="panel fact"><span class="tile blue"><svg class="icon" aria-hidden="true"><use href="#i-clock"/></svg></span><h3>Nobody has to be there</h3><p>After you accepted a computer, it lets you in with nobody to click "Yes". A switch on the computer itself decides, and with it off the person there is asked first.</p></div>
+        <div class="panel fact"><span class="tile rose"><svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg></span><h3>Always visible</h3><p>A banner stays on the computer's screen for the whole session. One click there ends it.</p></div>
+        <div class="panel fact"><span class="tile green"><svg class="icon" aria-hidden="true"><use href="#i-lock"/></svg></span><h3>Encrypted between the two sides</h3><p>Your server never sees the screen, also when the session goes through it. With nobody there, the computer trusts your server about who is asking.</p></div>
+        <div class="panel fact"><span class="tile indigo"><svg class="icon" aria-hidden="true"><use href="#i-door"/></svg></span><h3>No open port on your computers</h3><p>They only call out to your server, and there is no password on them that lets somebody in from far.</p></div>
+        <div class="panel fact"><span class="tile cyan"><svg class="icon" aria-hidden="true"><use href="#i-port"/></svg></span><h3>One port is enough</h3><p>Port 443 at your reverse proxy. When the browser and the computer cannot reach each other, the whole session goes that way.</p></div>
+        <div class="panel fact"><span class="tile amber"><svg class="icon" aria-hidden="true"><use href="#i-tag"/></svg></span><h3>Honest labels</h3><p>Each session says which way it goes: direct, through the relay, or through the server. A computer whose code nobody compared says "Not yet verified".</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="get">
+    <div class="wrap">
+      <h2>Get it</h2>
+      <p class="sub">The server comes first. Its web page then gives you the app for each computer, and the address to type there.</p>
+      <div class="get">
+        <a class="panel" href="https://github.com/Fahed-Alhammadi/Remvanta#quick-start"><span class="tile blue"><svg class="icon" aria-hidden="true"><use href="#i-server"/></svg></span><h3>The server</h3><small>One Docker container, for a machine with x86-64</small><span class="go">Quick start</span></a>
+        <a class="panel" href="https://github.com/Fahed-Alhammadi/Remvanta/releases/latest"><span class="tile indigo"><svg class="icon" aria-hidden="true"><use href="#i-windows"/></svg></span><h3>Windows</h3><small>Installer for x64. It is not code signed, so Windows warns you</small><span class="go">Download</span></a>
+        <a class="panel" href="https://github.com/Fahed-Alhammadi/Remvanta/releases/latest"><span class="tile purple"><svg class="icon" aria-hidden="true"><use href="#i-laptop"/></svg></span><h3>Mac</h3><small>For Apple silicon, signed and notarized</small><span class="go">Download</span></a>
+        <a class="panel" href="https://github.com/Fahed-Alhammadi/Remvanta/releases/latest"><span class="tile amber"><svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg></span><h3>Linux</h3><small>One AppImage for x86-64. Not tried on Wayland</small><span class="go">Download</span></a>
       </div>
     </div>
   </section>
@@ -144,50 +155,53 @@
     <div class="wrap">
       <h2>Guides</h2>
       <p class="sub">Short texts for each step, on GitHub.</p>
-      <div class="grid">
-        <div class="card"><h3><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/docs/guides/install.md">Installing the server</a></h3><p>Two files, one command, and every setting. Try it on your own network first, then add HTTPS.</p></div>
-        <div class="card"><h3><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/docs/guides/https.md">HTTPS with a reverse proxy</a></h3><p>Needed to connect from a browser. Caddy, nginx and others.</p></div>
-        <div class="card"><h3><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/docs/guides/computers.md">Adding and using your computers</a></h3><p>The app for each system, accepting a computer that asks, files and sound.</p></div>
-        <div class="card"><h3><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/docs/guides/sign-in-screen.md">At the sign-in screen</a></h3><p>Reach a Windows or Linux (X11) PC before anybody has signed in.</p></div>
-        <div class="card"><h3><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/docs/guides/updating-and-backup.md">Updating and backup</a></h3><p>Keep it current, restore a backup, go back, or get in again after a lost password.</p></div>
-        <div class="card"><h3><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/docs/README.md">All guides</a></h3><p>Also what to do when a session fails, and what was tested.</p></div>
-      </div>
+      <ul class="panel rows guides">
+        <li><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/docs/guides/install.md">Installing the server</a><p>Two files, one command, and every setting. Try it on your own network first, then add HTTPS.</p></li>
+        <li><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/docs/guides/https.md">HTTPS with a reverse proxy</a><p>Needed to connect from a browser. Caddy, nginx and others.</p></li>
+        <li><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/docs/guides/computers.md">Adding and using your computers</a><p>The app for each system, accepting a computer that asks, files and sound.</p></li>
+        <li><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/docs/guides/email-and-account.md">Your account, other people and email</a><p>Inviting somebody, a mail server, and a forgotten password.</p></li>
+        <li><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/docs/guides/sign-in-screen.md">At the sign-in screen</a><p>Reach a Windows or Linux (X11) PC before anybody has signed in.</p></li>
+        <li><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/docs/guides/updating-and-backup.md">Updating and backup</a><p>Keep it current, restore a backup, go back, or get in again after a lost password.</p></li>
+        <li><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/docs/guides/when-a-session-fails.md">When a session fails</a><p>What the messages mean, and which log helps.</p></li>
+        <li><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/docs/README.md">All guides</a><p>Also every feature with its limits, and what was tested.</p></li>
+      </ul>
     </div>
   </section>
 
   <section id="status">
     <div class="wrap">
-      <h2>Status</h2>
-      <p class="sub">0.16.0 is a preview. This table is kept honest.</p>
-      <div class="table-scroll">
-      <table>
-        <thead><tr><th>Part</th><th>State</th></tr></thead>
-        <tbody>
-          <tr><td>Server and web page</td><td>Released as one Docker image. Tested by automated tests on one machine: sign-in, sessions, the relay, passkeys, backup and restore.</td></tr>
-          <tr><td>The desktop app</td><td>One small window for Mac, Windows and Linux. Since 0.11.0 it only shares the computer it runs on. Computers with older apps move to it by updating and stay added.</td></tr>
-          <tr><td>On a Mac (Apple silicon)</td><td>Signed and notarized. Tested as a development build on one Mac before 0.11.0: added with a key in the Secure Enclave, an update. The new window was not tried there by a person.</td></tr>
-          <tr><td>On Linux (x86-64 AppImage)</td><td>Tested in containers on a virtual screen, not on a real desktop. Since 0.7.4 it brings the libraries a small system lacks; its window opened on Debian 13, Fedora and Arch without any desktop package.</td></tr>
-          <tr><td>On Windows (x64 installer)</td><td>Not code signed. Tested on one Windows 11 machine: install, first page, updating, the key in the TPM, and sessions with nobody there, with development builds.</td></tr>
-          <tr><td>Updates</td><td>The app updates itself from a signed feed. A computer used with nobody there installs updates by itself when nobody is connected. Since 0.8.0 a new version is first tried on the computer and not installed when it does not work there. The app has updated itself from the real feed on all three systems; the system service has not yet.</td></tr>
-          <tr><td>Control from the browser, adding a computer that asks, access with nobody there, files, sound</td><td>Built. Tested by automated tests with a real browser against test programs that stand in for computers, not by a person on real computers.</td></tr>
-          <tr><td>Sessions through port 443 alone</td><td>Built. Tested by scripts behind nginx and Caddy, in Chrome and Firefox, with test programs, and with one Windows test PC and a virtual Linux PC. Not yet over the internet, not in Safari, and not with real sound or a real screen from a Mac. A computer needs 0.14.0. A film is not smooth on a slow line, or when the server is very far away.</td></tr>
-          <tr><td>Choosing a screen, the clipboard</td><td>Built. Tested by automated tests. A person has not yet used a computer with two screens from the browser.</td></tr>
-          <tr><td>Starting with the computer</td><td>Built for the user's own session. Checked on Linux; not yet seen after a real restart on a Mac or on Windows. A Mac waiting at its login window is not reachable.</td></tr>
-          <tr><td>A Windows PC at its sign-in screen</td><td>New in 0.5.0: an optional service that starts with Windows. Checked by a script on one Windows 11 test machine with development builds. A lock screen was seen and typed into from far. A real sign-in screen and unlocking with the password were not tried.</td></tr>
-          <tr><td>A Linux PC at its sign-in screen</td><td>New in 0.6.0: an optional service for X11 screens (not Wayland). Checked by scripts on one small virtual PC with LightDM: the sign-in screen seen, the password typed from far, a restart, an update.</td></tr>
-          <tr><td>When the server is down</td><td>No computer can be reached until it is back. There is no other way in since 0.11.0.</td></tr>
-          <tr><td>Over the internet</td><td>One pair of computers, by hand and for about ten minutes, with the app of 0.8.0 at both ends, through the relay and through a VPN. Not yet from a browser.</td></tr>
-        </tbody>
-      </table>
-      </div>
-      <p class="sub" style="margin-top:24px">There is no app for phones and tablets. No independent security review has been done yet.</p>
+      <h2>What works, and what was not tried</h2>
+      <p class="sub">0.16.0 is a preview. This list is kept honest. <a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/docs/tested.md">Everything that was tested</a> is on GitHub.</p>
+      <dl class="panel rows state">
+      <div><dt>Server and web page</dt><dd>Released as one Docker image. Tested by automated tests on one machine: sign-in, sessions, the relay, passkeys, backup and restore.</dd></div>
+      <div><dt>The desktop app</dt><dd>One small window for Mac, Windows and Linux. Since 0.11.0 it only shares the computer it runs on. Computers with older apps move to it by updating and stay added.</dd></div>
+      <div><dt>On a Mac (Apple silicon)</dt><dd>Signed and notarized. Before each release the finished app is installed, added to a server and updated on a clean Mac by a script. No script can start a session there, because macOS asks a person to allow that.</dd></div>
+      <div><dt>On Linux (x86-64 AppImage)</dt><dd>Tested in containers on a virtual screen, not on a real desktop. Since 0.7.4 it brings the libraries a small system lacks; its window opened on Debian 13, Fedora and Arch without any desktop package.</dd></div>
+      <div><dt>On Windows (x64 installer)</dt><dd>Not code signed. Before each release the finished installer is run on a Windows 11 test machine, new and over the version before, and the PC is used from far with nobody there.</dd></div>
+      <div><dt>Updates</dt><dd>The app updates itself from a signed feed. A computer used with nobody there installs updates by itself when nobody is connected. Since 0.8.0 a new version is first tried on the computer and not installed when it does not work there. The app has updated itself from the real feed on all three systems; the system service has not yet.</dd></div>
+      <div><dt>Control from the browser, adding a computer that asks, access with nobody there, files, sound</dt><dd>Built. Tested by automated tests with a real browser against test programs that stand in for computers, not by a person on real computers.</dd></div>
+      <div><dt>Sessions through port 443 alone</dt><dd>Built. Tested by scripts behind nginx and Caddy, in Chrome and Firefox, with test programs, and with one Windows test PC and a virtual Linux PC. Not yet over the internet, not in Safari, and not with real sound or a real screen from a Mac. A computer needs 0.14.0. A film is not smooth on a slow line, or when the server is very far away.</dd></div>
+      <div><dt>Choosing a screen, the clipboard</dt><dd>Built. Tested by automated tests. A person has not yet used a computer with two screens from the browser.</dd></div>
+      <div><dt>Starting with the computer</dt><dd>Built for the user's own session. Checked on Linux; not yet seen after a real restart on a Mac or on Windows. A Mac waiting at its login window is not reachable.</dd></div>
+      <div><dt>A Windows PC at its sign-in screen</dt><dd>New in 0.5.0: an optional service that starts with Windows. Checked by a script on one Windows 11 test machine with development builds. A lock screen was seen and typed into from far. A real sign-in screen and unlocking with the password were not tried.</dd></div>
+      <div><dt>A Linux PC at its sign-in screen</dt><dd>New in 0.6.0: an optional service for X11 screens (not Wayland). Checked by scripts on one small virtual PC with LightDM: the sign-in screen seen, the password typed from far, a restart, an update.</dd></div>
+      <div><dt>When the server is down</dt><dd>No computer can be reached until it is back. There is no other way in since 0.11.0.</dd></div>
+      <div><dt>Over the internet</dt><dd>One pair of computers, by hand and for about ten minutes, with the app of 0.8.0 at both ends, through the relay and through a VPN. Not yet from a browser.</dd></div>
+      </dl>
+      <p class="after">There is no app for phones and tablets. No independent security review has been done yet.</p>
     </div>
   </section>
 
   <section>
     <div class="wrap">
       <h2>What it will not do</h2>
-      <p class="sub">No remote shell or scripts. No hidden monitoring. No keystroke logging. No credential capture. Use it only on computers you own or are authorized to manage.</p>
+      <ul class="never">
+        <li><svg class="icon" aria-hidden="true"><use href="#i-cross"/></svg>Remote shell or scripts</li>
+        <li><svg class="icon" aria-hidden="true"><use href="#i-cross"/></svg>Hidden monitoring</li>
+        <li><svg class="icon" aria-hidden="true"><use href="#i-cross"/></svg>Keystroke logging</li>
+        <li><svg class="icon" aria-hidden="true"><use href="#i-cross"/></svg>Credential capture</li>
+      </ul>
+      <p class="after">Use it only on computers you own or are authorized to manage.</p>
     </div>
   </section>
 </main>
@@ -195,7 +209,14 @@
 <footer>
   <div class="wrap">
     <span>© 2026 Fahed Alhammadi</span>
-    <span><a href="privacy.html">Privacy</a> · <a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/SUPPORT.md">Get help</a> · <a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/CONTRIBUTING.md">Contributing</a> · <a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/SECURITY.md">Security</a> · <a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/LICENSE">MIT License</a></span>
+    <ul>
+      <li><a href="privacy.html">Privacy</a></li>
+      <li><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/SUPPORT.md">Get help</a></li>
+      <li><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/CHANGELOG.md">What's new</a></li>
+      <li><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/CONTRIBUTING.md">Contributing</a></li>
+      <li><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/SECURITY.md">Security</a></li>
+      <li><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/LICENSE">MIT License</a></li>
+    </ul>
   </div>
 </footer>
 </body>
