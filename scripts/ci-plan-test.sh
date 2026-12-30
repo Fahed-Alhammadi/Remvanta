@@ -7,7 +7,8 @@ PLAN="$(cd "$(dirname "$0")" && pwd)/ci-plan.sh"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 failed=0
-ALL="server console image proof core core_linux desktop desktop_linux tunnel audit"
+ALL="server console image core desktop mac windows e2e audit"
+QUICK="server console image core desktop"
 
 expect() { # NAME WANT GOT
   if [ "$2" = "$3" ]; then echo "ok    $1"; else
@@ -24,33 +25,32 @@ paths() { # WANT PATH...
   expect "$*" "$want" "$(printf '%s\n' "$@" | bash "$PLAN" --classify | needed)"
 }
 paths "" README.md SECURITY.md docs/guides/install.md docs/a.sh Website/index.html screenshots/web/01-sign-in.png \
-  .github/ISSUE_TEMPLATE/bug_report.yml .github/PULL_REQUEST_TEMPLATE.md .github/dependabot.yml
-# Making a release: tested by scripts/release-test.sh, which always runs. Not what builds the files.
-paths "" scripts/release.sh scripts/release-test.sh scripts/release-server.sh scripts/release-windows.ps1 scripts/lib/page.swift \
-  .github/workflows/release-check.yml .github/workflows/publish.yml
-# Run by hand only. The part they share with a test of CI is not among them.
-paths "" scripts/readme-pictures.mjs scripts/e2e-windows-service.sh scripts/lib/windows-in-browser.mjs apps/desktop/windows/service-test.ps1
-paths "$ALL" scripts/lib/files-in-browser.mjs
+  .github/ISSUE_TEMPLATE/bug_report.yml .github/PULL_REQUEST_TEMPLATE.md .github/dependabot.yml CHANGELOG.md LICENSE docs/guides/https.md
+# Making a release and running the long tests: the first job checks these scripts, always.
+paths "" scripts/release.sh scripts/release-test.sh scripts/release-windows.ps1 .github/workflows/release.yml .github/workflows/release-check.yml \
+  .github/workflows/publish.yml scripts/ci-plan.sh scripts/e2e-tunnel.sh scripts/e2e-windows-service.sh scripts/lib/line.py \
+  scripts/readme-pictures.mjs apps/desktop/windows/service-test.ps1 core/proof/src/main.rs core/proof/Cargo.lock
 paths "server" server/internal/api/api_test.go README.md
-paths "core" core/crates/protocol/tests/vectors.rs
+paths "core" core/crates/protocol/tests/vectors.rs scripts/test-core-in-docker.sh
 paths "console" apps/console/src/viewer/input.test.ts
-paths "desktop_linux" apps/desktop/src/windows/panel-logic.test.ts
-paths "tunnel" docs/guides/https.md README.md
-paths "console tunnel" apps/console/e2e/tunnel.spec.ts apps/console/e2e/tunnel.config.ts apps/console/e2e/moves.spec.ts apps/console/e2e/reload.spec.ts apps/console/e2e/through.ts
-paths "server image core_linux desktop_linux tunnel" server/internal/api/api.go
-paths "console image core_linux desktop desktop_linux tunnel" apps/console/src/app.css
-paths "proof" core/proof/src/main.rs
-paths "proof audit" core/proof/Cargo.lock
-paths "core core_linux desktop desktop_linux tunnel" core/crates/engine/src/files.rs
-paths "core core_linux desktop desktop_linux tunnel" core/crates/engine/src/testfolder.rs
-paths "desktop desktop_linux" apps/desktop/src-tauri/src/main.rs apps/desktop/README.md
-paths "server console image core_linux desktop desktop_linux tunnel" server/cmd/remvanta/main.go apps/console/index.html
-for path in CHANGELOG.md LICENSE Dockerfile .dockerignore docker-compose.yaml .env.example docker/run.sh contracts/openapi.yaml \
-  contracts/control.md contracts/vectors/join-messages.json scripts/smoke.sh scripts/e2e-tunnel.sh scripts/lib/line.py scripts/ci-plan.sh .github/workflows/ci.yml \
-  .github/workflows/release.yml core/Cargo.toml core/Cargo.lock core/crates/engine/Cargo.toml core/build.sh core/.cargo/config.toml \
-  apps/desktop/src-tauri/Cargo.lock apps/console/package.json apps/desktop/pnpm-lock.yaml server/go.sum .gitattributes something-new \
-  new-folder/README.md 'odd "name".rs'; do
-  paths "$ALL" README.md "$path"
+paths "server image" server/internal/api/api.go server/cmd/remvanta/main.go
+paths "console image desktop" apps/console/src/app.css apps/console/index.html
+paths "image" Dockerfile .dockerignore docker-compose.yaml .env.example docker/run.sh scripts/smoke.sh
+paths "core desktop" core/crates/engine/src/files.rs core/crates/engine/src/testfolder.rs core/build.sh core/.cargo/config.toml
+paths "desktop" apps/desktop/src-tauri/src/main.rs apps/desktop/src/windows/panel.tsx apps/desktop/linux/tools.sh
+# Code of one system runs there too.
+paths "core mac" core/crates/engine/src/macos.rs
+paths "core windows" core/crates/engine/src/windows.rs
+paths "desktop mac" apps/desktop/src-tauri/macos/Native.swift apps/desktop/src-tauri/src/mac.rs apps/desktop/build-mac.sh
+paths "desktop windows" apps/desktop/src-tauri/src/service/win.rs apps/desktop/src-tauri/src/windows.rs apps/desktop/windows/remvanta.nsi apps/desktop/build.ps1
+paths "windows" scripts/ci-nasm.ps1
+paths "core desktop audit" core/Cargo.lock core/crates/engine/Cargo.toml
+paths "desktop audit" apps/desktop/src-tauri/Cargo.lock apps/desktop/pnpm-lock.yaml
+paths "console image desktop audit" apps/console/package.json
+paths "server image audit" server/go.sum
+paths "server console core desktop" contracts/openapi.yaml contracts/vectors/join-messages.json
+for path in .github/workflows/ci.yml .gitattributes something-new new-folder/README.md 'odd "name".rs'; do
+  paths "$QUICK" README.md "$path"
 done
 
 # --- what a run is compared with, and what a release needs
@@ -96,7 +96,7 @@ run() { # NAME WANT EVENT
     expect "$1" "$2" "the script failed"
   fi
 }
-SERVER="server image core_linux desktop_linux tunnel"
+SERVER="server image"
 A="$(commit server/a.go)"
 B="$(commit server/a.go)"
 commit README.md >/dev/null
@@ -112,11 +112,11 @@ run "a pull request makes up for it too" "$SERVER" pull_request
 FAKE_RUNS="$OTHER"$'\n'"$A"
 run "a commit that is not in this history is passed over" "$SERVER" push
 FAKE_RUNS="$OTHER"
-run "no passed run in this history" "$ALL" push
+run "no passed run in this history" "$QUICK" push
 FAKE_RUNS=""
-run "no passed run" "$ALL" push
+run "no passed run" "$QUICK" push
 FAKE_RUNS=error
-run "GitHub gives no answer" "$ALL" push
+run "GitHub gives no answer" "$QUICK" push
 
 FAKE_RUNS="$A" FAKE_PR="4711 $PR_HEAD"
 run "a pull request passed with the same files" "" push

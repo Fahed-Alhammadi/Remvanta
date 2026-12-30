@@ -2,16 +2,6 @@
 # Merging an update only runs CI; nothing is released by it.
 version: 2
 updates:
-  # Rust: the Phase 0 proof
-  - package-ecosystem: cargo
-    directory: /core/proof
-    schedule: { interval: weekly, day: monday }
-    open-pull-requests-limit: 5
-    commit-message: { prefix: "Proof deps" }
-    groups:
-      cargo-minor:
-        update-types: [minor, patch]
-
   # Rust: the core
   - package-ecosystem: cargo
     directory: /core

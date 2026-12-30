@@ -1,5 +1,9 @@
 name: CI
 
+# Every change: the quick tests of the parts it touches, and the Mac or Windows jobs only for code of that system.
+# Before a release: everything, once, started by hand (gh workflow run ci.yml --ref main). release.yml refuses
+# to build without that run. Weekly: only the audit. scripts/ci-plan.sh decides.
+
 on:
   push:
     branches: [main]
@@ -7,7 +11,7 @@ on:
     branches: [main]
   schedule:
     - cron: "17 3 * * 1" # weekly dependency audit
-  workflow_dispatch: # by hand: everything runs, for a release whose last commit skipped jobs
+  workflow_dispatch: # by hand, before a release: everything
 
 permissions:
   contents: read
@@ -17,10 +21,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # What this change can break (scripts/ci-plan.sh says how it decides). A skipped job is no proof: a
-  # release needs a run with the same files in which every job ran (release.yml asks for it).
   changes:
-    name: What changed
+    name: What changed, scripts and links
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -30,19 +32,21 @@ jobs:
       server: ${{ steps.plan.outputs.server }}
       console: ${{ steps.plan.outputs.console }}
       image: ${{ steps.plan.outputs.image }}
-      proof: ${{ steps.plan.outputs.proof }}
       core: ${{ steps.plan.outputs.core }}
-      core_linux: ${{ steps.plan.outputs.core_linux }}
       desktop: ${{ steps.plan.outputs.desktop }}
-      desktop_linux: ${{ steps.plan.outputs.desktop_linux }}
-      tunnel: ${{ steps.plan.outputs.tunnel }}
+      mac: ${{ steps.plan.outputs.mac }}
+      windows: ${{ steps.plan.outputs.windows }}
+      e2e: ${{ steps.plan.outputs.e2e }}
       audit: ${{ steps.plan.outputs.audit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0 # to compare with earlier commits
-      - run: shellcheck -x scripts/ci-plan.sh scripts/ci-plan-test.sh scripts/release.sh scripts/release-*.sh
+      - name: Shell scripts
+        run: shellcheck -x scripts/*.sh scripts/lib/*.sh docker/*.sh core/*.sh apps/desktop/*.sh apps/desktop/linux/*.sh apps/desktop/legal/*.sh apps/desktop/windows/*.sh
+      - name: Links between docs resolve
+        run: python3 scripts/check-links.py
       - run: scripts/ci-plan-test.sh
       - run: scripts/release-test.sh
       - id: plan
@@ -50,17 +54,6 @@ jobs:
           BEFORE: ${{ github.event.before }}
           GH_TOKEN: ${{ github.token }}
         run: scripts/ci-plan.sh
-
-  docs:
-    name: Docs
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Links between docs resolve
-        run: python3 scripts/check-links.py
 
   server:
     name: Server
@@ -137,8 +130,6 @@ jobs:
           persist-credentials: false
       - name: The two files a user edits are valid
         run: cp .env.example .env && docker compose config -q
-      - name: Shell scripts
-        run: shellcheck -x docker/entrypoint.sh docker/run.sh scripts/smoke.sh scripts/e2e-console.sh
       - name: Dockerfile checks
         run: docker build --check .
       - name: Build
@@ -162,29 +153,22 @@ jobs:
         # Controlling a computer from the browser is tested in the core-linux job, which builds the agent.
         run: REMVANTA_E2E_IMAGE=remvanta:ci sh scripts/e2e-console.sh
 
-  proof:
-    name: Core proof (macOS)
+  core:
+    name: Core (formatter, clippy, tests)
     needs: changes
-    if: needs.changes.outputs.proof == 'true'
-    runs-on: macos-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: core/proof
+    if: needs.changes.outputs.core == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Rust toolchain
-        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
-      - run: cargo fmt --check
-      - run: cargo clippy --locked -- -D warnings
-      - run: cargo build --locked
+      - run: REMVANTA_BUILD_JOBS=4 sh scripts/test-core-in-docker.sh
 
-  core:
-    name: Core (Rust)
+  core-macos:
+    name: Core on a Mac (clippy, tests)
     needs: changes
-    if: needs.changes.outputs.core == 'true'
+    if: needs.changes.outputs.mac == 'true'
     runs-on: macos-latest
     timeout-minutes: 45
     defaults:
@@ -195,18 +179,16 @@ jobs:
         with:
           persist-credentials: false
       - name: Rust toolchain
-        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+        run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
       - name: CMake (for the sound encoder)
         run: command -v cmake || brew install cmake
-      - run: cargo fmt --all --check
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Tests (signed messages against the shared vectors)
-        run: cargo test --locked
+      - run: cargo test --locked
 
   desktop-macos:
     name: Desktop app on a Mac (build, checks and the Mac-only code)
     needs: changes
-    if: needs.changes.outputs.desktop == 'true'
+    if: needs.changes.outputs.mac == 'true'
     # Xcode 27 is required; macos-latest only has Xcode 26.
     runs-on: xcode-27
     timeout-minutes: 90
@@ -220,11 +202,9 @@ jobs:
       - name: Tools
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
-          brew install shellcheck
           command -v cmake || brew install cmake # for the sound encoder
           cargo install cargo-about --version 0.9.3 --locked --features cli
           npm install -g "pnpm@$(sed -n 's/.*"packageManager": *"pnpm@\([^"]*\)".*/\1/p' apps/desktop/package.json)"
-      - run: shellcheck apps/desktop/build-mac.sh
       - name: Build the app (Debug, signed ad hoc), with the tests, fmt and clippy of the Mac code
         run: apps/desktop/build-mac.sh check
       - name: The bundle is a development copy with its own identity
@@ -234,9 +214,9 @@ jobs:
           codesign --verify --strict "$app"
 
   desktop-app:
-    name: Desktop app on Linux (build, checks and end-to-end tests)
+    name: Desktop app on Linux (build and tests; before a release also end to end)
     needs: changes
-    if: needs.changes.outputs.desktop_linux == 'true'
+    if: needs.changes.outputs.desktop == 'true' || needs.changes.outputs.e2e == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -247,28 +227,34 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
-      - run: shellcheck -x apps/desktop/build.sh apps/desktop/build-inner.sh apps/desktop/package.sh apps/desktop/linux/spare.sh apps/desktop/linux/tools.sh apps/desktop/linux/spare-libraries.sh apps/desktop/legal/notices.sh apps/desktop/windows/check-installer-on-linux.sh scripts/e2e-desktop.sh scripts/e2e-tray.sh scripts/e2e-upgrade.sh scripts/e2e-appimage.sh scripts/e2e-linux-service.sh scripts/e2e-linux-pc.sh scripts/e2e-mac-update.sh
       - name: The Windows installer script is valid NSIS
         run: sh apps/desktop/windows/check-installer-on-linux.sh
       - name: Formatter, clippy, Rust and page tests, and a build, in the build image
         run: REMVANTA_BUILD_JOBS=4 apps/desktop/build.sh check
+      # From here on only in the full run before a release.
       - name: Build the server image
+        if: needs.changes.outputs.e2e == 'true'
         run: docker build -t remvanta:ci .
       - name: Build the test agent (the other computer in the test)
+        if: needs.changes.outputs.e2e == 'true'
         run: REMVANTA_BUILD_JOBS=4 core/build.sh
       - name: The app on a virtual screen, against the server and another computer
+        if: needs.changes.outputs.e2e == 'true'
         run: sh scripts/e2e-desktop.sh remvanta:ci
       - name: The icon and its panel, with a stand-in for the tray of KDE and GNOME
+        if: needs.changes.outputs.e2e == 'true'
         run: sh scripts/e2e-tray.sh
       - name: The Linux system service on a screen started as a display manager starts one
+        if: needs.changes.outputs.e2e == 'true'
         run: sh scripts/e2e-linux-service.sh remvanta:ci
       - name: The AppImage on a machine without WebKitGTK, and a whole update, with a key made for this run
+        if: needs.changes.outputs.e2e == 'true'
         run: REMVANTA_BUILD_JOBS=4 sh scripts/e2e-appimage.sh
 
   desktop-windows:
     name: Desktop app on Windows (build, installer and first start)
     needs: changes
-    if: needs.changes.outputs.desktop == 'true'
+    if: needs.changes.outputs.windows == 'true'
     # Builds the app and its installer on Windows, as the release does, then installs it
     # and checks that its first page appears. No session is tried here.
     runs-on: windows-latest
@@ -307,7 +293,7 @@ jobs:
   core-linux:
     name: Core on Linux (the test agent, a browser controlling it, the core's updater)
     needs: changes
-    if: needs.changes.outputs.core_linux == 'true'
+    if: needs.changes.outputs.e2e == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -318,7 +304,6 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
-      - run: shellcheck -x core/build.sh core/check-nasm.sh scripts/lib/go.sh scripts/e2e-linux.sh scripts/e2e-update.sh scripts/e2e-browser-control.sh scripts/test-core-in-docker.sh
       - name: Build the core and the test agent in the build image
         run: REMVANTA_BUILD_JOBS=4 core/build.sh
       - name: Build the server image
@@ -340,7 +325,7 @@ jobs:
   tunnel:
     name: Sessions through port 443 alone (nginx with Chrome, Caddy with Firefox)
     needs: changes
-    if: needs.changes.outputs.tunnel == 'true'
+    if: needs.changes.outputs.e2e == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -351,7 +336,6 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
-      - run: shellcheck -x scripts/e2e-tunnel.sh scripts/lib/cut.sh
       - name: Build the test agent, and beside it the server image
         run: |
           docker build -t remvanta:ci . >image.log 2>&1 &
@@ -365,7 +349,7 @@ jobs:
   core-windows:
     name: Core on Windows (tests)
     needs: changes
-    if: needs.changes.outputs.core == 'true'
+    if: needs.changes.outputs.windows == 'true'
     # Paths, file locks and line endings differ on Windows; the core's tests run there too.
     runs-on: windows-latest
     timeout-minutes: 60
@@ -425,7 +409,6 @@ jobs:
         if: always()
         # One exception, for the desktop app only: scripts/zbus-exception.sh says why, and when it has to go.
         run: |
-          cargo audit --file core/proof/Cargo.lock
           cargo audit --file core/Cargo.lock
           cargo audit --file apps/desktop/src-tauri/Cargo.lock --ignore RUSTSEC-2026-0724
       - name: The exception is still needed

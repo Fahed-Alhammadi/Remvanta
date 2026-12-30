@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Decides which jobs of .github/workflows/ci.yml a run needs, so that every change is tested once
-# and starts only the jobs it can break. When unsure, everything runs.
+# Decides which jobs of .github/workflows/ci.yml a run needs. A change starts the quick tests of the parts it
+# touches, and the jobs of the Mac or of Windows only when it touches code of that system. The long tests (e2e,
+# and both systems) run once, before a release, in a run started by hand. When unsure, all quick tests run.
 #
 #   scripts/ci-plan.sh             in ci.yml: reads the GITHUB_* variables and BEFORE (what main
 #                                  was before the push), writes to GITHUB_OUTPUT
@@ -15,11 +16,12 @@
 # Tested by scripts/ci-plan-test.sh. Needs bash, git with the whole history, and gh.
 set -euo pipefail
 
-PARTS="server console image proof core core_linux desktop desktop_linux tunnel audit"
+PARTS="server console image core desktop mac windows e2e audit"
 for part in $PARTS; do declare "$part=false"; done
 need() { for part in "$@"; do declare -g "$part=true"; done; }
 # shellcheck disable=SC2086 # one word for each part
 everything() { need $PARTS; }
+quick() { need server console image core desktop; }
 
 # classify: adds up what the paths on stdin need. The order matters: first match wins.
 classify() {
@@ -27,34 +29,39 @@ classify() {
   while IFS= read -r path; do
     case "$path" in
       "") ;;
-      # The apps carry the changelog. (A "*" also matches "/", so only names without one are texts.)
-      CHANGELOG.md) everything ;;
-      # scripts/e2e-tunnel.sh sets its reverse proxies up as this guide says.
-      docs/guides/https.md) need tunnel ;;
-      docs/* | Website/* | screenshots/* | .github/ISSUE_TEMPLATE/* | .github/*.md | .github/dependabot.yml) ;;
-      # What decides about versions and packages: everything, and with it the audit.
-      */Cargo.lock | */Cargo.toml | */package.json | */pnpm-lock.yaml | server/go.mod | server/go.sum)
-        case "$path" in core/proof/*) need proof audit ;; *) everything ;; esac ;;
-      # Only tests: they run, and nothing is built from them.
+      docs/* | Website/* | screenshots/* | LICENSE | .github/ISSUE_TEMPLATE/* | .github/*.md | .github/dependabot.yml) ;;
+      # The first job tests how a release is made (scripts/release-test.sh) and checks every shell script, always.
+      # The end-to-end tests themselves run before a release. The trial program is not shipped.
+      .github/workflows/release.yml | .github/workflows/release-check.yml | .github/workflows/publish.yml | .github/workflows/pages.yml) ;;
+      scripts/smoke.sh | scripts/e2e-console.sh) need image ;;
+      scripts/test-core-in-docker.sh | scripts/lib/test-sound.sh) need core ;;
+      scripts/ci-nasm.ps1) need windows ;;
+      scripts/ci-plan*.sh | scripts/release* | scripts/e2e-* | scripts/lib/* | scripts/test-* | scripts/readme-pictures.mjs | scripts/check-links.py | \
+        apps/desktop/windows/service-test.ps1 | apps/desktop/windows/shot.mjs | core/proof/*) ;;
+      # Versions of libraries: their part, and the audit.
+      core/*Cargo.lock | core/*Cargo.toml) need core desktop audit ;;
+      apps/desktop/*Cargo.lock | apps/desktop/*Cargo.toml | apps/desktop/package.json | apps/desktop/pnpm-lock.yaml) need desktop audit ;;
+      apps/console/package.json | apps/console/pnpm-lock.yaml) need console image desktop audit ;;
+      server/go.mod | server/go.sum) need server image audit ;;
+      # Only tests: nothing is built from them.
       server/*_test.go) need server ;;
       core/crates/*/tests/*) need core ;;
       apps/console/src/*.test.ts | apps/console/src/*.test.tsx) need console ;;
-      apps/desktop/src/*.test.ts | apps/desktop/src/*.test.tsx) need desktop_linux ;;
-      apps/console/e2e/tunnel.* | apps/console/e2e/moves.spec.ts | apps/console/e2e/reload.spec.ts | apps/console/e2e/through.ts) need console tunnel ;;
-      # Making a release: no job here uses it. scripts/release-test.sh runs with every change (job "changes").
-      scripts/release.sh | scripts/release-*.sh | scripts/release-*.ps1 | scripts/lib/page.swift | .github/workflows/release-check.yml | .github/workflows/publish.yml) ;;
-      # Run by hand only: the pictures of README and website, and the test on a real Windows PC.
-      scripts/readme-pictures.mjs | scripts/e2e-windows-service.sh | scripts/lib/windows-in-browser.mjs | apps/desktop/windows/service-test.ps1) ;;
-      # The end-to-end tests on Linux run against the server's image.
-      server/*) need server image core_linux desktop_linux tunnel ;;
-      # The console is in the image, a browser controls the core with it, and the app uses its styles.
-      apps/console/*) need console image core_linux desktop desktop_linux tunnel ;;
-      core/proof/*) need proof ;;
-      core/crates/* | core/agent/*) need core core_linux desktop desktop_linux tunnel ;;
-      apps/desktop/*) need desktop desktop_linux ;;
-      */*) everything ;; # contracts, docker, scripts, workflows and every folder nobody thought of
+      server/*) need server image ;;
+      # The console is in the image, and the app uses its styles and some of its files.
+      apps/console/*) need console image desktop ;;
+      Dockerfile | .dockerignore | docker-compose.yaml | .env.example | docker/*) need image ;;
+      # Code of one system also runs there.
+      core/crates/engine/src/macos.rs) need core mac ;;
+      core/crates/engine/src/windows.rs) need core windows ;;
+      core/*) need core desktop ;;
+      apps/desktop/build-mac.sh | apps/desktop/src-tauri/macos/* | apps/desktop/src-tauri/src/mac.rs) need desktop mac ;;
+      apps/desktop/build.ps1 | apps/desktop/windows/* | apps/desktop/src-tauri/src/windows.rs | apps/desktop/src-tauri/src/service/win.rs) need desktop windows ;;
+      apps/desktop/*) need desktop ;;
+      contracts/*) need server console core desktop ;;
+      */*) quick ;; # workflows, and every folder nobody thought of
       *.md) ;;
-      *) everything ;;
+      *) quick ;;
     esac
   done
 }
@@ -119,8 +126,8 @@ plan() {
       ;;
   esac
   if ! base="$(passed_commit)" || ! files="$(git -c core.quotePath=false diff --name-only --no-renames "$base" HEAD)"; then
-    echo "No passed commit to compare with: everything."
-    everything
+    echo "No passed commit to compare with: all quick tests."
+    quick
     return
   fi
   echo "Changed since $base, the last commit that passed:"
