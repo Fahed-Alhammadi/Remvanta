@@ -530,7 +530,7 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         };
-        tokio::time::timeout(Duration::from_secs(20), give).await.expect("the two connect");
+        tokio::time::timeout(Duration::from_secs(60), give).await.expect("the two connect");
         sharing.takers.set(Path::Rtc, true, || host.pictures());
         (host, controller, sharing)
     }
@@ -559,7 +559,7 @@ mod tests {
             count.fetch_add(1, Ordering::Relaxed);
         });
         let (host, controller, _sharing) = loopback(&factory, sink, Duration::ZERO).await;
-        let end = Instant::now() + Duration::from_secs(20);
+        let end = Instant::now() + Duration::from_secs(60);
         while decoded.load(Ordering::Relaxed) == 0 {
             assert!(Instant::now() < end, "libwebrtc decoded nothing");
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -593,7 +593,7 @@ mod tests {
             keep.lock().unwrap().get_or_insert((frame.width, frame.height, frame.y.iter().copied().max()));
         });
         let (_host, _controller, _sharing) = loopback(&PeerConnectionFactory::default(), sink, Duration::from_millis(600)).await;
-        let end = Instant::now() + Duration::from_secs(20);
+        let end = Instant::now() + Duration::from_secs(60);
         while first.lock().unwrap().is_none() {
             assert!(Instant::now() < end, "nothing was decoded");
             tokio::time::sleep(Duration::from_millis(20)).await;

@@ -77,6 +77,9 @@ fn server(script: &Arc<Mutex<Script>>) -> TestServer {
     })
 }
 
+/// Only so that a test does not wait for ever. A machine of GitHub stood still for 17 s in the middle of these.
+const PATIENCE: Duration = Duration::from_secs(60);
+
 struct Running {
     engine: Engine,
     events: Receiver<Event>,
@@ -130,7 +133,7 @@ impl Running {
 
     /// Waits until a `state` or an `error` fits.
     fn until<T>(&self, what: &str, mut fits: impl FnMut(Result<Seen, String>) -> Option<T>) -> T {
-        let end = Instant::now() + Duration::from_secs(20);
+        let end = Instant::now() + PATIENCE;
         loop {
             let left = end.saturating_duration_since(Instant::now());
             let event = self.events.recv_timeout(left).unwrap_or_else(|_| panic!("timed out waiting for {what}"));
@@ -403,7 +406,7 @@ async fn not_saved(added: &Added, hardware: Option<Hardware>, store: Store) -> (
             core.internal(event).await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(20), all).await.expect("the failure");
+    tokio::time::timeout(PATIENCE, all).await.expect("the failure");
     (core, news)
 }
 
@@ -597,7 +600,7 @@ fn stopped_at_each_step(keys: Keys) {
                 core.internal(event).await;
             }
         };
-        tokio::time::timeout(Duration::from_secs(20), all).await.expect("the yes");
+        tokio::time::timeout(PATIENCE, all).await.expect("the yes");
         core.connector.take().unwrap().abort();
         core.key.clone().unwrap().public_key()
     });
