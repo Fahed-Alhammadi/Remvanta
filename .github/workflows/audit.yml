@@ -1,0 +1,73 @@
+name: Audit
+
+# Known faults in the libraries: every Monday, and when a library changes.
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  pull_request:
+    branches: [main]
+    paths:
+      - "server/go.sum"
+      - "core/Cargo.lock"
+      - "apps/desktop/src-tauri/Cargo.lock"
+      - "apps/*/pnpm-lock.yaml"
+      - ".github/workflows/audit.yml"
+  workflow_call: # by full.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audit-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: write # the weekly run opens one issue when it finds an advisory
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Go (govulncheck)
+        working-directory: server
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        if: always()
+        with:
+          package_json_file: apps/console/package.json
+      - name: Console (pnpm audit)
+        if: always()
+        working-directory: apps/console
+        run: pnpm audit
+      - name: Install cargo-audit
+        if: always()
+        run: cargo install cargo-audit --locked
+      - name: Rust (cargo audit)
+        if: always()
+        run: |
+          cargo audit --file core/Cargo.lock
+          cargo audit --file apps/desktop/src-tauri/Cargo.lock
+      - name: Desktop app pages (pnpm audit)
+        if: always()
+        working-directory: apps/desktop
+        run: pnpm audit
+      - name: Open an issue on a scheduled failure
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Dependency audit found an advisory"
+          if [ -z "$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "$title in:title" --json number --jq '.[0].number')" ]; then
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" \
+              --body "The weekly audit failed. See $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          fi

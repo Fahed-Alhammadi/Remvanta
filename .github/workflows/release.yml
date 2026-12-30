@@ -30,12 +30,12 @@ concurrency:
 
 jobs:
   check:
-    name: The tag, the version and the changelog agree, and CI passed
+    name: The tag, the version and the changelog agree, and the full test passed
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
-      actions: read # whether CI passed
+      actions: read # whether the full test passed
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -48,10 +48,11 @@ jobs:
           TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}
         run: scripts/release.sh open
-      - name: CI passed with these files, and skipped nothing
+      - name: The full test passed for this commit
         env:
+          TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}
-        run: scripts/ci-plan.sh --release
+        run: scripts/release.sh tested "$GITHUB_SHA"
       - id: version
         run: |
           version="${GITHUB_REF_NAME#v}"
@@ -130,8 +131,6 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
-      - name: The whole update, with a key made for this run
-        run: REMVANTA_BUILD_JOBS=4 sh scripts/e2e-appimage.sh
       - name: Build and package in the build image
         run: REMVANTA_BUILD_JOBS=4 apps/desktop/package.sh
       - name: Copy the AppImage out of the build volume
@@ -170,13 +169,6 @@ jobs:
       - name: Build the app and its installer
         shell: pwsh
         run: ./apps/desktop/build.ps1 -Configuration Release -Installer
-      - name: Install it and open it
-        shell: powershell
-        run: |
-          $setup = (Get-ChildItem apps/desktop/build/Remvanta-*-x64-Setup.exe).FullName
-          $done = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
-          if ($done.ExitCode -ne 0) { throw "the installer ended with $($done.ExitCode)" }
-          ./apps/desktop/windows/start-check.ps1 -Exe "$env:LOCALAPPDATA/Programs/Remvanta/Remvanta.exe"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows

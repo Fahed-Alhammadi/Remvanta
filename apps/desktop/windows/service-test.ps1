@@ -271,6 +271,8 @@ $timer.Add_Tick({
     elseif ($now -and $now -ne $script:was) { $script:was = $now; $form.BackColor = [Drawing.Color]::FromName($now) }
 })
 $form.Add_MouseClick({ param($from, $at) Set-Content "$file.clicked" "$($at.Button) $($at.X) $($at.Y)"; $form.BackColor = [Drawing.Color]::Yellow })
+# TopMost given above, before the window is there, is lost: another program's window then covers this one.
+$form.Add_Shown({ $form.TopMost = $false; $form.TopMost = $true })
 $timer.Start()
 [Windows.Forms.Application]::Run($form)
 '@

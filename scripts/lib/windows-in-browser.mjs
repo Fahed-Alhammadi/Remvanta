@@ -19,6 +19,8 @@ export default async function ({ page, screen, canvas, session }) {
   };
   /** The colour in the window, at its right edge: Windows puts its questions in the middle and the Run box at the left. */
   const colour = () => canvas.evaluate((c) => [...c.getContext("2d").getImageData(890, 300, 1, 1).data].slice(0, 3).map((v) => (v > 127 ? 1 : 0)).join(""));
+  /** Whether the whole window is seen as it stands. On the page with all windows a small copy of it can lie at any one point. */
+  const whole = () => canvas.evaluate((c) => [[310, 210], [890, 210], [310, 590], [890, 590]].every(([x, y]) => { const [r, g, b] = c.getContext("2d").getImageData(x, y, 1, 1).data; return r > 127 && g < 128 && b < 128; }));
   /** The strip at the top that says who is connected: its colour, left of its text. The script clicked on it in a session before this. */
   const banner = () => canvas.evaluate((c) => { const [r, g, b] = c.getContext("2d").getImageData(330, 5, 1, 1).data; return Math.abs(r - 20) < 12 && Math.abs(g - 42) < 12 && Math.abs(b - 80) < 12; });
   const shot = (name) => (SHOTS ? canvas.screenshot({ path: `/shots/${name}.png` }) : undefined);
@@ -38,7 +40,7 @@ export default async function ({ page, screen, canvas, session }) {
   };
   const RED = "100", GREEN = "010", BLUE = "001", YELLOW = "110";
 
-  await until("the red window", 20, async () => (await colour()) === RED);
+  await until("the red window", 20, whole);
   await until("the banner", 5, banner);
   console.log("the desktop is seen");
   await shot("through-desktop");
@@ -46,12 +48,12 @@ export default async function ({ page, screen, canvas, session }) {
   // Windows' own pages over the whole screen stand above every ordinary window. Here all open windows side by side.
   await screen.locator(".stage").focus();
   await screen.keyboard.press("Meta+Tab");
-  await until("the page with all windows", 10, async () => (await colour()) !== RED);
+  await until("the page with all windows", 10, async () => !(await whole()));
   await nap(1500);
   await shot("through-all-windows");
   await until("the banner above Windows' own page", 2, banner);
   await screen.keyboard.press("Escape");
-  await until("the red window again", 10, async () => (await colour()) === RED);
+  await until("the red window again", 10, whole);
   await nap(1500); // the page still fades away, and takes a click for itself
   console.log("the banner stands above Windows' own pages");
 

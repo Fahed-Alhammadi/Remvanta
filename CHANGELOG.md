@@ -2,6 +2,13 @@
 
 Newest first.
 
+## Unreleased
+
+Fixed:
+
+- **On Linux another program on the same computer could make the app use up memory, or cut it off from the tray** (RUSTSEC-2026-0740 and 0741 in the zbus library). The library is updated. That also repairs the older fault
+  RUSTSEC-2026-0724, known since 0.12.0. The server, Windows, the Mac and the Linux system service were not affected.
+
 ## 0.16.0 (2026-12-30)
 
 **Managing the people on your server, and deleting several backups at once.**

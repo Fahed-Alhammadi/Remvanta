@@ -10,7 +10,6 @@
 
 <p align="center">
   <a href="https://github.com/Fahed-Alhammadi/Remvanta/releases/latest"><img src="https://img.shields.io/github/v/release/Fahed-Alhammadi/Remvanta?label=release&color=0063D8" alt="Latest release"></a>
-  <a href="https://github.com/Fahed-Alhammadi/Remvanta/actions/workflows/ci.yml"><img src="https://github.com/Fahed-Alhammadi/Remvanta/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
   <a href="https://github.com/Fahed-Alhammadi/Remvanta/pkgs/container/remvanta"><img src="https://img.shields.io/badge/ghcr.io-remvanta-0063D8" alt="Server image on GHCR"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0063D8" alt="MIT License"></a>
 </p>

@@ -16,6 +16,7 @@ IMAGE=ghcr.io/owner/app
 A="sha256:$(printf 'a%.0s' {1..64})"
 B="sha256:$(printf 'b%.0s' {1..64})"
 COMMIT="$(printf 'c%.0s' {1..40})"
+export COMMIT
 NAMES="Remvanta-1.10.0-macos-arm64.app.tar.gz Remvanta-1.10.0-macos-arm64.zip Remvanta-1.10.0-x64-Setup.exe Remvanta-1.10.0-x86_64.AppImage latest.json"
 
 # --- the fakes. What GitHub holds is in $WORK/github, what the registry holds in $WORK/registry (a file for each
@@ -40,6 +41,8 @@ case "$1 $2" in
       "repos/Owner/App/git/ref/tags/$TAG") file=ref ;;
       repos/Owner/App/git/tags/*) file=tag ;;
       "repos/Owner/App/actions/workflows/release.yml/runs?event=push&branch=$TAG&per_page=100") file=runs ;;
+      "repos/Owner/App/actions/workflows/full.yml/runs?head_sha=$COMMIT&status=success&per_page=100") file=full ;;
+      repos/Owner/App/actions/runs/8[12]/jobs?per_page=100) file="${path#*/runs/}"; file="full${file%%/*}" ;;
       "repos/Owner/App/actions/runs/7/attempts/"*"/jobs?per_page=100") file="${path#*/attempts/}"; file="jobs${file%%/*}" ;;
       *) echo "unexpected: $*" >&2; exit 2 ;;
     esac
@@ -89,7 +92,7 @@ chmod +x "$WORK"/bin/*
 
 # The names release.sh looks for in the answer of GitHub, as they are in release.yml.
 WORKFLOW="$(dirname "$RELEASE")/../.github/workflows/release.yml"
-CHECK="The tag, the version and the changelog agree, and CI passed"
+CHECK="The tag, the version and the changelog agree, and the full test passed"
 DRAFT="Sign the updates and make the draft"
 STEP="Nothing of this version is published"
 
@@ -236,6 +239,22 @@ refuses "run again, and the draft failed after the question" "ended with failure
 again "$BEGUN"; rm "$WORK/github/jobs2"
 refuses "GitHub does not say what the second attempt did" "does not say what attempt 2" passed
 expect "release.yml has these names" "1 1 2" "$(for name in "$CHECK" "$DRAFT" "$STEP"; do grep -c "name: $name\$" "$WORKFLOW"; done | tr '\n' ' ' | sed 's/ $//')"
+
+# --- the full test before a release
+NOTYET="full test has not passed"
+world; echo '{"workflow_runs": [{"id": 81}, {"id": 82}]}' >"$WORK/github/full"
+echo '{"total_count": 2, "jobs": [{"conclusion": "success"}, {"conclusion": "skipped"}]}' >"$WORK/github/full81"
+echo '{"total_count": 2, "jobs": [{"conclusion": "success"}, {"conclusion": "success"}]}' >"$WORK/github/full82"
+passes "the full test passed, with every job" "" tested "$COMMIT"
+cp "$WORK/github/full81" "$WORK/github/full82"
+refuses "a skipped job is no proof" "$NOTYET" tested "$COMMIT"
+echo '{"total_count": 0, "jobs": []}' >"$WORK/github/full82"
+refuses "a run without jobs is no proof" "$NOTYET" tested "$COMMIT"
+echo '{"workflow_runs": []}' >"$WORK/github/full"
+refuses "no full test" "$NOTYET" tested "$COMMIT"
+rm "$WORK/github/full"
+refuses "GitHub does not say" "does not say" tested "$COMMIT"
+refuses "no commit" "no commit" tested main
 
 # --- before something is built
 world

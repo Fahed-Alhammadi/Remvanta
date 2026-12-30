@@ -112,7 +112,9 @@ your own computer only.
 
 ## Check your change
 
-CI runs these checks, and more, on every pull request and on every push to main. From the project's folder:
+A pull request starts [`server.yml`](.github/workflows/server.yml) when it changes the server or its web page, and
+[`apps.yml`](.github/workflows/apps.yml) when it changes the app or the core, with a Mac or a Windows computer only for code of that system. The
+long tests, on all systems and end to end, run once before a release. So run the one that shows your change yourself. From the project's folder:
 
 | You changed | Run |
 | --- | --- |
@@ -134,7 +136,8 @@ installed app and no server changes. The files are not secret, though: the repos
 download the artifacts of a run, for 7 days also when a check failed.
 
 1. Set the version in `core/Cargo.toml` and `apps/desktop/src-tauri/Cargo.toml` with their lock files, move "Unreleased" in the changelog
-   under it, and wait for a CI run of that commit in which every job ran. README.md, `Website/` and the bug report form go on naming the
+   under it. When that is on `main`, start the full test once, `gh workflow run full.yml --ref main`, and wait until it is green: the next step
+   refuses without it. README.md, `Website/` and the bug report form go on naming the
    published version: the website is public as soon as it is pushed.
 2. Push the tag. [`release.yml`](.github/workflows/release.yml) builds every file once, pushes the image without a tag, and ends with a
    **draft** release. Its summary shows the SHA-256 of each file and the digest of the image.
