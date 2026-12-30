@@ -4,26 +4,38 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Privacy: Remvanta</title>
-<meta name="color-scheme" content="light dark">
+<meta name="description" content="What the Remvanta website and software keep and send.">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="#EAF1FC">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#090E1C">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<style>
-  :root { --canvas:#F5F6F8; --text:#171B22; --muted:#4B5563; --line:#DCE0E5; --focus:#2563EB; }
-  @media (prefers-color-scheme: dark) { :root { --canvas:#14171C; --text:#F3F4F6; --muted:#B4BDC9; --line:#353C45; --focus:#82B1FF; } }
-  body { margin:0; background:var(--canvas); color:var(--text); font:16px/1.65 Inter, system-ui, -apple-system, "Segoe UI", sans-serif; }
-  main { max-width:720px; margin:0 auto; padding:48px 24px 64px; }
-  a { color:inherit; } a:focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
-  h1 { font-size:34px; letter-spacing:-0.01em; margin:24px 0 8px; } h2 { font-size:20px; margin:32px 0 8px; }
-  p, li { color:var(--muted); } footer { border-top:1px solid var(--line); margin-top:48px; padding-top:24px; color:var(--muted); font-size:14px; }
-</style>
+<link rel="stylesheet" href="style.css?v=1">
+<script src="theme.js?v=1"></script>
 </head>
 <body>
-<main>
-  <a href="./">← Remvanta</a>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+</svg>
+<a class="skip" href="#main">To the text</a>
+<header class="top wrap">
+  <a class="brand" href="./"><img src="favicon.svg" width="32" height="32" alt=""> Remvanta</a>
+  <nav aria-label="Main">
+    <a href="./#how">How it works</a>
+    <a href="./#features">Features</a>
+    <a href="./#guides">Guides</a>
+    <a href="./#status">Status</a>
+    <a class="keep" href="https://github.com/Fahed-Alhammadi/Remvanta">GitHub</a>
+  </nav>
+  <button class="round theme" type="button" aria-label="Change to dark"><svg class="icon moon" aria-hidden="true"><use href="#i-moon"/></svg><svg class="icon sun" aria-hidden="true"><use href="#i-sun"/></svg></button>
+</header>
+
+<main id="main" class="wrap">
+<article class="panel text wrap">
   <h1>Privacy</h1>
-  <p>Last updated 29 December 2026. This page describes this website and how the software behaves.</p>
+  <p>Last updated 30 December 2026. This page describes this website and how the software behaves.</p>
 
   <h2>This website</h2>
-  <p>The site is static and hosted on GitHub Pages. It sets no cookies and uses no analytics or tracking. GitHub, as the host, receives your IP address and browser details when you load a page, under GitHub's own privacy statement.</p>
+  <p>The site is static and hosted on GitHub Pages. It sets no cookies and uses no analytics or tracking. When you press the switch for light and dark, your browser remembers that choice on your own device. GitHub, as the host, receives your IP address and browser details when you load a page, under GitHub's own privacy statement.</p>
 
   <h2>The software</h2>
   <p>Remvanta is self-hosted. The server and its data are run by whoever installs it, not by the developer. By design:</p>
@@ -38,7 +50,21 @@
 
   <h2>Contact</h2>
   <p>Questions: <a href="https://github.com/Fahed-Alhammadi/Remvanta/issues">GitHub Issues</a>. Security reports: see the <a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/SECURITY.md">security policy</a>.</p>
-  <footer>© 2026 Fahed Alhammadi</footer>
+</article>
 </main>
+
+<footer>
+  <div class="wrap">
+    <span>© 2026 Fahed Alhammadi</span>
+    <ul>
+      <li><a href="privacy.html">Privacy</a></li>
+      <li><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/SUPPORT.md">Get help</a></li>
+      <li><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/CHANGELOG.md">What's new</a></li>
+      <li><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/CONTRIBUTING.md">Contributing</a></li>
+      <li><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/SECURITY.md">Security</a></li>
+      <li><a href="https://github.com/Fahed-Alhammadi/Remvanta/blob/main/LICENSE">MIT License</a></li>
+    </ul>
+  </div>
+</footer>
 </body>
 </html>

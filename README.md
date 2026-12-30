@@ -1,5 +1,5 @@
 <h1 align="center">
-  <a href="https://fahed-alhammadi.github.io/Remvanta/"><img src="docs/assets/header.png" alt="Remvanta: your devices, anywhere. Your server introduces your browser and your computer, and the screen goes straight between them" width="100%"></a>
+  <a href="https://fahed-alhammadi.github.io/Remvanta/"><img src="docs/assets/header.webp" alt="Remvanta: your devices, anywhere. Your server introduces your browser and your computer, and the screen goes straight between them" width="100%"></a>
 </h1>
 
 <p align="center">
@@ -9,10 +9,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Fahed-Alhammadi/Remvanta/releases/latest"><img src="https://img.shields.io/github/v/release/Fahed-Alhammadi/Remvanta?label=release&color=171B22" alt="Latest release"></a>
+  <a href="https://github.com/Fahed-Alhammadi/Remvanta/releases/latest"><img src="https://img.shields.io/github/v/release/Fahed-Alhammadi/Remvanta?label=release&color=0063D8" alt="Latest release"></a>
   <a href="https://github.com/Fahed-Alhammadi/Remvanta/actions/workflows/ci.yml"><img src="https://github.com/Fahed-Alhammadi/Remvanta/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
-  <a href="https://github.com/Fahed-Alhammadi/Remvanta/pkgs/container/remvanta"><img src="https://img.shields.io/badge/ghcr.io-remvanta-171B22" alt="Server image on GHCR"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-171B22" alt="MIT License"></a>
+  <a href="https://github.com/Fahed-Alhammadi/Remvanta/pkgs/container/remvanta"><img src="https://img.shields.io/badge/ghcr.io-remvanta-0063D8" alt="Server image on GHCR"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0063D8" alt="MIT License"></a>
 </p>
 
 <p align="center">
@@ -139,7 +139,7 @@ more can help on a slow line, and [apps older than 0.14.0 need one](docs/guides/
 - Connecting with nobody there needs the computer's own switch and two-step sign-in. The server cannot turn that switch on
 - With the switch off, the person at the computer is asked first. If nobody answers, nobody gets in
 - An authenticator app, recovery codes, and passkeys, also to confirm that it is you
-- More than one person? Turn on groups and users in Settings, and say what each group may do
+- More than one person? [Invite them](docs/guides/email-and-account.md) with a private link or by email, change their role, and take their access away again. Groups say what each may do
 
 ### Know what happened
 
@@ -199,7 +199,7 @@ docker exec remvanta remvanta backup - > remvanta-backup.tar
 | [Installing the server](docs/guides/install.md) | The two files, every setting, Docker secrets, ports |
 | [HTTPS with a reverse proxy](docs/guides/https.md) | Caddy, nginx, Nginx Proxy Manager, what a proxy must let through, your own certificate |
 | [Adding and using your computers](docs/guides/computers.md) | The app for each system, accepting a computer that asks, files and sound |
-| [Your name, your picture and email](docs/guides/email-and-account.md) | Your profile, a mail server, a forgotten password |
+| [Your account, other people and email](docs/guides/email-and-account.md) | Your profile, inviting people, a mail server, a forgotten password |
 | [At the sign-in screen](docs/guides/sign-in-screen.md) | The service for Windows and Linux, and what a Mac can do |
 | [Updating, backup and restore](docs/guides/updating-and-backup.md) | Keeping it current and safe, going back, and a lost password |
 | [When a session fails](docs/guides/when-a-session-fails.md) | Where the log is, and which one helps |

@@ -7,7 +7,7 @@
 | know which ports to open, and which I can close | [Ports](guides/install.md#ports) |
 | add a computer | [Adding and using your computers](guides/computers.md) |
 | find out which computers can be reached, and what the others lack | [Ready to be reached](guides/computers.md#ready-to-be-reached) |
-| set my name and picture, or let the server send email | [Your name, your picture and email](guides/email-and-account.md) |
+| set my name and picture, invite people, or let the server send email | [Your account, other people and email](guides/email-and-account.md) |
 | fetch or send files, or hear a computer | [Use a computer from the web page](guides/computers.md#use-a-computer-from-the-web-page) |
 | reach a PC after a restart, before anybody signs in | [A computer at its sign-in screen](guides/sign-in-screen.md) |
 | update, make a backup, restore one, go back | [Updating, backup and restore](guides/updating-and-backup.md) |
