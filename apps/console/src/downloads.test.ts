@@ -14,7 +14,7 @@ describe("downloads of the app", () => {
     expect(suggestedDownload("")).toBe("");
   });
 
-  it("links to the files of the release that matches the server", () => {
+  it("links to the files of the app the server names", () => {
     const base = "https://github.com/Fahed-Alhammadi/Remvanta/releases/download/v0.3.0/";
     expect(downloads("0.3.0")).toEqual([
       { system: "windows", label: "Windows", href: base + "Remvanta-0.3.0-x64-Setup.exe" },
@@ -23,7 +23,7 @@ describe("downloads of the app", () => {
     ]);
   });
 
-  it("links to the latest release when the server's version is not a release", () => {
+  it("links to the newest app when the server names none", () => {
     for (const version of ["dev", "", "0.3", "0.3.0-rc1", "1.2.3/../x"]) {
       expect(downloads(version).map((d) => d.href), version).toEqual(Array(3).fill("https://github.com/Fahed-Alhammadi/Remvanta/releases/latest"));
     }

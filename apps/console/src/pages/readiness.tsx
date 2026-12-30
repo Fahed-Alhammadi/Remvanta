@@ -11,10 +11,10 @@ import { AllowFullControl, lackingPolicies } from "./fullcontrol";
 export interface Checked { device: Device; missing: Missing[]; remarks: string[]; policy?: Policy }
 
 /** One computer against the policy of its group. */
-export function check(device: Device, version: string, groups: Group[], policies: Policy[]): Checked {
+export function check(device: Device, appVersion: string, groups: Group[], policies: Policy[]): Checked {
   const group = groups.find((g) => g.id === device.group_id);
   const policy = policies.find((p) => p.id === group?.policy_id);
-  return { device, missing: missing(device, { version, policy }), remarks: remarks(device), policy };
+  return { device, missing: missing(device, { appVersion, policy }), remarks: remarks(device), policy };
 }
 
 /** Every computer with what it lacks. For owners and admins: the policies are part of it, and nobody else may read them. */
@@ -23,8 +23,8 @@ export function useReadiness(refreshMs: number) {
   return useLoad(async (): Promise<Checked[]> => {
     if (!isAdmin) return [];
     const [devices, groups, policies] = await Promise.all([api.all<Device>("/devices"), api.all<Group>("/groups"), api.all<Policy>("/policies")]);
-    return listed(devices).map((device) => check(device, info.version, groups, policies));
-  }, [isAdmin, info.version], refreshMs);
+    return listed(devices).map((device) => check(device, info.app_version, groups, policies));
+  }, [isAdmin, info.app_version], refreshMs);
 }
 
 /** What one computer lacks, and where that is put right. */

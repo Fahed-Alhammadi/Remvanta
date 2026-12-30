@@ -13,7 +13,7 @@ on:
       - "apps/desktop/src-tauri/Cargo.lock"
       - "apps/*/pnpm-lock.yaml"
       - ".github/workflows/audit.yml"
-  workflow_call: # by full.yml
+  workflow_call: # by full-server.yml and full-apps.yml
 
 permissions:
   contents: read

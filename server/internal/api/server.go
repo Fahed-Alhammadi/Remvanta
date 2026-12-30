@@ -35,6 +35,10 @@ import (
 // Version is set at build time with -ldflags.
 var Version = "dev"
 
+// AppVersion is the newest app that was out when this server was built, or empty in a build by hand. The two have
+// numbers of their own (docs/adr/0025). The web page offers this app for download, which then updates itself.
+var AppVersion = ""
+
 const (
 	protocolVersion    = 1
 	minProtocolVersion = 1

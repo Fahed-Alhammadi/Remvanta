@@ -69,7 +69,7 @@ export function listed(devices: Device[]): Device[] {
 }
 
 /** Everything known that stands in the way. The policy is the one of the computer's group; without it that part was not checked. */
-export function missing(d: Device, server: { version: string; policy?: Policy }): Missing[] {
+export function missing(d: Device, server: { appVersion: string; policy?: Policy }): Missing[] {
   if (!d.last_seen_at) {
     return [{ code: "never_seen", on: "computer", title: "It has not connected yet", fix: "Start Remvanta on the computer and check that it can reach this server." }];
   }
@@ -84,7 +84,7 @@ export function missing(d: Device, server: { version: string; policy?: Policy })
     found.push({ code: "offline", on: "computer", title: "It is offline", fix: "Switch it on and check that Remvanta runs there. What else is said here is what it last reported."
       + (d.platform === "linux" ? " The service is also offline while the screen shows Wayland or a text terminal." : "") });
   }
-  if (d.control_from_browser === false || older(d.agent_version, server.version)) {
+  if (d.control_from_browser === false || older(d.agent_version, server.appVersion)) {
     const which = d.agent_version ? ` (${d.agent_version})` : "";
     found.push(hasService(d)
       // The app there is another program: a person may have just updated that one.

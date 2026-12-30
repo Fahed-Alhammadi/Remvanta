@@ -110,13 +110,12 @@ export interface Download { system: DesktopSystem; label: string; href: string }
 const RELEASES = "https://github.com/Fahed-Alhammadi/Remvanta/releases";
 
 /**
- * Where to get the app for each system. A released server links to the files of its own
- * version, which is the app that surely works with it and then updates itself. Any other
- * build links to the page of the latest release.
+ * Where to get the app for each system. A released server names the newest app that was out when it was built: it surely
+ * works with it, and then updates itself. Any other build links to the page of the newest app.
  */
-export function downloads(serverVersion: string): Download[] {
-  const released = /^[0-9]+\.[0-9]+\.[0-9]+$/.test(serverVersion);
-  const file = (name: string) => (released ? `${RELEASES}/download/v${serverVersion}/Remvanta-${serverVersion}-${name}` : `${RELEASES}/latest`);
+export function downloads(appVersion: string): Download[] {
+  const released = /^[0-9]+\.[0-9]+\.[0-9]+$/.test(appVersion);
+  const file = (name: string) => (released ? `${RELEASES}/download/v${appVersion}/Remvanta-${appVersion}-${name}` : `${RELEASES}/latest`);
   return [
     { system: "windows", label: "Windows", href: file("x64-Setup.exe") },
     { system: "macos", label: "macOS (Apple silicon)", href: file("macos-arm64.zip") },

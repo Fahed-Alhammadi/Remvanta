@@ -5,7 +5,7 @@ name: Checks
 on:
   pull_request:
     branches: [main]
-  workflow_call: # by full.yml
+  workflow_call: # by full-server.yml and full-apps.yml
 
 permissions:
   contents: read

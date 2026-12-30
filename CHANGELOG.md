@@ -1,8 +1,14 @@
 # Changelog
 
-Newest first.
+Newest first. After 0.16.0 the server and the app have versions of their own.
 
-## Unreleased
+## Unreleased server
+
+Changed:
+
+- **The server and the app have versions of their own from now on.** A new server no longer means a new app on every computer. The web page offers the newest app that was out when the server was built.
+
+## Unreleased app
 
 Fixed:
 

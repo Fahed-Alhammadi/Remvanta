@@ -123,7 +123,7 @@ func (s *Server) serverInfo(q *request) error {
 		return err
 	}
 	return q.json(http.StatusOK, map[string]any{
-		"name": "Remvanta", "version": Version, "organization": org,
+		"name": "Remvanta", "version": Version, "app_version": AppVersion, "organization": org,
 		"protocol": protocolVersion, "min_supported_protocol": minProtocolVersion, "setup_complete": users > 0, "sends_email": s.set().Email.on(),
 		"signing_key": secure.Encode(s.publicSigningKey()),
 	})

@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Fahed-Alhammadi/Remvanta/releases/latest"><img src="https://img.shields.io/github/v/release/Fahed-Alhammadi/Remvanta?label=release&color=0063D8" alt="Latest release"></a>
+  <a href="https://github.com/Fahed-Alhammadi/Remvanta/releases/latest"><img src="https://img.shields.io/github/v/release/Fahed-Alhammadi/Remvanta?filter=v*&label=app&color=0063D8" alt="Newest app"></a>
   <a href="https://github.com/Fahed-Alhammadi/Remvanta/pkgs/container/remvanta"><img src="https://img.shields.io/badge/ghcr.io-remvanta-0063D8" alt="Server image on GHCR"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-0063D8" alt="MIT License"></a>
 </p>
@@ -177,8 +177,8 @@ in Settings turns that off for the app. The optional service on a Windows or Lin
 docker compose pull && docker compose up -d
 ```
 
-Look at [What's new](CHANGELOG.md) first: an entry says "Before you update" when you have to do something. Update the server first,
-then the apps. The server makes a backup before it changes its database. The app looks for updates once a day, checks their signature and tries a new version before it installs it. [More about updates](docs/guides/updating-and-backup.md#updating)
+Look at [What's new](CHANGELOG.md) first: an entry says "Before you update" when you have to do something. When both
+are new, update the server first, then the apps. The server makes a backup before it changes its database. The app looks for updates once a day, checks their signature and tries a new version before it installs it. [More about updates](docs/guides/updating-and-backup.md#updating)
 
 ## Backup and restore
 

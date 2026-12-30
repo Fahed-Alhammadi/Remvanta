@@ -1,7 +1,7 @@
-name: Full test
+name: Full test (server)
 
-# Everything, on all systems. Once before a release, by hand: gh workflow run full.yml --ref main
-# release.yml refuses to build a commit without it.
+# Everything about the server and its web page. Once before its release, by hand: gh workflow run full-server.yml --ref main
+# release-server.yml refuses to build a commit without it.
 
 on:
   workflow_dispatch:
@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: full-${{ github.ref }}
+  group: full-server-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -18,8 +18,6 @@ jobs:
     uses: ./.github/workflows/checks.yml
   server:
     uses: ./.github/workflows/server.yml
-  apps:
-    uses: ./.github/workflows/apps.yml
   sessions:
     uses: ./.github/workflows/sessions.yml
   audit:

@@ -152,13 +152,13 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
       <div className="stack-sm">
         <h3>1. Install Remvanta on that computer</h3>
         <div className="row-wrap">
-          {downloads(info.version).map((d) => (
+          {downloads(info.app_version).map((d) => (
             <a key={d.system} className={`button ${d.system === suggested ? "primary" : "secondary"} compact`} href={d.href} target="_blank" rel="noreferrer">
               <Icon name="download" />{d.label}
             </a>
           ))}
         </div>
-        {suggested && <p className="muted small">This browser runs on {downloads(info.version).find((d) => d.system === suggested)!.label.split(" (")[0]}, so that download is marked.</p>}
+        {suggested && <p className="muted small">This browser runs on {downloads(info.app_version).find((d) => d.system === suggested)!.label.split(" (")[0]}, so that download is marked.</p>}
       </div>
       <div className="stack-sm">
         <h3>2. Type this address there</h3>

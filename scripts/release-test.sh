@@ -25,7 +25,7 @@ mkdir "$WORK/bin"
 cat >"$WORK/bin/gh" <<'FAKE'
 #!/usr/bin/env bash
 set -euo pipefail
-hub="$WORK/github"
+hub="$WORK/github" TAG_V="${TAG#server-}"
 all=("$@")
 after() { local i; for ((i = 0; i < ${#all[@]}; i++)); do if [ "${all[i]}" = "$1" ]; then echo "${all[i + 1]}"; fi; done; }
 case "$1 $2" in
@@ -40,8 +40,10 @@ case "$1 $2" in
       repos/Owner/App/releases/*) jq --argjson id "${path##*/}" '.[] | select(.id == $id)' "$hub/releases" >"$hub/one"; file=one ;;
       "repos/Owner/App/git/ref/tags/$TAG") file=ref ;;
       repos/Owner/App/git/tags/*) file=tag ;;
-      "repos/Owner/App/actions/workflows/release.yml/runs?event=push&branch=$TAG&per_page=100") file=runs ;;
-      "repos/Owner/App/actions/workflows/full.yml/runs?head_sha=$COMMIT&status=success&per_page=100") file=full ;;
+      "repos/Owner/App/actions/workflows/release-apps.yml/runs?event=push&branch=$TAG&per_page=100") file=runs ;;
+      "repos/Owner/App/actions/workflows/release-server.yml/runs?event=push&branch=server-$TAG_V&per_page=100") file=runs ;;
+      "repos/Owner/App/actions/workflows/full-server.yml/runs?head_sha=$COMMIT&status=success&per_page=100") file=fullserver ;;
+      "repos/Owner/App/actions/workflows/full-apps.yml/runs?head_sha=$COMMIT&status=success&per_page=100") file=full ;;
       repos/Owner/App/actions/runs/8[12]/jobs?per_page=100) file="${path#*/runs/}"; file="full${file%%/*}" ;;
       "repos/Owner/App/actions/runs/7/attempts/"*"/jobs?per_page=100") file="${path#*/attempts/}"; file="jobs${file%%/*}" ;;
       *) echo "unexpected: $*" >&2; exit 2 ;;
@@ -53,7 +55,8 @@ case "$1 $2" in
     echo "create draft $3" >>"$WORK/changes" ;;
   "release download") cp "$hub/files/$3/"* "$(after --dir)/" ;;
   "release edit")
-    [[ " $* " == *" --draft=false --latest "* ]] || exit 2
+    # Only the apps may become the "latest" release: there the installed ones look for a new version.
+    case "$3 $*" in server-*" --draft=false --latest=false") ;; v*" --draft=false --latest") ;; *) echo "wrong way to publish: $*" >&2; exit 2 ;; esac
     echo "publish $3" >>"$WORK/changes"
     [ ! -e "$hub/stop" ] || exit 1
     jq --arg tag "$3" 'map(if .tag_name == $tag then .draft = false else . end)' "$hub/releases" >"$hub/new" && mv "$hub/new" "$hub/releases" ;;
@@ -90,10 +93,10 @@ cp "$WORK/github/public/$from" "$2"
 FAKE
 chmod +x "$WORK"/bin/*
 
-# The names release.sh looks for in the answer of GitHub, as they are in release.yml.
-WORKFLOW="$(dirname "$RELEASE")/../.github/workflows/release.yml"
+# The names release.sh looks for in the answer of GitHub, as they are in the two workflows.
+WORKFLOWS="$(cd "$(dirname "$RELEASE")/../.github/workflows" && pwd)"
 CHECK="The tag, the version and the changelog agree, and the full test passed"
-DRAFT="Sign the updates and make the draft"
+DRAFT="The draft"
 STEP="Nothing of this version is published"
 
 # world: the run of the tag has passed, its draft holds the checked files, and 1.9.0 is what users have.
@@ -110,15 +113,14 @@ world() {
   cp "$WORK/files/"* "$WORK/github/files/$TAG/"
   cp "$WORK/files/"* "$WORK/github/public/$TAG/"
   echo "$TAG" >"$WORK/github/latest"
-  bash "$RELEASE" sums "$WORK/files" >"$WORK/checked/sums.txt"
-  echo "$IMAGE@$A" >"$WORK/checked/image.txt"
+  TAG=v1.10.0 bash "$RELEASE" sums "$WORK/files" >"$WORK/checked/sums.txt"
   # 1.9.0 comes after 1.10.0 when letters are compared.
   echo '[{"id": 2, "tag_name": "v1.10.0", "draft": true, "prerelease": false}, {"id": 1, "tag_name": "v1.9.0", "draft": false, "prerelease": false},
     {"id": 0, "tag_name": "v1.8.0", "draft": false, "prerelease": false}, {"id": 9, "tag_name": "v1.9.5", "draft": true, "prerelease": false}]' >"$WORK/github/releases"
   echo "{\"object\": {\"type\": \"commit\", \"sha\": \"$COMMIT\"}}" >"$WORK/github/ref"
   echo "{\"workflow_runs\": [{\"id\": 7, \"head_branch\": \"$TAG\", \"head_sha\": \"$COMMIT\", \"run_attempt\": 1, \"status\": \"completed\", \"conclusion\": \"success\"}]}" >"$WORK/github/runs"
   jq -n --arg check "$CHECK" --arg draft "$DRAFT" --arg step "$STEP" '{total_count: 3, jobs: [
-    {name: $check, conclusion: "success", steps: [{name: $step, conclusion: "success"}]}, {name: "Server image", conclusion: "success", steps: []},
+    {name: $check, conclusion: "success", steps: [{name: $step, conclusion: "success"}]}, {name: "Linux app (AppImage)", conclusion: "success", steps: []},
     {name: $draft, conclusion: "success", steps: [{name: $step, conclusion: "success"}, {name: "The draft", conclusion: "success"}]}]}' >"$WORK/github/jobs1"
   echo "$A" >"$WORK/registry/${IMAGE//\//_}@${A/:/_}"
   echo "$B" >"$WORK/registry/${IMAGE//\//_}@${B/:/_}"
@@ -148,8 +150,7 @@ refuses() {
   if [ "$got" = refused ] && ! grep -qF "$words" "$WORK/log"; then got="refused for another reason"; fi
   expect "$name" "refused: " "$got: $(cat "$WORK/changes")"
 }
-A9="$IMAGE:1.10.0"
-PUBLISHED="name 1.10.0 $A; publish v1.10.0; name latest $A"
+PUBLISHED="publish v1.10.0"
 
 # --- the files
 world
@@ -171,20 +172,20 @@ refuses "an app with another sum" "not the files that were checked" apps "$WORK/
 world; : >"$WORK/checked/sums.txt"
 refuses "no checked sums" "no checked sums" same "$WORK/files" "$WORK/checked"
 world
-for TAG in "" 1.10.0 v1.10 'v1.10.0;id' $'v1.10.0\nv1' v1.10.0-rc1; do refuses "the tag '$TAG'" "not a version tag" sums "$WORK/files"; done
+for TAG in "" 1.10.0 v1.10 server-1.10.0 server-v1.10 xserver-v1.10.0 'v1.10.0;id' $'v1.10.0\nv1' v1.10.0-rc1; do refuses "the tag '$TAG'" "not a version tag" sums "$WORK/files"; done
 TAG=v1.10.0
 
 # --- the draft
 echo notes >"$WORK/notes"
-passes "a draft takes the place of an earlier one" "delete 2; create draft v1.10.0" draft "$WORK/files" "$WORK/notes"
+passes "a draft takes the place of an earlier one" "delete 2; create draft v1.10.0" draft "$WORK/notes" "$WORK/files"
 world; change releases 'map(select(.id != 2))'
-passes "the first draft" "create draft v1.10.0" draft "$WORK/files" "$WORK/notes"
+passes "the first draft" "create draft v1.10.0" draft "$WORK/notes" "$WORK/files"
 world; change releases 'map(.draft = false)'
-refuses "a published version gets no new files" "is published already" draft "$WORK/files" "$WORK/notes"
+refuses "a published version gets no new files" "is published already" draft "$WORK/notes" "$WORK/files"
 world; rm "$WORK/files/latest.json"
-refuses "a draft without latest.json" "not the files of a release" draft "$WORK/files" "$WORK/notes"
+refuses "a draft without latest.json" "not the files of a release" draft "$WORK/notes" "$WORK/files"
 world; : >"$WORK/github/error"
-refuses "a draft while GitHub gives no answer" "GitHub does not say" draft "$WORK/files" "$WORK/notes"
+refuses "a draft while GitHub gives no answer" "GitHub does not say" draft "$WORK/notes" "$WORK/files"
 world; mkdir -p "$WORK/github/files/v1.9.0"
 for name in Remvanta-1.9.0-x86_64.AppImage Remvanta-1.9.0-x64-Setup.exe Remvanta-1.9.0-macos-arm64.zip; do echo old >"$WORK/github/files/v1.9.0/$name"; done
 passes "the version before" "" before "$WORK/before"
@@ -238,7 +239,9 @@ again '(.jobs[2] | .conclusion, .steps[1].conclusion) = "failure"'
 refuses "run again, and the draft failed after the question" "ended with failure" passed
 again "$BEGUN"; rm "$WORK/github/jobs2"
 refuses "GitHub does not say what the second attempt did" "does not say what attempt 2" passed
-expect "release.yml has these names" "1 1 2" "$(for name in "$CHECK" "$DRAFT" "$STEP"; do grep -c "name: $name\$" "$WORKFLOW"; done | tr '\n' ' ' | sed 's/ $//')"
+for part in server apps; do
+  expect "release-$part.yml has these names" "1 1 2" "$(for name in "The tag.* agree, and the full test passed" "$DRAFT" "$STEP"; do grep -c "name: $name\$" "$WORKFLOWS/release-$part.yml"; done | tr '\n' ' ' | sed 's/ $//')"
+done
 
 # --- the full test before a release
 NOTYET="full test has not passed"
@@ -259,12 +262,8 @@ refuses "no commit" "no commit" tested main
 # --- before something is built
 world
 passes "nothing of the version is published" "" open
-world; echo "$A" >"$WORK/registry/ghcr.io_owner_app_1.10.0"
-refuses "the image has the version's name already" "Start publish.yml again" open
 world; change releases 'map(.draft = false)'
 refuses "the version is published" "is published already" open
-world; : >"$WORK/registry/error"
-refuses "the registry says nothing about the version" "gives no answer" open
 world; : >"$WORK/github/error"
 refuses "GitHub says nothing about the version" "GitHub does not say" open
 world; rm "$WORK/github/ref"
@@ -275,43 +274,32 @@ refuses "GitHub gives no answer" "there is no tag" passed
 # --- publishing
 world
 passes "publishing" "$PUBLISHED" publish "$WORK/checked"
-expect "the image has both names" "$A $A" "$(cat "$WORK/registry/ghcr.io_owner_app_1.10.0") $(cat "$WORK/registry/ghcr.io_owner_app_latest")"
 : >"$WORK/changes"
-passes "publishing again changes nothing" "name latest $A" publish "$WORK/checked"
+passes "publishing again changes nothing" "" publish "$WORK/checked"
 world; : >"$WORK/github/stop"
-if bash "$RELEASE" publish "$WORK/checked" >"$WORK/log" 2>&1; then expect "GitHub fails half way" refused passed; fi
-expect "then the image is not the latest one yet" "$B" "$(cat "$WORK/registry/ghcr.io_owner_app_latest")"
+if bash "$RELEASE" publish "$WORK/checked" >"$WORK/log" 2>&1; then expect "GitHub fails" refused passed; fi
 rm "$WORK/github/stop"; : >"$WORK/changes"
-passes "and it goes on where it was" "publish v1.10.0; name latest $A" publish "$WORK/checked"
+passes "and it can be started again" "$PUBLISHED" publish "$WORK/checked"
 world; echo x >>"$WORK/github/files/$TAG/Remvanta-1.10.0-x86_64.AppImage"
 refuses "the draft holds another file" "not the files that were checked" publish "$WORK/checked"
 world; rm "$WORK/github/files/$TAG/latest.json"
 refuses "the draft misses a file" "not the files of a release" publish "$WORK/checked"
 world; : >"$WORK/github/files/$TAG/extra"
 refuses "the draft holds a file too many" "not the files of a release" publish "$WORK/checked"
-world; echo "$IMAGE@$(printf 'sha256:%064d' 1)" >"$WORK/checked/image.txt"
-refuses "the checked image is gone" "not in the registry" publish "$WORK/checked"
-world; echo "$B" >"$WORK/registry/ghcr.io_owner_app_1.10.0"
-refuses "the version's name is on another image" "$A9 is another image already" publish "$WORK/checked"
-for image in "$IMAGE:1.10.0" "ghcr.io/other/app@$A" "$IMAGE@$A x" ""; do
-  world; echo "$image" >"$WORK/checked/image.txt"
-  refuses "'$image' is no checked image" "not a checked image" publish "$WORK/checked"
-done
-world; : >"$WORK/registry/error"
-refuses "the registry gives no answer" "gives no answer" publish "$WORK/checked"
 world; change releases 'map(select(.id != 2))'
 refuses "there is no draft" "no draft and no release" publish "$WORK/checked"
 world; change releases '. + [.[0] | .id = 3]'
 refuses "there are two drafts" "more than one" publish "$WORK/checked"
 world; change releases '. + [{"id": 5, "tag_name": "v1.11.0", "draft": false, "prerelease": false}]'
 refuses "a newer version is out" "1.11.0 is published" publish "$WORK/checked"
+world; change releases '. + [{"id": 5, "tag_name": "server-v1.11.0", "draft": false, "prerelease": false}]'
+passes "a newer server is no newer app" "$PUBLISHED" publish "$WORK/checked"
 world; : >"$WORK/github/error"
 refuses "GitHub gives no answer" "GitHub does not say" publish "$WORK/checked"
 
 # --- what everybody gets
 public() { # the world after publishing
   world
-  echo "$A" | tee "$WORK/registry/ghcr.io_owner_app_1.10.0" >"$WORK/registry/ghcr.io_owner_app_latest"
 }
 public
 passes "everybody gets the checked files" "" look "$WORK/checked"
@@ -322,8 +310,6 @@ public; echo x >>"$WORK/github/public/$TAG/Remvanta-1.10.0-macos-arm64.zip"
 refuses "a download is another file" "$WRONG" look "$WORK/checked"
 public; mkdir "$WORK/github/public/v1.9.0"; echo old >"$WORK/github/public/v1.9.0/latest.json"; echo v1.9.0 >"$WORK/github/latest"
 refuses "the apps still see the version before" "$WRONG" look "$WORK/checked"
-public; echo "$B" >"$WORK/registry/ghcr.io_owner_app_latest"
-refuses "the latest image is another one" "$WRONG" look "$WORK/checked"
 for edit in 'del(.platforms["windows-x86_64"])' '.platforms["linux-x86_64"].signature = ""' '.platforms["linux-x86_64"].url = .platforms["windows-x86_64"].url' '.version = "1.9.0"'; do
   public
   jq "$edit" "$WORK/files/latest.json" >"$WORK/new" && cp "$WORK/new" "$WORK/files/latest.json"
@@ -335,9 +321,86 @@ done
 # --- a version that is out, for trying the checks
 public; change releases 'map(select(.id == 2) | .draft = false | .assets = [{"name": "b", "digest": "sha256:22"}, {"name": "a", "digest": "sha256:11"}])'
 passes "a published version can be checked" "" published "$WORK/out"
-expect "with its sums and its image" "11  a 22  b $IMAGE@$A" "$(cat "$WORK/out/sums.txt" "$WORK/out/image.txt" | tr '\n' ' ' | sed 's/ $//')"
+expect "with its sums" "11  a 22  b" "$(cat "$WORK/out/sums.txt" | tr '\n' ' ' | sed 's/ $//')"
 world
 refuses "a draft is not checked like that" "is not published" published "$WORK/out"
+
+# --- the notes and the newest app
+notes() { bash "$RELEASE" notes 2>&1 | tr -s '\n' ' ' | sed 's/^ //; s/ $//'; }
+mkdir "$WORK/log-of-changes"; cd "$WORK/log-of-changes"
+printf '%s\n' '# Changelog' '' '## Unreleased app' '' '- X' '' '## Server 1.10.0 (2027-01-02)' '' '- S' '' '## App 1.10.0 (2027-01-01)' '' '- A' '' '## App 1.10.01' '- no' '## 1.9.0 (2026-01-01)' '- old' >CHANGELOG.md
+expect "the notes of the app" "- A" "$(notes)"
+expect "the notes of the server" "- S" "$(TAG=server-v1.10.0 notes)"
+export TAG=server-v1.10.1
+refuses "a version without notes" "has no entry" notes
+world
+expect "the newest app that is out" 1.9.0 "$(bash "$RELEASE" app)"
+
+# --- the server: an image, a release without files, and never the "latest" one
+TAG=server-v1.10.0
+server() { # the image is checked, its draft is there, and the server before is 1.9.0. The newest app is 1.12.0.
+  world
+  rm -r "$WORK/files" "$WORK/checked/sums.txt"
+  echo "$IMAGE@$A" >"$WORK/checked/image.txt"
+  echo '[{"id": 2, "tag_name": "server-v1.10.0", "draft": true, "prerelease": false}, {"id": 1, "tag_name": "server-v1.9.0", "draft": false, "prerelease": false},
+    {"id": 0, "tag_name": "v0.16.0", "draft": false, "prerelease": false}, {"id": 9, "tag_name": "v1.12.0", "draft": false, "prerelease": false}]' >"$WORK/github/releases"
+  mkdir -p "$WORK/github/public/v1.12.0"; echo "{}" >"$WORK/github/public/v1.12.0/latest.json"; echo v1.12.0 >"$WORK/github/latest"
+}
+SERVED="name 1.10.0 $A; publish server-v1.10.0; name latest $A"
+server
+passes "a server is published, and not as the latest release" "$SERVED" publish "$WORK/checked"
+expect "the image has both names" "$A $A" "$(cat "$WORK/registry/ghcr.io_owner_app_1.10.0") $(cat "$WORK/registry/ghcr.io_owner_app_latest")"
+: >"$WORK/changes"
+passes "again it changes nothing" "name latest $A" publish "$WORK/checked"
+: >"$WORK/changes"
+passes "everybody gets it, and the apps still find theirs" "" look "$WORK/checked"
+: >"$WORK/changes"; rm "$WORK/github/public/v1.12.0/latest.json"
+refuses "the apps find no latest.json any more" "not what was checked" look "$WORK/checked"
+server; echo "$A" >"$WORK/registry/ghcr.io_owner_app_1.10.0"
+refuses "the latest image is another one" "not what was checked" look "$WORK/checked"
+server; : >"$WORK/github/stop"
+if bash "$RELEASE" publish "$WORK/checked" >"$WORK/log" 2>&1; then expect "GitHub fails half way" refused passed; fi
+expect "then the image is not the latest one yet" "$B" "$(cat "$WORK/registry/ghcr.io_owner_app_latest")"
+rm "$WORK/github/stop"; : >"$WORK/changes"
+passes "and it goes on where it was" "publish server-v1.10.0; name latest $A" publish "$WORK/checked"
+server; echo "$IMAGE@$(printf 'sha256:%064d' 1)" >"$WORK/checked/image.txt"
+refuses "the checked image is gone" "not in the registry" publish "$WORK/checked"
+server; echo "$B" >"$WORK/registry/ghcr.io_owner_app_1.10.0"
+refuses "the version's name is on another image" "$IMAGE:1.10.0 is another image already" publish "$WORK/checked"
+for image in "$IMAGE:1.10.0" "ghcr.io/other/app@$A" "$IMAGE@$A x" ""; do
+  server; echo "$image" >"$WORK/checked/image.txt"
+  refuses "'$image' is no checked image" "not a checked image" publish "$WORK/checked"
+done
+server; : >"$WORK/registry/error"
+refuses "the registry gives no answer" "gives no answer" publish "$WORK/checked"
+server; change releases 'map(if .id == 1 then .tag_name = "server-v1.11.0" else . end)'
+refuses "a newer server is out" "1.11.0 is published" publish "$WORK/checked"
+server
+passes "nothing of the server is published" "" open
+echo "$A" >"$WORK/registry/ghcr.io_owner_app_1.10.0"
+refuses "the image has the version's name already" "Start publish.yml again" open
+server; : >"$WORK/registry/error"
+refuses "the registry says nothing about the version" "gives no answer" open
+server; change releases 'map(.draft = false)'
+refuses "the server is published" "is published already" open
+server
+expect "the server before" 1.9.0 "$(bash "$RELEASE" before)"
+change releases 'map(select(.id != 1))'
+expect "before the first server of its own it is the last one for both" 0.16.0 "$(bash "$RELEASE" before)"
+server
+passes "the draft of a server has no files" "delete 2; create draft server-v1.10.0" draft "$WORK/notes"
+server
+passes "the run of the server's tag passed" "" passed
+change runs '.workflow_runs[0].head_branch = "v1.10.0"'
+refuses "the run was for the app's tag" "has not passed" passed
+cp "$WORK/github/jobs1" "$WORK/github/full82"; echo '{"workflow_runs": [{"id": 82}]}' >"$WORK/github/full"
+refuses "the full test of the apps is no proof for the server" "does not say" tested "$COMMIT"
+mv "$WORK/github/full" "$WORK/github/fullserver"
+passes "its own is" "" tested "$COMMIT"
+for step in "sums $WORK" "fetch $WORK" "published $WORK"; do
+  # shellcheck disable=SC2086 # the step and its folder
+  refuses "a server has no files: $step" "scripts/release.sh" $step
+done
 
 [ "$failed" = 0 ] || { echo "release test failed" >&2; exit 1; }
 echo "release test passed"

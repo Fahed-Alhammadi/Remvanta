@@ -26,7 +26,8 @@ export type Block = { kind: "heading"; text: string } | { kind: "paragraph"; tex
 
 /**
  * The changelog as blocks to draw: each release's heading, its paragraphs and its points.
- * What stands before the first release is left out, and so is an "Unreleased" part.
+ * What stands before the first release is left out, and so is an "Unreleased" part. The server has
+ * versions of its own ("Server 0.17.0"): they are not about this app. Up to 0.16.0 one version was for both.
  */
 export function changelog(text: string): Block[] {
   const blocks: Block[] = [];
@@ -36,9 +37,9 @@ export function changelog(text: string): Block[] {
     const line = raw.trimEnd();
     if (line.startsWith("## ")) {
       const title = line.slice(3).trim();
-      open = !/^unreleased/i.test(title);
+      open = !/^(unreleased|server)\b/i.test(title);
       last = undefined;
-      if (open) blocks.push({ kind: "heading", text: title });
+      if (open) blocks.push({ kind: "heading", text: title.replace(/^App /, "") });
     } else if (!open) {
       continue;
     } else if (line.trim() === "") {

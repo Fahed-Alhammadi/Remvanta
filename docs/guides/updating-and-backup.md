@@ -4,7 +4,9 @@ How the server and the apps get a new version, how to keep your data safe, and h
 
 ## Updating
 
-Update the server first, then the apps. A computer that installs updates by itself may be earlier than you: that is no harm, it stays connected to
+After 0.16.0 the server and the apps have versions of their own: a new server needs no new app, and the other way round, unless the changelog says so.
+
+When both are new, update the server first, then the apps. A computer that installs updates by itself may be earlier than you: that is no harm, it stays connected to
 the older server. Only adding a computer anew needs a server of at least 0.11.0, and a session through port 443 alone needs 0.14.0 on both.
 
 **Server:**
