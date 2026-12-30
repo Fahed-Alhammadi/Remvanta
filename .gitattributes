@@ -2,3 +2,4 @@
 *.sh text eol=lf
 # The first part of every AppImage, a program.
 apps/desktop/linux/runtime-x86_64 binary
+core/vendor/** linguist-vendored -text

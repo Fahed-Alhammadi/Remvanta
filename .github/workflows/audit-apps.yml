@@ -47,6 +47,16 @@ jobs:
         if: always()
         working-directory: apps/desktop
         run: pnpm audit
+      - name: Say when the library in core/vendor can go
+        if: always() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sh scripts/openh264-repair.sh || exit 0
+          title="OpenH264 has the repair: delete core/vendor"
+          if [ -z "$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "$title in:title" --json number --jq '.[0].number')" ]; then
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "core/vendor/README.md says what to do."
+          fi
       - name: Open an issue on a scheduled failure
         if: failure() && github.event_name == 'schedule'
         env:

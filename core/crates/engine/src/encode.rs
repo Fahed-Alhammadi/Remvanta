@@ -535,6 +535,20 @@ mod tests {
         (host, controller, sharing)
     }
 
+    /// All encoders of a process share the threads of the library. One that closed while another was open could free what
+    /// a thread still wrote to, and the program ended now and then (seen in CI on 2026-12-30, core/vendor/README.md).
+    #[test]
+    fn one_closes_while_another_goes_on() {
+        let (mut stays, began) = (Encoder::new(640, 480).unwrap(), Instant::now());
+        stays.encode(&busy(640, 480, 0), true, began).unwrap().expect("a picture");
+        for round in 1..=60 {
+            let mut goes = Encoder::new(640, 480).unwrap();
+            goes.encode(&busy(640, 480, round), true, began).unwrap().expect("a picture");
+            drop(goes);
+        }
+        stays.encode(&busy(640, 480, 99), true, began + STEP).unwrap().expect("a picture");
+    }
+
     /// libwebrtc has an H.264 encoder and decoder inside, on some systems a copy of the same library.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn runs_beside_libwebrtc() {

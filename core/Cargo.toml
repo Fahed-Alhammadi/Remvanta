@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/protocol", "crates/engine", "agent"]
-exclude = ["proof"]
+exclude = ["proof", "vendor"]
 
 [workspace.package]
 version = "0.16.0"
@@ -76,3 +76,7 @@ debug = false
 # The tests of pace.rs play hours of pictures: 3 s in place of 10. A build after a change takes 2 s longer at most.
 [profile.dev.package.remvanta-engine]
 opt-level = 1
+
+# OpenH264 with one repair of its makers that no version has yet. core/vendor/README.md says what, and when it can go.
+[patch.crates-io]
+openh264-sys2 = { path = "vendor/openh264-sys2" }

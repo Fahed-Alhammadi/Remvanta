@@ -7,7 +7,7 @@ The versions in use, as the lock files have them on 2026-12-29. Check again befo
 | Go | 1.27.5 | Server |
 | Rust | 1.100.1 stable (the development Mac has 1.99.1) | Core |
 | `libwebrtc` crate | 0.5.2 (`webrtc-sys` 0.4.2) | Core, see decision record 0004 |
-| `openh264` crate | 0.9.10 (with `openh264-sys2` 0.9.10) | Core: its own H.264 encoder, built from source |
+| `openh264` crate | 0.9.10 (with `openh264-sys2` 0.9.10, repaired: [core/vendor](../core/vendor/README.md)) | Core: its own H.264 encoder, built from source |
 | nasm | 3.02 on the Windows test machine and in CI (its own site or the Internet Archive), Debian 13's package in the Linux build images | Building `openh264` for x86_64 |
 | `opus` crate | 0.4.0 (with `opusic-sys` 0.7.9, libopus 1.6.1) | Core: the sound encoder for the tunnel, built from source |
 | CMake | 4.x on the Macs and the Windows test machine, Debian 13's package in the Linux build images | Building `opus` |
