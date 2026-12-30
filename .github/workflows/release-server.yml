@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release
+  group: release-${{ github.ref_name }} # publish.yml waits for it
   cancel-in-progress: false
 
 jobs:
@@ -162,6 +162,7 @@ jobs:
       - name: Nothing of this version is published
         run: scripts/release.sh open
       - name: What is published from here on, and nothing else
+        shell: bash # stops when the first of two commands in a pipe refuses
         env:
           IMAGE: ${{ needs.image.outputs.image }}@${{ needs.image.outputs.digest }}
         run: |

@@ -1,0 +1,35 @@
+name: Texts
+
+# Texts, guides and the website: do the links between them lead somewhere?
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "**/*.md"
+      - "Website/**"
+      - "docs/**"
+      - "scripts/**" # from here on: what texts link to
+      - "contracts/**"
+      - "screenshots/**"
+      - "LICENSE"
+      - "docker-compose.yaml"
+      - ".env.example"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: texts-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  texts:
+    name: Texts
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/check-links.py

@@ -1,6 +1,6 @@
 name: Sessions
 
-# The server and the core together: a browser controls computers. Only in the full test before a release.
+# The server and the core together: a browser controls computers. In the full test of every part, because each needs both.
 
 on:
   workflow_call: # by full-server.yml and full-apps.yml

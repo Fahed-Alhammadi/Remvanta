@@ -1,6 +1,6 @@
-name: Audit
+name: Audit (apps)
 
-# Known faults in the libraries: every Monday, and when a library changes.
+# Known faults in the libraries of the apps: every Monday, and when one changes.
 
 on:
   schedule:
@@ -8,23 +8,21 @@ on:
   pull_request:
     branches: [main]
     paths:
-      - "server/go.sum"
       - "core/Cargo.lock"
       - "apps/desktop/src-tauri/Cargo.lock"
-      - "apps/*/pnpm-lock.yaml"
-      - ".github/workflows/audit.yml"
-  workflow_call: # by full-server.yml and full-apps.yml
+      - "apps/desktop/pnpm-lock.yaml"
+  workflow_call: # by full-apps.yml
 
 permissions:
   contents: read
 
 concurrency:
-  group: audit-${{ github.event_name }}-${{ github.ref }}
+  group: audit-apps-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   audit:
-    name: Dependency audit
+    name: Dependency audit (apps)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -34,21 +32,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
-      - name: Go (govulncheck)
-        working-directory: server
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        if: always()
         with:
-          package_json_file: apps/console/package.json
-      - name: Console (pnpm audit)
-        if: always()
-        working-directory: apps/console
-        run: pnpm audit
+          package_json_file: apps/desktop/package.json
       - name: Install cargo-audit
         if: always()
         run: cargo install cargo-audit --locked
@@ -66,7 +52,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          title="Dependency audit found an advisory"
+          title="Dependency audit found an advisory (apps)"
           if [ -z "$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "$title in:title" --json number --jq '.[0].number')" ]; then
             gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" \
               --body "The weekly audit failed. See $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

@@ -22,4 +22,5 @@ and every computer updated itself for nothing. A change of one app waited for th
 
 - People see two numbers. The web page shows the server's, the app its own.
 - A server from before this decision offers the app with its own number. That stays right: those apps are still there and update themselves.
-- Linux, Windows and the Mac are still released together: `latest.json` has one version for all three.
+- Linux, Windows and the Mac stay together in one release. Apart was built and tried on the same day, and the owner decided against it: they share most of their code, so a repair would mean three releases in place of one.
+  It would also need a feed for each system, because `latest.json` has one version for all three, and a way over for every installed app.

@@ -1,7 +1,7 @@
 name: App for Linux
 
 # The desktop app and the core inside it, on Linux. Most of the code is the same on all systems, so this runs for every
-# change of the app or the core. Windows and the Mac have their own: app-windows.yml and app-mac.yml.
+# change of the app or the core, but not for files that only Windows or the Mac has. Windows and the Mac have their own: app-windows.yml and app-mac.yml.
 
 on:
   pull_request:
@@ -11,9 +11,21 @@ on:
       - "!core/proof/**"
       - "apps/desktop/**"
       - "!apps/desktop/windows/service-test.ps1"
+      - "!core/crates/engine/src/windows.rs"
+      - "!apps/desktop/build.ps1"
+      - "!apps/desktop/windows/remvanta.nsi"
+      - "!apps/desktop/windows/start-check.ps1"
+      - "!apps/desktop/src-tauri/src/windows.rs"
+      - "!apps/desktop/src-tauri/src/service/win.rs"
+      - "!core/crates/engine/src/macos.rs"
+      - "!apps/desktop/build-mac.sh"
+      - "!apps/desktop/src-tauri/macos/**"
+      - "!apps/desktop/src-tauri/src/mac.rs"
       - "contracts/**"
+      - "apps/console/src/app.css" # the app is built with these three files of the web page
+      - "apps/console/src/tokens.css"
+      - "apps/console/src/icons.tsx"
       - "scripts/test-core-in-docker.sh"
-      - ".github/workflows/app-linux.yml"
   workflow_call: # by full-apps.yml
 
 permissions:
@@ -46,8 +58,6 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
-      - name: The Windows installer script is valid NSIS
-        run: sh apps/desktop/windows/check-installer-on-linux.sh
       - name: Formatter, clippy, Rust and page tests, and a build, in the build image
         run: REMVANTA_BUILD_JOBS=4 apps/desktop/build.sh check
       # From here on only in the full run before a release.

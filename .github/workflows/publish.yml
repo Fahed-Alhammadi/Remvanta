@@ -19,14 +19,18 @@ on:
 permissions:
   contents: read
 
-# Never beside a run that makes a release.
+# Never beside the run that makes this version. The server and the apps do not wait for each other.
 concurrency:
-  group: release
+  group: release-${{ inputs.tag }}
   cancel-in-progress: false
 
 jobs:
   publish:
     name: What was checked becomes public
+    # Two versions of the same part one after the other, so that the older one can never come last.
+    concurrency:
+      group: publish-${{ startsWith(inputs.tag, 'server-') && 'server' || 'apps' }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
