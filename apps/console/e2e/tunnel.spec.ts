@@ -270,6 +270,7 @@ test("the capture of a real screen comes back after a pause", async () => {
   await expect.poll(route).toBe("CONNECTED|server|server");
   const [before, id] = [started(), session()];
   await net("pc", "reset");
+  colour("#ffff00"); // a still screen sends next to nothing, and only who sends notices that the line is gone
   await nap(5000); // the capture is let go of after 3 s without anyone who takes its pictures
   colour("#00ff00");
   await nap(2000);
@@ -285,6 +286,8 @@ test("the capture of a real screen comes back after a pause", async () => {
 });
 
 test("a browser that cannot decode the picture says so and does not hang", async () => {
+  // The test before cut the line of all computers. Until this one is back, the page rightly says that it is offline.
+  await expect.poll(() => said("den").filter((l) => /onnected to the server$/.test(l)).at(-1), { timeout: 30_000 }).toBe("remvanta: connected to the server");
   await wishes(page, "Den PC", { always: true });
   await page.context().addInitScript(() => { delete (globalThis as { VideoDecoder?: unknown }).VideoDecoder; });
   const began = Date.now();
