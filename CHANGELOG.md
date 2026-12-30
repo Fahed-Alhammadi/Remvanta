@@ -12,6 +12,8 @@ Changed:
 
 Fixed:
 
+- **The app or the service could end by itself, very rarely, when a session changed its way or ended,** mostly on Linux and Windows. The video library freed memory that one of its threads still used. Its makers have repaired that, but no version of theirs has the repair yet, so it is taken over
+  here ([cisco/openh264#4046](https://github.com/cisco/openh264/pull/4046)). A full test of ours found it.
 - **On Linux another program on the same computer could make the app use up memory, or cut it off from the tray** (RUSTSEC-2026-0740 and 0741 in the zbus library). The library is updated. That also repairs the older fault
   RUSTSEC-2026-0724, known since 0.12.0. The server, Windows, the Mac and the Linux system service were not affected.
 

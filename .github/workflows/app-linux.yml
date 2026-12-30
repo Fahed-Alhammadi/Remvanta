@@ -46,15 +46,15 @@ jobs:
           persist-credentials: false
       # A pull request takes the libraries that the last full test built, and builds only our own code. The full test
       # and a release never do: they build everything from nothing.
+      # Only with exactly the same libraries: cargo does not notice a change in core/vendor.
       - name: Built libraries
         if: github.event_name == 'pull_request'
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: /home/runner/built
-          key: core-${{ hashFiles('core/Cargo.lock', 'core/build.Dockerfile') }}-none
+          key: core-${{ hashFiles('core/Cargo.lock', 'core/build.Dockerfile', 'core/vendor/**') }}-none
           restore-keys: |
-            core-${{ hashFiles('core/Cargo.lock', 'core/build.Dockerfile') }}-
-            core-
+            core-${{ hashFiles('core/Cargo.lock', 'core/build.Dockerfile', 'core/vendor/**') }}-
       - run: mkdir -p /home/runner/built && docker volume create -o type=none -o o=bind -o device=/home/runner/built remvanta-linux-target
       - run: REMVANTA_BUILD_JOBS=4 sh scripts/test-core-in-docker.sh
       - name: Leave the built libraries for the next pull requests
@@ -64,7 +64,7 @@ jobs:
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:
           path: /home/runner/built
-          key: core-${{ hashFiles('core/Cargo.lock', 'core/build.Dockerfile') }}-${{ github.run_id }}
+          key: core-${{ hashFiles('core/Cargo.lock', 'core/build.Dockerfile', 'core/vendor/**') }}-${{ github.run_id }}
 
   desktop-app:
     name: Desktop app on Linux (build and tests; in the full test also end to end)
@@ -85,10 +85,9 @@ jobs:
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: /home/runner/built
-          key: app-${{ hashFiles('apps/desktop/src-tauri/Cargo.lock', 'apps/desktop/build.Dockerfile') }}-none
+          key: app-${{ hashFiles('apps/desktop/src-tauri/Cargo.lock', 'apps/desktop/build.Dockerfile', 'core/vendor/**') }}-none
           restore-keys: |
-            app-${{ hashFiles('apps/desktop/src-tauri/Cargo.lock', 'apps/desktop/build.Dockerfile') }}-
-            app-
+            app-${{ hashFiles('apps/desktop/src-tauri/Cargo.lock', 'apps/desktop/build.Dockerfile', 'core/vendor/**') }}-
       - run: mkdir -p /home/runner/built && docker volume create -o type=none -o o=bind -o device=/home/runner/built remvanta-desktop-target
       - name: Formatter, clippy, Rust and page tests, and a build, in the build image
         run: REMVANTA_BUILD_JOBS=4 apps/desktop/build.sh check
@@ -99,7 +98,7 @@ jobs:
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:
           path: /home/runner/built
-          key: app-${{ hashFiles('apps/desktop/src-tauri/Cargo.lock', 'apps/desktop/build.Dockerfile') }}-${{ github.run_id }}
+          key: app-${{ hashFiles('apps/desktop/src-tauri/Cargo.lock', 'apps/desktop/build.Dockerfile', 'core/vendor/**') }}-${{ github.run_id }}
       # From here on only in the full test.
       - name: Build the server image
         if: github.event_name != 'pull_request'

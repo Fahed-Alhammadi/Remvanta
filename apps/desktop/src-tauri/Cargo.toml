@@ -71,3 +71,7 @@ custom-protocol = ["tauri/custom-protocol"]
 # then goes on without the assembled parts, and is slow (core/check-nasm.sh finds that).
 [profile.dev.package.openh264-sys2]
 debug = false
+
+# OpenH264 with one repair of its makers that no version has yet. core/vendor/README.md says what, and when it can go.
+[patch.crates-io]
+openh264-sys2 = { path = "../../../core/vendor/openh264-sys2" }
