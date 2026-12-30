@@ -1,6 +1,6 @@
 name: Scripts
 
-# Shell scripts, the workflows themselves, and the script that makes a release.
+# Shell scripts, the workflows themselves, and the scripts that make a release, let a merge in and start the night tests.
 
 on:
   pull_request:
@@ -27,6 +27,7 @@ jobs:
           persist-credentials: false
       - run: shellcheck -x scripts/*.sh scripts/lib/*.sh docker/*.sh core/*.sh apps/desktop/*.sh apps/desktop/linux/*.sh apps/desktop/legal/*.sh
       - run: scripts/release-test.sh
+      - run: scripts/ci-test.sh
       - name: The workflows
         env:
           VERSION: 1.7.12 # github.com/rhysd/actionlint, with the sum GitHub shows for its file
