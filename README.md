@@ -29,7 +29,7 @@ wherever you are, without walking over to click "Accept", and without a company 
 computer once. After that you open your server's web page in a browser, choose the computer and use it. The computer always
 shows that you are there.
 
-> **Status:** 0.16.0 is a preview for testing. Most of it was tested by scripts on test machines, not by people on their own
+> **Status:** 0.17.0 of the apps and 0.16.0 of the server are a preview for testing. Most of it was tested by scripts on test machines, not by people on their own
 > computers, and no independent security review has been done. Do not rely on it for important computers yet.
 > [What has been tested](docs/tested.md) says exactly what was tried and what was not.
 
@@ -218,7 +218,7 @@ docker exec remvanta remvanta backup - > remvanta-backup.tar
 
 </details>
 
-The pictures show version 0.16.0 (the Linux sign-in screen 0.15.0), with simulated devices and test computers. [More screenshots](docs/screenshots.md)
+The pictures show version 0.16.0, which looks the same as 0.17.0 (the Linux sign-in screen 0.15.0), with simulated devices and test computers. [More screenshots](docs/screenshots.md)
 
 ## Development
 
