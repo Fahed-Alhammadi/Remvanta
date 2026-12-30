@@ -10,5 +10,5 @@
 
 - [ ] The checks for the part I changed pass ([CONTRIBUTING.md](https://github.com/Fahed-Alhammadi/Remvanta/blob/main/CONTRIBUTING.md#check-your-change) has the list)
 - [ ] There is a test that fails without this change, or it is only a text
-- [ ] `CHANGELOG.md` has a line under "Unreleased", if users notice the change
+- [ ] `CHANGELOG.md` has a line under "Unreleased server" or "Unreleased app", if users notice the change
 - [ ] No passwords, tokens or real addresses in code, tests or pictures

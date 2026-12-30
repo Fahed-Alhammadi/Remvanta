@@ -34,7 +34,7 @@ export function DeviceDetail({ id }: { id: string }) {
   const d = device.data;
   // Shown when both lists were answered. One that failed is said as "could not be checked".
   const asked = !groups.loading && !policies.loading;
-  const checked = isAdmin && asked && d && !d.app_only ? check(d, info.version, groups.data ?? [], policies.data ?? []) : undefined;
+  const checked = isAdmin && asked && d && !d.app_only ? check(d, info.app_version, groups.data ?? [], policies.data ?? []) : undefined;
   const lacking = lackingPolicies(checked ? [checked] : []);
   useTitle(d?.name ?? "Device");
 

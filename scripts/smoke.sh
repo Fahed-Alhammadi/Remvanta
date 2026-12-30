@@ -2,7 +2,7 @@
 # Smoke test of the image: starts it with only the required settings and the hardened flags
 # from docker-compose.yaml, and checks what a first-time user depends on.
 #
-#   scripts/smoke.sh <image> [<version>]
+#   scripts/smoke.sh <image> [<version> [<version of the app it offers>]]
 #
 # With a version it also checks that the image says it is that version (for a release).
 #
@@ -11,6 +11,7 @@ set -eu
 
 IMAGE="${1:?usage: scripts/smoke.sh <image> [<version>]}"
 VERSION="${2:-}"
+APP="${3:-}"
 NAME=remvanta-smoke
 PORT=18080
 PASSWORD=smoke-test-password-1234
@@ -62,7 +63,8 @@ if [ -n "$VERSION" ]; then
     said=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.version"}}' "$IMAGE")
     [ "$said" = "$VERSION" ] || fail "the image is labelled as version '$said', expected '$VERSION'"
     curl -fsS "http://127.0.0.1:$PORT/api/v1/server/info" | grep -q "\"version\":\"$VERSION\"" || fail "the server does not tell apps version $VERSION"
-    pass "the image and the server say they are version $VERSION"
+    [ -z "$APP" ] || curl -fsS "http://127.0.0.1:$PORT/api/v1/server/info" | grep -q "\"app_version\":\"$APP\"" || fail "the server does not offer the app $APP"
+    pass "the image and the server say they are version $VERSION${APP:+, and offer the app $APP}"
 fi
 
 # Looked at from inside, as PUID, so the looking shell is not itself a root process.

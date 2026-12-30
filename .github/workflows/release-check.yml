@@ -1,9 +1,9 @@
-name: Release check
+name: Release check (apps)
 
-# Takes the files of a release and uses them on clean computers, as a person would: the image starts and takes over
-# the data of the published version before, and each app is installed and opened, also over the version before.
+# Takes the files of a release of the apps and uses them on clean computers, as a person would: each app is installed
+# and opened, also over the version before, and is added to the newest published server.
 #
-# release.yml calls it for the draft of a tag. By hand it goes through the same steps with a version that is
+# release-apps.yml calls it for the draft of a tag. By hand it goes through the same steps with a version that is
 # published, to try the checks themselves before the next tag. It changes and publishes nothing.
 
 on:
@@ -35,7 +35,6 @@ jobs:
     outputs:
       version: ${{ steps.about.outputs.version }}
       before: ${{ steps.about.outputs.before }}
-      image: ${{ steps.about.outputs.image }}
     env:
       TAG: ${{ inputs.tag }}
       GH_TOKEN: ${{ github.token }}
@@ -63,8 +62,7 @@ jobs:
         name: The published version before
         run: |
           before="$(scripts/release.sh before files/before)"
-          image="$(scripts/release.sh image files/checked)"
-          { echo "version=${TAG#v}"; echo "before=$before"; echo "image=$image"; } >> "$GITHUB_OUTPUT"
+          { echo "version=${TAG#v}"; echo "before=$before"; } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: files-to-check
@@ -74,30 +72,6 @@ jobs:
           retention-days: 7
           overwrite: true # when this job runs again
 
-  server:
-    name: The image, new and on the data of the version before
-    needs: files
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      IMAGE: ${{ needs.files.outputs.image }}
-      VERSION: ${{ needs.files.outputs.version }}
-      BEFORE: ${{ needs.files.outputs.before }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
-      # Without signing in: the package is public, and its digest is no secret.
-      - run: docker pull "$IMAGE"
-      - name: Smoke test
-        run: sh scripts/smoke.sh "$IMAGE" "$VERSION"
-      - name: An update of a server
-        run: sh scripts/release-server.sh "$IMAGE" "${IMAGE%@*}:$BEFORE"
-
   linux:
     name: The AppImage, new and over the version before
     needs: files
@@ -105,7 +79,6 @@ jobs:
     timeout-minutes: 30
     env:
       TAG: ${{ inputs.tag }}
-      IMAGE: ${{ needs.files.outputs.image }}
       VERSION: ${{ needs.files.outputs.version }}
       BEFORE: ${{ needs.files.outputs.before }}
     steps:
@@ -123,8 +96,9 @@ jobs:
       - run: scripts/release.sh apps files/new files/checked
       - name: Open it, add the computer to a server, and update one that was added
         run: |
+          docker pull "ghcr.io/${GITHUB_REPOSITORY,,}:latest" # the server people have
           sh scripts/release-appimage.sh "files/new/Remvanta-$VERSION-x86_64.AppImage" "$VERSION" \
-            "files/before/Remvanta-$BEFORE-x86_64.AppImage" "$IMAGE"
+            "files/before/Remvanta-$BEFORE-x86_64.AppImage" "ghcr.io/${GITHUB_REPOSITORY,,}:latest"
 
   windows:
     name: The Windows installer, ${{ matrix.where }}

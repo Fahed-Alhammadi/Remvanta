@@ -18,8 +18,10 @@ COPY server/ ./
 COPY --from=console /src/apps/console/dist/ ./internal/console/web/
 # Given by the release; a build by hand is "dev".
 ARG VERSION=dev
+# The newest app that is out. The web page offers it.
+ARG APP_VERSION=
 RUN CGO_ENABLED=0 go build -trimpath \
-      -ldflags "-s -w -X github.com/Fahed-Alhammadi/Remvanta/server/internal/api.Version=${VERSION}" \
+      -ldflags "-s -w -X github.com/Fahed-Alhammadi/Remvanta/server/internal/api.Version=${VERSION} -X github.com/Fahed-Alhammadi/Remvanta/server/internal/api.AppVersion=${APP_VERSION}" \
       -o /out/remvanta ./cmd/remvanta
 
 FROM debian:trixie-slim

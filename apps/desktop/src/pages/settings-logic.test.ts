@@ -47,6 +47,16 @@ describe("What's new", () => {
   });
 });
 
+describe("What's new in the app", () => {
+  it("leaves out the versions of the server", () => {
+    const blocks = changelog("## Unreleased server\n\n- A\n\n## App 0.18.0 (2027-01-03)\n\n- B\n\n## Server 0.17.0 (2027-01-02)\n\n**C**\n\n- D\n\n## 0.16.0 (2026-12-30)\n\n- E\n");
+    expect(blocks).toEqual([
+      { kind: "heading", text: "0.18.0 (2027-01-03)" }, { kind: "points", items: ["B"] },
+      { kind: "heading", text: "0.16.0 (2026-12-30)" }, { kind: "points", items: ["E"] },
+    ]);
+  });
+});
+
 describe("a line of What's new", () => {
   it("shows bold words and links, never their signs", () => {
     expect(pieces("**Port 443:** see [the steps](docs/guides/install.md#closing-port-3478) first.")).toEqual([

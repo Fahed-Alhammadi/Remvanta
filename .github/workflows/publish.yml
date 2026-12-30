@@ -1,15 +1,18 @@
 name: Publish
 
-# Makes the draft of a version public: gh workflow run publish.yml -f tag=v0.14.0
+# Makes the draft of a version public, of the server or of the apps:
 #
-# It builds and signs nothing. It refuses unless every job of the tag's run (release.yml) passed, and the draft and
-# the image are exactly the ones that run has checked. After a stop half way it can be started again and goes on.
+#   gh workflow run publish.yml -f tag=server-v0.17.0
+#   gh workflow run publish.yml -f tag=v0.17.0
+#
+# It builds and signs nothing. It refuses unless every job of the tag's run (release-server.yml or release-apps.yml)
+# passed, and what is published is exactly what that run has checked. After a stop half way it can be started again.
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: The version tag to publish, such as v0.14.0
+        description: The version tag to publish, such as server-v0.17.0 or v0.17.0
         type: string
         required: true
 
@@ -23,7 +26,7 @@ concurrency:
 
 jobs:
   publish:
-    name: The checked files and the checked image become public
+    name: What was checked becomes public
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

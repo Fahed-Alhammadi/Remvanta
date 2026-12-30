@@ -3,7 +3,7 @@ name: Sessions
 # The server and the core together: a browser controls computers. Only in the full test before a release.
 
 on:
-  workflow_call: # by full.yml
+  workflow_call: # by full-server.yml and full-apps.yml
 
 permissions:
   contents: read

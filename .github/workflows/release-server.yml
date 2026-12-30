@@ -1,0 +1,178 @@
+name: Release server
+
+# Makes a release of the server from a tag such as server-v0.17.0: the image, checked, and a DRAFT of the GitHub
+# release. The apps have their own: release-apps.yml.
+#
+# Nobody gets this image here: it has no name yet. publish.yml, started by hand, gives it one and publishes the draft.
+# CONTRIBUTING.md, "Make a release", has the steps.
+
+on:
+  push:
+    tags: ["server-v[0-9]+.[0-9]+.[0-9]+"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: The tag and the changelog agree, and the full test passed
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # whether the full test passed
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      app: ${{ steps.app.outputs.app }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Before anything is built: this run may be one that is run again. release.sh knows this name.
+      - name: Nothing of this version is published
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release.sh open
+      - name: The full test passed for this commit
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release.sh tested "$GITHUB_SHA"
+      - id: version
+        run: |
+          version="${GITHUB_REF_NAME##*v}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - id: app
+        name: The newest app that is out, which the web page offers
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          app="$(scripts/release.sh app)"
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+      - name: Release notes (this version's part of the changelog)
+        env:
+          TAG: ${{ github.ref_name }}
+        run: scripts/release.sh notes > notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notes
+          path: notes.md
+          if-no-files-found: error
+
+  image:
+    name: Server image
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      image: ${{ steps.name.outputs.image }}
+      digest: ${{ steps.push.outputs.digest }}
+    permissions:
+      contents: read
+      packages: write # pushes the image to GHCR
+      id-token: write # signs the build provenance
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Dockerfile checks
+        run: docker build --check .
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: name
+        run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+      - id: push
+        # Without any tag: nobody gets this image by a name before publish.yml gives it one. Its smoke
+        # test is below, on exactly this digest.
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          outputs: type=image,name=${{ steps.name.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+          build-args: |
+            VERSION=${{ needs.check.outputs.version }}
+            APP_VERSION=${{ needs.check.outputs.app }}
+          # From nothing, with the system packages of today.
+          no-cache: true
+          pull: true
+          sbom: true
+          provenance: mode=max
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.name.outputs.image }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+  try:
+    name: The image, new and on the data of the version before
+    needs: [check, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      IMAGE: ${{ needs.image.outputs.image }}@${{ needs.image.outputs.digest }}
+      VERSION: ${{ needs.check.outputs.version }}
+      APP: ${{ needs.check.outputs.app }}
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      # Without signing in: the package is public, and its digest is no secret.
+      - run: docker pull "$IMAGE"
+      - name: Smoke test
+        run: sh scripts/smoke.sh "$IMAGE" "$VERSION" "$APP"
+      - name: An update of a server
+        run: |
+          before="$(scripts/release.sh before)"
+          sh scripts/release-server.sh "$IMAGE" "${IMAGE%@*}:$before"
+
+  draft:
+    name: The draft
+    needs: [image, try]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # creates the draft
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notes
+      # Again, before the kept digest of an earlier try is written over. release.sh knows this name.
+      - name: Nothing of this version is published
+        run: scripts/release.sh open
+      - name: What is published from here on, and nothing else
+        env:
+          IMAGE: ${{ needs.image.outputs.image }}@${{ needs.image.outputs.digest }}
+        run: |
+          mkdir checked
+          echo "$IMAGE" > checked/image.txt
+          scripts/release.sh image checked | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sums # publish.yml compares the image with it
+          path: checked/*.txt
+          if-no-files-found: error
+          overwrite: true # when this job runs again
+      - name: Make it
+        run: scripts/release.sh draft notes.md

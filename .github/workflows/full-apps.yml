@@ -1,0 +1,31 @@
+name: Full test (apps)
+
+# Everything about the apps, on all systems. Once before its release, by hand: gh workflow run full-apps.yml --ref main
+# release-apps.yml refuses to build a commit without it.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: full-apps-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    uses: ./.github/workflows/checks.yml
+  linux:
+    uses: ./.github/workflows/app-linux.yml
+  windows:
+    uses: ./.github/workflows/app-windows.yml
+  mac:
+    uses: ./.github/workflows/app-mac.yml
+  sessions:
+    uses: ./.github/workflows/sessions.yml
+  audit:
+    permissions:
+      contents: read
+      issues: write # asked for by its weekly run, not used here
+    uses: ./.github/workflows/audit.yml
