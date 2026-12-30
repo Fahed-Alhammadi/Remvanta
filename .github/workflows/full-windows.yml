@@ -1,0 +1,25 @@
+name: Full test (Windows)
+
+# Everything about the app on Windows. Once before its release, by hand:
+# gh workflow run full-windows.yml --ref main
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: full-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app-windows:
+    uses: ./.github/workflows/app-windows.yml
+  sessions: # the app must work with the server and a browser; runs beside the longer jobs above
+    uses: ./.github/workflows/sessions.yml
+  audit:
+    permissions:
+      contents: read
+      issues: write # asked for by its weekly run, not used here
+    uses: ./.github/workflows/audit-apps.yml

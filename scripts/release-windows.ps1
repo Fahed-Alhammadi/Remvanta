@@ -8,7 +8,7 @@
 # runner cannot run the image), so this does not show that the new version still is the same computer: before a release is
 # published, a person runs scripts/e2e-windows-service.sh with the same installers (CONTRIBUTING.md). The first page is looked for as in
 # apps/desktop/windows/start-check.ps1. It uses the real app's name and data folder, so it refuses to run on a PC that
-# has them: it is for a clean CI runner. Used by .github/workflows/release-check.yml with exactly the files that are
+# has them: it is for a clean CI runner. Used by .github/workflows/release-windows.yml with exactly the files that are
 # published afterwards. Windows PowerShell 5.1, as start-check.ps1.
 param(
     [Parameter(Mandatory = $true)] [string] $Setup,

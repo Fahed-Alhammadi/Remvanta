@@ -15,7 +15,7 @@
 # session is started: that needs permissions only a person can give.
 #
 # Opening it uses the real app's name and data folder, so that part refuses to run on
-# a Mac that has Remvanta or its data: it is for a clean CI runner. Used by .github/workflows/release-check.yml with
+# a Mac that has Remvanta or its data: it is for a clean CI runner. Used by .github/workflows/release-mac.yml with
 # exactly the files that are published afterwards. Needs Xcode's command line tools, and to open it Go, PostgreSQL 17
 # from Homebrew (postgresql@17), and the permission "Accessibility", with which it reads and uses the page.
 set -eu

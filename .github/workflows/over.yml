@@ -1,0 +1,39 @@
+name: Way over
+
+# Once, when the first version is out that all three systems have: gh workflow run over.yml -f tag=v0.17.0
+#
+# Apps up to 0.16.0 know one place for updates, latest.json in the release marked "latest", with one version for all three
+# systems. This puts that file together from the three published feeds. With it those apps become this version,
+# which knows the feed of its own system. The release stays "latest" for good. Afterwards this workflow can be deleted.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The version all three systems are out with, such as v0.17.0
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-over
+  cancel-in-progress: false
+
+jobs:
+  over:
+    name: latest.json for the apps from before
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # makes the release
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/release.sh notes > notes.md
+      - run: scripts/release.sh over notes.md

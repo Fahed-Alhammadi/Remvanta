@@ -139,7 +139,6 @@ export function asked(d: Device): string {
 
 /** Adds a computer: install the app there, type this server's address into it, and accept it here. */
 export function AddDevice({ onClose }: { onClose: () => void }) {
-  const { info } = useSession();
   const groups = useLoad(() => api.all<Group>("/groups"), []);
   const joins = useJoins(true, 2000, true);
   const suggested = suggestedDownload(navigator.userAgent);
@@ -152,13 +151,13 @@ export function AddDevice({ onClose }: { onClose: () => void }) {
       <div className="stack-sm">
         <h3>1. Install Remvanta on that computer</h3>
         <div className="row-wrap">
-          {downloads(info.app_version).map((d) => (
+          {downloads.map((d) => (
             <a key={d.system} className={`button ${d.system === suggested ? "primary" : "secondary"} compact`} href={d.href} target="_blank" rel="noreferrer">
               <Icon name="download" />{d.label}
             </a>
           ))}
         </div>
-        {suggested && <p className="muted small">This browser runs on {downloads(info.app_version).find((d) => d.system === suggested)!.label.split(" (")[0]}, so that download is marked.</p>}
+        {suggested && <p className="muted small">This browser runs on {downloads.find((d) => d.system === suggested)!.label.split(" (")[0]}, so that download is marked.</p>}
       </div>
       <div className="stack-sm">
         <h3>2. Type this address there</h3>

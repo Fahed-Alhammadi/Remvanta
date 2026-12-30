@@ -26,9 +26,8 @@ if [ -n "${REMVANTA_TEST_VERSION:-}" ]; then
     version=$REMVANTA_TEST_VERSION
     export TAURI_CONFIG="{\"version\":\"$version\"}"
 fi
-# The build number grows with every release. Releases pass the workflow's run number, as
-# they always did; a build by hand follows the version (1.2.3 is 10203).
-build=${BUILD_NUMBER:-$(echo "$version" | awk -F. '{ print $1 * 10000 + $2 * 100 + $3 }')}
+# The build number follows the version, so it grows with every release (1.2.3 is 10203).
+build=$(echo "$version" | awk -F. '{ print $1 * 10000 + $2 * 100 + $3 }')
 flag=
 [ "$profile" = release ] && flag=--release
 

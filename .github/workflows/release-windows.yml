@@ -1,0 +1,226 @@
+name: Release for Windows
+
+# Makes a release of the app for Windows alone, from a tag such as v0.17.1-windows: built once, signed, put into a draft, and then
+# exactly these files are installed and opened on a clean computer. The other systems have workflows of their own.
+#
+# Nothing changes for anybody here: a draft is seen only by those who may write to the repository. The files are no
+# secret, though: they are also artifacts of this run, which any signed-in user of GitHub can download. publish.yml,
+# started by hand, makes the same files public. CONTRIBUTING.md, "Make a release", has the steps.
+#
+# Secrets, all in the environment "desktop-release" (tags v* only):
+#   UPDATE_SIGNING_KEY          this project's own Ed25519 update key (PKCS#8 PEM)
+# The installer is not code signed (docs/adr/0003).
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+-windows"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }} # publish.yml waits for it
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: The tag, the version and the changelog agree, and the full test passed
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # whether the full test passed
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Before anything is built: this run may be one that is run again. release.sh knows this name.
+      - name: Nothing of this version is published
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release.sh open
+      - name: The full test passed for this commit
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release.sh tested "$GITHUB_SHA"
+      - id: version
+        run: |
+          version="${GITHUB_REF_NAME#v}" version="${version%-*}"
+          for file in core/Cargo.toml apps/desktop/src-tauri/Cargo.toml; do
+            has="$(sed -n 's/^version = "\(.*\)"/\1/p' "$file" | head -1)"
+            if [ "$version" != "$has" ]; then echo "tag $version, $file $has" >&2; exit 1; fi
+          done
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Release notes (this version's part of the changelog)
+        env:
+          TAG: ${{ github.ref_name }}
+        run: scripts/release.sh notes > notes.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notes
+          path: notes.md
+          if-no-files-found: error
+
+  build:
+    name: Windows app (installer)
+    needs: check
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tools
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal; rustup default stable
+          cargo install cargo-about --version 0.9.3 --locked --features cli
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) { choco install nsis -y --no-progress; Add-Content $env:GITHUB_PATH 'C:\Program Files (x86)\NSIS' }
+      - name: nasm (for the video encoder)
+        shell: pwsh
+        run: ./scripts/ci-nasm.ps1
+      - name: Build the app and its installer
+        shell: pwsh
+        run: ./apps/desktop/build.ps1 -Configuration Release -Installer
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: app
+          path: apps/desktop/build/Remvanta-*-x64-Setup.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  draft:
+    name: The draft
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: desktop-release
+    permissions:
+      contents: write # creates the draft
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.check.outputs.version }}
+      DOWNLOADS: ${{ github.server_url }}/${{ github.repository }}/releases/download/${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notes
+      - name: The release tool
+        working-directory: server
+        run: go build -o "$RUNNER_TEMP/updatesign" ./cmd/remvanta-updatesign
+      - name: Sign the build and write windows.json (what the installed apps read)
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          key="$RUNNER_TEMP/update.pem"
+          (umask 077 && printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key")
+          # The key the apps hold. A private key that does not fit it is refused.
+          public="$(sed -n 's/^pub const PUBLIC_KEY: &str = "\(.*\)";$/\1/p' core/crates/engine/src/update.rs)"
+          file="$(cd release && ls -- *-x64-Setup.exe)"
+          "$RUNNER_TEMP/updatesign" sign -key "$key" -public "$public" -version "$VERSION" -notes "$(cat notes.md)" \
+            -out release/windows.json "windows-x86_64,nsis,$DOWNLOADS/$file,release/$file"
+      - name: Remove the key file
+        if: always()
+        run: rm -f "$RUNNER_TEMP/update.pem"
+      # Again, before the sums of an earlier try are written over. release.sh knows this name.
+      - name: Nothing of this version is published
+        run: scripts/release.sh open
+      - name: What is checked and published from here on, and nothing else
+        run: |
+          mkdir checked
+          scripts/release.sh sums release > checked/sums.txt
+          { echo '```'; cat checked/sums.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sums # publish.yml compares the draft with it
+          path: checked/*.txt
+          if-no-files-found: error
+          overwrite: true # when this job runs again
+      - name: Make it
+        run: scripts/release.sh draft notes.md release
+
+  files:
+    name: The draft holds exactly the files that were built
+    needs: draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      # Only to read: GitHub shows a draft to nobody without this right. So this one job takes the files out of the
+      # draft and compares them, and the job that starts them gets them from here and has no such right.
+      contents: write
+    outputs:
+      before: ${{ steps.about.outputs.before }}
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sums
+          path: files/checked
+      - name: The files out of the draft
+        run: |
+          scripts/release.sh fetch files/new
+          scripts/release.sh same files/new files/checked
+          # The signed file that offers a version to the installed apps stays in the draft until that is published.
+          rm files/new/windows.json
+      - id: about
+        name: The published version before
+        run: |
+          before="$(scripts/release.sh before files/before)"
+          echo "before=$before" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: files-to-check
+          path: files
+          if-no-files-found: error
+          compression-level: 0 # they are packed already
+          retention-days: 7
+          overwrite: true # when this job runs again
+
+  try:
+    name: The Windows installer, ${{ matrix.where }}
+    needs: [check, files]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        where: [on a new PC, over the version before]
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      BEFORE: ${{ needs.files.outputs.before }}
+      WHERE: ${{ matrix.where }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: files-to-check
+          path: files
+      - name: Install it and open it
+        shell: powershell
+        run: |
+          $with = @{ Setup = "files/new/Remvanta-$env:VERSION-x64-Setup.exe"; Version = $env:VERSION }
+          if ($env:WHERE -ne 'on a new PC') { $with.Before = "files/before/Remvanta-$env:BEFORE-x64-Setup.exe" }
+          ./scripts/release-windows.ps1 @with

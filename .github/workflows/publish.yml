@@ -1,32 +1,36 @@
 name: Publish
 
-# Makes the draft of a version public, of the server or of the apps:
+# Makes the draft of a version public, of the server or of the app of one system:
 #
 #   gh workflow run publish.yml -f tag=server-v0.17.0
-#   gh workflow run publish.yml -f tag=v0.17.0
+#   gh workflow run publish.yml -f tag=v0.17.1-windows
 #
-# It builds and signs nothing. It refuses unless every job of the tag's run (release-server.yml or release-apps.yml)
-# passed, and what is published is exactly what that run has checked. After a stop half way it can be started again.
+# It builds and signs nothing. It refuses unless every job of the tag's run (release-*.yml) passed, and what is
+# published is exactly what that run has checked. After a stop half way it can be started again.
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: The version tag to publish, such as server-v0.17.0 or v0.17.0
+        description: The version tag to publish, such as server-v0.17.0 or v0.17.1-windows
         type: string
         required: true
 
 permissions:
   contents: read
 
-# Never beside a run that makes a release.
+# Never beside the run that makes this version. Other versions are not touched, so several can be published at the same time.
 concurrency:
-  group: release
+  group: release-${{ inputs.tag }}
   cancel-in-progress: false
 
 jobs:
   publish:
     name: What was checked becomes public
+    # Two versions of the same part one after the other, so that the older one can never come last. Other parts go on.
+    concurrency:
+      group: publish-${{ startsWith(inputs.tag, 'server-') && 'server' || endsWith(inputs.tag, '-windows') && 'windows' || endsWith(inputs.tag, '-linux') && 'linux' || 'mac' }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

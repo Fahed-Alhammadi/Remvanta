@@ -1,30 +1,28 @@
-name: Release apps
+name: Release for the Mac
 
-# Makes a release of the desktop apps from a tag such as v0.17.0: the three apps, the file they read to update themselves
-# (latest.json), and a DRAFT of the GitHub release that holds them. The server has its own: release-server.yml.
-# Each file is built once. Then exactly these files are checked (release-check.yml).
+# Makes a release of the app for the Mac alone, from a tag such as v0.17.1-mac: built once, signed, put into a draft, and then
+# exactly these files are installed and opened on a clean computer. The other systems have workflows of their own.
 #
-# No download link and no installed app changes here: a draft is seen only by those who may write to the repository. The
-# files themselves are no secret: they are also artifacts of this run, which any signed-in user of GitHub can download.
-# publish.yml, started by hand, makes the same files public. CONTRIBUTING.md, "Make a release", has the steps.
+# Nothing changes for anybody here: a draft is seen only by those who may write to the repository. The files are no
+# secret, though: they are also artifacts of this run, which any signed-in user of GitHub can download. publish.yml,
+# started by hand, makes the same files public. CONTRIBUTING.md, "Make a release", has the steps.
 #
-# Secrets, all in the environment "desktop-release":
+# Secrets, all in the environment "desktop-release" (tags v* only):
 #   UPDATE_SIGNING_KEY          this project's own Ed25519 update key (PKCS#8 PEM)
 #   MACOS_CERTIFICATE_P12       Developer ID Application certificate, base64 of the .p12
 #   MACOS_CERTIFICATE_PASSWORD  the password of that .p12
 #   MACOS_SIGN_IDENTITY         "Developer ID Application: NAME (TEAMID)"
 #   NOTARY_KEY, NOTARY_KEY_ID, NOTARY_ISSUER_ID   App Store Connect API key for notarization
-# Nothing for Windows: the installer is not code signed (docs/adr/0003).
 
 on:
   push:
-    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+-mac"]
 
 permissions:
   contents: read
 
 concurrency:
-  group: release
+  group: release-${{ github.ref_name }} # publish.yml waits for it
   cancel-in-progress: false
 
 jobs:
@@ -54,7 +52,7 @@ jobs:
         run: scripts/release.sh tested "$GITHUB_SHA"
       - id: version
         run: |
-          version="${GITHUB_REF_NAME##*v}"
+          version="${GITHUB_REF_NAME#v}" version="${version%-*}"
           for file in core/Cargo.toml apps/desktop/src-tauri/Cargo.toml; do
             has="$(sed -n 's/^version = "\(.*\)"/\1/p' "$file" | head -1)"
             if [ "$version" != "$has" ]; then echo "tag $version, $file $has" >&2; exit 1; fi
@@ -70,65 +68,7 @@ jobs:
           path: notes.md
           if-no-files-found: error
 
-  linux:
-    name: Linux app (AppImage)
-    needs: check
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
-      - name: Build and package in the build image
-        run: REMVANTA_BUILD_JOBS=4 apps/desktop/package.sh
-      - name: Copy the AppImage out of the build volume
-        env:
-          VERSION: ${{ needs.check.outputs.version }}
-        run: |
-          mkdir out
-          docker run --rm -v remvanta-desktop-target:/target:ro -v "$PWD/out":/out remvanta-desktop-build \
-            cp "/target/appimage/Remvanta-$VERSION-x86_64.AppImage" /out/
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: linux
-          path: out/*.AppImage
-          if-no-files-found: error
-          retention-days: 7 # any signed-in user of GitHub can download it; the release has it for good
-
-  windows:
-    name: Windows app (installer)
-    # The installer is built, installed and opened here: no release without its first page.
-    needs: check
-    runs-on: windows-latest
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Tools
-        shell: pwsh
-        run: |
-          rustup toolchain install stable --profile minimal; rustup default stable
-          cargo install cargo-about --version 0.9.3 --locked --features cli
-          if (-not (Get-Command makensis -ErrorAction SilentlyContinue)) { choco install nsis -y --no-progress; Add-Content $env:GITHUB_PATH 'C:\Program Files (x86)\NSIS' }
-      - name: nasm (for the video encoder)
-        shell: pwsh
-        run: ./scripts/ci-nasm.ps1
-      - name: Build the app and its installer
-        shell: pwsh
-        run: ./apps/desktop/build.ps1 -Configuration Release -Installer
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: windows
-          path: apps/desktop/build/Remvanta-*-x64-Setup.exe
-          if-no-files-found: error
-          retention-days: 7
-
-  macos:
+  build:
     name: macOS app (signed and notarized)
     # Builds for the runner's processor only (Apple silicon), like build.sh.
     needs: check
@@ -166,7 +106,6 @@ jobs:
       - name: Build
         env:
           SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
-          BUILD_NUMBER: ${{ github.run_number }}
         run: apps/desktop/build-mac.sh release
       - name: The app is signed for release and asks for nothing Apple refuses
         run: |
@@ -177,10 +116,8 @@ jobs:
           entitlements=$(codesign -d --entitlements - "$app" 2>/dev/null || true)
           case "$entitlements" in *get-task-allow*) echo "the app asks for get-task-allow" >&2; exit 1 ;; esac
           test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = io.remvanta.desktop
-          # The build number grows with every release.
-          test "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" = "$BUILD_NUMBER"
-        env:
-          BUILD_NUMBER: ${{ github.run_number }}
+          # 0.17.0 is build 1700. The last one that counted runs, 0.16.0, was build 25.
+          test "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" -gt 1600
       - name: Notarize and staple
         env:
           NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
@@ -209,7 +146,7 @@ jobs:
         run: security delete-keychain "$RUNNER_TEMP/release.keychain-db" || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: macos
+          name: app
           path: |
             out/*.zip
             out/*.app.tar.gz
@@ -218,13 +155,15 @@ jobs:
 
   draft:
     name: The draft
-    needs: [check, linux, windows, macos]
+    needs: [check, build]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: desktop-release
     permissions:
       contents: write # creates the draft
     env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.check.outputs.version }}
       DOWNLOADS: ${{ github.server_url }}/${{ github.repository }}/releases/download/${{ github.ref_name }}
     steps:
@@ -237,15 +176,15 @@ jobs:
           cache-dependency-path: server/go.sum
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: in
-      - name: Put the files of the release in one folder
-        run: |
-          mkdir release
-          cp in/linux/*.AppImage in/windows/*.exe in/macos/*.zip in/macos/*.app.tar.gz release/
+          name: app
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notes
       - name: The release tool
         working-directory: server
         run: go build -o "$RUNNER_TEMP/updatesign" ./cmd/remvanta-updatesign
-      - name: Sign the builds and write latest.json (the feed of the app's own updater)
+      - name: Sign the build and write mac.json (what the installed apps read)
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
@@ -253,26 +192,16 @@ jobs:
           (umask 077 && printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key")
           # The key the apps hold. A private key that does not fit it is refused.
           public="$(sed -n 's/^pub const PUBLIC_KEY: &str = "\(.*\)";$/\1/p' core/crates/engine/src/update.rs)"
-          appimage="Remvanta-$VERSION-x86_64.AppImage"
-          setup="Remvanta-$VERSION-x64-Setup.exe"
-          mac="Remvanta-$VERSION-macos-arm64.app.tar.gz"
-          "$RUNNER_TEMP/updatesign" sign -key "$key" -public "$public" -version "$VERSION" -notes "$(cat in/notes/notes.md)" \
-            -out release/latest.json \
-            "linux-x86_64,appimage,$DOWNLOADS/$appimage,release/$appimage" \
-            "windows-x86_64,nsis,$DOWNLOADS/$setup,release/$setup" \
-            "darwin-aarch64,app,$DOWNLOADS/$mac,release/$mac"
-      - name: Remove the key files
+          file="$(cd release && ls -- *.app.tar.gz)"
+          "$RUNNER_TEMP/updatesign" sign -key "$key" -public "$public" -version "$VERSION" -notes "$(cat notes.md)" \
+            -out release/mac.json "darwin-aarch64,app,$DOWNLOADS/$file,release/$file"
+      - name: Remove the key file
         if: always()
         run: rm -f "$RUNNER_TEMP/update.pem"
       # Again, before the sums of an earlier try are written over. release.sh knows this name.
       - name: Nothing of this version is published
-        env:
-          TAG: ${{ github.ref_name }}
-          GH_TOKEN: ${{ github.token }}
         run: scripts/release.sh open
       - name: What is checked and published from here on, and nothing else
-        env:
-          TAG: ${{ github.ref_name }}
         run: |
           mkdir checked
           scripts/release.sh sums release > checked/sums.txt
@@ -284,16 +213,73 @@ jobs:
           if-no-files-found: error
           overwrite: true # when this job runs again
       - name: Make it
-        env:
-          TAG: ${{ github.ref_name }}
-          GH_TOKEN: ${{ github.token }}
-        run: scripts/release.sh draft in/notes/notes.md release
+        run: scripts/release.sh draft notes.md release
 
-  checks:
-    name: The files of the draft
+  files:
+    name: The draft holds exactly the files that were built
     needs: draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
-      contents: write # one job in it reads the draft, which GitHub shows only with this right
-    uses: ./.github/workflows/release-check.yml
-    with:
-      tag: ${{ github.ref_name }}
+      # Only to read: GitHub shows a draft to nobody without this right. So this one job takes the files out of the
+      # draft and compares them, and the job that starts them gets them from here and has no such right.
+      contents: write
+    outputs:
+      before: ${{ steps.about.outputs.before }}
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sums
+          path: files/checked
+      - name: The files out of the draft
+        run: |
+          scripts/release.sh fetch files/new
+          scripts/release.sh same files/new files/checked
+          # The signed file that offers a version to the installed apps stays in the draft until that is published.
+          rm files/new/mac.json
+      - id: about
+        name: The published version before
+        run: |
+          before="$(scripts/release.sh before files/before)"
+          echo "before=$before" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: files-to-check
+          path: files
+          if-no-files-found: error
+          compression-level: 0 # they are packed already
+          retention-days: 7
+          overwrite: true # when this job runs again
+
+  try:
+    name: The Mac app, new and over the version before
+    needs: [check, files]
+    runs-on: xcode-27 # the Mac the release is built for; macos-latest is an older macOS
+    timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      BEFORE: ${{ needs.files.outputs.before }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: files-to-check
+          path: files
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: The database of the test server (a Mac runner has no Docker, so no image)
+        run: brew install postgresql@17
+      - name: Signature, notarization and ticket, then open it, add the Mac to a server, and update one that was added
+        run: |
+          sh scripts/release-mac.sh "files/new/Remvanta-$VERSION-macos-arm64.zip" "files/new/Remvanta-$VERSION-macos-arm64.app.tar.gz" \
+            "$VERSION" "files/before/Remvanta-$BEFORE-macos-arm64.zip"

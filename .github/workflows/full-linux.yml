@@ -1,0 +1,25 @@
+name: Full test (Linux)
+
+# Everything about the app on Linux. Once before its release, by hand:
+# gh workflow run full-linux.yml --ref main
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: full-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app-linux:
+    uses: ./.github/workflows/app-linux.yml
+  sessions:
+    uses: ./.github/workflows/sessions.yml
+  audit:
+    permissions:
+      contents: read
+      issues: write # asked for by its weekly run, not used here
+    uses: ./.github/workflows/audit-apps.yml

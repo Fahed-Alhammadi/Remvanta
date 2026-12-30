@@ -112,10 +112,9 @@ your own computer only.
 
 ## Check your change
 
-A pull request starts [`server.yml`](.github/workflows/server.yml) when it changes the server or its web page, and
-[`app-linux.yml`](.github/workflows/app-linux.yml) when it changes the app or the core. [`app-windows.yml`](.github/workflows/app-windows.yml)
-and [`app-mac.yml`](.github/workflows/app-mac.yml) start only for code of that system. The
-long tests, on all systems and end to end, run once before a release. So run the one that shows your change yourself. From the project's folder:
+Each part has a workflow of its own, and a pull request starts only those of the parts it changes: `texts.yml` (guides and website), `scripts.yml`,
+`server.yml` (server and its web page), `app-linux.yml` (the app and the core), `app-windows.yml` and `app-mac.yml` (only for files of that system). The
+long tests of a part run once before its release. So run the one that shows your change yourself. From the project's folder:
 
 | You changed | Run |
 | --- | --- |
@@ -132,56 +131,55 @@ containers of their own and remove them afterwards. The pictures of the README a
 
 ## Make a release
 
-For those who may write to the repository. The server and the apps are released apart, each with a number of its own
-([ADR 0025](docs/adr/0025-server-and-apps-apart.md)). The tag builds and checks, and a second step publishes. In between nothing changes for anybody. The files are
+For those who may write to the repository. The server and the app of each system are released alone, each with a number of its own
+([ADR 0025](docs/adr/0025-server-and-apps-apart.md), [ADR 0026](docs/adr/0026-each-system-alone.md)). The tag builds and checks, and a second step publishes. In between nothing changes for anybody. The files are
 not secret, though: the repository is public, so any signed-in user of GitHub can download the artifacts of a run, for 7 days also when a check failed.
 
-| | The server | The apps |
-| --- | --- | --- |
-| Version | only the tag | `core/Cargo.toml` and `apps/desktop/src-tauri/Cargo.toml` with their lock files |
-| In the changelog | `## Server 0.17.0 (date)` | `## App 0.17.0 (date)` |
-| Full test | `gh workflow run full-server.yml --ref main` | `gh workflow run full-apps.yml --ref main` |
-| Tag | `server-v0.17.0` | `v0.17.0` |
-| Made by | [`release-server.yml`](.github/workflows/release-server.yml) | [`release-apps.yml`](.github/workflows/release-apps.yml) |
-| Ends in | the image without a name, and a draft | the files of the apps in a draft |
-| Publish | `gh workflow run publish.yml -f tag=server-v0.17.0` | `gh workflow run publish.yml -f tag=v0.17.0` |
+| | Full test | Tag | Made by |
+| --- | --- | --- | --- |
+| Server | `gh workflow run full-server.yml --ref main` | `server-v0.17.0` | `release-server.yml` |
+| Windows | `gh workflow run full-windows.yml --ref main` | `v0.17.1-windows` | `release-windows.yml` |
+| Linux | `gh workflow run full-linux.yml --ref main` | `v0.17.1-linux` | `release-linux.yml` |
+| Mac | `gh workflow run full-mac.yml --ref main` | `v0.17.1-mac` | `release-mac.yml` |
 
-When a change needs both, release the server first: an older app goes on working with it.
+**The number.** The server's stands only in its tag. The apps share the one in `core/Cargo.toml` and `apps/desktop/src-tauri/Cargo.toml` (with their lock files), and the tag must
+name it. It goes up with every release of any system, so a system can skip numbers: Windows 0.17.1, then the Mac 0.17.2. A change for all of them is one number and three tags on the same commit.
 
-1. Move "Unreleased server" or "Unreleased app" in the changelog under the new version, for the apps also set the version. README.md, `Website/` and the bug report form go
-   on naming the published version: the website is public as soon as it is pushed.
-2. When that is on `main`, start the full test once and wait until it is green. The next step refuses without it.
-3. Push the tag. Everything is built once and used on clean computers: the image starts new and on data of the published version before; each app is installed and
-   opened, also over the version before, and on Linux and on the Mac added to a server. The run's summary shows the digest of the image or the SHA-256 of each file.
-4. Do by hand what those computers cannot, with exactly the image or the files of the draft (`gh release download v0.17.0`).
-   - **Apps, on Windows, always:** the runner reaches no server. Take a test PC without Remvanta and put the new `Setup.exe` into
+1. In the changelog move "Unreleased server" under `## Server 0.17.0 (date)`, or "Unreleased app" under `## App 0.17.1 (date)`. When it is for one system, say so in its first line. For an app also set
+   the number. README.md, `Website/` and the bug report form go on naming the published version: the website is public as soon as it is pushed.
+2. When that is on `main`, start the full test of this part and wait until it is green. The next step refuses without it.
+3. Push the tag, **each one in a push of its own**: GitHub starts nothing when more than three come at once. It is built once and used on clean computers: the image starts new and on data of the published version before; an app is installed and opened, also over the version before, and on Linux and
+   on the Mac added to the newest published server. The run's summary shows the digest of the image or the SHA-256 of each file.
+4. Do by hand what those computers cannot, with exactly the image or the files of the draft (`gh release download v0.17.1-windows`).
+   - **Windows, always:** the runner reaches no server. Take a test PC without Remvanta and put the new `Setup.exe` into
      `apps\desktop\build` there, as the only one with that kind of name. Run
      [`scripts/e2e-windows-service.sh`](scripts/e2e-windows-service.sh) twice with `REMVANTA_E2E_RELEASE=1` and the published server image (its top
      says what else it needs): once as it is, which adds the PC and uses it from far, and once with `REMVANTA_E2E_OLD` naming the published
      `Setup.exe` before, which adds that one, runs the new one over it and reaches the same computer again. It prints the SHA-256 of the new one.
-   - **What this version changed:** try it on every system it ships to.
-   - **Apps, on a Mac:** no check starts a session with these files, because that needs a person's yes to Screen Recording. Try it on a Mac that is
+   - **Mac:** no check starts a session with these files, because that needs a person's yes to Screen Recording. Try it on a Mac that is
      free for tests, or say so in [docs/tested.md](docs/tested.md).
-5. Publish. This builds nothing: it refuses unless the whole run passed and what it publishes is what was checked. It cannot know
+   - **What this version changed:** try it.
+5. Publish: `gh workflow run publish.yml -f tag=v0.17.1-windows`. This builds nothing: it refuses unless the whole run passed and what it publishes is what was checked. It cannot know
    whether step 4 was done. If it stops half way, start it again. From here on **never use "Re-run all jobs" on the run of the
-   tag**: GitHub then removes what that run has kept, and `publish.yml` cannot compare any more. If it happened, go on with the next
-   version number.
+   tag**: GitHub then removes what that run has kept, and `publish.yml` cannot compare any more. If it happened, go on with the next number.
 6. Now name the new version in README.md (the status line), in `Website/index.html` (twice) and in the
    placeholder of `.github/ISSUE_TEMPLATE/bug_report.yml`, as a commit of only texts. What the website says about anything new in this
    version comes in this commit too, not before.
 
-A release of the server is never marked "latest" on GitHub: that place belongs to the apps, because every installed app looks for a new version there.
+**Two releases on GitHub must never be deleted, and nothing else may take their place.** `updates` holds the feed of each system and its newest download at addresses that never change: every installed app, the
+web page and the website lead there. The one marked "latest" (v0.17.0) holds `latest.json` for apps up to 0.16.0. `scripts/release.sh look` checks both after every publishing.
+
+**Once, the way over for apps up to 0.16.0.** It takes the first number that all three systems are out with (planned: v0.17.0; when one of them fails its check, all three take the next number). Then in this order:
+
+1. Look whether the three downloads in [`updates`](https://github.com/Fahed-Alhammadi/Remvanta/releases/tag/updates) work.
+2. Change every link to `releases/latest` to them: `Website/index.html` (four), README.md (badge), SUPPORT.md and docs/guides/computers.md. After the next step that page has no downloads of its own.
+3. `gh workflow run over.yml -f tag=v0.17.0`. Never delete that release, nor the three it names (`v0.17.0-windows`, `-linux`, `-mac`): an old computer that is switched on after years needs them.
+4. Only then the first server with a number of its own: its web page links to `updates`.
 
 **A check failed?** When the runner was at fault, run the failed jobs again. Otherwise nothing gets published. Delete the draft
-(`gh release delete v0.17.0`), and for the server on the [package's page](https://github.com/Fahed-Alhammadi/Remvanta/pkgs/container/remvanta) the image: the
+(`gh release delete v0.17.1-windows`), and for the server on the [package's page](https://github.com/Fahed-Alhammadi/Remvanta/pkgs/container/remvanta) the image: the
 untagged version with the digest in the run's summary, and what belongs to it (its signature is listed as `sha256-` and that digest). Then fix
-the fault and use the next version number. A tag is never moved.
-
-**You changed the checks of the apps?** They can be tried without a release, with a version that is out:
-
-```bash
-gh workflow run release-check.yml -f tag=v0.16.0
-```
+the fault and use the next number. A tag is never moved.
 
 `scripts/release-test.sh` tests the refusals. It needs only bash and jq.
 

@@ -19,7 +19,7 @@ pub fn guide(link: &str, version: &str) -> Option<String> {
     let (file, part) = link.split_once('#').unwrap_or((link, ""));
     let plain = |text: &str, more: &str| text.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || more.contains(c));
     let known = file.starts_with("docs/") && file.ends_with(".md") && !file.contains("..") && plain(file, "/._") && plain(part, "_");
-    known.then(|| format!("https://github.com/Fahed-Alhammadi/Remvanta/blob/v{version}/{link}"))
+    known.then(|| format!("https://github.com/Fahed-Alhammadi/Remvanta/blob/v{version}-{}/{link}", remvanta_engine::update::SYSTEM))
 }
 
 /// The web page of the server this computer is on, or None for anything that is not a plain web address.
@@ -54,8 +54,11 @@ mod tests {
     #[test]
     fn a_guide_is_a_page_of_the_docs_and_nothing_else() {
         assert_eq!(
-            guide("docs/guides/install.md#closing-port-3478", "0.14.0").as_deref(),
-            Some("https://github.com/Fahed-Alhammadi/Remvanta/blob/v0.14.0/docs/guides/install.md#closing-port-3478")
+            guide("docs/guides/install.md#closing-port-3478", "0.17.0"),
+            Some(format!(
+                "https://github.com/Fahed-Alhammadi/Remvanta/blob/v0.17.0-{}/docs/guides/install.md#closing-port-3478",
+                remvanta_engine::update::SYSTEM
+            ))
         );
         for bad in [
             "",

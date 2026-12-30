@@ -31,3 +31,4 @@ the reason. Where a record and the kit disagree, the record wins.
 | [0023](0023-a-panel-beside-the-icon.md) | The icon in the menu bar or the tray opens a small panel; a double click opens the window; GNOME gets a short menu |
 | [0024](0024-sessions-through-the-server.md) | A session goes through the server, sealed from end to end, when nothing else gets through: port 443 is enough |
 | [0025](0025-server-and-apps-apart.md) | The server and the apps are released apart, each with a version of its own |
+| [0026](0026-each-system-alone.md) | Windows, Linux and the Mac are released alone, each with a feed of its own |

@@ -1199,11 +1199,19 @@ components:
     ServerInfo:
       type: object
       additionalProperties: false
-      required: [name, version, app_version, organization, protocol, min_supported_protocol, setup_complete, signing_key, sends_email]
+      required: [name, version, apps, organization, protocol, min_supported_protocol, setup_complete, signing_key, sends_email]
       properties:
         name: { type: string, enum: [Remvanta] }
         version: { type: string, description: "Of the server." }
-        app_version: { type: string, description: "The newest app that was out when this server was built. Empty in a build by hand. Older servers do not send it." }
+        apps:
+          type: object
+          description: "The newest app of each system that was out when this server was built. Empty in a build by hand. Older servers do not send it."
+          additionalProperties: false
+          required: [windows, macos, linux]
+          properties:
+            windows: { type: string }
+            macos: { type: string }
+            linux: { type: string }
         organization: { type: string }
         protocol: { type: integer, minimum: 1 }
         min_supported_protocol: { type: integer, minimum: 1 }

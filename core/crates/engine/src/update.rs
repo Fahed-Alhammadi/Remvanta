@@ -16,10 +16,25 @@ use base64::Engine as _;
 use cargo_packager_updater::{Config as Feed, Update, UpdaterBuilder, semver::Version, url::Url};
 use sha2::{Digest, Sha256};
 
-/// A fixed file of the newest release. The GitHub API is never asked.
-pub const FEED: &str = "https://github.com/Fahed-Alhammadi/Remvanta/releases/latest/download/latest.json";
+/// This system, as it stands in the tag of its releases (`v0.17.0-windows`) and in the name of its feed.
+pub const SYSTEM: &str = if cfg!(windows) {
+    "windows"
+} else if cfg!(target_os = "macos") {
+    "mac"
+} else {
+    "linux"
+};
+/// Each system is released alone and has a feed of its own, at a place that never changes (docs/adr/0026). The GitHub API
+/// is never asked. Installed apps know this address: never move or rename it.
+pub const FEED: &str = if cfg!(windows) {
+    "https://github.com/Fahed-Alhammadi/Remvanta/releases/download/updates/windows.json"
+} else if cfg!(target_os = "macos") {
+    "https://github.com/Fahed-Alhammadi/Remvanta/releases/download/updates/mac.json"
+} else {
+    "https://github.com/Fahed-Alhammadi/Remvanta/releases/download/updates/linux.json"
+};
 /// Where a build that cannot replace itself sends the person.
-pub const RELEASES: &str = "https://github.com/Fahed-Alhammadi/Remvanta/releases/latest";
+pub const RELEASES: &str = "https://fahed-alhammadi.github.io/Remvanta/#get";
 /// The public half of this project's update key: 32 bytes in base64.
 pub const PUBLIC_KEY: &str = "mEBbNvaGH4Jr2472c0n/0zG6ub1AOT9OH/VGR9NOlKQ=";
 
@@ -264,6 +279,12 @@ impl Updater {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn this_system_has_a_feed_of_its_own() {
+        assert!(FEED.starts_with("https://github.com/Fahed-Alhammadi/Remvanta/releases/download/updates/"));
+        assert!(FEED.ends_with(&format!("/{SYSTEM}.json")), "{FEED}");
+    }
 
     #[test]
     fn the_key_is_packed_the_way_minisign_reads_it() {

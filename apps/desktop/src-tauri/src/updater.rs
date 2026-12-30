@@ -414,7 +414,9 @@ fn on_the_disk() {
 
 async fn look(app: &AppHandle) -> Result<Report, String> {
     let wrong = |error: tauri_plugin_updater::Error| error.to_string();
-    let mut builder = app.updater_builder();
+    // The feed of this system. tauri.conf.json is one for all of them, so it names none.
+    let feed = remvanta_engine::update::FEED.parse().map_err(|_| "the feed is not an address".to_owned())?;
+    let mut builder = app.updater_builder().endpoints(vec![feed]).map_err(wrong)?;
     // A test run reads its own feed and trusts its own throwaway key. Never in a released app.
     if let Some(feed) = hooks::dev_option("UPDATE_FEED") {
         builder = builder.endpoints(vec![feed.parse().map_err(|_| "the test feed is not an address".to_owned())?]).map_err(wrong)?;
@@ -518,7 +520,7 @@ mod tests {
         let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
         let updater = &config["plugins"]["updater"];
         assert_eq!(updater["pubkey"], remvanta_engine::update::minisign_key(remvanta_engine::update::PUBLIC_KEY).expect("key"));
-        assert_eq!(updater["endpoints"], serde_json::json!([remvanta_engine::update::FEED]));
+        assert!(updater.get("endpoints").is_none(), "look() names the feed of this system");
         assert!(updater.get("dangerousInsecureTransportProtocol").is_none());
     }
 

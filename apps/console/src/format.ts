@@ -107,21 +107,13 @@ export function filesNote(metadata: Record<string, string> | undefined): string 
 export type DesktopSystem = "windows" | "macos" | "linux";
 export interface Download { system: DesktopSystem; label: string; href: string }
 
-const RELEASES = "https://github.com/Fahed-Alhammadi/Remvanta/releases";
-
-/**
- * Where to get the app for each system. A released server names the newest app that was out when it was built: it surely
- * works with it, and then updates itself. Any other build links to the page of the newest app.
- */
-export function downloads(appVersion: string): Download[] {
-  const released = /^[0-9]+\.[0-9]+\.[0-9]+$/.test(appVersion);
-  const file = (name: string) => (released ? `${RELEASES}/download/v${appVersion}/Remvanta-${appVersion}-${name}` : `${RELEASES}/latest`);
-  return [
-    { system: "windows", label: "Windows", href: file("x64-Setup.exe") },
-    { system: "macos", label: "macOS (Apple silicon)", href: file("macos-arm64.zip") },
-    { system: "linux", label: "Linux (AppImage)", href: file("x86_64.AppImage") },
-  ];
-}
+/** Always the newest app of each system, whatever this server's version is. publish.yml puts them there. */
+const NEWEST = "https://github.com/Fahed-Alhammadi/Remvanta/releases/download/updates";
+export const downloads: Download[] = [
+  { system: "windows", label: "Windows", href: `${NEWEST}/Remvanta-windows-x64-Setup.exe` },
+  { system: "macos", label: "macOS (Apple silicon)", href: `${NEWEST}/Remvanta-macos-arm64.zip` },
+  { system: "linux", label: "Linux (AppImage)", href: `${NEWEST}/Remvanta-linux-x86_64.AppImage` },
+];
 
 /**
  * Why this browser cannot connect to a computer that runs the app, or nothing when it can.

@@ -10,7 +10,7 @@
 # place: it must come online as the same computer with nobody asked, and with the settings from before.
 #
 # A release build has no test hooks, so this sees what a person and the server see. Used by
-# .github/workflows/release-check.yml with exactly the files that are published afterwards. Needs Docker and Go.
+# .github/workflows/release-linux.yml with exactly the files that are published afterwards. Needs Docker and Go.
 # Starts containers and a network named remvanta-release-app*, publishes nothing, and removes them.
 # REMVANTA_E2E_SHOTS=<dir> keeps the pictures.
 set -eu

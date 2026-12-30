@@ -1,6 +1,6 @@
 # 0025: The server and the apps are released apart
 
-Date: 2026-12-30. Accepted by the owner.
+Date: 2026-12-30. Accepted by the owner. The apps went apart too on the same day: [0026](0026-each-system-alone.md) replaces what is said here about their tags, "latest" and `app_version`.
 
 ## Why
 

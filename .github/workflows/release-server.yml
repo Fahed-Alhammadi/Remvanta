@@ -1,7 +1,7 @@
 name: Release server
 
 # Makes a release of the server from a tag such as server-v0.17.0: the image, checked, and a DRAFT of the GitHub
-# release. The apps have their own: release-apps.yml.
+# release. The apps have their own: release-windows.yml, release-linux.yml and release-mac.yml.
 #
 # Nobody gets this image here: it has no name yet. publish.yml, started by hand, gives it one and publishes the draft.
 # CONTRIBUTING.md, "Make a release", has the steps.
@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release
+  group: release-${{ github.ref_name }} # publish.yml waits for it
   cancel-in-progress: false
 
 jobs:
@@ -27,7 +27,7 @@ jobs:
       actions: read # whether the full test passed
     outputs:
       version: ${{ steps.version.outputs.version }}
-      app: ${{ steps.app.outputs.app }}
+      apps: ${{ steps.apps.outputs.apps }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,14 +47,17 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME##*v}"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - id: app
-        name: The newest app that is out, which the web page offers
+      - id: apps
+        name: The newest app of each system, and that the web page's links to them work
         env:
           TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          app="$(scripts/release.sh app)"
-          echo "app=$app" >> "$GITHUB_OUTPUT"
+          apps="$(scripts/release.sh newest)"
+          echo "apps=$apps" >> "$GITHUB_OUTPUT"
+          grep -o 'Remvanta-[a-z]*-[a-zA-Z0-9_.-]*' apps/console/src/format.ts | while read -r link; do
+            curl -fsSIL -o /dev/null "https://github.com/$GITHUB_REPOSITORY/releases/download/updates/$link"
+          done
       - name: Release notes (this version's part of the changelog)
         env:
           TAG: ${{ github.ref_name }}
@@ -101,7 +104,7 @@ jobs:
           outputs: type=image,name=${{ steps.name.outputs.image }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
             VERSION=${{ needs.check.outputs.version }}
-            APP_VERSION=${{ needs.check.outputs.app }}
+            APP_VERSIONS=${{ needs.check.outputs.apps }}
           # From nothing, with the system packages of today.
           no-cache: true
           pull: true
@@ -121,7 +124,7 @@ jobs:
     env:
       IMAGE: ${{ needs.image.outputs.image }}@${{ needs.image.outputs.digest }}
       VERSION: ${{ needs.check.outputs.version }}
-      APP: ${{ needs.check.outputs.app }}
+      APPS: ${{ needs.check.outputs.apps }}
       TAG: ${{ github.ref_name }}
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -135,7 +138,7 @@ jobs:
       # Without signing in: the package is public, and its digest is no secret.
       - run: docker pull "$IMAGE"
       - name: Smoke test
-        run: sh scripts/smoke.sh "$IMAGE" "$VERSION" "$APP"
+        run: sh scripts/smoke.sh "$IMAGE" "$VERSION" "$APPS"
       - name: An update of a server
         run: |
           before="$(scripts/release.sh before)"
@@ -162,6 +165,7 @@ jobs:
       - name: Nothing of this version is published
         run: scripts/release.sh open
       - name: What is published from here on, and nothing else
+        shell: bash # stops when the first of two commands in a pipe refuses
         env:
           IMAGE: ${{ needs.image.outputs.image }}@${{ needs.image.outputs.digest }}
         run: |

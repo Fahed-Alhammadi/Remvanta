@@ -35,9 +35,23 @@ import (
 // Version is set at build time with -ldflags.
 var Version = "dev"
 
-// AppVersion is the newest app that was out when this server was built, or empty in a build by hand. The two have
-// numbers of their own (docs/adr/0025). The web page offers this app for download, which then updates itself.
-var AppVersion = ""
+// AppVersions names the newest app of each system that was out when this server was built, such as
+// "windows=0.17.1 macos=0.17.0 linux=0.17.0", or nothing in a build by hand. Each has a number of its own (docs/adr/0026).
+// The web page says with it which computers run an older app.
+var AppVersions = ""
+
+// apps is AppVersions by system.
+func apps() map[string]string {
+	known := map[string]string{"windows": "", "macos": "", "linux": ""}
+	for _, one := range strings.Fields(AppVersions) {
+		if system, version, ok := strings.Cut(one, "="); ok {
+			if _, is := known[system]; is {
+				known[system] = version
+			}
+		}
+	}
+	return known
+}
 
 const (
 	protocolVersion    = 1

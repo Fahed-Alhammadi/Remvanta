@@ -23,8 +23,8 @@ export function useReadiness(refreshMs: number) {
   return useLoad(async (): Promise<Checked[]> => {
     if (!isAdmin) return [];
     const [devices, groups, policies] = await Promise.all([api.all<Device>("/devices"), api.all<Group>("/groups"), api.all<Policy>("/policies")]);
-    return listed(devices).map((device) => check(device, info.app_version, groups, policies));
-  }, [isAdmin, info.app_version], refreshMs);
+    return listed(devices).map((device) => check(device, info.apps?.[device.platform] ?? "", groups, policies));
+  }, [isAdmin, JSON.stringify(info.apps)], refreshMs);
 }
 
 /** What one computer lacks, and where that is put right. */

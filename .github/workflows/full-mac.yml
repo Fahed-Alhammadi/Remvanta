@@ -1,0 +1,25 @@
+name: Full test (Mac)
+
+# Everything about the app on the Mac. Once before its release, by hand:
+# gh workflow run full-mac.yml --ref main
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: full-mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app-mac:
+    uses: ./.github/workflows/app-mac.yml
+  sessions: # the app must work with the server and a browser; runs beside the longer jobs above
+    uses: ./.github/workflows/sessions.yml
+  audit:
+    permissions:
+      contents: read
+      issues: write # asked for by its weekly run, not used here
+    uses: ./.github/workflows/audit-apps.yml

@@ -14,19 +14,11 @@ describe("downloads of the app", () => {
     expect(suggestedDownload("")).toBe("");
   });
 
-  it("links to the files of the app the server names", () => {
-    const base = "https://github.com/Fahed-Alhammadi/Remvanta/releases/download/v0.3.0/";
-    expect(downloads("0.3.0")).toEqual([
-      { system: "windows", label: "Windows", href: base + "Remvanta-0.3.0-x64-Setup.exe" },
-      { system: "macos", label: "macOS (Apple silicon)", href: base + "Remvanta-0.3.0-macos-arm64.zip" },
-      { system: "linux", label: "Linux (AppImage)", href: base + "Remvanta-0.3.0-x86_64.AppImage" },
+  it("links to the newest app of each system, at a place that never changes", () => {
+    const base = "https://github.com/Fahed-Alhammadi/Remvanta/releases/download/updates/";
+    expect(downloads.map((d) => [d.system, d.href])).toEqual([
+      ["windows", base + "Remvanta-windows-x64-Setup.exe"], ["macos", base + "Remvanta-macos-arm64.zip"], ["linux", base + "Remvanta-linux-x86_64.AppImage"],
     ]);
-  });
-
-  it("links to the newest app when the server names none", () => {
-    for (const version of ["dev", "", "0.3", "0.3.0-rc1", "1.2.3/../x"]) {
-      expect(downloads(version).map((d) => d.href), version).toEqual(Array(3).fill("https://github.com/Fahed-Alhammadi/Remvanta/releases/latest"));
-    }
   });
 });
 

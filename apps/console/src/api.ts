@@ -14,7 +14,7 @@ export interface User {
   invitation_expires_at?: string;
 }
 export interface AuthState { status: "authenticated" | "mfa_required" | "mfa_setup_required"; csrf_token?: string; verified_at?: string; user?: User }
-export interface ServerInfo { name: string; version: string; app_version: string; organization: string; protocol: number; min_supported_protocol: number; setup_complete: boolean; sends_email?: boolean }
+export interface ServerInfo { name: string; version: string; apps?: Record<Device["platform"], string>; organization: string; protocol: number; min_supported_protocol: number; setup_complete: boolean; sends_email?: boolean }
 export interface Policy {
   id: string; name: string; revision: number; allowed_capabilities: Capability[]; unattended_allowed: boolean;
   browser_unattended_allowed: boolean; unattended_clipboard_allowed: boolean; max_session_seconds: number; approval_timeout_seconds: number; group_count: number;

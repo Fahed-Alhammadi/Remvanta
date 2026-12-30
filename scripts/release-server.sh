@@ -7,7 +7,7 @@
 # the old password and the old two-step secret, the group is there, and the computer comes online with its old key.
 # Then one more computer is added, and after a restart everything is still there.
 #
-# Used by .github/workflows/release-check.yml with exactly the image that is published afterwards. Needs Docker and
+# Used by .github/workflows/release-server.yml with exactly the image that is published afterwards. Needs Docker and
 # Go. Starts a container and a volume named remvanta-release-server, publishes nothing, and removes them.
 set -eu
 

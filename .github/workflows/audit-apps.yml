@@ -1,0 +1,59 @@
+name: Audit (apps)
+
+# Known faults in the libraries of the apps: every Monday, and when one changes.
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  pull_request:
+    branches: [main]
+    paths:
+      - "core/Cargo.lock"
+      - "apps/desktop/src-tauri/Cargo.lock"
+      - "apps/desktop/pnpm-lock.yaml"
+  workflow_call: # by full-linux.yml, full-windows.yml and full-mac.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audit-apps-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    name: Dependency audit (apps)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: write # the weekly run opens one issue when it finds an advisory
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: apps/desktop/package.json
+      - name: Install cargo-audit
+        if: always()
+        run: cargo install cargo-audit --locked
+      - name: Rust (cargo audit)
+        if: always()
+        run: |
+          cargo audit --file core/Cargo.lock
+          cargo audit --file apps/desktop/src-tauri/Cargo.lock
+      - name: Desktop app pages (pnpm audit)
+        if: always()
+        working-directory: apps/desktop
+        run: pnpm audit
+      - name: Open an issue on a scheduled failure
+        if: failure() && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Dependency audit found an advisory (apps)"
+          if [ -z "$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "$title in:title" --json number --jq '.[0].number')" ]; then
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" \
+              --body "The weekly audit failed. See $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          fi

@@ -1,14 +1,18 @@
 # Changelog
 
-Newest first. After 0.16.0 the server and the app have versions of their own.
+Newest first. After 0.16.0 the server and the app of each system have versions of their own.
 
 ## Unreleased server
 
 Changed:
 
-- **The server and the app have versions of their own from now on.** A new server no longer means a new app on every computer. The web page offers the newest app that was out when the server was built.
+- **The server and the app have versions of their own from now on.** A new server no longer means a new app on every computer. The web page always offers the newest app of each system.
 
 ## Unreleased app
+
+Changed:
+
+- **Windows, Linux and the Mac have releases of their own from now on.** A repair for one system comes without waiting for the others, so your computers can show different versions. Each app looks for updates of its own system only.
 
 Fixed:
 

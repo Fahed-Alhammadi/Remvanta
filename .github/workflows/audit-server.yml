@@ -1,6 +1,6 @@
-name: Audit
+name: Audit (server)
 
-# Known faults in the libraries: every Monday, and when a library changes.
+# Known faults in the libraries of the server: every Monday, and when one changes.
 
 on:
   schedule:
@@ -9,22 +9,19 @@ on:
     branches: [main]
     paths:
       - "server/go.sum"
-      - "core/Cargo.lock"
-      - "apps/desktop/src-tauri/Cargo.lock"
-      - "apps/*/pnpm-lock.yaml"
-      - ".github/workflows/audit.yml"
-  workflow_call: # by full-server.yml and full-apps.yml
+      - "apps/console/pnpm-lock.yaml"
+  workflow_call: # by full-server.yml
 
 permissions:
   contents: read
 
 concurrency:
-  group: audit-${{ github.event_name }}-${{ github.ref }}
+  group: audit-server-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   audit:
-    name: Dependency audit
+    name: Dependency audit (server)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -49,24 +46,12 @@ jobs:
         if: always()
         working-directory: apps/console
         run: pnpm audit
-      - name: Install cargo-audit
-        if: always()
-        run: cargo install cargo-audit --locked
-      - name: Rust (cargo audit)
-        if: always()
-        run: |
-          cargo audit --file core/Cargo.lock
-          cargo audit --file apps/desktop/src-tauri/Cargo.lock
-      - name: Desktop app pages (pnpm audit)
-        if: always()
-        working-directory: apps/desktop
-        run: pnpm audit
       - name: Open an issue on a scheduled failure
         if: failure() && github.event_name == 'schedule'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          title="Dependency audit found an advisory"
+          title="Dependency audit found an advisory (server)"
           if [ -z "$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "$title in:title" --json number --jq '.[0].number')" ]; then
             gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" \
               --body "The weekly audit failed. See $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

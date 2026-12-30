@@ -56,7 +56,7 @@ function answer(method: string, path: string): [number, unknown] {
   const [name] = path.split("?");
   const page = (items: unknown[]): [number, unknown] => [200, { items }];
   switch (name) {
-    case "/server/info": return [200, { name: "Remvanta", version: "0.12.0", app_version: "0.11.0", organization: "Home Lab", protocol: 1, min_supported_protocol: 1, setup_complete: true, sends_email: mails }];
+    case "/server/info": return [200, { name: "Remvanta", version: "0.12.0", apps: { windows: "0.11.0", macos: "0.11.0", linux: "0.11.0" }, organization: "Home Lab", protocol: 1, min_supported_protocol: 1, setup_complete: true, sends_email: mails }];
     case "/me": return me;
     case "/users": return server.users ? page(server.users) : [500, { error: { code: "INTERNAL", message: "Something went wrong.", request_id: "r" } }];
     case "/groups": return page(server.groups);
