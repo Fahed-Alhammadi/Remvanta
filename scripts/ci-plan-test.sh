@@ -28,6 +28,9 @@ paths "" README.md SECURITY.md docs/guides/install.md docs/a.sh Website/index.ht
 # Making a release: tested by scripts/release-test.sh, which always runs. Not what builds the files.
 paths "" scripts/release.sh scripts/release-test.sh scripts/release-server.sh scripts/release-windows.ps1 scripts/lib/page.swift \
   .github/workflows/release-check.yml .github/workflows/publish.yml
+# Run by hand only. The part they share with a test of CI is not among them.
+paths "" scripts/readme-pictures.mjs scripts/e2e-windows-service.sh scripts/lib/windows-in-browser.mjs apps/desktop/windows/service-test.ps1
+paths "$ALL" scripts/lib/files-in-browser.mjs
 paths "server" server/internal/api/api_test.go README.md
 paths "core" core/crates/protocol/tests/vectors.rs
 paths "console" apps/console/src/viewer/input.test.ts

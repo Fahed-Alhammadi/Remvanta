@@ -43,6 +43,8 @@ classify() {
       apps/console/e2e/tunnel.* | apps/console/e2e/moves.spec.ts | apps/console/e2e/reload.spec.ts | apps/console/e2e/through.ts) need console tunnel ;;
       # Making a release: no job here uses it. scripts/release-test.sh runs with every change (job "changes").
       scripts/release.sh | scripts/release-*.sh | scripts/release-*.ps1 | scripts/lib/page.swift | .github/workflows/release-check.yml | .github/workflows/publish.yml) ;;
+      # Run by hand only: the pictures of README and website, and the test on a real Windows PC.
+      scripts/readme-pictures.mjs | scripts/e2e-windows-service.sh | scripts/lib/windows-in-browser.mjs | apps/desktop/windows/service-test.ps1) ;;
       # The end-to-end tests on Linux run against the server's image.
       server/*) need server image core_linux desktop_linux tunnel ;;
       # The console is in the image, a browser controls the core with it, and the app uses its styles.
