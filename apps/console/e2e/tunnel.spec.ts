@@ -286,13 +286,18 @@ test("the capture of a real screen comes back after a pause", async () => {
 });
 
 test("a browser that cannot decode the picture says so and does not hang", async () => {
-  // The test before cut the line of all computers. Until this one is back, the page rightly says that it is offline.
-  await expect.poll(() => said("den").filter((l) => /onnected to the server$/.test(l)).at(-1), { timeout: 30_000 }).toBe("remvanta: connected to the server");
   await wishes(page, "Den PC", { always: true });
   await page.context().addInitScript(() => { delete (globalThis as { VideoDecoder?: unknown }).VideoDecoder; });
   const began = Date.now();
   // There is no way for WebRTC either, so there can be no picture.
-  const p = await open(page, "Den PC", (p) => p.getByRole("heading", { name: "The connection could not be made" }));
+  const none = (p: Page) => p.getByRole("heading", { name: "The connection could not be made" });
+  // The test before cut the line of all computers. Until this one is back, the page rightly says that it is offline.
+  const offline = (p: Page) => p.getByRole("heading", { name: "That computer is offline" });
+  const p = await open(page, "Den PC", (p) => none(p).or(offline(p)));
+  await expect(async () => {
+    if (await offline(p).isVisible()) await p.getByRole("button", { name: "Connect again" }).click();
+    await expect(none(p)).toBeVisible({ timeout: 20_000 });
+  }).toPass({ timeout: 90_000, intervals: [1000] });
   console.log(`it said "${(await p.locator(".stage-note").innerText()).replace(/\n+/g, " ")}" after ${Date.now() - began} ms`);
   await expect(through(p)).toHaveCount(0);
 });

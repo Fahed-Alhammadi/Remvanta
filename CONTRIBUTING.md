@@ -112,9 +112,10 @@ your own computer only.
 
 ## Check your change
 
-Website, server and desktop app are apart, and a pull request starts only the workflows of what it changes: `texts.yml` (guides and website), `scripts.yml`,
-`server.yml` (server and its web page), `app-linux.yml` (the app and the core), `app-windows.yml` and `app-mac.yml` (only for files of that system). The
-long tests of a part run at night when it changed (`full-server.yml`, `full-apps.yml`), so nobody waits for them. "Ready to merge" (`ready.yml`) waits for all checks that a change started, and
+Website, server and desktop app are apart, and a pull request tests only what it changes. `pull-request.yml` looks which parts the files belong to
+([`scripts/parts.sh`](scripts/parts.sh) is the only list) and starts their workflows: `texts.yml` (guides and website), `scripts.yml`, `server.yml` (server and its web page),
+`app-linux.yml` (the app and the core), `app-windows.yml` and `app-mac.yml` (only for files of that system). A new folder goes into that list. The long tests of a part
+run at night when it changed (`full-server.yml`, `full-apps.yml`), so nobody waits for them. The last job, "Ready to merge", passes when every part that had to be tested passed, and
 nothing gets into `main` without it, no direct push either. So run the one that shows your change yourself. From the project's folder:
 
 | You changed | Run |
@@ -150,7 +151,7 @@ When a change needs both, release the server first: an older app goes on working
 
 1. Move "Unreleased server" or "Unreleased app" in the changelog under the new version, for the apps also set the version. README.md, `Website/` and the bug report form go
    on naming the published version: the website is public as soon as it is pushed.
-2. When that is on `main`, start the full test and wait until it is green. When a night has tested exactly this commit already, that counts. The next step refuses without it. Also run
+2. When that is on `main`, start the full test and wait until it is green. When a night has tested exactly this commit already, that counts. The session tests belong to both full tests and run once for a commit: start the second one when the first is through. The next step refuses without it. Also run
    `gh workflow run codeql.yml` and look at what it finds under "Security".
 3. Push the tag, alone. Everything is built once and used on clean computers: the image starts new and on data of the published version before; each app is installed and
    opened, also over the version before, and on Linux and on the Mac added to a server. The run's summary shows the digest of the image or the SHA-256 of each file.

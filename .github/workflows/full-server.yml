@@ -26,6 +26,7 @@ jobs:
       actions: read # when it last passed
     outputs:
       yes: ${{ steps.look.outputs.yes }}
+      sessions: ${{ steps.look.outputs.sessions }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,7 +42,7 @@ jobs:
     uses: ./.github/workflows/server.yml
   sessions:
     needs: needed
-    if: needs.needed.outputs.yes == 'true'
+    if: needs.needed.outputs.sessions == 'true' # not when they passed for this commit in the other full test
     uses: ./.github/workflows/sessions.yml
   audit:
     needs: needed

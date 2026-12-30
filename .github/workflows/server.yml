@@ -3,20 +3,7 @@ name: Server
 # The server and its web page. A pull request that changes neither does not start this.
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - "server/**"
-      - "apps/console/**"
-      - "contracts/**"
-      - "docker/**"
-      - "Dockerfile"
-      - ".dockerignore"
-      - "docker-compose.yaml"
-      - ".env.example"
-      - "scripts/smoke.sh"
-      - "scripts/e2e-console.sh"
-  workflow_call: # by full-server.yml
+  workflow_call: # by pull-request.yml and full-server.yml
 
 permissions:
   contents: read

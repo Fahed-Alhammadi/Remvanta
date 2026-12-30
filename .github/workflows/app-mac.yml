@@ -3,14 +3,7 @@ name: App for the Mac
 # Only when code of the Mac changes, and in the full test before a release.
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - "core/crates/engine/src/macos.rs"
-      - "apps/desktop/build-mac.sh"
-      - "apps/desktop/src-tauri/macos/**"
-      - "apps/desktop/src-tauri/src/mac.rs"
-  workflow_call: # by full-apps.yml
+  workflow_call: # by pull-request.yml and full-apps.yml
 
 permissions:
   contents: read

@@ -3,17 +3,7 @@ name: App for Windows
 # Only when code of Windows changes, and in the full test before a release.
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - "core/crates/engine/src/windows.rs"
-      - "apps/desktop/build.ps1"
-      - "apps/desktop/windows/remvanta.nsi"
-      - "apps/desktop/windows/start-check.ps1"
-      - "apps/desktop/src-tauri/src/windows.rs"
-      - "apps/desktop/src-tauri/src/service/win.rs"
-      - "scripts/ci-nasm.ps1"
-  workflow_call: # by full-apps.yml
+  workflow_call: # by pull-request.yml and full-apps.yml
 
 permissions:
   contents: read
