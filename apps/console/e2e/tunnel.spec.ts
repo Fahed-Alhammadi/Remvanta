@@ -270,6 +270,7 @@ test("the capture of a real screen comes back after a pause", async () => {
   await expect.poll(route).toBe("CONNECTED|server|server");
   const [before, id] = [started(), session()];
   await net("pc", "reset");
+  colour("#ffff00"); // a still screen sends next to nothing, and only who sends notices that the line is gone
   await nap(5000); // the capture is let go of after 3 s without anyone who takes its pictures
   colour("#00ff00");
   await nap(2000);
@@ -289,7 +290,14 @@ test("a browser that cannot decode the picture says so and does not hang", async
   await page.context().addInitScript(() => { delete (globalThis as { VideoDecoder?: unknown }).VideoDecoder; });
   const began = Date.now();
   // There is no way for WebRTC either, so there can be no picture.
-  const p = await open(page, "Den PC", (p) => p.getByRole("heading", { name: "The connection could not be made" }));
+  const none = (p: Page) => p.getByRole("heading", { name: "The connection could not be made" });
+  // The test before cut the line of all computers. Until this one is back, the page rightly says that it is offline.
+  const offline = (p: Page) => p.getByRole("heading", { name: "That computer is offline" });
+  const p = await open(page, "Den PC", (p) => none(p).or(offline(p)));
+  await expect(async () => {
+    if (await offline(p).isVisible()) await p.getByRole("button", { name: "Connect again" }).click();
+    await expect(none(p)).toBeVisible({ timeout: 20_000 });
+  }).toPass({ timeout: 90_000, intervals: [1000] });
   console.log(`it said "${(await p.locator(".stage-note").innerText()).replace(/\n+/g, " ")}" after ${Date.now() - began} ms`);
   await expect(through(p)).toHaveCount(0);
 });

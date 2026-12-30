@@ -5,18 +5,13 @@ name: Audit (server)
 on:
   schedule:
     - cron: "17 3 * * 1"
-  pull_request:
-    branches: [main]
-    paths:
-      - "server/go.sum"
-      - "apps/console/pnpm-lock.yaml"
-  workflow_call: # by full-server.yml
+  workflow_call: # by pull-request.yml and full-server.yml
 
 permissions:
   contents: read
 
 concurrency:
-  group: audit-server-${{ github.event_name }}-${{ github.ref }}
+  group: audit-server-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

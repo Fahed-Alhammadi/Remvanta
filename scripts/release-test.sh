@@ -44,6 +44,9 @@ case "$1 $2" in
       "repos/Owner/App/actions/workflows/release-server.yml/runs?event=push&branch=server-$TAG_V&per_page=100") file=runs ;;
       "repos/Owner/App/actions/workflows/full-server.yml/runs?head_sha=$COMMIT&status=success&per_page=100") file=fullserver ;;
       "repos/Owner/App/actions/workflows/full-apps.yml/runs?head_sha=$COMMIT&status=success&per_page=100") file=full ;;
+      "repos/Owner/App/actions/workflows/full-server.yml/runs?head_sha=$COMMIT&per_page=100") file=othersserver ;;
+      "repos/Owner/App/actions/workflows/full-apps.yml/runs?head_sha=$COMMIT&per_page=100") file=othersapps ;;
+      "repos/Owner/App/actions/runs/83/jobs?per_page=100") file=full83 ;;
       repos/Owner/App/actions/runs/8[12]/jobs?per_page=100) file="${path#*/runs/}"; file="full${file%%/*}" ;;
       "repos/Owner/App/actions/runs/7/attempts/"*"/jobs?per_page=100") file="${path#*/attempts/}"; file="jobs${file%%/*}" ;;
       *) echo "unexpected: $*" >&2; exit 2 ;;
@@ -251,6 +254,17 @@ echo '{"total_count": 2, "jobs": [{"conclusion": "success"}, {"conclusion": "suc
 passes "the full test passed, with every job" "" tested "$COMMIT"
 cp "$WORK/github/full81" "$WORK/github/full82"
 refuses "a skipped job is no proof" "$NOTYET" tested "$COMMIT"
+# The session tests are in the full test of both parts. Only they may be missing, and only when they passed for this commit in the other one.
+echo '{"total_count": 3, "jobs": [{"conclusion": "success"}, {"conclusion": "success"}, {"name": "sessions", "conclusion": "skipped"}]}' >"$WORK/github/full82"
+refuses "the sessions were left out, and nobody knows of them" "$NOTYET" tested "$COMMIT"
+echo '{"workflow_runs": [{"id": 83}]}' >"$WORK/github/othersserver"
+echo '{"total_count": 2, "jobs": [{"name": "sessions / one", "conclusion": "success"}, {"name": "sessions / two", "conclusion": "success"}]}' >"$WORK/github/full83"
+passes "the sessions passed in the full test of the server" "" tested "$COMMIT"
+change full83 '.jobs[1].conclusion = "failure"'
+refuses "one of the sessions failed there" "$NOTYET" tested "$COMMIT"
+change full83 '.jobs[1].conclusion = "success"'; change full82 '.jobs[1] = {"name": "mac", "conclusion": "skipped"}'
+refuses "another job was left out too" "$NOTYET" tested "$COMMIT"
+rm "$WORK/github/othersserver"
 echo '{"total_count": 0, "jobs": []}' >"$WORK/github/full82"
 refuses "a run without jobs is no proof" "$NOTYET" tested "$COMMIT"
 echo '{"workflow_runs": []}' >"$WORK/github/full"

@@ -4,29 +4,7 @@ name: App for Linux
 # change of the app or the core, but not for files that only Windows or the Mac has. Windows and the Mac have their own: app-windows.yml and app-mac.yml.
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - "core/**"
-      - "!core/proof/**"
-      - "apps/desktop/**"
-      - "!apps/desktop/windows/service-test.ps1"
-      - "!core/crates/engine/src/windows.rs"
-      - "!apps/desktop/build.ps1"
-      - "!apps/desktop/windows/remvanta.nsi"
-      - "!apps/desktop/windows/start-check.ps1"
-      - "!apps/desktop/src-tauri/src/windows.rs"
-      - "!apps/desktop/src-tauri/src/service/win.rs"
-      - "!core/crates/engine/src/macos.rs"
-      - "!apps/desktop/build-mac.sh"
-      - "!apps/desktop/src-tauri/macos/**"
-      - "!apps/desktop/src-tauri/src/mac.rs"
-      - "contracts/**"
-      - "apps/console/src/app.css" # the app is built with these three files of the web page
-      - "apps/console/src/tokens.css"
-      - "apps/console/src/icons.tsx"
-      - "scripts/test-core-in-docker.sh"
-  workflow_call: # by full-apps.yml
+  workflow_call: # by pull-request.yml and full-apps.yml
 
 permissions:
   contents: read

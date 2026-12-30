@@ -138,16 +138,19 @@ still_open() {
 }
 
 tested() { # COMMIT
-  local runs run jobs
+  local runs run jobs all passed left
   [[ "$1" =~ ^[0-9a-f]{40}$ ]] || refuse "this is no commit: $1"
   runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/full-$PART.yml/runs?head_sha=$1&status=success&per_page=100" --jq '.workflow_runs[].id')" \
     || refuse "GitHub does not say whether the full test passed"
   while read -r run; do
     [[ "$run" =~ ^[0-9]+$ ]] || continue
-    # A run can be green with a job that was skipped. A skipped test is no test.
+    # A run can be green with a job that was skipped. A skipped test is no test. Only the session tests may be missing: they are in
+    # the full test of both parts, and then they must have passed for this same commit in the other one.
     jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" \
-      --jq '"\(.total_count) \([.jobs[] | select(.conclusion == "success")] | length)"')" || refuse "GitHub does not say which jobs of run $run passed"
-    if [[ "$jobs" =~ ^[1-9][0-9]*\ [0-9]+$ ]] && [ "${jobs% *}" = "${jobs#* }" ]; then
+      --jq '"\(.total_count) \([.jobs[] | select(.conclusion == "success")] | length) \([.jobs[] | select(.conclusion == "skipped" and .name == "sessions")] | length)"')" || refuse "GitHub does not say which jobs of run $run passed"
+    [[ "$jobs" =~ ^[1-9][0-9]*\ [1-9][0-9]*\ [01]$ ]] || continue
+    read -r all passed left <<<"$jobs"
+    if [ "$all" = $((passed + left)) ] && { [ "$left" = 0 ] || "$(dirname "$0")/sessions.sh" "$1"; }; then
       echo "The full test passed: run $run."
       return
     fi

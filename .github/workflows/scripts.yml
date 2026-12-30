@@ -3,18 +3,10 @@ name: Scripts
 # Shell scripts, the workflows themselves, and the scripts that make a release, let a merge in and start the night tests.
 
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - "**/*.sh"
-      - ".github/workflows/**"
+  workflow_call: # by pull-request.yml
 
 permissions:
   contents: read
-
-concurrency:
-  group: scripts-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   scripts:

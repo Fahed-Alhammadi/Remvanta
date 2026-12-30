@@ -5,13 +5,7 @@ name: Audit (apps)
 on:
   schedule:
     - cron: "17 3 * * 1"
-  pull_request:
-    branches: [main]
-    paths:
-      - "core/Cargo.lock"
-      - "apps/desktop/src-tauri/Cargo.lock"
-      - "apps/desktop/pnpm-lock.yaml"
-  workflow_call: # by full-apps.yml
+  workflow_call: # by pull-request.yml and full-apps.yml
 
 permissions:
   contents: read
