@@ -37,11 +37,16 @@ jobs:
           persist-credentials: false
       - name: Rust toolchain
         shell: pwsh
-        run: rustup toolchain install stable --profile minimal; rustup default stable
+        run: rustup toolchain install stable --profile minimal --component rustfmt; rustup default stable
       - name: nasm (for the video encoder)
         shell: pwsh
         working-directory: .
         run: ./scripts/ci-nasm.ps1
+      - name: Formatting, also of the app
+        shell: pwsh
+        run: |
+          cargo fmt --all --check; if ($LASTEXITCODE -ne 0) { exit 1 }
+          cargo fmt --check --manifest-path ../apps/desktop/src-tauri/Cargo.toml; if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Tests
         shell: pwsh
         run: cargo test --locked
@@ -71,6 +76,10 @@ jobs:
       - name: Build the app and its installer
         shell: pwsh
         run: ./apps/desktop/build.ps1 -Configuration Release -Installer
+      - name: The tests of its pages
+        shell: pwsh
+        working-directory: apps/desktop
+        run: pnpm test
       - name: Install it and open it
         shell: powershell
         run: |

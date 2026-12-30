@@ -14,8 +14,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  checks:
-    uses: ./.github/workflows/checks.yml
   server:
     uses: ./.github/workflows/server.yml
   sessions:
@@ -24,4 +22,4 @@ jobs:
     permissions:
       contents: read
       issues: write # asked for by its weekly run, not used here
-    uses: ./.github/workflows/audit.yml
+    uses: ./.github/workflows/audit-server.yml

@@ -24,7 +24,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release
+  group: release-${{ github.ref_name }} # publish.yml waits for it
   cancel-in-progress: false
 
 jobs:
@@ -166,7 +166,6 @@ jobs:
       - name: Build
         env:
           SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
-          BUILD_NUMBER: ${{ github.run_number }}
         run: apps/desktop/build-mac.sh release
       - name: The app is signed for release and asks for nothing Apple refuses
         run: |
@@ -177,10 +176,8 @@ jobs:
           entitlements=$(codesign -d --entitlements - "$app" 2>/dev/null || true)
           case "$entitlements" in *get-task-allow*) echo "the app asks for get-task-allow" >&2; exit 1 ;; esac
           test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = io.remvanta.desktop
-          # The build number grows with every release.
-          test "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" = "$BUILD_NUMBER"
-        env:
-          BUILD_NUMBER: ${{ github.run_number }}
+          # 0.17.0 is build 1700. The last one that counted runs, 0.16.0, was build 25.
+          test "$(plutil -extract CFBundleVersion raw "$app/Contents/Info.plist")" -gt 1600
       - name: Notarize and staple
         env:
           NOTARY_KEY: ${{ secrets.NOTARY_KEY }}

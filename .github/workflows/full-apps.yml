@@ -14,18 +14,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  checks:
-    uses: ./.github/workflows/checks.yml
   linux:
     uses: ./.github/workflows/app-linux.yml
   windows:
     uses: ./.github/workflows/app-windows.yml
   mac:
     uses: ./.github/workflows/app-mac.yml
-  sessions:
+  sessions: # the apps must work with the server and a browser
     uses: ./.github/workflows/sessions.yml
   audit:
     permissions:
       contents: read
       issues: write # asked for by its weekly run, not used here
-    uses: ./.github/workflows/audit.yml
+    uses: ./.github/workflows/audit-apps.yml

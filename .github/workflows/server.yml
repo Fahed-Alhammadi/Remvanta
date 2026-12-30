@@ -16,7 +16,6 @@ on:
       - ".env.example"
       - "scripts/smoke.sh"
       - "scripts/e2e-console.sh"
-      - ".github/workflows/server.yml"
   workflow_call: # by full-server.yml
 
 permissions:

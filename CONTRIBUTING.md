@@ -112,10 +112,9 @@ your own computer only.
 
 ## Check your change
 
-A pull request starts [`server.yml`](.github/workflows/server.yml) when it changes the server or its web page, and
-[`app-linux.yml`](.github/workflows/app-linux.yml) when it changes the app or the core. [`app-windows.yml`](.github/workflows/app-windows.yml)
-and [`app-mac.yml`](.github/workflows/app-mac.yml) start only for code of that system. The
-long tests, on all systems and end to end, run once before a release. So run the one that shows your change yourself. From the project's folder:
+Website, server and desktop app are apart, and a pull request starts only the workflows of what it changes: `texts.yml` (guides and website), `scripts.yml`,
+`server.yml` (server and its web page), `app-linux.yml` (the app and the core), `app-windows.yml` and `app-mac.yml` (only for files of that system). The
+long tests of a part run once before its release. So run the one that shows your change yourself. From the project's folder:
 
 | You changed | Run |
 | --- | --- |
@@ -151,7 +150,7 @@ When a change needs both, release the server first: an older app goes on working
 1. Move "Unreleased server" or "Unreleased app" in the changelog under the new version, for the apps also set the version. README.md, `Website/` and the bug report form go
    on naming the published version: the website is public as soon as it is pushed.
 2. When that is on `main`, start the full test once and wait until it is green. The next step refuses without it.
-3. Push the tag. Everything is built once and used on clean computers: the image starts new and on data of the published version before; each app is installed and
+3. Push the tag, alone. Everything is built once and used on clean computers: the image starts new and on data of the published version before; each app is installed and
    opened, also over the version before, and on Linux and on the Mac added to a server. The run's summary shows the digest of the image or the SHA-256 of each file.
 4. Do by hand what those computers cannot, with exactly the image or the files of the draft (`gh release download v0.17.0`).
    - **Apps, on Windows, always:** the runner reaches no server. Take a test PC without Remvanta and put the new `Setup.exe` into
