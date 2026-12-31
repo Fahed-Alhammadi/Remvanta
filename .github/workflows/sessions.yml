@@ -9,8 +9,9 @@ permissions:
   contents: read
 
 jobs:
-  core-linux:
-    name: Core on Linux (the test agent, a browser controlling it, the core's updater)
+  all:
+    name: A browser controls computers, directly and through port 443 alone
+    # One job, so that the test agent and the server image are built once for all of it.
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -21,10 +22,13 @@ jobs:
         with:
           go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
-      - name: Build the core and the test agent in the build image
-        run: REMVANTA_BUILD_JOBS=4 core/build.sh
-      - name: Build the server image
-        run: docker build -t remvanta:ci .
+      - id: build
+        name: Build the test agent, and beside it the server image
+        run: |
+          docker build -t remvanta:ci . >image.log 2>&1 &
+          image=$!
+          REMVANTA_BUILD_JOBS=4 core/build.sh
+          wait "$image" || { cat image.log; exit 1; }
       - name: A browser controls computers that run the core, with nobody there
         # The browser runs in Playwright's own image, the version the console's tests are pinned to.
         run: |
@@ -38,25 +42,8 @@ jobs:
           done
       - name: The core's updater against a local feed, signed with a key made for this run
         run: sh scripts/e2e-update.sh
-
-  tunnel:
-    name: Sessions through port 443 alone (nginx with Chrome, Caddy with Firefox)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: server/go.mod
-          cache-dependency-path: server/go.sum
-      - name: Build the test agent, and beside it the server image
-        run: |
-          docker build -t remvanta:ci . >image.log 2>&1 &
-          image=$!
-          REMVANTA_BUILD_JOBS=4 core/build.sh
-          wait "$image" || { cat image.log; exit 1; }
-      - name: Everything a session has, a cut line, a slow line, and moves between WebRTC and the server
-        # The short form. Before a release REMVANTA_E2E_LONG=1 is run by hand.
+      - name: Through port 443 alone (nginx with Chrome, Caddy with Firefox)
+        # Everything a session has, a cut line, a slow line, and moves between WebRTC and the server. Also when a test before it
+        # failed. The short form: before a release REMVANTA_E2E_LONG=1 is run by hand.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: sh scripts/e2e-tunnel.sh remvanta:ci
