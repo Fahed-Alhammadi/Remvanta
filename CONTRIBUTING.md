@@ -123,7 +123,7 @@ Each product has its own workflow, and a pull request starts only those whose fi
 | `audit-server.yml`, `audit-apps.yml` | known faults in the libraries, when one changes and every Monday |
 
 They do not wait for each other, and one that fails stops no other. "Ready to merge" ([`ready.yml`](.github/workflows/ready.yml)) looks which ones the change needs and passes
-when they passed. Nothing gets into `main` without it, no direct push either. After a failure, use "Re-run failed jobs" in the workflow that failed, and when it is green in "Merge check".
+when they passed. Nothing gets into `main` without it, no direct push either. When a job fails for a reason that is not yours, such as no free Mac at GitHub, use "Re-run failed jobs" in that workflow: what passed stays passed, and "Ready to merge" looks again by itself ([`ready-again.yml`](.github/workflows/ready-again.yml)).
 
 Which files belong to what is in [`scripts/parts.sh`](scripts/parts.sh) and in the `paths` of the workflows. A new folder goes into both; `scripts/ci-test.sh` fails when they differ.
 

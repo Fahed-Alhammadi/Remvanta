@@ -39,7 +39,7 @@ while :; do
   while read -r flow run state end; do
     [ -n "$flow" ] || continue
     if [ "$state" != completed ]; then waiting="$waiting $flow"; elif [ "$end" != success ]; then
-      refuse "$flow ended with $end: https://github.com/$GITHUB_REPOSITORY/actions/runs/$run. After it passes, run this check again."
+      refuse "$flow ended with $end: https://github.com/$GITHUB_REPOSITORY/actions/runs/$run. Run only its failed jobs again: when they pass, this check looks again by itself."
     fi
   done <<<"$runs"
   for flow in $needed; do

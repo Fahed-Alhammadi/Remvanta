@@ -104,6 +104,11 @@ for flow in $flows; do
   expect "$flow has something to start it" yes "$([ -s "$WORK/want" ] && echo yes || echo no)"
 done
 expect "no other workflow tests a pull request" "$(printf '%s\nready.yml\n' "$flows" | sort)" "$(cd "$FLOWS" && grep -l '^  pull_request:' ./*.yml | sed 's|^\./||' | sort)"
+expect "ready-again.yml knows them all" "$(for flow in $flows; do sed -n 's/^name: //p' "$FLOWS/$flow"; done | sort)" \
+  "$(sed -nE 's/^    workflows: \[(.*)\].*/\1/p' "$FLOWS/ready-again.yml" | sed 's/, /\n/g' | sort)"
+# One system that fails stops no other, and only it is run again.
+expect "no job of the app waits for another system" "    needs: which" "$(grep '^    needs:' "$FLOWS/app.yml" | sort -u)"
+expect "every matrix goes on when one of it fails" "$(cat "$FLOWS"/*.yml | grep -c '^      matrix:')" "$(cat "$FLOWS"/*.yml | grep -c '^      fail-fast: false')"
 # The systems of the app: each has jobs, each job asks for its own system, and ready.sh knows them by the first word of their names.
 for one in "app_linux Linux" "app_windows Windows" "app_mac Mac"; do
   read -r part system <<<"$one"

@@ -4,7 +4,7 @@ name: Merge check
 # small job does: it looks which workflows the changed files need, waits for them, and passes when they passed. "Ready to
 # merge" is the one check that main asks for. A failure in one workflow stops no other.
 #
-# After a failure: "Re-run failed jobs" in the workflow that failed, then here.
+# After a failure: "Re-run failed jobs" in the workflow that failed. When that passes, ready-again.yml starts this one again.
 
 on:
   pull_request:
