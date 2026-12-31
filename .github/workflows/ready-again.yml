@@ -1,0 +1,29 @@
+name: Merge check again
+
+# When a job failed and passed when it was run again ("Re-run failed jobs"), the merge check looks once more by itself. So only what
+# failed is repeated, and nobody has to think of the check. It takes no code of the pull request: it only starts ready.yml again.
+
+on:
+  workflow_run:
+    workflows: [Server, Desktop app, Texts, Scripts, Audit (server), Audit (apps)] # all that ready.yml may wait for
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  again:
+    name: Look again
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.run_attempt > 1 && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write # starts the failed check again
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          # One that still runs sees the new result itself.
+          run="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ready.yml/runs?head_sha=$COMMIT&event=pull_request&per_page=100" \
+            --jq '.workflow_runs | max_by(.id) | select(.status == "completed" and .conclusion != "success") | .id')"
+          if [ -n "$run" ]; then gh run rerun "$run" --failed --repo "$GITHUB_REPOSITORY"; else echo "There is no failed merge check."; fi

@@ -1,40 +1,42 @@
 #!/usr/bin/env bash
-# Whether the full test of a part has to run tonight: only when something of that part changed since the last time
-# every job of it passed. Started by hand it always runs.
+# Which parts the night test has to run: the server, the apps, or none. A part runs when something of it changed since the last commit
+# for which everything of it passed (scripts/proof.sh). Started by hand it runs what was asked for.
 #
-#   scripts/nightly.sh server|apps      writes yes=true or yes=false to GITHUB_OUTPUT, and the same for sessions=:
-#                                       false when the session tests passed for this commit already (scripts/sessions.sh)
+#   PART=<all|server|apps, by hand> scripts/nightly.sh      writes server= and apps= (true or false) to GITHUB_OUTPUT
 #
-# Which files belong to a part: scripts/parts.sh. Used by .github/workflows/full-server.yml and full-apps.yml. When in doubt it says yes. Tested by scripts/ci-test.sh.
-# Needs bash, git with the whole history, and gh.
+# Which files belong to a part: scripts/parts.sh. Used by .github/workflows/nightly.yml. When in doubt it says true. Tested by
+# scripts/ci-test.sh. Needs bash, git with the whole history, and gh.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-PART="${1:?usage: scripts/nightly.sh server|apps}"
-case "$PART" in server | apps) ;; *) echo "there is no part '$PART'" >&2 && exit 64 ;; esac
-say() {
-  local sessions="$1"
-  echo "$2"
-  if [ "$1" = true ] && "$HERE/sessions.sh" "$(git rev-parse HEAD)"; then sessions=false; fi
-  printf 'yes=%s\nsessions=%s\n' "$1" "$sessions" >>"$GITHUB_OUTPUT"
-  exit 0
+say() { # PART true|false WHY
+  echo "$1: $3"
+  echo "$1=$2" >>"$GITHUB_OUTPUT"
 }
+if [ "$GITHUB_EVENT_NAME" != schedule ]; then
+  case "${PART:-}" in all | server | apps) ;; *) echo "there is no part '${PART:-}'" >&2 && exit 64 ;; esac
+  for part in server apps; do
+    case "$PART" in all | "$part") say "$part" true "asked for by hand." ;; *) say "$part" false "not asked for." ;; esac
+  done
+  exit
+fi
 
-[ "$GITHUB_EVENT_NAME" = schedule ] || say true "Started by hand: everything runs."
-runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/full-$PART.yml/runs?branch=main&status=success&per_page=50" \
-  --jq '.workflow_runs[] | "\(.id) \(.head_sha)"')" || say true "GitHub does not say when it last passed."
-while read -r run sha; do
-  [[ "$run $sha" =~ ^[0-9]+\ [0-9a-f]{40}$ ]] || continue
-  # A night with nothing to do is green too, but its jobs were skipped.
-  # Only the session tests may be missing, when they passed for the same commit elsewhere.
-  jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" \
-    --jq '"\(.total_count) \([.jobs[] | select(.conclusion == "success")] | length) \([.jobs[] | select(.conclusion == "skipped" and .name == "sessions")] | length)"')" || say true "GitHub does not say what run $run did."
-  read -r all passed left <<<"$jobs"
-  [ "$all" = $((passed + left)) ] && [ "$passed" -gt 1 ] || continue
-  [ "$left" = 0 ] || "$HERE/sessions.sh" "$sha" >/dev/null || continue
-  files="$(git -c core.quotePath=false diff --name-only --no-renames "$sha" HEAD 2>/dev/null)" || say true "The commit of run $run is not in this history."
-  changed="$("$HERE/parts.sh" "full_$PART" <<<"$files")" || say true "Not every file can be sorted."
-  [ -z "$changed" ] || say true "Changed since run $run passed:"$'\n'"$changed"
-  say false "Nothing of this part changed since run $run passed."
-done <<<"$runs"
-say true "It never passed with every job."
+# Newest first, each commit once.
+commits="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly.yml/runs?branch=main&per_page=100" --jq '.workflow_runs[].head_sha')" || commits="no answer"
+look() { # PART
+  local commit files changed state
+  [ "$commits" != "no answer" ] || { say "$1" true "GitHub does not say when it last passed." && return; }
+  while read -r commit; do
+    [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || continue
+    state=0
+    "$HERE/proof.sh" "$1" "$commit" >/dev/null || state=$?
+    case "$state" in 0) ;; 1) continue ;; *) say "$1" true "GitHub does not say what passed for $commit." && return ;; esac
+    files="$(git -c core.quotePath=false diff --name-only --no-renames "$commit" HEAD 2>/dev/null)" || { say "$1" true "$commit is not in this history." && return; }
+    changed="$("$HERE/parts.sh" "full_$1" <<<"$files")" || { say "$1" true "not every file can be sorted." && return; }
+    if [ -n "$changed" ]; then say "$1" true "changed since it passed for $commit:"$'\n'"$changed"; else say "$1" false "nothing changed since it passed for $commit."; fi
+    return
+  done <<<"$(awk '!seen[$0]++' <<<"$commits")"
+  say "$1" true "it never passed with every job."
+}
+look server
+look apps

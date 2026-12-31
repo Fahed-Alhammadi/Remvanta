@@ -42,12 +42,8 @@ case "$1 $2" in
       repos/Owner/App/git/tags/*) file=tag ;;
       "repos/Owner/App/actions/workflows/release-apps.yml/runs?event=push&branch=$TAG&per_page=100") file=runs ;;
       "repos/Owner/App/actions/workflows/release-server.yml/runs?event=push&branch=server-$TAG_V&per_page=100") file=runs ;;
-      "repos/Owner/App/actions/workflows/full-server.yml/runs?head_sha=$COMMIT&status=success&per_page=100") file=fullserver ;;
-      "repos/Owner/App/actions/workflows/full-apps.yml/runs?head_sha=$COMMIT&status=success&per_page=100") file=full ;;
-      "repos/Owner/App/actions/workflows/full-server.yml/runs?head_sha=$COMMIT&per_page=100") file=othersserver ;;
-      "repos/Owner/App/actions/workflows/full-apps.yml/runs?head_sha=$COMMIT&per_page=100") file=othersapps ;;
-      "repos/Owner/App/actions/runs/83/jobs?per_page=100") file=full83 ;;
-      repos/Owner/App/actions/runs/8[12]/jobs?per_page=100) file="${path#*/runs/}"; file="full${file%%/*}" ;;
+      "repos/Owner/App/actions/workflows/nightly.yml/runs?head_sha=$COMMIT&per_page=100") file=nights ;;
+      "repos/Owner/App/actions/runs/81/jobs?per_page=100") file=night81 ;;
       "repos/Owner/App/actions/runs/7/attempts/"*"/jobs?per_page=100") file="${path#*/attempts/}"; file="jobs${file%%/*}" ;;
       *) echo "unexpected: $*" >&2; exit 2 ;;
     esac
@@ -248,28 +244,22 @@ done
 
 # --- the full test before a release
 NOTYET="full test has not passed"
-world; echo '{"workflow_runs": [{"id": 81}, {"id": 82}]}' >"$WORK/github/full"
-echo '{"total_count": 2, "jobs": [{"conclusion": "success"}, {"conclusion": "skipped"}]}' >"$WORK/github/full81"
-echo '{"total_count": 2, "jobs": [{"conclusion": "success"}, {"conclusion": "success"}]}' >"$WORK/github/full82"
-passes "the full test passed, with every job" "" tested "$COMMIT"
-cp "$WORK/github/full81" "$WORK/github/full82"
+night() { # JOB=CONCLUSION...
+  echo '{"workflow_runs": [{"id": 81}]}' >"$WORK/github/nights"
+  jq -n '[$ARGS.positional[] | split("=") | {name: .[0], conclusion: .[1]}] | {total_count: length, jobs: .}' --args "$@" >"$WORK/github/night81"
+}
+# scripts/ci-test.sh tests proof.sh itself.
+APPS=("app / Linux: core=success" "app / Linux: app=success" "app / Windows: core=success" "app / Windows: app=success" "app / Mac: core=success" "app / Mac: app=success" "audit_apps / Dependency audit=success")
+SESSIONS="sessions / A browser=success"
+world; night "${APPS[@]}" "$SESSIONS" "server / Server=failure"
+passes "everything of the apps passed, and what the server did does not count" "" tested "$COMMIT"
+night "${APPS[@]}" "app / two=skipped" "$SESSIONS"
 refuses "a skipped job is no proof" "$NOTYET" tested "$COMMIT"
-# The session tests are in the full test of both parts. Only they may be missing, and only when they passed for this commit in the other one.
-echo '{"total_count": 3, "jobs": [{"conclusion": "success"}, {"conclusion": "success"}, {"name": "sessions", "conclusion": "skipped"}]}' >"$WORK/github/full82"
-refuses "the sessions were left out, and nobody knows of them" "$NOTYET" tested "$COMMIT"
-echo '{"workflow_runs": [{"id": 83}]}' >"$WORK/github/othersserver"
-echo '{"total_count": 2, "jobs": [{"name": "sessions / one", "conclusion": "success"}, {"name": "sessions / two", "conclusion": "success"}]}' >"$WORK/github/full83"
-passes "the sessions passed in the full test of the server" "" tested "$COMMIT"
-change full83 '.jobs[1].conclusion = "failure"'
-refuses "one of the sessions failed there" "$NOTYET" tested "$COMMIT"
-change full83 '.jobs[1].conclusion = "success"'; change full82 '.jobs[1] = {"name": "mac", "conclusion": "skipped"}'
-refuses "another job was left out too" "$NOTYET" tested "$COMMIT"
-rm "$WORK/github/othersserver"
-echo '{"total_count": 0, "jobs": []}' >"$WORK/github/full82"
-refuses "a run without jobs is no proof" "$NOTYET" tested "$COMMIT"
-echo '{"workflow_runs": []}' >"$WORK/github/full"
+night "${APPS[@]}" "sessions=skipped"
+refuses "the sessions were left out" "$NOTYET" tested "$COMMIT"
+echo '{"workflow_runs": []}' >"$WORK/github/nights"
 refuses "no full test" "$NOTYET" tested "$COMMIT"
-rm "$WORK/github/full"
+rm "$WORK/github/nights"
 refuses "GitHub does not say" "does not say" tested "$COMMIT"
 refuses "no commit" "no commit" tested main
 
@@ -407,9 +397,9 @@ server
 passes "the run of the server's tag passed" "" passed
 change runs '.workflow_runs[0].head_branch = "v1.10.0"'
 refuses "the run was for the app's tag" "has not passed" passed
-cp "$WORK/github/jobs1" "$WORK/github/full82"; echo '{"workflow_runs": [{"id": 82}]}' >"$WORK/github/full"
-refuses "the full test of the apps is no proof for the server" "does not say" tested "$COMMIT"
-mv "$WORK/github/full" "$WORK/github/fullserver"
+night "${APPS[@]}" "$SESSIONS"
+refuses "the full test of the apps is no proof for the server" "$NOTYET" tested "$COMMIT"
+night "server / Server=success" "server / Web console=success" "server / Image=success" "$SESSIONS" "audit_server / Dependency audit=success"
 passes "its own is" "" tested "$COMMIT"
 for step in "sums $WORK" "fetch $WORK" "published $WORK"; do
   # shellcheck disable=SC2086 # the step and its folder

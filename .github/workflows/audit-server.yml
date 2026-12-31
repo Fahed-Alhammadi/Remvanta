@@ -5,13 +5,18 @@ name: Audit (server)
 on:
   schedule:
     - cron: "17 3 * * 1"
-  workflow_call: # by pull-request.yml and full-server.yml
+  pull_request:
+    branches: [main]
+    paths: # scripts/ci-test.sh compares them with scripts/parts.sh. Only names and "**" here.
+      - "server/go.sum"
+      - "apps/console/pnpm-lock.yaml"
+  workflow_call: # by nightly.yml
 
 permissions:
   contents: read
 
 concurrency:
-  group: audit-server-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  group: audit-server-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -42,7 +47,7 @@ jobs:
         working-directory: apps/console
         run: pnpm audit
       - name: Open an issue on a scheduled failure
-        if: failure() && github.event_name == 'schedule'
+        if: failure() && github.event_name == 'schedule' && startsWith(github.workflow, 'Audit') # not in the night test
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

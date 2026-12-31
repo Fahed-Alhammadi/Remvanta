@@ -5,13 +5,19 @@ name: Audit (apps)
 on:
   schedule:
     - cron: "17 3 * * 1"
-  workflow_call: # by pull-request.yml and full-apps.yml
+  pull_request:
+    branches: [main]
+    paths: # scripts/ci-test.sh compares them with scripts/parts.sh. Only names and "**" here.
+      - "core/Cargo.lock"
+      - "apps/desktop/src-tauri/Cargo.lock"
+      - "apps/desktop/pnpm-lock.yaml"
+  workflow_call: # by nightly.yml
 
 permissions:
   contents: read
 
 concurrency:
-  group: audit-apps-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  group: audit-apps-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -42,7 +48,7 @@ jobs:
         working-directory: apps/desktop
         run: pnpm audit
       - name: Say when the library in core/vendor can go
-        if: always() && github.event_name == 'schedule'
+        if: always() && github.event_name == 'schedule' && startsWith(github.workflow, 'Audit') # not in the night test
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -52,7 +58,7 @@ jobs:
             gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "core/vendor/README.md says what to do."
           fi
       - name: Open an issue on a scheduled failure
-        if: failure() && github.event_name == 'schedule'
+        if: failure() && github.event_name == 'schedule' && startsWith(github.workflow, 'Audit') # not in the night test
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

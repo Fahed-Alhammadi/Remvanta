@@ -112,11 +112,22 @@ your own computer only.
 
 ## Check your change
 
-Website, server and desktop app are apart, and a pull request tests only what it changes. `pull-request.yml` looks which parts the files belong to
-([`scripts/parts.sh`](scripts/parts.sh) is the only list) and starts their workflows: `texts.yml` (guides and website), `scripts.yml`, `server.yml` (server and its web page),
-`app-linux.yml` (the app and the core), `app-windows.yml` and `app-mac.yml` (only for files of that system). A new folder goes into that list. The long tests of a part
-run at night when it changed (`full-server.yml`, `full-apps.yml`), so nobody waits for them. The last job, "Ready to merge", passes when every part that had to be tested passed, and
-nothing gets into `main` without it, no direct push either. So run the one that shows your change yourself. From the project's folder:
+Each product has its own workflow, and a pull request starts only those whose files it changes:
+
+| Workflow | What it tests |
+| --- | --- |
+| [`server.yml`](.github/workflows/server.yml) | the server and its web page |
+| [`app.yml`](.github/workflows/app.yml) | the desktop app and the core: on Linux, and on Windows or a Mac only for files of that system |
+| [`texts.yml`](.github/workflows/texts.yml) | guides and website. [`pages.yml`](.github/workflows/pages.yml) publishes the website from `main` |
+| [`scripts.yml`](.github/workflows/scripts.yml) | shell scripts and the workflows |
+| `audit-server.yml`, `audit-apps.yml` | known faults in the libraries, when one changes and every Monday |
+
+They do not wait for each other, and one that fails stops no other. "Ready to merge" ([`ready.yml`](.github/workflows/ready.yml)) looks which ones the change needs and passes
+when they passed. Nothing gets into `main` without it, no direct push either. When a job fails for a reason that is not yours, such as no free Mac at GitHub, use "Re-run failed jobs" in that workflow: what passed stays passed, and "Ready to merge" looks again by itself ([`ready-again.yml`](.github/workflows/ready-again.yml)).
+
+Which files belong to what is in [`scripts/parts.sh`](scripts/parts.sh) and in the `paths` of the workflows. A new folder goes into both; `scripts/ci-test.sh` fails when they differ.
+
+The long tests run at night ([`nightly.yml`](.github/workflows/nightly.yml)): the server, the apps on all three systems, each when it changed, and once the two together. Nobody waits for them. So run the one that shows your change yourself. From the project's folder:
 
 | You changed | Run |
 | --- | --- |
@@ -141,7 +152,7 @@ not secret, though: the repository is public, so any signed-in user of GitHub ca
 | --- | --- | --- |
 | Version | only the tag | `core/Cargo.toml` and `apps/desktop/src-tauri/Cargo.toml` with their lock files |
 | In the changelog | `## Server 0.17.0 (date)` | `## App 0.17.0 (date)` |
-| Full test | `gh workflow run full-server.yml --ref main` | `gh workflow run full-apps.yml --ref main` |
+| Full test | `gh workflow run nightly.yml --ref main -f part=server` | `gh workflow run nightly.yml --ref main -f part=apps` |
 | Tag | `server-v0.17.0` | `v0.17.0` |
 | Made by | [`release-server.yml`](.github/workflows/release-server.yml) | [`release-apps.yml`](.github/workflows/release-apps.yml) |
 | Ends in | the image without a name, and a draft | the files of the apps in a draft |
@@ -151,7 +162,7 @@ When a change needs both, release the server first: an older app goes on working
 
 1. Move "Unreleased server" or "Unreleased app" in the changelog under the new version, for the apps also set the version. README.md, `Website/` and the bug report form go
    on naming the published version: the website is public as soon as it is pushed.
-2. When that is on `main`, start the full test and wait until it is green. When a night has tested exactly this commit already, that counts. The session tests belong to both full tests and run once for a commit: start the second one when the first is through. The next step refuses without it. Also run
+2. When that is on `main`, start the full test and wait until it is green. When a night has tested exactly this commit already, that counts. To release both from one commit, use `-f part=all`. The next step refuses without it, and looks only at the part that is released: a fault in the apps does not hold back the server. Also run
    `gh workflow run codeql.yml` and look at what it finds under "Security".
 3. Push the tag, alone. Everything is built once and used on clean computers: the image starts new and on data of the published version before; each app is installed and
    opened, also over the version before, and on Linux and on the Mac added to a server. The run's summary shows the digest of the image or the SHA-256 of each file.
