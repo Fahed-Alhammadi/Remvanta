@@ -138,24 +138,15 @@ still_open() {
 }
 
 tested() { # COMMIT
-  local runs run jobs all passed left
+  local state=0
   [[ "$1" =~ ^[0-9a-f]{40}$ ]] || refuse "this is no commit: $1"
-  runs="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/full-$PART.yml/runs?head_sha=$1&status=success&per_page=100" --jq '.workflow_runs[].id')" \
-    || refuse "GitHub does not say whether the full test passed"
-  while read -r run; do
-    [[ "$run" =~ ^[0-9]+$ ]] || continue
-    # A run can be green with a job that was skipped. A skipped test is no test. Only the session tests may be missing: they are in
-    # the full test of both parts, and then they must have passed for this same commit in the other one.
-    jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=100" \
-      --jq '"\(.total_count) \([.jobs[] | select(.conclusion == "success")] | length) \([.jobs[] | select(.conclusion == "skipped" and .name == "sessions")] | length)"')" || refuse "GitHub does not say which jobs of run $run passed"
-    [[ "$jobs" =~ ^[1-9][0-9]*\ [1-9][0-9]*\ [01]$ ]] || continue
-    read -r all passed left <<<"$jobs"
-    if [ "$all" = $((passed + left)) ] && { [ "$left" = 0 ] || "$(dirname "$0")/sessions.sh" "$1"; }; then
-      echo "The full test passed: run $run."
-      return
-    fi
-  done <<<"$runs"
-  refuse "the full test has not passed for $1. Start it (gh workflow run full-$PART.yml --ref main), wait for green, then run this again"
+  # Only this part and the sessions: what the other part did stands in the way of no release.
+  "$(dirname "$0")/proof.sh" "$PART" "$1" || state=$?
+  case "$state" in
+    0) echo "The full test passed." ;;
+    1) refuse "the full test has not passed for $1. Start it (gh workflow run nightly.yml --ref main -f part=$PART), wait for green, then run this again" ;;
+    *) refuse "GitHub does not say whether the full test passed" ;;
+  esac
 }
 
 draft() { # NOTES [FOLDER]

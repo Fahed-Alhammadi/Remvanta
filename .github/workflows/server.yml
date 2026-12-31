@@ -3,13 +3,28 @@ name: Server
 # The server and its web page. A pull request that changes neither does not start this.
 
 on:
-  workflow_call: # by pull-request.yml and full-server.yml
+  pull_request:
+    branches: [main]
+    paths: # scripts/ci-test.sh compares them with scripts/parts.sh. Only names and "**" here.
+      - "server/**"
+      - "apps/console/**"
+      - "contracts/**"
+      - "docker/**"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "docker-compose.yaml"
+      - ".env.example"
+      - "scripts/smoke.sh"
+      - "scripts/e2e-console.sh"
+      - "scripts/lib/go.sh"
+  workflow_call: # by nightly.yml
 
 permissions:
   contents: read
 
 concurrency:
-  group: server-${{ github.event_name }}-${{ github.ref }}
+  # A new push takes the place of the old one. The runs of nightly.yml never stop each other.
+  group: server-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:

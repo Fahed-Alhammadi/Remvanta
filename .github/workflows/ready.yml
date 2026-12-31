@@ -1,0 +1,38 @@
+name: Merge check
+
+# Each product has its own workflow, which starts only for its own files. GitHub cannot say "all that started must pass", so this
+# small job does: it looks which workflows the changed files need, waits for them, and passes when they passed. "Ready to
+# merge" is the one check that main asks for. A failure in one workflow stops no other.
+#
+# After a failure: "Re-run failed jobs" in the workflow that failed, then here.
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ready-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ready:
+    name: Ready to merge
+    runs-on: ubuntu-latest
+    timeout-minutes: 180 # a Mac can take long to get
+    permissions:
+      actions: read # how the other workflows ended
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # GitHub's own merge of the change into main, and the main before it
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ github.event.pull_request.head.sha }}
+        run: |
+          scripts/parts.sh changed >"$RUNNER_TEMP/files"
+          scripts/ready.sh <"$RUNNER_TEMP/files"

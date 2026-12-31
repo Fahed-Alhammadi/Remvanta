@@ -3,10 +3,25 @@ name: Texts
 # Texts, guides and the website: do the links between them lead somewhere?
 
 on:
-  workflow_call: # by pull-request.yml
+  pull_request:
+    branches: [main]
+    paths: # scripts/ci-test.sh compares them with scripts/parts.sh. Only names and "**" here.
+      - "**.md"
+      - "Website/**"
+      - "docs/**"
+      - "scripts/**"
+      - "contracts/**"
+      - "screenshots/**"
+      - "LICENSE"
+      - "docker-compose.yaml"
+      - ".env.example"
 
 permissions:
   contents: read
+
+concurrency:
+  group: texts-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   texts:
