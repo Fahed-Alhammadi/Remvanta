@@ -129,6 +129,22 @@ for one in "server server" "app app" "sessions sessions" "audit_server audit-ser
 done
 expect "nightly.yml: the result waits for all" "    needs: [needed, server, app, sessions, audit_server, audit_apps]" "$(grep '^    needs: \[' "$FLOWS/nightly.yml")"
 
+# What the last job of the night does, with the words GitHub gives it.
+sed -n '/^  result:/,$p' "$FLOWS/nightly.yml" | sed -n '/^        run: |/,$p' | sed '1d; s/^          //' >"$WORK/result.sh"
+result() { # NAME WANT RESULT ISSUES
+  local got=green
+  # shellcheck disable=SC2016 # for the fake, not for here
+  printf '#!/usr/bin/env bash\n[ "$2" != list ] && echo "$*" >>"$WORK/issues"; exit 0\n' >"$WORK/hub/gh"; : >"$WORK/issues"
+  NEEDS="{\"needed\": {\"result\": \"success\"}, \"server\": {\"result\": \"skipped\"}, \"app\": {\"result\": \"$3\"}}" GITHUB_EVENT_NAME=schedule \
+    GITHUB_SERVER_URL=x GITHUB_RUN_ID=1 PATH="$WORK/hub:$PATH" bash -e "$WORK/result.sh" >"$WORK/log" 2>&1 || got=red
+  expect "result of the night: $1" "$2 $4" "$got $(grep -c 'failed (apps)' "$WORK/issues" || true)"
+}
+mkdir "$WORK/hub"; touch "$WORK/hub/gh"; chmod +x "$WORK/hub/gh"
+result "the apps passed" green success 0
+result "the apps failed" red failure 1
+result "there was no free Mac" red abandoned 0
+result "it was cancelled" red cancelled 0
+
 # --- ready
 export COMMIT=cccccccccccccccccccccccccccccccccccccccc REMVANTA_READY_PAUSE=0 GITHUB_RUN_ID=900
 echo '{"created_at": "2026-12-31T10:00:00Z"}' >"$WORK/answers/own.1"

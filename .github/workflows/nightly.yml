@@ -96,5 +96,5 @@ jobs:
               gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "See $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             fi
           done
-          # Cancelled is what GitHub says when it had no free Mac: no issue, and the next night tries again.
-          case "$results" in *failure* | *cancelled*) exit 1 ;; esac
+          # "abandoned" or "cancelled" is what GitHub says when it had no free Mac: red, but no issue, and the next night tries again.
+          if grep -vE ' (success|skipped)$' <<<"$results"; then exit 1; fi
