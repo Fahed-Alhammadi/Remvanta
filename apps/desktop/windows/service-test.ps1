@@ -521,7 +521,12 @@ if ("$window" -eq 'none') { 'none' } else { 'second' }
         if (Get-Service $service -ErrorAction SilentlyContinue) { Fail 'the uninstaller left the service' }
         if (Test-Path "C:\Program Files\$app Service") { Fail "the uninstaller left the service's program" }
         if (Get-NetFirewallRule -DisplayName "$app* direct connection" -ErrorAction SilentlyContinue) { Fail 'the uninstaller left a firewall rule' }
-        Ok 'uninstalling the app removed the service and its firewall rule'
+        foreach ($key in "Software\$app", "Software\Microsoft\Windows\CurrentVersion\Uninstall\$app") {
+            if (Test-Path "HKCU:\$key") { Fail "the uninstaller left the key HKCU\$key" }
+        }
+        $starts = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue
+        if ($starts -and $starts.PSObject.Properties.Name -contains $app) { Fail 'the uninstaller left the entry that starts the app at sign-in' }
+        Ok 'uninstalling the app removed the service, its firewall rule and its keys in the registry'
         $before = Join-Path $notes 'service-test-sas.txt'
         if (Test-Path $before) {
             if ((Sas) -ne (Get-Content $before -Raw).Trim()) { Fail "the Ctrl+Alt+Del setting is $(Sas), it was $((Get-Content $before -Raw).Trim())" }
