@@ -40,9 +40,20 @@ jobs:
         run: cargo install cargo-audit --locked
       - name: Rust (cargo audit)
         if: always()
+        timeout-minutes: 8 # without the index of crates.io it tries again for minutes; normally it takes seconds
+        shell: bash
         run: |
-          cargo audit --file core/Cargo.lock
-          cargo audit --file apps/desktop/src-tauri/Cargo.lock
+          failed=
+          for lock in core/Cargo.lock apps/desktop/src-tauri/Cargo.lock; do
+            log="$RUNNER_TEMP/cargo-audit.log"
+            timeout 200 cargo audit --color never --file "$lock" 2>&1 | tee "$log" || failed=1
+            # When it cannot read the index, it only warns, says nothing about withdrawn packages, and ends with 0.
+            if grep -q "couldn't" "$log" || ! grep -q "Updating crates.io index" "$log"; then
+              echo "::error::cargo audit could not check everything in $lock, see the log"
+              failed=1
+            fi
+          done
+          [ -z "$failed" ]
       - name: Desktop app pages (pnpm audit)
         if: always()
         working-directory: apps/desktop
