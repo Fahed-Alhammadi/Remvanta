@@ -8,6 +8,17 @@ Changed:
 
 - **The server and the app have versions of their own from now on.** A new server no longer means a new app on every computer. The web page offers the newest app that was out when the server was built.
 
+## App 0.17.1 (2027-01-01)
+
+**One repair in a library of the Linux app.**
+
+**Before you update:** nothing to do. The server stays on 0.16.0, and the apps work with it.
+
+Fixed:
+
+- **The library with which the Linux app talks to the desktop could stand still for ever in some programs** (RUSTSEC-2026-0752 in zbus). The library is updated. We read how the app uses it and found no place where this could happen, so this is a precaution.
+  Nothing changes for Windows, the Mac and the Linux system service.
+
 ## App 0.17.0 (2026-12-30)
 
 **Two repairs in libraries: a rare crash at the end of a session, and a fault of the tray on Linux.**
