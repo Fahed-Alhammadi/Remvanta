@@ -39,6 +39,7 @@ jobs:
         if: always()
         run: cargo install cargo-audit --locked
       - name: Rust (cargo audit)
+        id: rust
         if: always()
         timeout-minutes: 8 # without the index of crates.io it tries again for minutes; normally it takes seconds
         shell: bash
@@ -51,6 +52,12 @@ jobs:
             if grep -q "couldn't" "$log" || ! grep -q "Updating crates.io index" "$log"; then
               echo "::error::cargo audit could not check everything in $lock, see the log"
               failed=1
+            fi
+            # Withdrawn by its makers: no fault by itself, so it stays green. It is replaced at once, and before a release none is left.
+            withdrawn="$(awk '$1 == "Crate:" {name = $2} $1 == "Version:" {version = $2} $1 == "Warning:" && $2 == "yanked" {printf "%s%s %s", sep, name, version; sep = ", "}' "$log")"
+            if [ -n "$withdrawn" ]; then
+              echo "::warning file=$lock,title=Withdrawn library version::$withdrawn: move to the next version"
+              echo "withdrawn=true" >> "$GITHUB_OUTPUT"
             fi
           done
           [ -z "$failed" ]
@@ -67,6 +74,16 @@ jobs:
           title="OpenH264 has the repair: delete core/vendor"
           if [ -z "$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "$title in:title" --json number --jq '.[0].number')" ]; then
             gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "core/vendor/README.md says what to do."
+          fi
+      - name: Open an issue for a withdrawn version
+        if: always() && steps.rust.outputs.withdrawn == 'true' && github.event_name == 'schedule' && startsWith(github.workflow, 'Audit') # not in the night test
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="A library version of the apps was withdrawn"
+          if [ -z "$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "$title in:title" --json number --jq '.[0].number')" ]; then
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" \
+              --body "Move to the next version, as its own change. Which one: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           fi
       - name: Open an issue on a scheduled failure
         if: failure() && github.event_name == 'schedule' && startsWith(github.workflow, 'Audit') # not in the night test
