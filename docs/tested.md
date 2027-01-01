@@ -38,6 +38,8 @@ Said plainly, because remote control software has to be trusted.
 - The icon and its panel. On Linux with a stand-in for the tray of KDE and GNOME ([`scripts/e2e-tray.sh`](../scripts/e2e-tray.sh)): both buttons, the
   double click, Escape, the short menu, a tray that starts again; and with a computer that is used from far: who is connected, Stop, access off and on. On a
   Mac and on Windows 11 by scripts that move the real mouse to the real icon, on one screen without scaling, by hand and not in CI.
+- **The icon on real desktops** (0.17.1, by hand on the virtual PC, each in its X11 session): KDE Plasma 6.3 and GNOME 48 with its AppIndicator extension. The published app over 0.17.0: the icon, the panel and the short menu with real
+  clicks, a second start that only opens the window. With a development build also a tray that starts again, Settings and Quit from GNOME's menu.
 - The Linux service: in containers ([`scripts/e2e-linux-service.sh`](../scripts/e2e-linux-service.sh): hand-over,
   control with nobody asked, banner, question, clipboard, files, a pretend screen of a normal user), and on
   a small virtual PC with a real sign-in screen ([`scripts/e2e-linux-pc.sh`](../scripts/e2e-linux-pc.sh), by
@@ -50,6 +52,8 @@ Said plainly, because remote control software has to be trusted.
   ([`scripts/e2e-server-upgrade.sh`](../scripts/e2e-server-upgrade.sh)). Development builds of 0.10.0 took this version by themselves on Windows (the service and the app beside
   it) and on one Mac, and of 0.8.0 and 0.10.0 on Linux ([`scripts/e2e-upgrade.sh`](../scripts/e2e-upgrade.sh)); each was reached afterwards, on the Mac the app only
   said that it is connected. Computers that only direct connections reached kept their old version.
+- **Updating from the released 0.17.0 to 0.17.1:** development builds of the app on one Mac and on Linux, which took the new version by themselves, and of the Linux service, replaced by hand with `service-setup`. The published Windows
+  installer ran over the published 0.17.0. Each Linux and Windows computer was reached afterwards.
 - **Updating from the released 0.13.1:** the published server image and back, and on Linux a development build of the app and the service on the virtual PC, which took this version by themselves. The app was reached afterwards.
 - **Updating from the released 0.12.0:** the published server image and back, and development builds of the app on one Mac, of the app and the service on Windows, and of the app on
   Linux. The Linux service of 0.12.0 was replaced by hand with `service-setup` on the virtual PC. Each was reached afterwards.
@@ -118,8 +122,8 @@ Said plainly, because remote control software has to be trusted.
 - On a Mac: its real screen, mouse and keyboard used from far were only tried by a person, with versions before 0.11.0. Not tried: the
   permission buttons pressed by a person, and starting at sign-in.
 - The panel beside the icon on a second screen, on a screen with scaling, with a larger text size on Windows, with a bar at the side or top on
-  Windows, and in a real KDE or GNOME.
-- The app on a real Linux desktop (GNOME, KDE), on Wayland, or with a real graphics card.
+  Windows or in KDE.
+- The app on Wayland, which KDE and GNOME use unless told otherwise, or with a real graphics card. Sharing a real KDE or GNOME desktop: there only the icon, its panel and the window were tried.
 - A new version whose fault shows only later. The trial does not see it.
 - Sound heard from real speakers, and a host with two
   screens on macOS or Windows.
