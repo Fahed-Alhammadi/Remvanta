@@ -212,8 +212,11 @@ if pc "/sbin/ldconfig -p | grep -q libasound.so.2"; then fail "the test PC has m
 # It gets only the server's address, shows a code and waits until the owner accepts it.
 # Without https it also wants to hear that the codes are the same.
 pc "echo yes | sudo ./Remvanta.AppImage service-setup '$URL' 'PC in the den' 2>&1" >"$WORK/setup.log" &
+SETTING_UP=$!
+# As a person does: the code has to be on the PC before anybody accepts it. On a slow disk a script is quicker than that.
+within 60 grep -q "same code: " "$WORK/setup.log" || fail "the PC shows no code: $(cat "$WORK/setup.log")"
 CODE=$(owner accept 'PC in the den') || fail "the owner could not accept the PC: $(cat "$WORK/setup.log")"
-wait $! || fail "the service was not set up: $(cat "$WORK/setup.log")"
+wait "$SETTING_UP" || fail "the service was not set up: $(cat "$WORK/setup.log")"
 grep -q "same code: $CODE" "$WORK/setup.log" || fail "the PC showed another code than the server ($CODE): $(cat "$WORK/setup.log")"
 [ "$(pc "systemctl is-enabled $UNIT; systemctl is-active $UNIT" | tr '\n' ' ')" = "enabled active " ] || fail "the unit is not enabled and running"
 within 30 pc "sudo grep -q '\"online\":true' $STATUS" || fail "the service does not say it is connected"

@@ -173,6 +173,14 @@ DEVICE=$(a sed -n 's/.*"device_id" *: *"\([^"]*\)".*/\1/p' "$STATE/identity.json
 pass "the service took the PC over from its app: same name, and the app's entry stays as an app only"
 
 # 3. Controlled with nobody asked. A key, a look at the banner, then a click on it.
+# The server hears with the service's next report that nobody is asked. Until then it refuses, which is no fault here.
+told() { b timeout 60 "$AGENT" --state /work/controller connect "$DEVICE" --unattended --frames 5 >"$WORK/told.log" 2>&1; }
+i=0
+until told; do
+    i=$((i + 1))
+    if [ "$i" -le 20 ] && grep -q UNATTENDED_OFF "$WORK/told.log"; then sleep 1; continue; fi
+    fail "the PC cannot be reached with nobody asked: $(grep -v OpenH264 "$WORK/told.log" | tail -2 | cut -c1-300)"
+done
 docker exec -d "$B" sh -c "timeout 60 $AGENT --state /work/controller connect $DEVICE --unattended --keys KeyA,wait:5000,click:0.5:0.012,wait:4000 --frames 100000 > /work/session.log 2>&1"
 within 20 a xdotool search --name '^Remvanta sharing banner$' || fail "no banner shows while someone is connected: $(b sh -c 'grep -v OpenH264 /work/session.log | tail -2' | cut -c1-300)"
 a import -window root /work/shots/01-banner.png
