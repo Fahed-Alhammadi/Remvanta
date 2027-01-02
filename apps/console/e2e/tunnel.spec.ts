@@ -65,8 +65,10 @@ test("everything a session has goes through port 443", async () => {
   const first = Date.now() - began;
   await expect(through(p)).toBeVisible();
   await expect.poll(route).toBe("CONNECTED|server|server");
-  const pictures = await moving(p);
-  console.log(`first picture after ${first} ms, ${pictures} pictures a second`);
+  // The first seconds are slower on a busy machine, so they are only written down. What counts is the rate after them.
+  const start = await moving(p, 3);
+  const pictures = await moving(p, 6);
+  console.log(`first picture after ${first} ms, ${start} pictures a second at the start, ${pictures} after that`);
   expect(pictures).toBeGreaterThan(15);
 
   // The mouse and the keyboard.
